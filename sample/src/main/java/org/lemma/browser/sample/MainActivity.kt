@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
                 CompanionDefault.entries.firstOrNull { it.name == aiSettings.getString("default", null) }
                     ?: CompanionDefault.NOTHING
             },
+            askOffForSite = { fixture != null && Uri.parse(it).host == "localhost" },
             pickFile = { kind, receive ->
                 picked = receive
                 if (kind == CompanionFilePicker.PHOTO) {

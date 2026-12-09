@@ -3,6 +3,7 @@ package org.lemma.browser.shell.companion
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Application
 import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,6 +11,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -52,6 +54,7 @@ class CompanionBrowser private constructor(
     private val activity: Activity,
     val browser: ManualTabView,
     private val host: CompanionHost,
+    private val ownsBrowser: Boolean,
 ) : FrameLayout(activity), AutoCloseable {
     private data class Session(val bridge: CompanionGecko, var tab: CompanionTab? = null)
 
@@ -73,6 +76,7 @@ class CompanionBrowser private constructor(
     private var picking = false
     private var expanded = false
     private var ownerVisible = true
+    private var lastVisibility: Boolean? = null
     private var bubble = false
     private var closed = false
     private var generation = 0L
@@ -119,6 +123,11 @@ class CompanionBrowser private constructor(
         }
         override fun pin(page: CompanionTab, answer: CompanionSay, auto: Boolean, button: Button?) =
             this@CompanionBrowser.pinAnswer(page, answer, auto, button)
+        override fun pinState(page: CompanionTab, answer: CompanionSay, button: Button) {
+            pins.run({ savedAnswer(page, answer) in list() }) { result ->
+                if (!closed && button.isAttachedToWindow && result.getOrDefault(false)) button.setText(R.string.ask_unpin)
+            }
+        }
         override fun card(page: CompanionTab, answer: CompanionSay) {
             host.makeCard?.invoke(page, answer.text)
                 ?: browser.menuHost.makeCard?.invoke(MenuQuote(answer.text, page.address, page.title))
@@ -136,6 +145,21 @@ class CompanionBrowser private constructor(
         }
     }
     private val menuHandler: (MenuAskRequest) -> Unit = ::askFromMenu
+    private val lifecycle = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityResumed(activity: Activity) {
+            if (activity === this@CompanionBrowser.activity) setOwnerVisible(true)
+        }
+        override fun onActivityPaused(activity: Activity) {
+            if (activity === this@CompanionBrowser.activity) setOwnerVisible(false)
+        }
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) {
+            if (activity === this@CompanionBrowser.activity) close()
+        }
+    }
 
     init {
         isSaveFromParentEnabled = false
@@ -159,6 +183,7 @@ class CompanionBrowser private constructor(
             if (openFrom(context, defaultContext = false)) chooseArea()
         }
         subscription = runCatching { host.transport?.observe { event -> handler.post { onEvent(event) } } }.getOrNull()
+        activity.application.registerActivityLifecycleCallbacks(lifecycle)
         syncPage()
     }
 
@@ -175,17 +200,24 @@ class CompanionBrowser private constructor(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE && isAttachedToWindow) deactivateAll()
+        if (visibility != VISIBLE && isAttachedToWindow) enforceVisibility()
     }
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
-        post { layoutPanel() }
+        post {
+            if (oldWidth > 0 && oldHeight > 0) {
+                finishPicking()
+                removeOverlay()
+            }
+            layoutPanel()
+        }
     }
 
     /** The foreground activity calls this from onResume and onPause. */
     fun setOwnerVisible(visible: Boolean) {
         ownerVisible = visible
+        if (visible) activatePending()
         enforceVisibility()
         refreshHeader()
     }
@@ -290,8 +322,8 @@ class CompanionBrowser private constructor(
     private fun thread(page: CompanionTab): CompanionThread = threads.getOrPut(page.group, ::CompanionThread)
 
     private fun defaults(page: CompanionTab) {
-        when (defaultChip(host.contextDefault(), selection?.first == page)) {
-            CompanionChip.SELECTION -> selection?.second?.let { putChip(CompanionChip.SELECTION, listOf(it)) }
+        when (defaultChip(host.contextDefault(), hasSelection = true)) {
+            CompanionChip.SELECTION -> prepare(page, CompanionChip.SELECTION, CaptureRequest.Selection(), quiet = true)
             CompanionChip.VISIBLE_TEXT -> prepare(page, CompanionChip.VISIBLE_TEXT, CaptureRequest.Page(visibleOnly = true))
             CompanionChip.WHOLE_PAGE -> prepare(page, CompanionChip.WHOLE_PAGE, CaptureRequest.Page())
             else -> Unit
@@ -333,9 +365,8 @@ class CompanionBrowser private constructor(
         choose(activity.getString(R.string.companion_attachment), choices.map { activity.getString(it.label()) }) { index ->
             when (choices[index]) {
                 CompanionChip.SELECTION -> {
-                    // A toolbar selection is held only as a sanitized local draft.
                     selection?.takeIf { it.first == page }?.second?.let { putChip(CompanionChip.SELECTION, listOf(it)) }
-                        ?: status(R.string.companion_no_selection)
+                        ?: prepare(page, CompanionChip.SELECTION, CaptureRequest.Selection())
                 }
                 CompanionChip.ELEMENT, CompanionChip.IMAGE, CompanionChip.VIDEO_MOMENT -> chooseElement(choices[index])
                 CompanionChip.AREA -> chooseArea()
@@ -377,7 +408,7 @@ class CompanionBrowser private constructor(
         val slots = COMPANION_MAX_ATTACHMENTS - chips.filterKeys { it != CompanionChip.FILE }.values.sumOf { it.size }
         preparing = true
         status(R.string.companion_picking)
-        CompletableFuture.supplyAsync({ CompanionFiles.prepare(activity.applicationContext, page, uri, slots) }, io)
+        CompletableFuture.supplyAsync({ CompanionFiles.prepare(activity.applicationContext, page, uri, slots, access) }, io)
             .whenCompleteAsync({ drafts, failure ->
                 if (request != generation || closed) return@whenCompleteAsync
                 preparing = false
@@ -439,24 +470,25 @@ class CompanionBrowser private constructor(
         }))
     }
 
-    private fun prepare(page: CompanionTab, chip: CompanionChip, request: CaptureRequest) {
+    private fun prepare(page: CompanionTab, chip: CompanionChip, request: CaptureRequest, quiet: Boolean = false) {
         val current = tab ?: return
         val refusal = access.refusal(current) ?: access.refusal(page)
         if (refusal != null) {
             status(CaptureRefused(refusal), R.string.companion_pick_failed)
             return
         }
-        val bridge = bridge(page) ?: return status(R.string.companion_pick_failed)
-        if (!expanded || sending || closed) return
+        val bridge = bridge(page) ?: return if (quiet) Unit else status(R.string.companion_pick_failed)
+        if (!expanded || sending || preparing || closed) return
         preparing = true
-        status(R.string.companion_picking)
+        if (!quiet) status(R.string.companion_picking)
         val stamp = generation
         val view = gecko?.takeIf { it.session === bridge.session }
         bridge.prepare(page, request, view).whenCompleteAsync({ draft, failure ->
             if (stamp != generation || !expanded || closed) return@whenCompleteAsync
             preparing = false
             if (failure != null || access.refusal(page) != null) {
-                status(failure, R.string.companion_pick_failed)
+                if (quiet) panelDraft()
+                else status(failure, if (chip == CompanionChip.SELECTION) R.string.companion_no_selection else R.string.companion_pick_failed)
                 return@whenCompleteAsync
             }
             if (chip == CompanionChip.SELECTION) {
@@ -522,7 +554,7 @@ class CompanionBrowser private constructor(
             if (closed || topic != thread.topic) return@whenCompleteAsync
             if (failure == null) {
                 thread.messages.add(CompanionMessage(question = question, page = page, chips = labels))
-                thread.draft = ""
+                if (thread.draft.trim() == question && stamp == generation && tab == page) thread.draft = ""
                 if (sent is SendResult.HandOff) thread.turns[sent.turn.code] = topic to page
             }
             if (stamp != generation || tab != page || !expanded) return@whenCompleteAsync
@@ -586,21 +618,52 @@ class CompanionBrowser private constructor(
     }
 
     private fun enforceVisibility() {
-        if (!ownerCanListen()) deactivateAll()
-        else if (access.refusal(tab) != null) tab?.group?.let(::stopGroup)
+        val visible = ownerCanListen()
+        if (lastVisibility != visible) {
+            lastVisibility = visible
+            runCatching { host.transport?.ownerVisibility(visible) }
+        }
+        if (!visible) {
+            val cancelOffer = bubble || activity.isInPictureInPictureMode || activity.isFinishing || deviceLocked()
+            threads.keys.toList().forEach { stopGroup(it, cancelOffer) }
+        } else if (access.refusal(tab) != null) tab?.group?.let(::stopGroup)
+        else activatePending()
     }
 
     private fun ownerCanListen(): Boolean =
-        ownerVisible && !bubble && isShown && !activity.isFinishing &&
-            activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
+        ownerVisible && !bubble && !activity.isInPictureInPictureMode && isShown &&
+            windowVisibility == VISIBLE && !activity.isFinishing && !deviceLocked()
 
-    private fun deactivateAll() = threads.keys.toList().forEach(::stopGroup)
+    private fun deviceLocked(): Boolean =
+        activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
-    private fun stopGroup(group: String) {
+    private fun deactivateAll() {
+        lastVisibility = false
+        runCatching { host.transport?.ownerVisibility(false) }
+        threads.keys.toList().forEach(::stopGroup)
+    }
+
+    private fun stopGroup(group: String, cancelOffer: Boolean = true) {
         val thread = threads[group] ?: return
-        val stopped = thread.presence.deactivate(Instant.now()) ?: return
+        val active = thread.presence.deactivate(Instant.now())
+        val pending = thread.pendingAttachment.takeIf { cancelOffer }
+        if (cancelOffer || active != null) {
+            thread.pendingAttachment = null
+            thread.attachOffer = null
+        }
+        if (active != null) runCatching { host.transport?.stop(group, active) }
+        if (pending != null && pending != active) runCatching { host.transport?.stop(group, pending) }
+    }
+
+    private fun activatePending() {
+        val page = tab ?: return
+        if (!ownerCanListen() || access.refusal(page) != null) return
+        val thread = thread(page)
+        val pending = thread.pendingAttachment ?: return
+        thread.pendingAttachment = null
         thread.attachOffer = null
-        runCatching { host.transport?.stop(group, stopped) }
+        thread.presence.confirmed(pending, Instant.now())
+        status(null)
     }
 
     private fun onEvent(event: CompanionEvent) {
@@ -608,8 +671,24 @@ class CompanionBrowser private constructor(
         val thread = threads.getOrPut(event.group, ::CompanionThread)
         when (event) {
             is CompanionEvent.Attachment -> {
+                val eligible = event.group == tab?.group && access.refusal(tab) == null
+                val offered = thread.attachOffer?.expiresAt?.let { it > Instant.now() } == true
+                if (event.state != null && !ownerVisible && eligible && offered && !bubble &&
+                    activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
+                ) {
+                    // The owner is in Claude entering the code. No event is shown or sent
+                    // until the owner returns to this same eligible browser group.
+                    thread.pendingAttachment = event.state
+                    return
+                }
+                if (event.state == null && event.ended != null) {
+                    val active = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+                    if (thread.pendingAttachment == event.ended) thread.pendingAttachment = null
+                    if (active != event.ended) return
+                }
+                if (event.state == null) thread.pendingAttachment = null
                 thread.presence.confirmed(event.state, Instant.now())
-                if (!ownerCanListen() || event.group != tab?.group || access.refusal(tab) != null) stopGroup(event.group)
+                if (!ownerCanListen() || !eligible) stopGroup(event.group)
                 else if (event.state != null && thread.presence.current(Instant.now()) is CompanionPresence.Listening) {
                     thread.attachOffer = null
                     status(null)
@@ -634,12 +713,16 @@ class CompanionBrowser private constructor(
         }
     }
 
-    private fun pinAnswer(page: CompanionTab, answer: CompanionSay, auto: Boolean, button: Button?) {
+    private fun savedAnswer(page: CompanionTab, answer: CompanionSay): AskSayAnswer {
         val sourceUrl = webUri(page.address)?.let { uri ->
             runCatching { java.net.URI(uri.scheme, null, uri.host, uri.port, uri.path, null, null).toASCIIString() }.getOrNull()
         }
-        val stored = AskSayAnswer(answer.text, answer.references.take(50).map { AskSource("[${it.number}] ${it.quote}") },
+        return AskSayAnswer(answer.text, answer.references.take(50).map { AskSource("[${it.number}] ${it.quote}") },
             page.title.takeIf(String::isNotBlank), sourceUrl)
+    }
+
+    private fun pinAnswer(page: CompanionTab, answer: CompanionSay, auto: Boolean, button: Button?) {
+        val stored = savedAnswer(page, answer)
         button?.isEnabled = false
         pins.run({ setPinned(stored, auto || stored !in list()) }) { result ->
             if (!closed) {
@@ -870,15 +953,29 @@ class CompanionBrowser private constructor(
         handler.removeCallbacks(poll)
         deactivateAll()
         runCatching { subscription?.close() }
+        activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
         if (browser.menuHost.askAbout === menuHandler) browser.menuHost.askAbout = null
         browser.menuRegistry.unregister(MenuIds.DrawToAsk)
         for (session in sessions.values) session.bridge.close()
         sessions.clear()
         io.shutdown()
-        browser.close()
+        if (ownsBrowser) browser.close()
     }
 
     companion object {
+        /** Use the existing personal shell when a host has not installed a Companion-aware wrapper. */
+        internal fun mount(activity: Activity, browser: ManualTabView) {
+            if (!browser.isAttachedToWindow || activity.isFinishing || activity.isDestroyed) return
+            val parent = browser.parent as? ViewGroup ?: return
+            if (parent !== activity.findViewById<View>(android.R.id.content) ||
+                browser.findViewById<View>(R.id.ask_actions).getTag(R.id.companion_entry) != null
+            ) return
+            val position = parent.indexOfChild(browser)
+            val layout = browser.layoutParams
+            parent.removeViewAt(position)
+            parent.addView(CompanionBrowser(activity, browser, CompanionHost(), ownsBrowser = false), position, layout)
+        }
+
         fun personal(
             activity: Activity,
             startPage: String,
@@ -886,7 +983,7 @@ class CompanionBrowser private constructor(
             openPrivate: (() -> Unit)? = null,
             extraControls: List<View> = emptyList(),
         ): CompanionBrowser = CompanionBrowser(
-            activity, ManualTabView.personal(activity, startPage, openPrivate, extraControls), host,
+            activity, ManualTabView.personal(activity, startPage, openPrivate, extraControls), host, ownsBrowser = true,
         )
     }
 }

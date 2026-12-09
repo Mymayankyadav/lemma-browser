@@ -56,6 +56,7 @@ const lemmaPageMap = (() => {
   let refSequence = 0;
   const companionRefs = new Map();
   const companionTags = new Set('h1 h2 h3 h4 h5 h6 p ul ol li table thead tbody tr th td a code pre figure figcaption img'.split(' '));
+  let recentCompanionSelection = null;
 
   function tokens(serialized) {
     // Charge punctuation and non-ASCII bytes separately. Text is charged in runs of at most three.
@@ -1882,10 +1883,10 @@ const lemmaPageMap = (() => {
 
   function companionTarget(id) {
     const item = companionRefs.get(id);
-    if (!item?.node.isConnected || item.frames.length || pagePrivacy.ownerDocument(item.node) !== document ||
-        hiddenAncestry(item.node)) return null;
+    if (!item?.node.isConnected || item.frames.length || pagePrivacy.ownerDocument(item.node) !== document) return null;
     const element = item.node.nodeType === Node.TEXT_NODE ? parentOf(item.node) : item.node;
-    if (!element || pagePrivacy.editable(element) || companionFieldReason(element) || pagePrivacy.sensitive(element)) return null;
+    if (!element || hiddenAncestry(element) || pagePrivacy.editable(element) ||
+        companionFieldReason(element) || pagePrivacy.sensitive(element)) return null;
     return { ...item, element };
   }
 
@@ -1896,19 +1897,61 @@ const lemmaPageMap = (() => {
     };
   }
 
+  function safeSelectionRange(range) {
+    if (!range || range.collapsed || range.startContainer.getRootNode() !== document ||
+        range.endContainer.getRootNode() !== document) return false;
+    for (const point of [range.startContainer, range.endContainer]) {
+      for (let node = point.nodeType === Node.ELEMENT_NODE ? point : parentOf(point); node; node = parentOf(node)) {
+        if (pagePrivacy.editable(node) || pagePrivacy.sensitive(node) || companionFieldReason(node)) return false;
+      }
+    }
+    return true;
+  }
+
+  function currentCompanionSelection() {
+    const selection = document.getSelection();
+    const range = selection?.rangeCount === 1 ? selection.getRangeAt(0) : null;
+    return safeSelectionRange(range) ? range : null;
+  }
+
+  function rememberCompanionSelection() {
+    const range = currentCompanionSelection();
+    if (range) recentCompanionSelection = { range: range.cloneRange(), at: performance.now() };
+  }
+
   function companionSelection(raw) {
-    const secrets = redactionSecrets('map');
-    if (!secrets || typeof raw !== 'string') return null;
-    const text = pagePrivacy.clean(raw, secrets, 16002, 16004);
+    const secrets = redactionSecrets();
+    if (!secrets || document.activeElement?.matches('iframe,frame')) return null;
+    const current = currentCompanionSelection();
+    const cached = typeof raw === 'string' && recentCompanionSelection &&
+      performance.now() - recentCompanionSelection.at < 1500 ? recentCompanionSelection.range : null;
+    const range = current ?? cached;
+    if (!safeSelectionRange(range)) return null;
+    if (typeof raw === 'string' && !pagePrivacy.plain(range.toString(), 16004).startsWith(pagePrivacy.plain(raw, 16004))) return null;
+    const position = range.startContainer;
+    const { nodes, limited } = scan(document.documentElement, []);
+    const runs = renderedRuns(nodes, secrets, false, limited);
+    const parts = [];
+    let length = 0;
+    for (const item of nodes) {
+      const { node, frames, pageRect } = item;
+      if (frames.length || !pageRect || node.nodeType !== Node.TEXT_NODE || !range.intersectsNode(node)) continue;
+      const start = node === range.startContainer ? range.startOffset : 0;
+      const end = node === range.endContainer ? range.endOffset : node.length;
+      const run = runs.byNode.get(node);
+      if (!run || end <= start) continue;
+      const part = run.masked ? pagePrivacy.MASK : node.data.slice(start, end);
+      parts.push(part);
+      length += part.length;
+      if (length > 16002) break;
+    }
+    const text = pagePrivacy.clean(parts.join(' '), secrets, 16002, 16004);
     if (!text) return null;
-    const focus = document.activeElement;
-    if (focus && (pagePrivacy.editable(focus) || pagePrivacy.sensitive(focus))) return null;
-    const position = window.getSelection()?.anchorNode;
     const heading = position && [...document.querySelectorAll('h1,h2,h3,h4,h5,h6')].slice(0, 400).reverse().find(node =>
       !hiddenAncestry(node) && node.compareDocumentPosition(position) & Node.DOCUMENT_POSITION_FOLLOWING);
     const headingMap = heading && scan(heading, []);
     const headingRuns = headingMap && renderedRuns(headingMap.nodes, secrets, false, headingMap.limited);
-    return { ...companionLabels(secrets), text, cut: Array.from(raw).length > 8000,
+    return { ...companionLabels(secrets), text, cut: length > 16002 || Array.from(text).length > 8000,
       heading: headingRuns ? pagePrivacy.clean(visibleLabel(heading, headingRuns), secrets) : '' };
   }
 
@@ -1919,9 +1962,12 @@ const lemmaPageMap = (() => {
     const snapshot = snapshots.get(data.id);
     const entries = data.elements.map(({ ref, role, name, href, form }) => {
       const item = snapshot.targets.get(ref);
-      const isField = !item || item.node.nodeType === Node.ELEMENT_NODE &&
-        (pagePrivacy.editable(item.node) || companionFieldReason(item.node) || item.node.localName === 'option');
-      if (isField) return null;
+      if (!item) return null;
+      const node = item.node;
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.localName === 'option' || isNativeButtonInput(node)) return null;
+        if (pagePrivacy.editable(node) || companionFieldReason(node)) return name ? { role: 'field-label', name } : null;
+      }
       return { id: rememberCompanion(item), role, name, ...(href && { href }), ...(form && { form }) };
     }).filter(Boolean);
     return { url: data.url, title: data.title, entries, truncated: data.truncated };
@@ -2060,12 +2106,13 @@ const lemmaPageMap = (() => {
   function retire() {
     snapshots.clear();
     companionRefs.clear();
+    recentCompanionSelection = null;
     // The back-forward cache can restore this same document and its credential history.
     liveSecrets.clear();
   }
 
   const review = () => read({ scope: 'page', semanticOnly: true });
   return { read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
-    companionLabels, companionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
+    companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();

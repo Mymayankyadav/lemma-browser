@@ -389,3 +389,6 @@ window.addEventListener('pageshow', event => {
 });
 connectLemmaPage();
 connectCompanion();
+document.addEventListener('selectionchange', event => {
+  if (event.isTrusted && shown) lemmaPageMap.rememberCompanionSelection();
+});

@@ -24,6 +24,8 @@ internal class SampleCompanion : CompanionTransport {
     private var receiver: ((CompanionEvent) -> Unit)? = null
     private var attachment: CompanionAttachment? = null
     private var generation = 0L
+    var ownerVisible = false
+        private set
 
     override fun observe(receive: (CompanionEvent) -> Unit): AutoCloseable {
         receiver = receive
@@ -43,8 +45,10 @@ internal class SampleCompanion : CompanionTransport {
     override fun stop(group: String, attachment: CompanionAttachment) {
         stopped.add(attachment)
         if (this.attachment == attachment) this.attachment = null
-        receiver?.invoke(CompanionEvent.Attachment(group, null))
+        receiver?.invoke(CompanionEvent.Attachment(group, null, ended = attachment))
     }
+
+    override fun ownerVisibility(visible: Boolean) { ownerVisible = visible }
 
     override fun sendAuthority(group: String, attachment: CompanionAttachment?) =
         CompletableFuture.completedFuture(CompanionSendAuthority(OWNER, SESSION, DEVICE, generation, attachment?.version))
@@ -69,7 +73,7 @@ internal class SampleCompanion : CompanionTransport {
     }
 
     override fun ownerMessage(sessionId: UUID, eventId: UUID, eventJson: String): CompletableFuture<Unit> {
-        check(sessionId == SESSION && attachment?.expiresAt?.let { it > Instant.now() } == true)
+        check(ownerVisible && sessionId == SESSION && attachment?.expiresAt?.let { it > Instant.now() } == true)
         messages[eventId] = JSONObject(eventJson)
         return CompletableFuture.completedFuture(Unit)
     }

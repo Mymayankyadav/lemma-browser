@@ -59,6 +59,22 @@ final class B34GeckoFixture {
         }
     }
 
+    static void refuses(CompanionBrowser view, Instrumentation test) throws Exception {
+        Session blocked = session(view, test);
+        for (CaptureRequest request : new CaptureRequest[] {
+            new CaptureRequest.Selection("Fixture text"), new CaptureRequest.Page(false, true),
+            new CaptureRequest.Element("pm:fixture"), new CaptureRequest.Image("pm:fixture"),
+            new CaptureRequest.Video("pm:fixture"), new CaptureRequest.Area(new CompanionRect(0f, 0f, 1f, 1f)),
+        }) {
+            try {
+                capture(test, blocked, request);
+                throw new AssertionError("Never-ask accepted " + request);
+            } catch (ExecutionException refused) {
+                assertEquals("refused:never_ask", refused.getCause().getMessage());
+            }
+        }
+    }
+
     private static Session session(CompanionBrowser root, Instrumentation test) throws Exception {
         Field tab = CompanionBrowser.class.getDeclaredField("tab");
         Field view = CompanionBrowser.class.getDeclaredField("gecko");

@@ -41,6 +41,8 @@ class CompanionStateTest {
         assertEquals(CompanionPresence.Listening(fresh), state.current(now.plusSeconds(751)))
         state.confirmed(null, now.plusSeconds(760))
         assertEquals(CompanionPresence.Lapsed(now.plusSeconds(760)), state.current(now.plusSeconds(760)))
+        state.confirmed(fresh, now.plusSeconds(761))
+        assertEquals(CompanionPresence.Lapsed(now.plusSeconds(760)), state.current(now.plusSeconds(761)))
     }
 
     @Test fun s2BundledRulesRefuseNeverAskIncludingSubdomainsAndHttp() {
@@ -118,6 +120,7 @@ class CompanionStateTest {
         override fun observe(receive: (CompanionEvent) -> Unit) = AutoCloseable { }
         override fun offerAttachCode(group: String) = error("Unexpected attach offer")
         override fun stop(group: String, attachment: CompanionAttachment) = Unit
+        override fun ownerVisibility(visible: Boolean) = Unit
         override fun sendAuthority(group: String, attachment: CompanionAttachment?): CompletableFuture<CompanionSendAuthority> {
             authorizations++
             error("Unexpected Send authority")

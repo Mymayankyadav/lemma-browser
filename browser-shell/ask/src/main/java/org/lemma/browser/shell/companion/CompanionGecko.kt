@@ -68,9 +68,11 @@ internal class CompanionGecko(
         val active = pending.remove(packet.optInt("request", -1)) ?: return
         handler.removeCallbacks(active.timeout)
         val data = packet.opt("data")
-        if (!sameDocument(active.tab.address, packet.optString("address")) ||
-            access.refusal(active.tab, session.settings.usePrivateMode) != null || data == null || data === JSONObject.NULL
-        ) active.future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
+        val refusal = access.refusal(active.tab, session.settings.usePrivateMode)
+        if (refusal != null) active.future.completeExceptionally(CaptureRefused(refusal))
+        else if (!sameDocument(active.tab.address, packet.optString("address")) || data == null || data === JSONObject.NULL) {
+            active.future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
+        }
         else active.future.complete(data)
     }
 
@@ -125,14 +127,14 @@ internal class CompanionGecko(
 
     fun prepare(tab: CompanionTab, request: CaptureRequest, view: GeckoView?): CompletableFuture<CaptureDraft> = when (request) {
         is CaptureRequest.Selection -> objectReply(tab, "selection", JSONObject()
-            .put("text", request.raw.limitCharacters(SELECTION_LIMIT + 1))).thenApply { reply ->
+            .put("text", request.raw?.limitCharacters(SELECTION_LIMIT + 1))).thenApply { reply ->
             val text = selectionText(reply.getString("text"))
             val heading = reply.optString("heading").takeIf(String::isNotBlank)?.let {
                 CompanionOutline.render(listOf(CompanionOutline.Node.Element("p", listOf(CompanionOutline.Node.Text(it)))))
             }
             draft(tab, CaptureKind.SELECTION, reply, text.text).copy(outline = heading,
                 selectionCut = text.cut || reply.optBoolean("cut") ||
-                    request.raw.codePointCount(0, request.raw.length) > SELECTION_LIMIT)
+                    (request.raw?.let { it.codePointCount(0, it.length) } ?: 0) > SELECTION_LIMIT)
         }
         is CaptureRequest.Page -> objectReply(tab, "page", JSONObject().put("visible", request.visibleOnly))
             .thenCompose { reply ->
@@ -146,7 +148,7 @@ internal class CompanionGecko(
                     val size = serial.codePointCount(0, serial.length) + 1
                     if (size > budget) break
                     bounded.put(item)
-                    ids.add(item.getString("id"))
+                    (item.opt("id") as? String)?.let(ids::add)
                     budget -= size
                 }
                 val text = if (request.visibleOnly) {

@@ -41,12 +41,14 @@ internal object CompanionWire {
             .put("expires_at", wireTime(now.plus(1, ChronoUnit.DAYS))).put("private", false)
         draft.text?.let { wire.put("text", it) }
         draft.outline?.let { wire.put("outline", it) }
-        if (draft.elementIds.isNotEmpty()) wire.put("element_ids", JSONArray(draft.elementIds))
+        val meta = JSONObject().put("tab_ref", draft.page.id).put("private", false)
         draft.video?.let { moment ->
-            wire.put("video", JSONObject().put("time_s", moment.time).apply {
+            val video = JSONObject().put("time_s", moment.time).apply {
                 moment.duration?.let { put("duration_s", it) }
-                put("captions", JSONArray(moment.captions.map { JSONObject().put("t", it.time).put("text", it.text) }))
-            })
+                put("captions", JSONArray())
+            }
+            wire.put("video", video)
+            meta.put("video", video)
         }
         val envelope = envelope(authority, "capture").put("capture", wire)
         draft.jpeg?.let { jpeg ->
@@ -56,9 +58,34 @@ internal object CompanionWire {
                     .put("x", box.left.toInt()).put("y", box.top.toInt())
                     .put("w", (box.right - box.left).toInt()).put("h", (box.bottom - box.top).toInt()))
             })
-            wire.put("image", JSONObject().put("blob", "${authority.ownerId}/$id").put("mime", "image/jpeg")
-                .put("width", jpeg.width).put("height", jpeg.height).put("bytes", jpeg.bytes.size).put("redactions", metadata))
+            val image = JSONObject().put("mime", "image/jpeg").put("width", jpeg.width).put("height", jpeg.height)
+                .put("bytes", jpeg.bytes.size).put("redactions", metadata)
+            meta.put("image", image)
+            wire.put("image", JSONObject(image.toString()).put("blob", "${authority.ownerId}/$id"))
             envelope.put("image_base64", Base64.getEncoder().encodeToString(jpeg.bytes))
+        }
+        var available = 8_192 - jsonbBytes(meta)
+        val video = meta.optJSONObject("video")
+        if (video != null && draft.video != null) {
+            val captions = video.getJSONArray("captions")
+            for (caption in draft.video.captions.take(60)) {
+                val entry = JSONObject().put("t", caption.time).put("text", caption.text)
+                val size = jsonbBytes(entry) + 2
+                if (size > available) break
+                available -= size
+                captions.put(entry)
+            }
+        }
+        if (draft.elementIds.isNotEmpty()) {
+            val refs = JSONArray()
+            available -= 24 // Allow the JSONB field name, brackets and separators.
+            for (ref in draft.elementIds.distinct()) {
+                val size = JSONObject.quote(ref).toByteArray(Charsets.UTF_8).size + 2
+                if (size > available) break
+                available -= size
+                refs.put(ref)
+            }
+            if (refs.length() != 0) wire.put("element_ids", refs)
         }
         require(captureIsValid(wire))
         return envelope.toString()
@@ -75,9 +102,26 @@ internal object CompanionWire {
     fun ownerMessage(question: String, captures: List<UUID>): String {
         require(validQuestion(question) && captures.size <= COMPANION_MAX_ATTACHMENTS)
         val payload = JSONObject().put("text", question).put("capture_ids", JSONArray(captures.map(UUID::toString)))
-        // The ledger bounds the JSONB representation, including spaces between fields and IDs.
-        require(payload.toString().toByteArray(Charsets.UTF_8).size + captures.size + 32 <= 8_192)
+        require(jsonbBytes(payload) <= 8_192)
         return JSONObject().put("kind", "owner_message").put("payload", payload).toString()
+    }
+
+    /** PostgreSQL adds a space after structural commas and colons in JSONB text. */
+    private fun jsonbBytes(value: JSONObject): Int {
+        val compact = value.toString()
+        var inString = false
+        var escaped = false
+        var punctuation = 0
+        for (character in compact) {
+            if (escaped) {
+                escaped = false
+            } else when (character) {
+                '"' -> inString = !inString
+                '\\' -> if (inString) escaped = true
+                ',', ':' -> if (!inString) punctuation++
+            }
+        }
+        return compact.toByteArray(Charsets.UTF_8).size + punctuation
     }
 
     private fun envelope(authority: CompanionSendAuthority, kind: String): JSONObject =
