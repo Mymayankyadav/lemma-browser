@@ -270,13 +270,16 @@ internal class CompanionGecko(
             }
             coveredPixels(view, capturePixels) { frame ->
                 CompanionPixels.isCovered(frame, width, height, masks, witnesses)
-            }.handle { frame, _ -> frame }.thenCompose { frame ->
+            }.handle { frame, failure -> frame to failure }.thenCompose { (frame, captureFailure) ->
                 val proof = JSONObject().put("proof", plan.getString("proof"))
                 ask(tab, "end", proof).handle { verified, failed ->
-                    if (frame == null || failed != null || verified != true || port !== boundPort ||
+                    if (frame == null) {
+                        throw CaptureRefused(CaptureRefusal.UNAVAILABLE).apply { initCause(captureFailure) }
+                    }
+                    if (failed != null || verified != true || port !== boundPort ||
                         view == null || view.session !== session || !view.isShown
                     ) {
-                        frame?.recycle()
+                        frame.recycle()
                         throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
                     }
                     frame

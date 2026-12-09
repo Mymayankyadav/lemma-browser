@@ -24,9 +24,13 @@ B34 adds the Companion's Live and Hand-off modes. B35 connects drawing attachmen
 - `testB34PickingDrawingAndAnotherTabStayLocal` now taps the rendered heading inside the picker. HTTPS navigation failures report the requested fixture path, whether the selected address and title matched, and the TLS server stages. The drawing fixture reports the same stages at its existing deadline.
 - `testB35MarksReanchorAndClear` mounts its Gecko session in the empty fixture window and submits the first annotation after content paint and agreement between Gecko’s viewport and the native marks layer. It still checks the applied reply, painted box, scroll, re-anchoring and clear.
 - The private-entry, guest catalogue and Personal tracking fixtures start with a fresh Personal tab store before checking the catalogue. The SecureFill device tests mount their own Gecko view in the empty, focused fixture window. These changes address the initial run’s catalogue and editor timeouts, also reported on main in [issue #48](https://github.com/Mymayankyadav/lemma-browser/issues/48).
+- After the attached chat accepts Send, the B18 fullscreen fixture waits for both the omnibox and keyboard to close and clicks the real Gecko button in the activity’s window. `testForegroundPrivateEntryUsesSeparateStrictRuntime` clicks the visible native button in the restored Personal browser for each private launch.
+- The screenshot path retains the original compositor failure when ending its proof. The B34 JPEG fixture reports the request type and failing source location, including for refusals expected by its stale-frame and nested-scroll assertions.
 
 ## Verification
 
 The Gradle wrapper checksum, `:testing:check`, and `:testing:jar` passed. Seven Companion Chromium tests and 37 Companion, drawing and Watch JVM tests passed locally. Android compilation stopped when the Cloud instance received HTTP 403 fetching the pinned GeckoView POM from Mozilla Maven.
 
 The [full API 35 run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48373262251) passed the APK budget and failed instrumentation. The [filtered run on 729cdeb6](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48381910358) passed Companion modes and Hand-off across Activity recreation. Redaction, HTTPS-only chips, local staging, and Send after a failed chat launch still failed on that head. BF5 integration and a green full run are pending.
+
+The [filtered run on 465845d4](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48384323053) passed Send after a failed chat launch and B35 marks. The drawing and staging cases reached capture. JPEG redaction, a local element chip, a whole-page chip while listening, and the frozen drawing frame still failed on that head.

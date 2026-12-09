@@ -181,7 +181,16 @@ final class B34GeckoFixture {
 
     private static CaptureDraft capture(Instrumentation test, Session page, CaptureRequest request) throws Exception {
         var capture = onUi(test, () -> page.bridge().prepare(page.tab(), request, page.view()));
-        return capture.get(12, TimeUnit.SECONDS);
+        try {
+            return capture.get(12, TimeUnit.SECONDS);
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            while (cause.getCause() != null) cause = cause.getCause();
+            String location = java.util.Arrays.stream(cause.getStackTrace())
+                .filter(frame -> frame.getClassName().startsWith("org.lemma."))
+                .findFirst().map(StackTraceElement::toString).orElse(cause.getClass().getSimpleName());
+            throw new ExecutionException(request.getClass().getSimpleName() + " capture failed at " + location, failed.getCause());
+        }
     }
 
     private static void checkMasks(CaptureDraft draft, Bitmap original) {

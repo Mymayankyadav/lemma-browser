@@ -42,6 +42,8 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
@@ -1108,7 +1110,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             });
             clickTabControl("Ask attached chat");
             assertEquals("Which orchid is blue?", chat.takeMessage().getPayload().getText());
-            clickTabControl("Open fixture full screen");
+            clickFullscreenPageControl(activity);
             assertTrue("The page did not enter full screen", tabControl("Exit full screen", false, 10_000));
 
             String title = "Fixture answer received in full screen";
@@ -1436,6 +1438,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private boolean actOnBrowserWindowView(int id, long timeoutMs,
             java.util.function.Predicate<AccessibilityNodeInfo> action) {
+        String viewId = getInstrumentation().getTargetContext().getResources().getResourceName(id);
+        return actOnBrowserWindow(timeoutMs, root -> {
+            var nodes = root.findAccessibilityNodeInfosByViewId(viewId);
+            try {
+                for (var node : nodes) {
+                    if (node.isVisibleToUser() && action.test(node)) return true;
+                }
+                return false;
+            } finally {
+                nodes.forEach(AccessibilityNodeInfo::recycle);
+            }
+        });
+    }
+
+    private boolean actOnBrowserWindow(long timeoutMs, java.util.function.Predicate<AccessibilityNodeInfo> action) {
         // The Private window is in a different process and the IME may be the active window.
         var instrumentation = getInstrumentation();
         var automation = instrumentation.getUiAutomation();
@@ -1445,7 +1462,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
         automation.setServiceInfo(info);
-        String viewId = context.getResources().getResourceName(id);
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         try {
             do {
@@ -1457,14 +1473,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                         if (root == null) continue;
                         try {
                             if (!context.getPackageName().equals(String.valueOf(root.getPackageName()))) continue;
-                            var nodes = root.findAccessibilityNodeInfosByViewId(viewId);
-                            try {
-                                for (var node : nodes) {
-                                    if (node.isVisibleToUser() && action.test(node)) return true;
-                                }
-                            } finally {
-                                nodes.forEach(AccessibilityNodeInfo::recycle);
-                            }
+                            if (action.test(root)) return true;
                         } finally {
                             root.recycle();
                         }
@@ -1479,6 +1488,43 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             info.flags = savedFlags;
             automation.setServiceInfo(info);
         }
+    }
+
+    private void clickFullscreenPageControl(MainActivity activity) {
+        boolean clicked = actOnBrowserWindow(15_000, root -> {
+            var ready = new AtomicBoolean();
+            getInstrumentation().runOnMainSync(() -> {
+                View decor = activity.getWindow().getDecorView();
+                var insets = ViewCompat.getRootWindowInsets(decor);
+                if (!activity.hasWindowFocus() || activity.findViewById(org.lemma.browser.shell.R.id.omnibox_overlay).isShown()
+                        || insets == null || insets.isVisible(WindowInsetsCompat.Type.ime())) return;
+                var owner = decor.createAccessibilityNodeInfo();
+                try { ready.set(owner.getWindowId() == root.getWindowId()); }
+                finally { owner.recycle(); }
+            });
+            return ready.get() && clickPageButton(root, "Open fixture full screen", null);
+        });
+        assertTrue("Could not activate the fullscreen control in the owner window after Ask dismissed the omnibox and IME", clicked);
+        getInstrumentation().waitForIdleSync();
+    }
+
+    private static boolean clickPageButton(AccessibilityNodeInfo node, String label, AccessibilityNodeInfo button) {
+        if (node.isVisibleToUser() && node.isEnabled() && (node.isClickable() ||
+                node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK))) {
+            button = node;
+        }
+        if (button != null && node.isVisibleToUser() && (label.equals(String.valueOf(node.getText()))
+                || label.equals(String.valueOf(node.getContentDescription())))) {
+            assertTrue("Gecko rejected the page button click", button.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            var child = node.getChild(i);
+            if (child == null) continue;
+            try { if (clickPageButton(child, label, button)) return true; }
+            finally { child.recycle(); }
+        }
+        return false;
     }
 
     private void clickDialogButton(String displayedLabel) {
@@ -1674,7 +1720,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             aiSeed = openAndExpect(lookup, "seed-alpha", "seeded-alpha");
             getInstrumentation().runOnMainSync(() -> activity.setContentView(originalContent.get()));
 
-            assertTrue("Missing private entry point", fixtureView("Open private fixture", true, 15_000));
+            clickPrivateEntry(activity, originalContent.get());
             privateVisible = true;
             assertTrue("Private fixture did not open with a clean jar", fixtureView("B6:none", false, 75_000));
             int privatePid = appProcessPid(activity, ":lemma_private");
@@ -1690,7 +1736,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
             assertTrue("Private fixture could not close", fixtureView("Close private fixture", true, 10_000));
             privateVisible = false;
-            assertTrue("The personal host did not resume", fixtureView("Open private fixture", true, 15_000));
+            clickPrivateEntry(activity, originalContent.get());
             privateVisible = true;
             assertTrue("Closing the last private page retained its cookie",
                     fixtureView("B6:none", false, 30_000));
@@ -2127,6 +2173,31 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     private void clickPrivateFixture(String label, String expected) {
         assertTrue("Missing fixture control: " + label, fixtureView(label, true, 10_000));
         assertTrue("Missing fixture result: " + expected, fixtureView(expected, false, 30_000));
+    }
+
+    private void clickPrivateEntry(MainActivity activity, View browser) {
+        var clicked = new AtomicBoolean();
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            getInstrumentation().runOnMainSync(() -> {
+                ViewGroup content = activity.findViewById(android.R.id.content);
+                if (!activity.hasWindowFocus() || browser.getParent() != content || !browser.isAttachedToWindow()) return;
+                var matches = new ArrayList<View>();
+                String label = activity.getString(R.string.open_private_fixture);
+                browser.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
+                for (View view : matches) {
+                    if (view instanceof Button button && label.contentEquals(button.getText()) && button.isEnabled()
+                            && button.isShown() && button.getGlobalVisibleRect(new Rect())) {
+                        assertTrue("The restored private-entry button rejected the click", button.performClick());
+                        clicked.set(true);
+                        return;
+                    }
+                }
+            });
+            if (clicked.get()) return;
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("The focused Personal window did not show its restored private-entry button");
     }
 
     private boolean fixtureView(String text, boolean click, long timeoutMs) {
