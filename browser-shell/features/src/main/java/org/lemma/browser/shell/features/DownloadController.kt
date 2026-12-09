@@ -357,7 +357,8 @@ class DownloadController private constructor(private val context: Context) {
                     updateTransfer(transfer, row.copy(name = input.name, mimeType = input.mimeType,
                         totalBytes = input.totalBytes, location = destination.location,
                         sourceHost = input.sourceHost ?: row.sourceHost,
-                        declaredRisk = downloadRisk(input.name, input.mimeType) ?: row.declaredRisk))
+                        declaredRisk = downloadRisk(input.name, input.mimeType) ?: row.declaredRisk,
+                        fileIdentity = destination.fileIdentity))
                 }.get()
                 var lastUpdate = 0L
                 val replay = reopen?.let { openAgain ->
@@ -379,11 +380,22 @@ class DownloadController private constructor(private val context: Context) {
                             ))
                         }
                     },
+                    outputClosed = {
+                        val identity = destination.fileIdentity
+                        if (identity != null) disk.execute {
+                            val row = transfer.entry.record
+                            if (active[row.id] === transfer &&
+                                (row.state == DownloadState.PAUSED || row.state == DownloadState.CANCELLED)) {
+                                updateTransfer(transfer, row.copy(fileIdentity = identity))
+                            }
+                        }
+                    },
                 ) {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastUpdate >= 750) {
                         lastUpdate = now
-                        disk.execute { checkpoint(transfer) }
+                        val identity = runCatching { destination.snapshotIdentity() }.getOrNull()
+                        disk.execute { checkpoint(transfer, identity) }
                     }
                 }
             }
@@ -525,10 +537,10 @@ class DownloadController private constructor(private val context: Context) {
             pending.sourceTitle ?: pending.name.removeSuffix(".pdf"), copy.toString(), ::completed)
     }
 
-    private fun checkpoint(transfer: DownloadTransfer) {
+    private fun checkpoint(transfer: DownloadTransfer, identity: String?) {
         val record = transfer.entry.record
         if (active[record.id] === transfer && record.state == DownloadState.DOWNLOADING) {
-            updateTransfer(transfer, record.copy(bytesDownloaded = transfer.bytes))
+            updateTransfer(transfer, record.copy(bytesDownloaded = transfer.bytes, fileIdentity = identity ?: record.fileIdentity))
         }
     }
 

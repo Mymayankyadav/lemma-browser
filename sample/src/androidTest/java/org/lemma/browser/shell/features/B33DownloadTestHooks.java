@@ -48,7 +48,11 @@ public final class B33DownloadTestHooks {
             for (boolean replace : new boolean[] {false, true}) {
                 Path partial = Files.createFile(folder.resolve("lost-" + replace + ".pending"));
                 DownloadFiles.Pending pending = files.legacyPending(partial.toFile(), "lost-" + replace + ".bin", null);
-                try (OutputStream stream = pending.output(0)) { stream.write(new byte[] {1, 2}); }
+                String recordedIdentity;
+                try (OutputStream stream = pending.output(0)) {
+                    stream.write(new byte[] {1, 2});
+                    recordedIdentity = pending.snapshotIdentity();
+                }
                 Files.move(partial, folder.resolve("moved-" + replace + ".pending"));
                 if (replace) Files.write(partial, new byte[] {8, 9});
                 try (OutputStream stream = pending.output(2)) {
@@ -59,10 +63,20 @@ public final class B33DownloadTestHooks {
                     pending.publish();
                     fail("Publication accepted a missing or replaced partial");
                 } catch (IOException expected) { }
+                if (replace) assertFalse(LegacyDownloadFile.delete(partial.toFile(), recordedIdentity));
                 pending.discard();
                 if (replace) assertTrue(Arrays.equals(new byte[] {8, 9}, Files.readAllBytes(partial)));
                 else assertFalse(Files.exists(partial));
             }
+
+            Path interrupted = Files.createFile(folder.resolve("interrupted.pending"));
+            DownloadFiles.Pending checkpoint = files.legacyPending(interrupted.toFile(), "interrupted.bin", null);
+            String recordedIdentity;
+            try (OutputStream stream = checkpoint.output(0)) {
+                stream.write(new byte[] {1, 2});
+                recordedIdentity = checkpoint.snapshotIdentity();
+            }
+            assertTrue(LegacyDownloadFile.delete(interrupted.toFile(), recordedIdentity));
         } finally {
             try (DirectoryStream<Path> entries = Files.newDirectoryStream(folder)) {
                 for (Path entry : entries) Files.deleteIfExists(entry);

@@ -30,6 +30,8 @@ internal class DownloadFiles(private val context: Context) {
         val location: String
         val fileIdentity: String? get() = null
         fun output(offset: Long = 0): OutputStream
+        fun snapshotIdentity(): String? = fileIdentity
+        @Throws(IOException::class)
         fun publish(): Saved
         fun discard()
     }
@@ -98,6 +100,9 @@ internal class DownloadFiles(private val context: Context) {
             override val location = Uri.fromFile(partial).toString()
             override var fileIdentity = expectedIdentity ?: LegacyDownloadFile.identity(partial)
                 private set
+            private var writing: File? = null
+
+            override fun snapshotIdentity(): String = writing?.let(LegacyDownloadFile::identityOpened) ?: fileIdentity
 
             override fun output(offset: Long): OutputStream {
                 // Open without create or truncate. Verify and write through the same descriptor.
@@ -112,11 +117,15 @@ internal class DownloadFiles(private val context: Context) {
                             if (closed) return
                             closed = true
                             try { fileIdentity = LegacyDownloadFile.identityOpened(opened) }
-                            finally { super.close() }
+                            finally {
+                                writing = null
+                                super.close()
+                            }
                         }
                     }
                     if (offset == 0L) stream.channel.truncate(0)
                     stream.channel.position(offset)
+                    writing = opened
                     return stream
                 } catch (error: Exception) {
                     descriptor.close()
@@ -175,7 +184,7 @@ internal class DownloadFiles(private val context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             mediaUri(record.location)?.let { resolver.delete(it, "${MediaStore.Downloads.IS_PENDING} = 1", null) }
         } else {
-            legacyPartial(record)?.let { Files.deleteIfExists(it.toPath()) }
+            legacyPartial(record)?.let { LegacyDownloadFile.delete(it, record.fileIdentity) }
         }
     }
 

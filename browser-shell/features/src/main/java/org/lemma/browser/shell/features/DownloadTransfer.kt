@@ -77,6 +77,7 @@ internal class DownloadTransfer(
         reopen: ((attempt: Long, offset: Long, range: DownloadRange?) -> DownloadCopyInput)? = null,
         initialGeneration: Long = 0L,
         resumedWith: (attempt: Long, response: DownloadCopyInput) -> Unit = { _, _ -> },
+        outputClosed: () -> Unit = {},
         checkpoint: () -> Unit,
     ) {
         var response = initial
@@ -124,6 +125,7 @@ internal class DownloadTransfer(
                         }
                     } finally {
                         outputOperation { output.close() }
+                        outputClosed()
                     }
                 } catch (error: IOException) {
                     if (error is DownloadOutputFailure || !isObsolete(attempt)) throw error
