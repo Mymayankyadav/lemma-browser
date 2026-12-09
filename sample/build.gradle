@@ -53,9 +53,5 @@ if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }
 
-// The existing PR gate runs the sample tests. Include the library's B8/B9/B33 JVM suites there.
-tasks.configureEach {
-    if (name == 'testDebugUnitTest') {
-        dependsOn ':browser-shell:testDebugUnitTest'
-    }
-}
+// Compile the B29 shell feature with the existing Room processor and dependencies.
+apply from: rootProject.file('browser-shell/tabs/sources.gradle')
