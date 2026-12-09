@@ -281,11 +281,16 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             fun addHindi() {
                 click("Languages you read")
                 click("Add")
-                requireNode("Save")
                 await("The reading-language editor did not take focus", 8_000) {
-                    onMain { activeWindow().descendants().filterIsInstance<EditText>().count() == 1 }
+                    onMain {
+                        val editor = activeWindow() ?: return@onMain false
+                        val save = editor.findViewById<TextView>(android.R.id.button1)
+                        if (save?.text?.toString() != activity.getString(R.string.b32_settings_save)) return@onMain false
+                        val field = editor.descendants().filterIsInstance<EditText>().singleOrNull() ?: return@onMain false
+                        field.setText("hi-IN")
+                        true
+                    }
                 }
-                onMain { activeWindow().descendants().filterIsInstance<EditText>().single().setText("hi-IN") }
                 click("Save")
                 assertEquals(setOf("hi-IN"), preferences[key])
             }
@@ -683,7 +688,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             AddressBarPosition.BOTTOM -> "Bottom"
         }, scroll = true)
         onMain {
-            val settings = checkNotNull(activeWindow().descendants().filterIsInstance<BrowserSettingsView>().firstOrNull())
+            val settings = checkNotNull(activeWindow()?.descendants()?.filterIsInstance<BrowserSettingsView>()?.firstOrNull())
             assertLabelsFit(settings)
         }
         click("Back")
@@ -691,12 +696,12 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         openSiteInformation()
         assertControl("Camera", "Ask", checkable = true, scroll = true)
         assertControl("Clear data for this site", scroll = true)
-        onMain { assertLabelsFit(activeWindow()) }
+        onMain { assertLabelsFit(checkNotNull(activeWindow())) }
         dismissDialog()
     }
 
-    private fun activeWindow(): View = if (Build.VERSION.SDK_INT >= 29) {
-        WindowInspector.getGlobalWindowViews().last { it.hasWindowFocus() }
+    private fun activeWindow(): View? = if (Build.VERSION.SDK_INT >= 29) {
+        WindowInspector.getGlobalWindowViews().lastOrNull { it.hasWindowFocus() }
     } else {
         activity.window.decorView
     }
@@ -800,7 +805,14 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
     }
 
     private fun searchSettings(query: String) {
-        onMain { activeWindow().descendants().filterIsInstance<BrowserSettingsView>().single().searchFor(query) }
+        await("Browser settings did not take focus", 8_000) {
+            onMain {
+                val settings = activeWindow()?.descendants()?.filterIsInstance<BrowserSettingsView>()?.singleOrNull()
+                    ?: return@onMain false
+                settings.searchFor(query)
+                true
+            }
+        }
         instrumentation.waitForIdleSync()
     }
 
