@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import org.lemma.browser.agent.watch.FrozenCapture
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewPageElement
 import org.lemma.browser.agent.watch.ViewPageGeometry
@@ -43,6 +44,8 @@ import org.mozilla.geckoview.GeckoView
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
+import kotlin.math.floor
 
 internal object B35MarksFixture {
     @JvmStatic fun contract(instrumentation: Instrumentation) {
@@ -118,8 +121,9 @@ internal object B35MarksFixture {
             check(sentToComposer.markCount == 1)
             check(sentToComposer.elements.map { it.text } == listOf("Second row"))
             check(sentToComposer.cropped.width < sentToComposer.wholeScreen.width)
-            verifyOpaque(sentToComposer.cropped, sentToComposer.anchor(false).redactedPixels)
-            verifyOpaque(sentToComposer.wholeScreen, sentToComposer.anchor(true).redactedPixels)
+            val fields = reasons.keys.associateWith { id -> checkNotNull(geometry).elements.getValue("pm:$id").bounds }
+            verifyOpaque(sentToComposer.cropped, sentToComposer.anchor(false), fields)
+            verifyOpaque(sentToComposer.wholeScreen, sentToComposer.anchor(true), fields)
             val chip = DrawingChip(activity, sentToComposer) {}
             val expand = checkNotNull(findButton(chip, "Drawing · 1 mark"))
             check(!chip.expanded)
@@ -144,6 +148,26 @@ internal object B35MarksFixture {
             check(clearChip().visibility == View.VISIBLE)
         }
         page.await("the initial box is visible") { boxVisible(checkNotNull(geometry).elements.getValue("pm:answer").bounds) }
+        page.onUi {
+            val firstLayout = checkNotNull(geometry)
+            val old = firstLayout.elements.getValue("pm:answer").bounds
+            val moved = PageBox(old.left + 150, old.top, old.right + 150, old.bottom)
+            var geckoTouches = 0
+            gecko.setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) geckoTouches++
+                false
+            }
+            try {
+                // Publish geometry while the previous Canvas frame is still painted.
+                geometry = firstLayout.copy(elements = firstLayout.elements + ("pm:answer" to ViewPageElement(moved)))
+                val (x, y) = coordinate(firstLayout.viewport, old.centerX, old.centerY)
+                tap(viewport, x, y)
+                check(geckoTouches == 0) { "A tap on the last painted mark reached Gecko" }
+            } finally {
+                gecko.setOnTouchListener(null)
+                geometry = firstLayout
+            }
+        }
         page.onUi {
             hideForSheet = true
             check(tools.applyViewStep(annotation("pm:answer")).join().wireResult == "refused:region")
@@ -204,7 +228,7 @@ internal object B35MarksFixture {
         var captures = 0
         var attachment: DrawingAttachment? = null
         private var documentNumber = 0
-        private val reasons = mapOf("password" to DrawingRedactionReason.PASSWORD, "otp" to DrawingRedactionReason.OTP,
+        val reasons = mapOf("password" to DrawingRedactionReason.PASSWORD, "otp" to DrawingRedactionReason.OTP,
             "pin" to DrawingRedactionReason.PIN, "card" to DrawingRedactionReason.CARD,
             "payment" to DrawingRedactionReason.PAYMENT, "suggestion" to DrawingRedactionReason.CARD, "editor" to null)
 
@@ -340,17 +364,28 @@ internal object B35MarksFixture {
         }
     }
 
-    private fun verifyOpaque(saved: DrawingImage, maskedPixels: List<PageBox>) {
+    private fun verifyOpaque(saved: DrawingImage, capture: FrozenCapture, fields: Map<String, PageBox>) {
         check(saved.width <= 1600 && saved.height <= 1600 && saved.jpeg.size <= 1_048_576)
         val bitmap = checkNotNull(BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.size))
         try {
             check(saved.redactions.size == 6)
             check(saved.redactions.map { it.reason }.toSet() == DrawingRedactionReason.entries.toSet())
-            check(maskedPixels.size == 7)
-            for (mask in maskedPixels) {
-                for (x in -3..3) for (y in -3..3) {
-                    val pixel = bitmap.getPixel(mask.centerX.toInt() + x, mask.centerY.toInt() + y)
-                    check(Color.red(pixel) < 16 && Color.green(pixel) < 16 && Color.blue(pixel) < 16) { mask }
+            check(capture.redactedPixels.size == fields.size)
+            val output = PageBox(0.0, 0.0, bitmap.width.toDouble(), bitmap.height.toDouble())
+            for ((id, field) in fields) {
+                val projectedField = capture.pageBounds.project(field, output)
+                check(output.contains(projectedField) && capture.redactedPixels.any { it.contains(projectedField) }) { id }
+                // Check the known field rectangle, including its left-aligned glyphs, independently
+                // of the rectangle reported by the encoder. Skip only the outer JPEG edge.
+                val interior = projectedField.inset(3.0)
+                check(interior.valid)
+                for (y in ceil(interior.top).toInt()..floor(interior.bottom).toInt()) {
+                    for (x in ceil(interior.left).toInt()..floor(interior.right).toInt()) {
+                        val pixel = bitmap.getPixel(x, y)
+                        check(Color.red(pixel) < 20 && Color.green(pixel) < 20 && Color.blue(pixel) < 20) {
+                            "Encoded field $id is not opaque at $x,$y"
+                        }
+                    }
                 }
             }
         } finally {

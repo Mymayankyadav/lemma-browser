@@ -387,8 +387,7 @@ class B35PageTools(
         lastPresentation = visible
         clearChip.text = activity.getString(R.string.b35_marks_clear, visible.count)
         clearChip.visibility = if (visible.count == 0) View.GONE else View.VISIBLE
-        marks.alpha = if (visible.visible.isEmpty() && visible.outline == null) 0f else 1f
-        marks.invalidate()
+        marks.updateVisibility(visible.visible.isNotEmpty() || visible.outline != null)
         if (visible.outline != null) marks.postInvalidateDelayed(1_000)
     }
 
