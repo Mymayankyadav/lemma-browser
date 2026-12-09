@@ -3,5 +3,9 @@
     <application>
         <service android:name="org.lemma.browser.guard.ResearchCookieFixtureService"
             android:exported="false" android:process=":lemma_research_cookie_fixture" />
+        <activity
+            android:name=".B28BackHostActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>
