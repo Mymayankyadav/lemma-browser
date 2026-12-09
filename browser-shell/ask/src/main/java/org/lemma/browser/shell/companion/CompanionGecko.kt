@@ -364,7 +364,7 @@ internal class CompanionGecko(
 
     companion object {
         private val captureFailureStages = setOf("document", "classifier", "cover-unavailable", "plan", "viewport",
-            "node-limit", "cover-insert", "event", "layout", "mutated", "timeout", "seal", "transaction", "retired", "capture-error")
+            "node-limit", "cover-insert", "event", "layout", "mutated", "timeout", "paint-pending", "seal", "transaction", "retired", "capture-error")
         private const val EXTENSION_ID = "page-map@lemma.invalid"
         private const val NATIVE_APP = "lemma.companion"
         private val extensions = WeakHashMap<GeckoRuntime, GeckoResult<WebExtension>>()

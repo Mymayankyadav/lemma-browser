@@ -178,12 +178,15 @@ test('a changed layout retires its native paint proof before any frame can be en
         }
       }
     };
-    let lastPaint, released = false, sealed = false;
+    let lastPaint, released = false, sealed = false, sealAttempts = 0;
     globalThis.lemmaNativeCompanionCover = raw => {
       lastPaint = JSON.parse(raw);
       return operation => {
         if (operation === 'release') released = true;
-        if (operation === 'seal') sealed = true;
+        if (operation === 'seal') {
+          if (++sealAttempts < 3) return 'pending';
+          sealed = true;
+        }
         return sealed && !released;
       };
     };
@@ -202,10 +205,11 @@ test('a changed layout retires its native paint proof before any frame can be en
     const retired = await request(3, 'end', { proof: plan?.proof });
     document.querySelector('table').animate([{transform:'translateY(0px)'},{transform:'translateY(20px)'}], {duration:10000});
     const animated = await request(4, 'begin');
-    return { paint: lastPaint, proof: plan?.proof, sealed, released, verified, retired, animated, superseded,
+    return { paint: lastPaint, proof: plan?.proof, sealed, sealAttempts, released, verified, retired, animated, superseded,
       failures: [1, 2, 3, 4, 5].map(id => failures.get(id)), cssUnchanged: css === document.querySelector('style').textContent };
   })()`, true);
   assert.equal(result.sealed, true);
+  assert.equal(result.sealAttempts, 3);
   assert.equal(result.released, true);
   assert.equal(result.verified, false);
   assert.equal(result.retired, false);

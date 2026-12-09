@@ -363,17 +363,22 @@ async function beginCompanionCapture(options, refuse) {
     stopCompanionCapture('cover-insert');
     return refuse('cover-insert');
   }
-  capture.timeout = setTimeout(() => retire('timeout'), 2500);
+  capture.timeout = setTimeout(() => retire(capture.awaitingPaint ? 'paint-pending' : 'timeout'), 2500);
   capture.sample = requestAnimationFrame(sample);
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  let reason = capture.reason;
-  if (!reason && !unchanged()) reason = 'layout';
-  if (!reason && !capture.unpaint('seal')) reason = 'seal';
-  if (reason) {
-    retire(reason);
-    return refuse(reason);
+  while (!capture.reason && unchanged()) {
+    const sealed = capture.unpaint('seal');
+    if (sealed === true) return { ...plan, opaque, witnesses, proof: capture.id };
+    if (sealed !== 'pending') {
+      retire('seal');
+      return refuse('seal');
+    }
+    capture.awaitingPaint = true;
+    await new Promise(resolve => requestAnimationFrame(resolve));
   }
-  return { ...plan, opaque, witnesses, proof: capture.id };
+  const reason = capture.reason ?? 'layout';
+  retire(reason);
+  return refuse(reason);
 }
 
 function endCompanionCapture(proof, refuse) {

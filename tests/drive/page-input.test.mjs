@@ -31,6 +31,44 @@ async function nativeEditorActor(extension) {
   });
 }
 
+test('a Companion shield seals only after its document paint is acknowledged and rejects a subsequent transaction', async () => {
+  let notifyPaint, removed = false;
+  const view = { width: 100, height: 100, pageLeft: 0, pageTop: 0 };
+  const utils = { lastTransactionId: 20, paintCount: 3, isMozAfterPaintPending: false };
+  const window = { visualViewport: view, windowUtils: utils, windowRoot: {
+    addEventListener(type, listener) { assert.equal(type, 'MozAfterPaint'); notifyPaint = listener; },
+    removeEventListener() {},
+  } };
+  window.top = window;
+  window.document = { defaultView: window,
+    insertAnonymousContent: () => ({ root: { appendChild() {} } }),
+    removeAnonymousContent() { removed = true; },
+    createElementNS: () => ({ style: {}, setAttribute() {}, getContext: () => ({ fillRect() {} }) }),
+  };
+  const sandbox = {};
+  const Actor = await nativeEditorActor({ getContext: () => ({ sandbox }) });
+  const actor = new Actor();
+  actor.contentWindow = window;
+  assert.equal(actor.receiveMessage({ name: 'Bind', data: 'page-map@lemma.invalid' }), true);
+  const cover = sandbox.lemmaNativeCompanionCover(JSON.stringify({ ...view, regions: Array(4).fill([2, 2, 10, 10, '#234567']) }));
+  assert.equal(cover('seal'), 'pending');
+  utils.lastTransactionId++;
+  utils.paintCount++;
+  notifyPaint({ target: {}, isTrusted: true, transactionId: 21 });
+  notifyPaint({ target: window, isTrusted: false, transactionId: 21 });
+  assert.equal(cover('seal'), 'pending');
+  utils.isMozAfterPaintPending = true;
+  notifyPaint({ target: window, isTrusted: true, transactionId: 21 });
+  assert.equal(cover('seal'), 'pending');
+  utils.isMozAfterPaintPending = false;
+  assert.equal(cover('seal'), true);
+  assert.equal(cover('verify'), true);
+  utils.lastTransactionId++;
+  assert.equal(cover('verify'), false);
+  assert.equal(cover('release'), true);
+  assert.equal(removed, true);
+});
+
 test('a tab input lease locks the live frame set and keeps new documents locked until release', async () => {
   let register, check;
   const browser = { runtime: {

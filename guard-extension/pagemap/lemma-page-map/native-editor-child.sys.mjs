@@ -71,6 +71,7 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
 
     Cu.exportFunction(serialized => {
       let content;
+      let unobservePaint;
       try {
         if (window.document !== document || window !== window.top || typeof serialized !== 'string' ||
             serialized.length > 120_000) return null;
@@ -90,6 +91,17 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
         // Firefox's browser-owned canvas frame is outside the page's DOM and
         // cascade. Author code cannot inspect or paint the one-use witness.
         this.releaseCompanionCover?.();
+        const utils = window.windowUtils;
+        const beforeId = utils.lastTransactionId;
+        const beforePaint = utils.paintCount;
+        const events = window.windowRoot;
+        let acknowledged = null;
+        const afterPaint = event => {
+          if (event.isTrusted && event.target === window && Number.isSafeInteger(event.transactionId) &&
+              event.transactionId > beforeId) acknowledged = event.transactionId;
+        };
+        events.addEventListener('MozAfterPaint', afterPaint, true);
+        unobservePaint = () => events.removeEventListener('MozAfterPaint', afterPaint, true);
         content = document.insertAnonymousContent();
         const canvas = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
         canvas.width = Math.ceil(width);
@@ -103,9 +115,12 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
           paint.fillRect(x, y, right - x, bottom - y);
         }
         content.root.appendChild(canvas);
+        // Gecko records an invalidation for callers awaiting this document's pending paint.
+        void utils.isMozAfterPaintPending;
         const release = () => {
           if (this.releaseCompanionCover !== release) return;
           this.releaseCompanionCover = null;
+          unobservePaint();
           try { document.removeAnonymousContent(content); } catch { /* The canvas frame has been retired. */ }
         };
         this.releaseCompanionCover = release;
@@ -116,15 +131,20 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
             return true;
           }
           if (this.releaseCompanionCover !== release || window.document !== document) return false;
-          const current = window.windowUtils.lastTransactionId;
+          const current = utils.lastTransactionId;
           if (!Number.isSafeInteger(current) || current <= 0) return false;
           if (operation === 'seal' && transaction === null) {
+            // rAF runs before paint. Wait for the compositor to acknowledge this
+            // document's new paint, including any later queued transaction.
+            if (utils.isMozAfterPaintPending || utils.paintCount <= beforePaint || acknowledged !== current) return 'pending';
+            unobservePaint();
             transaction = current;
             return true;
           }
           return operation === 'verify' && transaction === current;
         }, sandbox);
       } catch {
+        unobservePaint?.();
         if (content) {
           try { document.removeAnonymousContent(content); } catch { /* The canvas frame has been retired. */ }
         }
