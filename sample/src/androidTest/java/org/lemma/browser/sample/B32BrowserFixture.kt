@@ -607,6 +607,42 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         }
     }
 
+    fun verifyAutoplayFromNativeHome() = B32SiteFixture().use { fixture ->
+        val preferences = BrowserPreferences.from(activity)
+        val autoplay = BrowserPreferences.Autoplay
+        val homepage = BrowserPreferences.Homepage
+        val previousAutoplay = preferences[autoplay]
+        val previousHomepage = preferences[homepage]
+        try {
+            onMain {
+                preferences.set(autoplay, AutoplayMode.ALLOW)
+                preferences.set(homepage, Homepage.LemmaNewTab)
+            }
+            navigate("${fixture.origin}/b32/autoplay?background", "B32 autoplay background playing playing")
+            val loads = fixture.autoplayLoads
+            click("Menu")
+            click(activity.getString(R.string.new_tab))
+            onMain {
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                assertTrue((content.getChildAt(0) as ManualTabView).handleBack())
+            }
+            openSettings()
+            searchSettings("Media Autoplay")
+            click("Autoplay")
+            click("Block all")
+            requireNode("Apply autoplay and reload?")
+            click("Cancel")
+            assertEquals(AutoplayMode.ALLOW, preferences[autoplay])
+            assertEquals("Cancelling must preserve the background document", loads, fixture.autoplayLoads)
+            click("Back")
+        } finally {
+            onMain {
+                preferences.set(autoplay, previousAutoplay)
+                preferences.set(homepage, previousHomepage)
+            }
+        }
+    }
+
     private fun assertAutoplayEngineVerdict(origin: BrowserOrigin, value: Int) {
         val permissionTypes = setOf(PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE, PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE)
         await("The engine did not record autoplay value $value for both permission types", 8_000) {

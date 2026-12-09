@@ -32,6 +32,10 @@ public final class B32FixtureTest extends ActivityInstrumentationTestCase2<MainA
         withFreshTabs(B32BrowserFixture::verifyAutoplayReload);
     }
 
+    public void testB32AutoplayFromNativeHomeConfirmsBeforeReloadingBackgroundTabs() throws Exception {
+        withFreshTabs(B32BrowserFixture::verifyAutoplayFromNativeHome);
+    }
+
     public void testB32SoundAskPromptsForShortTabMutedAudio() throws Exception {
         withFreshTabs(B32BrowserFixture::verifySoundAsk);
     }

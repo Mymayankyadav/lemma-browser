@@ -326,12 +326,16 @@ class ManualTabView private constructor(
         pageMenu?.dismiss()
         navigationDialog?.dismiss()
         siteInformationDialog?.dismiss()
+        // The native new-tab page has no session, but an autoplay edit can reload a background tab.
+        val siteSettings = if (privateMode) null else {
+            attached?.siteInformation ?: pages.values.firstNotNullOfOrNull { it.siteInformation }
+        }
         val host = settingsHost.copy(
             toolbarShortcuts = setOf(ToolbarShortcut.NEW_TAB, ToolbarShortcut.SHARE, ToolbarShortcut.BOOKMARK),
             newTabShortcutsAvailable = !privateMode,
             tabSettings = TabSetting.entries.toSet(),
             privateMode = privateMode,
-            siteSettings = if (privateMode) null else attached?.siteInformation,
+            siteSettings = siteSettings,
             backgroundPlayAvailable = !privateMode,
             pictureInPictureAvailable = fullscreen.supportsPictureInPicture,
             downloads = settingsHost.downloads ?: downloadSettings?.controls,
