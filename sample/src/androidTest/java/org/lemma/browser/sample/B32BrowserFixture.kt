@@ -293,7 +293,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         navigate("${fixture.origin}/b32/languages", "B32 language fixture")
         openSettings()
         searchSettings("Reader view suggestion")
-        requireNode("Reader view suggestion")
+        assertControl("Reader view suggestion", checkable = true)
         searchSettings("QR code sharing")
         click("QR code sharing")
         requireNode("QR code for the page address")
