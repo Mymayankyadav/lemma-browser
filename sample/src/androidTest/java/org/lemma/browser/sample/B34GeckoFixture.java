@@ -9,8 +9,6 @@ import org.lemma.browser.agent.CompanionJpeg;
 import org.lemma.browser.agent.CompanionMask;
 import org.lemma.browser.agent.CompanionMaskReason;
 import org.lemma.browser.agent.CompanionRect;
-import org.lemma.browser.agent.CompanionPaintWitness;
-import org.lemma.browser.agent.CompanionPixels;
 import org.lemma.browser.shell.companion.CaptureDraft;
 import org.lemma.browser.shell.companion.CaptureRequest;
 import org.lemma.browser.shell.companion.CompanionBrowser;
@@ -18,16 +16,17 @@ import org.lemma.browser.shell.companion.CompanionGecko;
 import org.lemma.browser.shell.companion.CompanionTab;
 import org.lemma.browser.shell.companion.PickerEntry;
 import org.lemma.browser.shell.companion.PickerMap;
+import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.EnumSet;
-import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static junit.framework.Assert.assertEquals;
 import static junit.framework.Assert.assertNotNull;
@@ -36,30 +35,54 @@ import static junit.framework.Assert.assertTrue;
 final class B34GeckoFixture {
     private record Session(CompanionTab tab, GeckoView view, CompanionGecko bridge) {}
 
-    static void run(CompanionBrowser view, Instrumentation test) throws Exception {
+    static Bitmap originalFrame(CompanionBrowser view, Instrumentation test) throws Exception {
         Session page = session(view, test);
-        PickerMap picker = awaitMap(test, page);
-        PickerEntry table = picker.getEntries().stream().filter(entry -> entry.getName().equals("Classification table"))
-            .findFirst().orElseThrow();
-        Bitmap original = onUi(test, () -> {
+        awaitMap(test, page);
+        return onUi(test, () -> {
             CompletableFuture<Bitmap> frame = new CompletableFuture<>();
             page.view().capturePixels().accept(frame::complete, frame::completeExceptionally);
             return frame;
         }).get(5, TimeUnit.SECONDS);
-        assertNotNull(original);
-        try {
-            CaptureDraft full = capture(test, page, new CaptureRequest.Page(false, true));
-            checkMasks(full, original);
-            CaptureDraft region = capture(test, page, new CaptureRequest.Area(new CompanionRect(0f, 0f, 1f, .85f)));
-            checkMasks(region, null);
-            CaptureDraft element = capture(test, page, new CaptureRequest.Element(table.getId()));
-            checkMasks(element, null);
-            assertTrue(element.getOutline().contains("<table>"));
-            assertTrue(element.getOutline().contains("One-time code"));
-            assertTrue(!element.getOutline().matches("(?s).*(4111111111111111|413907|7812|432\\.10|Hidden fixture words|onclick).*"));
-        } finally {
-            original.recycle();
+    }
+
+    static String headingReference(CompanionBrowser view, Instrumentation test) throws Exception {
+        return awaitMap(test, session(view, test)).getEntries().stream()
+            .filter(entry -> entry.getName().equals("Compare plans")).findFirst().orElseThrow().getId();
+    }
+
+    static void awaitLabel(CompanionBrowser view, Instrumentation test, String address) throws Exception {
+        String locator = address.split("#", 2)[0];
+        for (int attempt = 0; attempt < 6; attempt++) {
+            try {
+                Session page = session(view, test);
+                if (page.tab().getAddress().equals(address) && page.bridge() != null) {
+                    var label = onUi(test, () -> page.bridge().label(page.tab())).get(4, TimeUnit.SECONDS);
+                    assertEquals(locator, label.getUrl());
+                    return;
+                }
+            } catch (ExecutionException unavailable) {
+                if (attempt == 5) throw unavailable;
+            }
+            Thread.sleep(400);
         }
+        throw new AssertionError("Page map did not report the synthetic page");
+    }
+
+    static void run(CompanionBrowser view, Instrumentation test, Bitmap original) throws Exception {
+        Session page = session(view, test);
+        PickerMap picker = awaitMap(test, page);
+        PickerEntry table = picker.getEntries().stream().filter(entry -> entry.getName().equals("Classification table"))
+            .findFirst().orElseThrow();
+        assertNotNull(original);
+        CaptureDraft full = capture(test, page, new CaptureRequest.Page(false, true));
+        checkMasks(full, original);
+        CaptureDraft region = capture(test, page, new CaptureRequest.Area(new CompanionRect(0f, 0f, 1f, .85f)));
+        checkMasks(region, null);
+        CaptureDraft element = capture(test, page, new CaptureRequest.Element(table.getId()));
+        checkMasks(element, null);
+        assertTrue(element.getOutline().contains("<table>"));
+        assertTrue(element.getOutline().contains("One-time code"));
+        assertTrue(!element.getOutline().matches("(?s).*(4111111111111111|413907|7812|432\\.10|Hidden fixture words|onclick).*"));
     }
 
     static void refuses(CompanionBrowser view, Instrumentation test) throws Exception {
@@ -78,9 +101,23 @@ final class B34GeckoFixture {
         }
     }
 
-    static void moved(CompanionBrowser view, Instrumentation test) throws Exception {
+    static void moved(CompanionBrowser view, Instrumentation test, Bitmap stale) throws Exception {
         Session moved = session(view, test);
         awaitMap(test, moved);
+        var attempts = new AtomicInteger();
+        var page = new CaptureRequest.Page(false, true);
+        var capture = onUi(test, () -> moved.bridge().prepare(moved.tab(), page, moved.view(), gecko -> {
+            attempts.incrementAndGet();
+            return GeckoResult.fromValue(stale.copy(Bitmap.Config.ARGB_8888, false));
+        }));
+        try {
+            capture.get(12, TimeUnit.SECONDS);
+            throw new AssertionError("A compositor frame from before the field moved reached the encoder");
+        } catch (ExecutionException refused) {
+            assertEquals("refused:unavailable", refused.getCause().getMessage());
+            assertTrue("The stale compositor bitmap must be checked", attempts.get() > 0);
+        }
+
         CaptureDraft result = capture(test, moved, new CaptureRequest.Page(false, true));
         checkMasks(result, null);
         Bitmap decoded = BitmapFactory.decodeByteArray(result.getJpeg().getBytes(), 0, result.getJpeg().getBytes().length);
@@ -94,18 +131,22 @@ final class B34GeckoFixture {
             decoded.recycle();
         }
 
-        Bitmap stale = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
-        stale.eraseColor(Color.BLACK);
+    }
+
+    static void refusesNestedScroll(CompanionBrowser view, Instrumentation test) throws Exception {
+        Session page = session(view, test);
+        awaitMap(test, page);
+        var attempts = new AtomicInteger();
+        var capture = onUi(test, () -> page.bridge().prepare(page.tab(), new CaptureRequest.Page(false, true), page.view(), gecko -> {
+            attempts.incrementAndGet();
+            return gecko.capturePixels();
+        }));
         try {
-            var witnesses = List.of(
-                new CompanionPaintWitness(new CompanionRect(0, 0, 8, 8), Color.RED),
-                new CompanionPaintWitness(new CompanionRect(8, 0, 16, 8), Color.BLUE),
-                new CompanionPaintWitness(new CompanionRect(0, 8, 8, 16), Color.GREEN),
-                new CompanionPaintWitness(new CompanionRect(8, 8, 16, 16), Color.WHITE));
-            assertTrue(!CompanionPixels.INSTANCE.isCovered(stale, 64, 64, List.of(), witnesses,
-                new CompanionRect(0, 0, 16, 16)));
-        } finally {
-            stale.recycle();
+            capture.get(12, TimeUnit.SECONDS);
+            throw new AssertionError("A frame in an independently scrolling layout was accepted");
+        } catch (ExecutionException refused) {
+            assertEquals("refused:unavailable", refused.getCause().getMessage());
+            assertEquals("The unproved layout must be refused before reading pixels", 0, attempts.get());
         }
     }
 

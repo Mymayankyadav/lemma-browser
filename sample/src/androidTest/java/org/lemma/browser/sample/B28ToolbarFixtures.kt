@@ -600,7 +600,8 @@ object B28ToolbarFixtures {
     }
 
     private fun shell(activity: Activity): ManualTabView =
-        activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+        if (activity is MainActivity) activity.tray
+        else activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
 
     private fun labelledTarget(view: View?) {
         assertNotNull("A new control is missing", view)

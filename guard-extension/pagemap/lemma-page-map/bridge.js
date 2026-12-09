@@ -293,7 +293,7 @@ async function beginCompanionCapture(options) {
   if (location.href !== options.address || document.visibilityState !== 'visible') return null;
   const plan = lemmaPageMap.companionPlan(options);
   if (!plan) return null;
-  const { width, height, left, top, scale } = plan.view;
+  const { width, height, pageLeft, pageTop, scale } = plan.view;
   if (width < 24 || height < 24 || !Number.isFinite(scale) || scale <= 0) return null;
   const padding = Math.max(2, Math.ceil(3 / scale));
   const opaque = plan.rectangles.map(([x, y, right, bottom]) => [
@@ -301,16 +301,12 @@ async function beginCompanionCapture(options) {
     Math.min(Math.floor(width), Math.ceil(right) + padding),
     Math.min(Math.floor(height), Math.ceil(bottom) + padding),
   ]).filter(([x, y, right, bottom]) => right > x && bottom > y);
-  // Keep the witness inside a cover when one can hold it. Otherwise it takes one
-  // small corner of the viewport and is painted black by the Android encoder.
-  const inside = opaque.find(([x, y, right, bottom]) => right - x >= 18 && bottom - y >= 18);
-  const x = (inside?.[0] ?? 0) + 2;
-  const y = (inside?.[1] ?? 0) + 2;
-  const proofBounds = [x, y, x + 16, y + 16];
+  // Corners at opposite edges bind both axes of the document-to-pixel projection.
+  // The Android encoder covers these four small witnesses before encoding.
   const random = crypto.getRandomValues(new Uint8Array(12));
   const witnesses = Array.from({ length: 4 }, (_, index) => {
-    const left = x + (index % 2) * 8;
-    const top = y + Math.floor(index / 2) * 8;
+    const left = index % 2 ? Math.floor(width) - 10 : 2;
+    const top = index >= 2 ? Math.floor(height) - 10 : 2;
     const color = '#' + Array.from(random.subarray(index * 3, index * 3 + 3), byte =>
       (32 + byte % 192).toString(16).padStart(2, '0')).join('');
     return [left, top, left + 8, top + 8, color];
@@ -347,7 +343,7 @@ async function beginCompanionCapture(options) {
   };
   capture.unchanged = unchanged;
   const regions = [...opaque.map(rect => [...rect, '#000000']), ...witnesses];
-  capture.unpaint = cover(JSON.stringify({ width, height, left, top, regions }));
+  capture.unpaint = cover(JSON.stringify({ width, height, pageLeft, pageTop, regions }));
   companionCapture = capture;
   if (typeof capture.unpaint !== 'function') {
     stopCompanionCapture();
@@ -360,7 +356,7 @@ async function beginCompanionCapture(options) {
     if (companionCapture === capture) stopCompanionCapture();
     return null;
   }
-  return { ...plan, opaque, witnesses, proofBounds, proof: capture.id };
+  return { ...plan, opaque, witnesses, proof: capture.id };
 }
 
 function endCompanionCapture(proof) {

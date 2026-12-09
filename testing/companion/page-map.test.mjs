@@ -41,6 +41,24 @@ test('S-1 and S-4: the live page-map covers every classified field in page, area
   assert.equal(await browser.evaluate("document.querySelectorAll('input').length"), 6);
 });
 
+test('Companion refuses images of classified fields in an independently scrolling container', async t => {
+  const browser = await fixtureBrowser(t, { '/': page }, [isolatedAPI, ...scripts, secureClassifier]);
+  await browser.load('/');
+  const result = await browser.evaluate(`(() => {
+    lemmaFillFields.enableDetection();
+    const region = document.querySelector('section');
+    region.style.height = '64px';
+    region.style.overflow = 'auto';
+    const before = lemmaPageMap.companionPlan({});
+    region.scrollTop = region.scrollHeight;
+    const area = lemmaPageMap.companionPlan({ area: [0, 0, 1, 1] });
+    return { scrollTop: region.scrollTop, before, area };
+  })()`, true);
+  assert.ok(result.scrollTop > 0);
+  assert.equal(result.before, null);
+  assert.equal(result.area, null);
+});
+
 test('S-5: BF2 text and structured outline preserve visible labels without hidden or form value data', async t => {
   const browser = await fixtureBrowser(t, { '/': page }, [isolatedAPI, ...scripts, secureClassifier]);
   await browser.load('/');

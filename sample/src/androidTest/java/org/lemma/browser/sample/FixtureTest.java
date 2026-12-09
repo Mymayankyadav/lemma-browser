@@ -74,6 +74,8 @@ import org.lemma.browser.core.StrictPrivateLifecycleFixture;
 import org.lemma.browser.core.StrictPrivateRequest;
 import org.lemma.browser.core.StrictPrivateResult;
 import org.lemma.browser.core.WatchRuntimeFixture;
+import org.lemma.browser.shell.ManualTabView;
+import org.lemma.browser.shell.companion.CompanionBrowser;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
@@ -286,6 +288,37 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testB34PickingDrawingAndAnotherTabStayLocal() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B34CompanionFixture.exerciseStaging(activity, getInstrumentation()));
+    }
+
+    public void testB34LateHandOffPinsToTheOriginalPage() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseLateHandOff(activity, getInstrumentation()));
+    }
+
+    public void testB34HandOffPinsAfterActivityRecreation() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseRestoredHandOff(activity, getInstrumentation()));
+    }
+
+    public void testB34SendUsesCurrentHttpsContextAfterChatOpenFails() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseSendWithContext(activity, getInstrumentation()));
+    }
+
+    public void testB34ExistingHostKeepsItsAskAboutCallback() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseExistingAskHost(activity, getInstrumentation()));
+    }
+
+    public void testB34TabGroupsKeepSeparateDrafts() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseTabGroups(activity, getInstrumentation()));
+    }
+
+    public void testB18ProviderDraftsWithoutCompanionTransport() throws Exception {
+        setActivityIntent(new Intent().putExtra(MainActivityKt.COMPANION_DRAFTS_FIXTURE, true));
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseProviderDrafts(activity, getInstrumentation()));
     }
 
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
@@ -908,8 +941,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private void enterAddress(MainActivity activity, String location) {
         getInstrumentation().runOnMainSync(() -> {
-            ViewGroup content = activity.findViewById(android.R.id.content);
-            ((org.lemma.browser.shell.ManualTabView) content.getChildAt(0)).openOmnibox();
+            personalBrowser(activity).openOmnibox();
             EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
             field.setText(location);
             field.onEditorAction(EditorInfo.IME_ACTION_GO);
@@ -921,8 +953,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         long deadline = SystemClock.elapsedRealtime() + 10_000;
         do {
             getInstrumentation().runOnMainSync(() -> {
-                ViewGroup content = activity.findViewById(android.R.id.content);
-                var shell = (org.lemma.browser.shell.ManualTabView) content.getChildAt(0);
+                var shell = personalBrowser(activity);
                 shell.openOmnibox();
                 EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
                 actual.set(field.getText().toString());
@@ -932,6 +963,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
         assertEquals(expected, actual.get());
+    }
+
+    private ManualTabView personalBrowser(MainActivity activity) {
+        ViewGroup content = activity.findViewById(android.R.id.content);
+        return ((CompanionBrowser) content.getChildAt(0)).getBrowser();
     }
 
     private void clickPageMenu(String item) {

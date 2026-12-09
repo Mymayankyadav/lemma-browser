@@ -19,7 +19,8 @@ function contentFixture({ controller = null, initiallyBound = true, canBind = tr
   const document = { readyState: 'loading', documentElement: {}, addEventListener() {},
     lemmaInputBoundary: { captures: () => true } };
   const extension = 'fixture-extension';
-  let receive, nativeReceive;
+  let receive;
+  const nativeReceivers = new Map();
   let credentials = [];
   const sent = [];
   const replies = [];
@@ -37,7 +38,7 @@ function contentFixture({ controller = null, initiallyBound = true, canBind = tr
     },
     browser: { runtime: {
       id: extension, onMessage: { addListener(handler) { receive = handler; } },
-      connectNative: () => ({ onMessage: { addListener(handler) { nativeReceive = handler; } },
+      connectNative: name => ({ onMessage: { addListener(handler) { nativeReceivers.set(name, handler); } },
         onDisconnect: { addListener() {} }, postMessage: wire => replies.push(JSON.parse(wire)) }),
       async sendMessage(message) {
         sent.push(JSON.parse(JSON.stringify(message)));
@@ -55,7 +56,7 @@ function contentFixture({ controller = null, initiallyBound = true, canBind = tr
   return {
     screen: message => receive(message, { id: extension }),
     async arm() {
-      await nativeReceive({ request: 1, operation: 'hold-request', options: { token, target: heldTarget } });
+      await nativeReceivers.get('lemma.page_map')({ request: 1, operation: 'hold-request', options: { token, target: heldTarget } });
       assert.equal(replies.find(reply => reply.request === 1)?.data, true);
       return sent;
     },

@@ -1797,6 +1797,22 @@ const lemmaPageMap = (() => {
     const runs = renderedRuns(nodes, secrets, true);
     const inkEffects = new WeakMap();
     const transformsText = new WeakMap();
+    const scrollFrames = new WeakMap();
+    const scrollable = /^(auto|scroll|hidden|overlay)$/;
+    const canScrollIndependently = start => {
+      for (let node = start; node; node = parentOf(node)) {
+        if (node === document.scrollingElement) continue;
+        if (!scrollFrames.has(node)) {
+          const owner = pagePrivacy.ownerDocument(node);
+          const style = owner.defaultView.getComputedStyle(node);
+          scrollFrames.set(node,
+            (node === owner.scrollingElement || scrollable.test(style.overflowX)) && node.scrollWidth > node.clientWidth ||
+            (node === owner.scrollingElement || scrollable.test(style.overflowY)) && node.scrollHeight > node.clientHeight);
+        }
+        if (scrollFrames.get(node)) return true;
+      }
+      return false;
+    };
     const textCanDifferFromDom = start => {
       for (let element = start; element; element = parentOf(element)) {
         if (!transformsText.has(element)) {
@@ -1830,6 +1846,7 @@ const lemmaPageMap = (() => {
       return false;
     };
     const animations = document.getAnimations().filter(animation => animation.pending || animation.playState === 'running');
+    if (companion && animations.length) return null;
     const moving = new Set(animations.map(animation => animation.effect?.target));
     for (const animation of animations) {
       const effect = animation.effect;
@@ -1883,6 +1900,11 @@ const lemmaPageMap = (() => {
           node.localName.includes('-') || !node.shadowRoot && Boolean(pagePrivacy.shadowTree(node)) ||
           hasBorderImage(paint) || hasBackgroundImage(paint) || hasReplacementContent(paint) ||
           labelRedacts(node, role, secrets, runs));
+      // The document witness follows root scrolling. An inner APZ frame can still
+      // move protected paint or previously clipped text into the capture between samples.
+      if (companion && (needsMask || text && pagePrivacy.plain(node.data)) &&
+          (canScrollIndependently(parentOf(node)) ||
+          frames.some(frame => canScrollIndependently(parentOf(frame))))) return null;
       if (!needsMask) continue;
       // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
       if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;

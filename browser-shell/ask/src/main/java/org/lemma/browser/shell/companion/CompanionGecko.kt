@@ -109,8 +109,9 @@ internal class CompanionGecko(
     fun label(tab: CompanionTab): CompletableFuture<PageLabel> =
         objectReply(tab, "label").thenApply(::labels)
 
-    fun picker(tab: CompanionTab, kind: String, source: String? = null): CompletableFuture<PickerMap> =
-        objectReply(tab, "picker", JSONObject().put("kind", kind).put("source", source)).thenApply { reply ->
+    fun picker(tab: CompanionTab, kind: String, source: String? = null): CompletableFuture<PickerMap> {
+        access.captureRefusal(tab, session.settings.usePrivateMode)?.let { return unavailable(it) }
+        return objectReply(tab, "picker", JSONObject().put("kind", kind).put("source", source)).thenApply { reply ->
             val raw = reply.getJSONArray("entries")
             val entries = (0 until raw.length()).mapNotNull { index ->
                 val entry = raw.getJSONObject(index)
@@ -121,6 +122,7 @@ internal class CompanionGecko(
             }
             PickerMap(reply.getDouble("width").toFloat(), reply.getDouble("height").toFloat(), entries)
         }
+    }
 
     fun reveal(tab: CompanionTab, id: String): CompletableFuture<PickerMap> =
         objectReply(tab, "reveal", JSONObject().put("id", id)).thenApply { reply ->
@@ -128,7 +130,18 @@ internal class CompanionGecko(
                 listOf(PickerEntry(id, "", rect(reply.getJSONArray("rect")))))
         }
 
-    fun prepare(tab: CompanionTab, request: CaptureRequest, view: GeckoView?): CompletableFuture<CaptureDraft> = when (request) {
+    @JvmOverloads
+    fun prepare(
+        tab: CompanionTab,
+        request: CaptureRequest,
+        view: GeckoView?,
+        capturePixels: (GeckoView) -> GeckoResult<Bitmap> = GeckoView::capturePixels,
+    ): CompletableFuture<CaptureDraft> = access.captureRefusal(tab, session.settings.usePrivateMode)?.let { unavailable(it) }
+        ?: prepareAllowed(tab, request, view, capturePixels)
+
+    private fun prepareAllowed(
+        tab: CompanionTab, request: CaptureRequest, view: GeckoView?, capturePixels: (GeckoView) -> GeckoResult<Bitmap>,
+    ): CompletableFuture<CaptureDraft> = when (request) {
         is CaptureRequest.Selection -> objectReply(tab, "selection", JSONObject()
             .put("text", request.raw?.limitCharacters(SELECTION_LIMIT + 1))).thenApply { reply ->
             val text = selectionText(reply.getString("text"))
@@ -160,7 +173,7 @@ internal class CompanionGecko(
                 } else JSONObject().put("untrusted", true).put("elements", bounded)
                     .put("truncated", reply.optBoolean("truncated") || bounded.length() < entries.length()).toString()
                 val draft = draft(tab, CaptureKind.PAGE, reply, text).copy(elementIds = ids)
-                if (request.screenshot) pixels(tab, view, JSONObject()).thenApply { draft.copy(jpeg = it) }
+                if (request.screenshot) pixels(tab, view, JSONObject(), capturePixels).thenApply { draft.copy(jpeg = it) }
                 else CompletableFuture.completedFuture(draft)
             }
         is CaptureRequest.Area -> {
@@ -173,18 +186,19 @@ internal class CompanionGecko(
                         box.left < area.right * map.width && box.right > area.left * map.width &&
                             box.top < area.bottom * map.height && box.bottom > area.top * map.height
                     }.map(PickerEntry::id)
-                    pixels(tab, view, options).thenApply {
+                    pixels(tab, view, options, capturePixels).thenApply {
                         draft(tab, CaptureKind.AREA, label).copy(jpeg = it, elementIds = ids)
                     }
                 }
             }
         }
-        is CaptureRequest.Element -> target(tab, request.id, CaptureKind.ELEMENT, null, view)
-        is CaptureRequest.Image -> target(tab, request.id, CaptureKind.IMAGE, "image", view)
-        is CaptureRequest.Video -> target(tab, request.id, CaptureKind.VIDEO_MOMENT, "video", view)
+        is CaptureRequest.Element -> target(tab, request.id, CaptureKind.ELEMENT, null, view, capturePixels)
+        is CaptureRequest.Image -> target(tab, request.id, CaptureKind.IMAGE, "image", view, capturePixels)
+        is CaptureRequest.Video -> target(tab, request.id, CaptureKind.VIDEO_MOMENT, "video", view, capturePixels)
     }
 
-    private fun target(tab: CompanionTab, id: String, kind: CaptureKind, mode: String?, view: GeckoView?) =
+    private fun target(tab: CompanionTab, id: String, kind: CaptureKind, mode: String?, view: GeckoView?,
+                       capturePixels: (GeckoView) -> GeckoResult<Bitmap>) =
         objectReply(tab, "target", JSONObject().put("id", id).put("media", mode)).thenCompose { reply ->
             val tree = reply.opt("outline")?.let(::outline)
             val video = reply.optJSONObject("video")?.let { data ->
@@ -198,10 +212,10 @@ internal class CompanionGecko(
             val draft = draft(tab, kind, reply, reply.optString("text").takeIf(String::isNotBlank))
                 .copy(outline = tree?.let { CompanionOutline.render(listOf(it)) }, elementIds = listOf(id), video = video)
             if (reply.optBoolean("audio")) CompletableFuture.completedFuture(draft)
-            else pixels(tab, view, JSONObject().put("id", id).put("media", mode)).thenApply { draft.copy(jpeg = it) }
+            else pixels(tab, view, JSONObject().put("id", id).put("media", mode), capturePixels).thenApply { draft.copy(jpeg = it) }
         }
 
-    private fun pixels(tab: CompanionTab, view: GeckoView?, options: JSONObject) =
+    private fun pixels(tab: CompanionTab, view: GeckoView?, options: JSONObject, capturePixels: (GeckoView) -> GeckoResult<Bitmap>) =
         objectReply(tab, "begin", options).thenCompose { plan ->
             val boundPort = port
             val viewports = plan.getJSONObject("view")
@@ -224,20 +238,21 @@ internal class CompanionGecko(
                 val bounds = JSONArray((0..3).map(entry::getDouble))
                 CompanionPaintWitness(rect(bounds), Color.parseColor(entry.getString(4)))
             }
-            val witnessBounds = rect(plan.getJSONArray("proofBounds"))
-            coveredPixels(view) { frame ->
-                CompanionPixels.isCovered(frame, width, height, masks, witnesses, witnessBounds)
+            coveredPixels(view, capturePixels) { frame ->
+                CompanionPixels.isCovered(frame, width, height, masks, witnesses)
             }.handle { frame, _ -> frame }.thenCompose { frame ->
                 val proof = JSONObject().put("proof", plan.getString("proof"))
                 ask(tab, "end", proof).handle { verified, failed ->
-                    if (frame == null || failed != null || verified != true || port !== boundPort || view?.session !== session) {
+                    if (frame == null || failed != null || verified != true || port !== boundPort ||
+                        view == null || view.session !== session || !view.isShown
+                    ) {
                         frame?.recycle()
                         throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
                     }
                     frame
                 }.thenApplyAsync({ verifiedFrame ->
                     try {
-                        CompanionPixels.page(verifiedFrame, width, height, crop, covers + masks + CompanionMask(witnessBounds))
+                        CompanionPixels.page(verifiedFrame, width, height, crop, covers + masks + witnesses.map { CompanionMask(it.rect) })
                             ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
                     } finally {
                         verifiedFrame.recycle()
@@ -246,10 +261,11 @@ internal class CompanionGecko(
             }
         }
 
-    private fun coveredPixels(view: GeckoView?, covered: (Bitmap) -> Boolean): CompletableFuture<Bitmap> {
+    private fun coveredPixels(view: GeckoView?, capturePixels: (GeckoView) -> GeckoResult<Bitmap>,
+                              covered: (Bitmap) -> Boolean): CompletableFuture<Bitmap> {
         val result = CompletableFuture<Bitmap>()
         fun request(remaining: Int) {
-            rawPixels(view).whenComplete { bitmap, failure ->
+            rawPixels(view, capturePixels).whenComplete { bitmap, failure ->
                 if (failure != null) result.completeExceptionally(failure)
                 else if (runCatching { covered(bitmap) }.getOrDefault(false)) result.complete(bitmap)
                 else {
@@ -263,11 +279,11 @@ internal class CompanionGecko(
         return result
     }
 
-    private fun rawPixels(view: GeckoView?): CompletableFuture<Bitmap> {
+    private fun rawPixels(view: GeckoView?, capturePixels: (GeckoView) -> GeckoResult<Bitmap>): CompletableFuture<Bitmap> {
         if (view == null || view.session !== session || !view.isShown) return unavailable()
         val future = CompletableFuture<Bitmap>()
         try {
-            view.capturePixels().accept({ bitmap ->
+            capturePixels(view).accept({ bitmap ->
                 if (bitmap == null) future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
                 else future.complete(bitmap)
             }, { error -> future.completeExceptionally(error ?: CaptureRefused(CaptureRefusal.UNAVAILABLE)) })

@@ -31,6 +31,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.ToolbarShortcut
 import java.net.URI
@@ -164,7 +165,10 @@ internal class BrowserToolbar(
         setOnLongClickListener { shortcut == ToolbarShortcut.FORWARD && actions.history(false) }
     }
     private val bookmark = iconButton(R.id.browser_bookmark) { actions.bookmark() }
-    private val ask = iconButton(R.id.browser_ask) { actions.ask() }
+    private val ask = iconButton(R.id.browser_ask) { button ->
+        val entry = button.companionEntry?.takeIf { !privateMode && it.canSend }
+        if (entry == null) actions.ask() else entry.open("")
+    }
     private val tabs = iconButton(R.id.browser_tabs) { actions.tabs() }
     private val menu = iconButton(R.id.browser_menu) { actions.menu(it) }
     private val pill = ToolbarGestureRow(context, sideways = actions.swipeTab, upwards = actions.openTray).apply {

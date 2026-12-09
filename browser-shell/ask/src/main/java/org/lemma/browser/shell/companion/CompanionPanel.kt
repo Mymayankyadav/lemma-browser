@@ -180,19 +180,20 @@ internal class CompanionPanel(
         addView(composer)
     }
 
-    fun state(label: String, listening: Boolean, allowed: Boolean, available: Boolean) {
+    fun state(label: String, listening: Boolean, allowed: Boolean, available: Boolean, contextAllowed: Boolean, reopen: Boolean) {
         if (state.text.toString() != label) state.text = label
         this.listening = listening
         searchable = allowed
         modeAvailable = available
+        add.visibility = if (contextAllowed) VISIBLE else GONE
+        canOpenChat = reopen
         val sendLabel = if (listening) R.string.companion_send else R.string.companion_send_claude
         if (send.text != context.getString(sendLabel)) send.setText(sendLabel)
         reflectVisibility()
     }
 
-    fun status(label: String?, reopen: Boolean = false) {
+    fun status(label: String?) {
         status.text = label.orEmpty()
-        canOpenChat = reopen
         reflectVisibility()
     }
 
@@ -245,26 +246,29 @@ internal class CompanionPanel(
                     text = message.chips.joinToString(" · ") { context.getString(it.label()) }
                 })
             }
-            message.answer?.let { answer -> answer(page, answer, message.referenceSources) }
+            message.answer?.let { answer -> answer(page, answer, message.referenceSources, message.pinPage ?: page) }
         }
         scroll.post { scroll.fullScroll(FOCUS_DOWN) }
         reflectVisibility()
     }
 
-    private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>) {
+    private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>, pinPage: CompanionTab) {
         messages.addView(text(15f).apply {
             setPadding(0, context.dp(10), 0, 0)
             text = answer.text
             setTextIsSelectable(true)
         })
         for (ref in answer.references.distinctBy { it.number to it.elementId }.take(50)) {
-            messages.addView(text(13f).apply { text = context.getString(R.string.companion_reference, ref.number, ref.quote) })
+            messages.addView(text(13f).apply {
+                text = if (ref.quote.isNullOrEmpty()) context.getString(R.string.companion_reference_number, ref.number)
+                else context.getString(R.string.companion_reference, ref.number, ref.quote)
+            })
             messages.addView(action(R.string.companion_show) { actions.reveal(sources[ref.elementId] ?: page, ref) })
         }
         val row = LinearLayout(context)
         row.addView(action(R.string.ask_copy) { actions.copy(answer) })
         val pin = action(R.string.ask_pin) { }
-        pin.setOnClickListener { actions.pin(page, answer, button = pin) }
+        pin.setOnClickListener { actions.pin(pinPage, answer, button = pin) }
         row.addView(pin)
         if (makeCardAvailable) row.addView(action(R.string.companion_card) { actions.card(page, answer) })
         if (notesAvailable) row.addView(action(R.string.companion_notes) { actions.notes(page, answer) })
@@ -272,7 +276,7 @@ internal class CompanionPanel(
             isHorizontalScrollBarEnabled = false
             addView(row)
         })
-        actions.pinState(page, answer, pin)
+        actions.pinState(pinPage, answer, pin)
     }
 
     private fun reflectVisibility() {
