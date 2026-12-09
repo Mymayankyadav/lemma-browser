@@ -23,7 +23,8 @@ enum class MediaSource(val wireName: String) {
         internal fun mayBeDownload(address: URI, mime: String? = null): Boolean {
             val type = mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
             val path = address.extension()
-            return path in directTypes || path in streamTypes || path in otherMediaTypes ||
+            // .ts can identify TypeScript. Inspect the response before treating it as a transport stream.
+            return path in directTypes || path in streamTypes && path != "ts" || path in otherMediaTypes ||
                 type.startsWith("audio/") || type.startsWith("video/") ||
                 type in setOf("application/ogg", "application/dash+xml", "application/x-mpegurl", "application/vnd.apple.mpegurl")
         }

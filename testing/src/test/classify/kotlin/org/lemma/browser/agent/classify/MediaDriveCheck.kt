@@ -79,6 +79,9 @@ internal object MediaDriveCheck {
         check(engine.evaluate(request.copy(origin = neverAsk, action = ActionClass.DOWNLOAD)) == Decision.ALLOW)
         check(policy.evaluate(context.copy(destination = foreign, target = context.target?.copy(destination = foreign))) ==
             StepPermission.Block) { "An installed never-ask download destination must remain blocked for media" }
+        val script = URI("${origin.value}/utils.ts")
+        check(policy.evaluate(context.copy(destination = script, target = context.target?.copy(destination = script),
+            mediaDownload = null)) == StepPermission.Allow)
         verifyTransferDeadline(context, completes = true)
         verifyTransferDeadline(context, completes = false)
         println("B36 Drive save requires a direct decoder proof and a locked Allow rule")

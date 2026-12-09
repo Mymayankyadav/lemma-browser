@@ -208,11 +208,16 @@ test('B36 screens a visible site control against its bound GET destination', asy
 
 test('B36 uses a shadow player identity to refuse reopening a replaced playlist item', async () => {
   const e = engine();
+  const anchor = { localName: 'a', href: 'https://fixture.invalid/download', textContent: 'Download',
+    getClientRects: () => [true], hasAttribute: () => false, closest: () => null };
+  const shadow = { querySelectorAll: selector => selector === '*' ? [e.node, anchor] : selector === 'a[href],button' ? [anchor] : [] };
+  e.node.getRootNode = () => shadow;
   e.document.querySelectorAll = selector => selector === '*' ? [
-    { localName: 'fixture-player', shadowRoot: { querySelectorAll: () => [e.node] } },
+    { localName: 'fixture-player', shadowRoot: shadow },
   ] : [];
   const [list] = await e.media('b36-list');
   assert.equal(list.media.length, 1);
+  assert.deepEqual(Array.from(list.media[0].links), [anchor.href]);
   const [capture] = await e.media('b36-moment', { id: list.media[0].id });
   assert.equal(capture.ok, true);
   e.node.currentTime = 0;

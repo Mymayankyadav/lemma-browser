@@ -226,7 +226,9 @@ fun screenMediaDownload(
             // Opaque binary requires positive non-media identification. Container headers can follow a free/skip box.
             input.reset()
             if (recognizedFile) input else {
-                check(type?.startsWith("text/") == true || type in setOf("application/json", "application/xml"))
+                check(type?.startsWith("text/") == true ||
+                    type in setOf(null, "application/octet-stream", "application/json", "application/xml",
+                        "application/typescript", "application/x-typescript"))
                 ordinaryTextDownload(input, progress)
             }
         }
@@ -253,7 +255,59 @@ private fun ordinaryTextDownload(input: InputStream, progress: () -> Boolean): B
         output.toByteArray()
     }
     check(bytes.isNotEmpty() && bytes.none { it.toInt() in 0..31 && it != 9.toByte() && it != 10.toByte() && it != 13.toByte() })
-    val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes))
-    check(!Regex("#EXTM3U|<(?:[\\w-]+:)?MPD(?:[\\s>/])", RegexOption.IGNORE_CASE).containsMatchIn(text))
+    val transport = listOf(0 to 188, 4 to 192, 0 to 204).any { (start, packet) ->
+        bytes.size > start + packet * 2 && (0..2).all { bytes[start + it * packet] == 0x47.toByte() }
+    }
+    check(!transport)
+    val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    check(!text.isStreamingManifest())
     return ByteArrayInputStream(bytes)
+}
+
+private val dashRoot = Regex("<(?:[\\w.-]+:)?MPD(?:[\\s>/])", RegexOption.IGNORE_CASE)
+
+private fun String.isStreamingManifest(): Boolean {
+    var offset = if (startsWith('\uFEFF')) 1 else 0
+    fun skipWhitespace() { while (offset < length && this[offset].isWhitespace()) offset++ }
+    fun skipThrough(end: String, start: Int) {
+        val marker = indexOf(end, start)
+        offset = if (marker < 0) length else marker + end.length
+    }
+    skipWhitespace()
+    if (regionMatches(offset, "#EXTM3U", 0, 7, ignoreCase = true) &&
+        getOrNull(offset + 7)?.let { !it.isWhitespace() } != true) return true
+    while (offset < length) {
+        when {
+            startsWith("<!--", offset) -> skipThrough("-->", offset + 4)
+            startsWith("<?", offset) -> skipThrough("?>", offset + 2)
+            startsWith("<!DOCTYPE", offset, ignoreCase = true) -> offset = endOfDoctype(offset + 9)
+            else -> return dashRoot.matchAt(this, offset) != null
+        }
+        skipWhitespace()
+    }
+    return false
+}
+
+private fun String.endOfDoctype(start: Int): Int {
+    var quote: Char? = null
+    var subset = 0
+    var offset = start
+    while (offset < length) {
+        val token = this[offset]
+        if (quote == null && startsWith("<!--", offset)) {
+            val end = indexOf("-->", offset + 4)
+            if (end < 0) return length
+            offset = end + 3
+            continue
+        }
+        when {
+            quote != null -> if (token == quote) quote = null
+            token == '\'' || token == '"' -> quote = token
+            token == '[' -> subset++
+            token == ']' -> subset--
+            token == '>' && subset == 0 -> return offset + 1
+        }
+        offset++
+    }
+    return length
 }

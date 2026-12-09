@@ -112,6 +112,14 @@ class B36MediaOptionsTest {
             assertEquals(null, screenMediaDownload(
                 ByteArrayInputStream(delayedManifest.toByteArray()), uri, "application/xml", false, cache,
             ))
+            val doctype = delayedManifest.replace("<dash:MPD", "<!DOCTYPE dash:MPD [<!ENTITY demo \"example\">]><dash:MPD")
+            assertEquals(null, screenMediaDownload(
+                ByteArrayInputStream(doctype.toByteArray()), uri, "application/octet-stream", false, cache,
+            ))
+            val prose = "Lecture handout\nExample playlist header #EXTM3U\nExample element <MPD>\n"
+            val plainText = screenMediaDownload(ByteArrayInputStream(prose.toByteArray()),
+                URI("$address/handout.txt"), "application/octet-stream", false, cache)
+            assertEquals(prose, checkNotNull(plainText).reader().use { it.readText() })
             val xml = "<?xml version=\"1.0\"?><fixture><title>Lecture notes</title></fixture>"
             val checked = screenMediaDownload(ByteArrayInputStream(xml.toByteArray()), uri, "application/xml", false, cache)
             assertEquals(xml, checkNotNull(checked).bufferedReader().use { it.readText() })
@@ -126,6 +134,23 @@ class B36MediaOptionsTest {
                 val ordinary = screenMediaDownload(ByteArrayInputStream(zipped), uri, mime, false, cache)
                 assertTrue(checkNotNull(ordinary).use { it.readBytes().contentEquals(zipped) })
             }
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test fun typeScriptAndTransportPacketsWithTheSameSuffixStayDistinct() {
+        val cache = kotlin.io.path.createTempDirectory("lemma-b36").toFile()
+        try {
+            val uri = URI("$address/utils.ts")
+            val script = "export const fixture = 1;\n"
+            val checked = screenMediaDownload(ByteArrayInputStream(script.toByteArray()),
+                uri, "application/typescript", false, cache)
+            assertEquals(script, checkNotNull(checked).bufferedReader().use { it.readText() })
+            val disguised = ByteArray(188 * 3) { 'x'.code.toByte() }.also {
+                for (index in 0..2) it[index * 188] = 0x47
+            }
+            assertEquals(null, screenMediaDownload(ByteArrayInputStream(disguised), uri, "text/plain", false, cache))
         } finally {
             cache.deleteRecursively()
         }

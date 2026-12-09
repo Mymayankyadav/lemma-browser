@@ -121,9 +121,10 @@ function downloadAddress(node) {
   } catch { return null; }
 }
 
-function offeredDownloads(document) {
+function offeredDownloads(document, root) {
   const links = [];
-  for (const node of document.querySelectorAll('a[href],button')) {
+  const roots = !root || root === document ? [document] : [root, document];
+  for (const node of roots.flatMap(scope => [...scope.querySelectorAll('a[href],button')])) {
     if (node.disabled || !node.getClientRects().length || node.closest('[hidden],[inert],[aria-hidden="true"]') ||
         document.defaultView.getComputedStyle(node).visibility !== 'visible' ||
         !(node.hasAttribute('download') || /^download(?:\s|$)/i.test(node.textContent.trim()))
@@ -305,7 +306,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (!this.liveMedia(entry)) return null;
     const state = describe(node, container);
     const kind = node.mediaKeys ? 'PROTECTED' : state.kind === 'DIRECT_FILE' && !mediaFile(state.source) ? 'UNKNOWN' : state.kind;
-    entry.links = kind === 'DIRECT_FILE' ? offeredDownloads(document) : [];
+    entry.links = kind === 'DIRECT_FILE' ? offeredDownloads(document, node.getRootNode?.()) : [];
     entry.tracks = [...node.querySelectorAll('track[src]')].filter(track =>
       ['captions', 'subtitles'].includes(track.kind) && web(track.src)
     ).slice(0, 16);
