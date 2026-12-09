@@ -17,8 +17,11 @@ import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
 import android.widget.Button
 import android.widget.EditText
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import org.mozilla.geckoview.GeckoSession
 import org.lemma.browser.agent.watch.LiveWatchInput
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.agent.watch.ViewSessionMode
@@ -304,13 +307,38 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
 
     private fun drawAfterToolbarCollapses(tls: Bf4PasskeyTlsFixture) {
         val url = tls.registerPage(URI(CATALOGUE + "b35-drawing.html"))
-        onUi { activity.companion.hide(); navigate(url) }
-        await("the scrollable drawing page") {
-            activity.tray.selectedPersonalTab()?.address == url.toString() && activity.title.startsWith("B35:")
+        var painted = false
+        val restore = onUi {
+            activity.companion.hide()
+            val session = checkNotNull(gecko().session)
+            val content = checkNotNull(session.contentDelegate)
+            session.contentDelegate = object : GeckoSession.ContentDelegate by content {
+                override fun onFirstContentfulPaint(session: GeckoSession) {
+                    content.onFirstContentfulPaint(session)
+                    painted = true
+                }
+            }
+            navigate(url)
+            val restoreDelegate = { session.contentDelegate = content }
+            restoreDelegate
         }
-        onUi { check(view<View>(R.id.browser_ask).performLongClick()) }
+        try {
+            await("the painted scrollable drawing page with the omnibox and keyboard closed") {
+                val insets = ViewCompat.getRootWindowInsets(gecko())
+                painted && activity.hasWindowFocus() && insets?.isVisible(WindowInsetsCompat.Type.ime()) == false &&
+                    !view<View>(R.id.omnibox_overlay).isShown && activity.tray.selectedPersonalTab()?.address == url.toString() &&
+                    activity.title.startsWith("B35:")
+            }
+        } finally {
+            onUi(restore)
+        }
+        onUi {
+            val ask = view<View>(R.id.browser_ask)
+            check(ask.isShown && ask.performLongClick())
+            check(drawing()?.isShown == true) { "The scrollable page did not open its drawing overlay" }
+        }
         await("the initial frame before scrolling") {
-            val overlay = drawing() ?: return@await false
+            val overlay = checkNotNull(drawing()) { "The drawing overlay retired before the first stroke" }
             if (!button(overlay, "Ask").isEnabled) loop(overlay)
             button(overlay, "Ask").isEnabled
         }

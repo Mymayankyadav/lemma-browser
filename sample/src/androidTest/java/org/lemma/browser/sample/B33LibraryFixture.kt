@@ -142,14 +142,36 @@ object B33LibraryFixture {
             await("Clickable $value") { clickVisible(value) }
         }
 
+        @Suppress("DEPRECATION")
         fun rowOptions(title: String) {
             val description = activity.getString(ShellR.string.library_row_options, title)
-            label(description)
-            val (width, height, minimum) = onMain(instrumentation) {
-                val view = descendants(libraryRoot()).first { it.isShown && it.contentDescription == description }
-                Triple(view.width, view.height, (48 * view.resources.displayMetrics.density).roundToInt())
+            var dimensions: Triple<Int, Int, Int>? = null
+            await(description) {
+                val control = find {
+                    it.isVisibleToUser && it.isClickable && it.contentDescription?.toString() == description
+                } ?: return@await false
+                try {
+                    dimensions = onMain(instrumentation) {
+                        // Accessibility node identity includes the window and source view. A screen
+                        // replacement or recycled ListView row must not supply another button's size.
+                        val button = WindowInspector.getGlobalWindowViews().asSequence()
+                            .mapNotNull { it.findViewById<ViewGroup>(ShellR.id.library_root) }
+                            .filter { it.isShown && it.hasWindowFocus() }
+                            .flatMap(::descendants).filterIsInstance<ImageButton>().firstOrNull { view ->
+                                if (!view.isShown || !view.isClickable ||
+                                    view.contentDescription?.toString() != description) return@firstOrNull false
+                                val node = view.createAccessibilityNodeInfo()
+                                try { node == control } finally { node.recycle() }
+                            } ?: return@onMain null
+                        Triple(button.width, button.height, (48 * button.resources.displayMetrics.density).roundToInt())
+                    }
+                } finally {
+                    control.recycle()
+                }
+                dimensions != null
             }
-            assertTrue("The row menu must be at least 48dp", width >= minimum && height >= minimum)
+            val (width, height, minimum) = checkNotNull(dimensions)
+            assertTrue("$description must be at least 48dp (measured ${width}x$height)", width >= minimum && height >= minimum)
         }
 
         fun assertAllTimeOnly(resource: Int) {

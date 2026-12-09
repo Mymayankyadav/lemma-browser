@@ -50,6 +50,7 @@ import org.lemma.browser.shell.omnibox.SuggestionAction
 import org.lemma.browser.shell.omnibox.SuggestionProvider
 import org.lemma.browser.shell.omnibox.SuggestionScope
 import org.lemma.browser.shell.tabs.TabDatabase
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
 import java.io.File
@@ -217,7 +218,9 @@ object B28ToolbarFixtures {
         }
         try {
             await(instrumentation, "The fixture title is missing", 90_000) {
-                activity.title.toString() == "Lemma browser fixture"
+                activity.hasWindowFocus() && browser.isShown && browser.selectedPersonalTab()?.address == CATALOGUE &&
+                    activity.title.toString() == "Lemma browser fixture" &&
+                    activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
             }
             openBook.run()
             await(instrumentation, "The book did not load") { browser.selectedPersonalTab()?.address == book }
@@ -227,11 +230,12 @@ object B28ToolbarFixtures {
                 browser.selectedPersonalTab()?.address == CATALOGUE && activity.findViewById<View>(R.id.browser_forward).isEnabled
             }
             assertEquals("Back reached the host while the browser had history", 0, hostBackCalls.get())
-            instrumentation.onMain {
-                assertFalse(activity.isFinishing)
-                assertTrue(activity.findViewById<View>(R.id.browser_forward).performClick())
+            awaitBookHistory(activity, instrumentation, book, "Forward did not restore the document") {
+                instrumentation.onMain {
+                    assertFalse(activity.isFinishing)
+                    assertTrue(activity.findViewById<View>(R.id.browser_forward).performClick())
+                }
             }
-            await(instrumentation, "Forward did not restore the document") { browser.selectedPersonalTab()?.address == book }
             instrumentation.onMain {
                 detachBrowser()
                 root.addView(hostSheet)
@@ -259,10 +263,8 @@ object B28ToolbarFixtures {
             shell(activity).selectedPersonalTab()?.address == CATALOGUE && activity.title.toString() == "Lemma browser fixture" &&
                 activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
         }
-        navigate(activity, instrumentation, book)
-        await(instrumentation, "The second native-home history entry did not load") {
-            shell(activity).selectedPersonalTab()?.address == book && activity.title.toString() == "Sample book record" &&
-                activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
+        awaitBookHistory(activity, instrumentation, book, "The second native-home history entry did not load") {
+            navigate(activity, instrumentation, book)
         }
         openBackHistory(activity, instrumentation)
         awaitAccessibleText(instrumentation, "Lemma browser fixture")
@@ -637,10 +639,26 @@ object B28ToolbarFixtures {
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
     }
 
+    private fun historyDialogRoot(instrumentation: Instrumentation): AccessibilityNodeInfo? {
+        val automation = instrumentation.uiAutomation
+        if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+        val root = automation.rootInActiveWindow ?: return null
+        val context = instrumentation.targetContext
+        val heading = context.getString(R.string.browser_back_history)
+        val titles = root.findAccessibilityNodeInfosByText(heading)
+        val isHistoryDialog = root.packageName == context.packageName && titles.any {
+            it.isVisibleToUser && it.text?.toString() == heading
+        }
+        titles.forEach { it.recycle() }
+        if (isHistoryDialog) return root
+        root.recycle()
+        return null
+    }
+
     private fun accessibleText(instrumentation: Instrumentation, text: String): Boolean {
-        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return false
+        val root = historyDialogRoot(instrumentation) ?: return false
         val matches = root.findAccessibilityNodeInfosByText(text)
-        val found = matches.any { it.isVisibleToUser }
+        val found = matches.any { it.isVisibleToUser && it.text?.toString() == text }
         matches.forEach { it.recycle() }
         root.recycle()
         return found
@@ -648,10 +666,42 @@ object B28ToolbarFixtures {
 
     private fun openBackHistory(activity: Activity, instrumentation: Instrumentation) {
         await(instrumentation, "The Back history action did not become available") {
-            activity.findViewById<View>(R.id.browser_back).isLongClickable
+            activity.hasWindowFocus() && activity.findViewById<View>(R.id.browser_back).let {
+                it.isAttachedToWindow && it.isShown && it.isLongClickable
+            }
         }
         instrumentation.onMain { assertTrue(activity.findViewById<View>(R.id.browser_back).performLongClick()) }
         awaitAccessibleText(instrumentation, activity.getString(R.string.browser_back_history))
+    }
+
+    private fun awaitBookHistory(activity: Activity, instrumentation: Instrumentation, book: String, message: String,
+                                navigate: () -> Unit) {
+        val session = instrumentation.onMain {
+            checkNotNull(descendants(shell(activity)).filterIsInstance<GeckoView>().single { it.isShown }.session)
+        }
+        val delegate = instrumentation.onMain { checkNotNull(session.historyDelegate) }
+        var catalogueInBackList = false
+        // The dialog takes a snapshot of this callback's entries. The native Home entry alone enables Back.
+        val observer = object : GeckoSession.HistoryDelegate by delegate {
+            override fun onHistoryStateChange(session: GeckoSession, historyList: GeckoSession.HistoryDelegate.HistoryList) {
+                delegate.onHistoryStateChange(session, historyList)
+                val current = historyList.currentIndex
+                catalogueInBackList = historyList.getOrNull(current)?.uri == book && historyList.take(current.coerceAtLeast(0)).any {
+                    it.uri == CATALOGUE && it.title == "Lemma browser fixture"
+                }
+            }
+        }
+        instrumentation.onMain { session.historyDelegate = observer }
+        try {
+            navigate()
+            await(instrumentation, message) {
+                catalogueInBackList && shell(activity).selectedPersonalTab()?.address == book &&
+                    activity.title.toString() == "Sample book record" &&
+                    activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
+            }
+        } finally {
+            instrumentation.onMain { if (session.historyDelegate === observer) session.historyDelegate = delegate }
+        }
     }
 
     private fun awaitAccessibleText(instrumentation: Instrumentation, text: String) {
@@ -664,7 +714,7 @@ object B28ToolbarFixtures {
     }
 
     private fun clickAccessibleText(instrumentation: Instrumentation, text: String) {
-        val root = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
+        val root = checkNotNull(historyDialogRoot(instrumentation))
         val matches = root.findAccessibilityNodeInfosByText(text)
         val target = matches.firstOrNull { it.isVisibleToUser && it.text?.toString() == text }
         assertNotNull("Missing accessible action: $text", target)
