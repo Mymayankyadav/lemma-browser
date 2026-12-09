@@ -55,6 +55,8 @@ const lemmaPageMap = (() => {
   let sequence = 0;
   let refSequence = 0;
   const companionRefs = new Map();
+  const companionValues = new Set();
+  let companionValueOverflow = false;
   const companionTags = new Set('h1 h2 h3 h4 h5 h6 p ul ol li table thead tbody tr th td a code pre figure figcaption img'.split(' '));
   let recentCompanionSelection = null;
 
@@ -246,6 +248,42 @@ const lemmaPageMap = (() => {
 
   function redactionSecrets(paint) {
     return credentialState(paint)?.secrets ?? null;
+  }
+
+  function companionSecrets(paint, baseline = redactionSecrets(paint)) {
+    if (!baseline || companionValueOverflow || !pagePrivacy.canInspectShadows()) return null;
+    const pending = [[document.documentElement][Symbol.iterator]()];
+    let inspected = 0;
+    while (pending.length && inspected < MAX_CREDENTIAL_NODES) {
+      const next = pending.at(-1).next();
+      if (next.done) {
+        pending.pop();
+        continue;
+      }
+      inspected++;
+      const node = next.value;
+      if (pagePrivacy.editable(node) || companionFieldReason(node) || node.matches('input[type="hidden" i]')) {
+        for (const value of pagePrivacy.secretValues(node)) {
+          if (node.localName === 'select' && inspected++ >= MAX_CREDENTIAL_NODES) return null;
+          if (!value || companionValues.has(value)) continue;
+          if (companionValues.size === MAX_SECRET_VALUES) {
+            companionValueOverflow = true;
+            return null;
+          }
+          companionValues.add(value);
+        }
+      }
+      if (node.childElementCount) pending.push(node.children[Symbol.iterator]());
+      const shadow = pagePrivacy.shadowTree(node);
+      if (shadow?.childElementCount) pending.push(shadow.children[Symbol.iterator]());
+      if (node.localName === 'template' && node.content.childElementCount) {
+        pending.push(node.content.children[Symbol.iterator]());
+      }
+      const frame = node.matches('iframe,frame') && node.contentDocument;
+      if (frame?.documentElement) pending.push([frame.documentElement][Symbol.iterator]());
+    }
+    if (pending.length) return null;
+    return [...new Set([...baseline, ...companionValues])].sort((a, b) => b.length - a.length);
   }
 
   function roleOf(element) {
@@ -1549,7 +1587,7 @@ const lemmaPageMap = (() => {
     });
   }
 
-  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false } = {}) {
+  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false } = {}) {
     // Capture fresh glyph evidence even after an asynchronous visibility probe.
     glyphInk.clear();
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
@@ -1557,7 +1595,9 @@ const lemmaPageMap = (() => {
     if (scope === 'element' && !anchor) throw new Error('missing-element');
     const credentials = credentialState('map');
     if (!credentials) throw new Error('page-redaction-unavailable');
-    const { secrets, historyRevision, liveRevision } = credentials;
+    const { historyRevision, liveRevision } = credentials;
+    const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
+    if (!secrets) throw new Error('page-redaction-unavailable');
     const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, []);
     const subtree = anchor && scan(anchor.node, anchor.frames);
     const runs = renderedRuns(nodes, secrets, false, limited);
@@ -1738,7 +1778,8 @@ const lemmaPageMap = (() => {
   function screenshotMask(crop, readSnapshot, companion) {
     const credentials = credentialState('pixels');
     if (!credentials || readSnapshot !== undefined && !matchesCredentialSnapshot(readSnapshot, credentials)) return null;
-    const { secrets } = credentials;
+    const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
+    if (!secrets) return null;
     const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
     if (limited) return null;
     const view = viewport();
@@ -1881,9 +1922,16 @@ const lemmaPageMap = (() => {
     return id;
   }
 
-  function companionTarget(id) {
+  function companionTarget(id, allowFrames = false) {
     const item = companionRefs.get(id);
-    if (!item?.node.isConnected || item.frames.length || pagePrivacy.ownerDocument(item.node) !== document) return null;
+    if (!item?.node.isConnected || !allowFrames && item.frames.length) return null;
+    let owner = document;
+    for (const frame of item.frames) {
+      if (!frame.isConnected || pagePrivacy.ownerDocument(frame) !== owner || hiddenAncestry(frame)) return null;
+      owner = frame.contentDocument;
+      if (!owner || owner.location?.origin !== document.location.origin) return null;
+    }
+    if (pagePrivacy.ownerDocument(item.node) !== owner) return null;
     const element = item.node.nodeType === Node.TEXT_NODE ? parentOf(item.node) : item.node;
     if (!element || hiddenAncestry(element) || pagePrivacy.editable(element) ||
         companionFieldReason(element) || pagePrivacy.sensitive(element)) return null;
@@ -1920,7 +1968,7 @@ const lemmaPageMap = (() => {
   }
 
   function companionSelection(raw) {
-    const secrets = redactionSecrets();
+    const secrets = companionSecrets();
     if (!secrets || document.activeElement?.matches('iframe,frame')) return null;
     const current = currentCompanionSelection();
     const cached = typeof raw === 'string' && recentCompanionSelection &&
@@ -1957,7 +2005,7 @@ const lemmaPageMap = (() => {
 
   async function companionMap(visibleOnly) {
     const scope = visibleOnly ? 'viewport' : 'page';
-    const data = await lemmaPageMap.read({ scope, secureFill: true });
+    const data = await lemmaPageMap.read({ scope, secureFill: true, companion: true });
     if (!validateRead(data.id)) return null;
     const snapshot = snapshots.get(data.id);
     const entries = data.elements.map(({ ref, role, name, href, form }) => {
@@ -1974,7 +2022,7 @@ const lemmaPageMap = (() => {
   }
 
   function companionPicker(kind, contextSource) {
-    const secrets = redactionSecrets('map');
+    const secrets = companionSecrets('map');
     const view = viewport();
     if (!secrets) return null;
     const { nodes, limited } = scan(document.documentElement, []);
@@ -2000,7 +2048,7 @@ const lemmaPageMap = (() => {
 
   function companionDetails(id, mediaMode) {
     const target = companionTarget(id);
-    const secrets = redactionSecrets('map');
+    const secrets = companionSecrets('map');
     if (!target || !secrets) return null;
     const { node } = target;
     const { nodes, limited } = scan(document.documentElement, []);
@@ -2093,11 +2141,12 @@ const lemmaPageMap = (() => {
   }
 
   async function companionReveal(id) {
-    const item = companionTarget(id);
+    const item = companionTarget(id, true);
     if (!item) return null;
+    for (const frame of item.frames) frame.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     item.element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const current = companionTarget(id);
+    const current = companionTarget(id, true);
     const view = viewport();
     const rect = current && viewportRect(current.node, current.frames, view);
     return rect && { width: view.width, height: view.height, rect };
@@ -2113,6 +2162,6 @@ const lemmaPageMap = (() => {
 
   const review = () => read({ scope: 'page', semanticOnly: true });
   return { read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
-    companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
+    companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();

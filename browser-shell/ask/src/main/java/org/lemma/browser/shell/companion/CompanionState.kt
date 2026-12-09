@@ -137,7 +137,19 @@ internal data class CompanionMessage(
     val answer: CompanionSay? = null,
     val page: CompanionTab? = null,
     val chips: List<CompanionChip> = emptyList(),
+    val referenceSources: Map<String, CompanionTab> = emptyMap(),
 )
+
+internal data class CompanionAnswerRoute(
+    val topic: Long,
+    val page: CompanionTab,
+    val sources: Map<String, CompanionTab>,
+) {
+    fun from(drafts: List<CaptureDraft>): CompanionAnswerRoute {
+        val additions = drafts.flatMap { draft -> draft.elementIds.map { it to draft.page } }
+        return copy(sources = sources + additions)
+    }
+}
 
 internal class CompanionThread {
     val messages = mutableListOf<CompanionMessage>()
@@ -145,21 +157,27 @@ internal class CompanionThread {
     var topic = 0L
         private set
     var draft: String = ""
-    var liveTopic: Long? = null
-    val turns = mutableMapOf<String, Pair<Long, CompanionTab>>()
-    var lastLivePage: CompanionTab? = null
+        set(value) {
+            if (field != value) draftRevision++
+            field = value
+        }
+    var draftRevision = 0L
+        private set
+    var liveReply: CompanionAnswerRoute? = null
+    val turns = mutableMapOf<String, CompanionAnswerRoute>()
+    val pendingLaunches = mutableMapOf<CompanionTab, CompanionWire.Turn>()
     var attachOffer: CompanionAttachOffer? = null
     var pendingAttachment: CompanionAttachment? = null
 
     fun newTopic() {
         messages.clear()
-        turns.clear()
-        lastLivePage = null
+        pendingLaunches.clear()
+        liveReply = null
         draft = ""
         topic++
     }
 
-    fun receive(answer: CompanionSay, page: CompanionTab) {
-        messages.add(CompanionMessage(answer = answer, page = page))
+    fun receive(answer: CompanionSay, route: CompanionAnswerRoute) {
+        messages.add(CompanionMessage(answer = answer, page = route.page, referenceSources = route.sources))
     }
 }

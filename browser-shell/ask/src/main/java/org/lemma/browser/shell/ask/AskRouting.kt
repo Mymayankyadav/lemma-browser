@@ -13,6 +13,9 @@ internal sealed interface AddressBarInput {
     data class Ask(val question: String, val companion: Boolean = false) : AddressBarInput
 }
 
+internal fun usesCompanion(installed: Boolean, explicit: Boolean, attached: Boolean, hasTransport: Boolean): Boolean =
+    installed && (explicit || !attached && hasTransport)
+
 internal fun addressBarInput(
     raw: String,
     navigateSingleLabel: Boolean = false,

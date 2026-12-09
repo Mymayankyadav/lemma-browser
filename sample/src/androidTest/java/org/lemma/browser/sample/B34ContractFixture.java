@@ -60,6 +60,10 @@ final class B34ContractFixture {
             "{\"kind\":\"say\",\"text\":\"Linkless answer\",\"refs\":[{\"n\":1,\"element_id\":\"pm:fixture\",\"quote\":\"Plan\"}]}"));
         assertNotNull(answer);
         assertEquals("pm:fixture", answer.getReferences().get(0).getElementId());
+        var missingQuote = CompanionWire.INSTANCE.readSay(new JSONObject(
+            "{\"kind\":\"say\",\"text\":\"Concise answer\",\"refs\":[{\"n\":1,\"element_id\":\"pm:fixture\"}]}"));
+        assertNotNull(missingQuote);
+        assertEquals("pm:fixture", missingQuote.getReferences().get(0).getElementId());
     }
 
     static void transport() throws Exception {

@@ -40,3 +40,27 @@ internal sealed interface CaptureRequest {
     /** Coordinates are fractions of the Gecko content viewport. */
     data class Area(val area: CompanionRect) : CaptureRequest
 }
+
+/** The local context presented in the sheet. The relay has no reference to it while composing. */
+internal class CompanionDrafts {
+    private val selected = linkedMapOf<CompanionChip, List<CaptureDraft>>()
+    val chips: Map<CompanionChip, List<CaptureDraft>> get() = selected
+    var open = false
+        private set
+
+    fun openSheet() { open = true }
+
+    fun stage(chip: CompanionChip, drafts: List<CaptureDraft>): Boolean {
+        if (!open || selected.filterKeys { it != chip }.values.sumOf { it.size } + drafts.size > COMPANION_MAX_ATTACHMENTS) return false
+        selected[chip] = drafts.toList()
+        return true
+    }
+
+    fun remove(chip: CompanionChip) { selected.remove(chip) }
+    fun clear() { selected.clear() }
+
+    fun closeSheet() {
+        open = false
+        clear()
+    }
+}

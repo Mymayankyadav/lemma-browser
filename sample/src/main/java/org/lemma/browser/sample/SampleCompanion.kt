@@ -18,6 +18,8 @@ internal class SampleCompanion : CompanionTransport {
     val captureRequests = mutableListOf<String>()
     val messages = linkedMapOf<UUID, JSONObject>()
     val stopped = mutableListOf<CompanionAttachment>()
+    var authorizations = 0
+        private set
     var prompt: String? = null
     var chatAvailable = true
     var uploadFailureAt: Int? = null
@@ -50,8 +52,10 @@ internal class SampleCompanion : CompanionTransport {
 
     override fun ownerVisibility(visible: Boolean) { ownerVisible = visible }
 
-    override fun sendAuthority(group: String, attachment: CompanionAttachment?) =
-        CompletableFuture.completedFuture(CompanionSendAuthority(OWNER, SESSION, DEVICE, generation, attachment?.version))
+    override fun sendAuthority(group: String, attachment: CompanionAttachment?): CompletableFuture<CompanionSendAuthority> {
+        authorizations++
+        return CompletableFuture.completedFuture(CompanionSendAuthority(OWNER, SESSION, DEVICE, generation, attachment?.version))
+    }
 
     override fun signedUpload(requestJson: String): CompletableFuture<String?> {
         captureRequests.add(requestJson)

@@ -2,12 +2,14 @@
 package org.lemma.browser.shell.companion
 
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Handler
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.agent.CompanionMask
 import org.lemma.browser.agent.CompanionMaskReason
 import org.lemma.browser.agent.CompanionOutline
+import org.lemma.browser.agent.CompanionPaintWitness
 import org.lemma.browser.agent.CompanionPixels
 import org.lemma.browser.agent.CompanionRect
 import org.mozilla.geckoview.GeckoResult
@@ -36,6 +38,7 @@ internal class CompanionGecko(
     private var nextRequest = 0
     private var closed = false
     private val pending = mutableMapOf<Int, Pending>()
+    val isReady: Boolean get() = !closed && port != null
 
     init {
         require(!session.settings.usePrivateMode)
@@ -213,17 +216,28 @@ internal class CompanionGecko(
                     it.wire == reasons.optString(index)
                 })
             }
-            rawPixels(view).thenCompose { frame ->
+            val painted = plan.getJSONArray("opaque")
+            val covers = (0 until painted.length()).map { CompanionMask(rect(painted.getJSONArray(it))) }
+            val rawWitnesses = plan.getJSONArray("witnesses")
+            val witnesses = (0 until rawWitnesses.length()).map { index ->
+                val entry = rawWitnesses.getJSONArray(index)
+                val bounds = JSONArray((0..3).map(entry::getDouble))
+                CompanionPaintWitness(rect(bounds), Color.parseColor(entry.getString(4)))
+            }
+            val witnessBounds = rect(plan.getJSONArray("proofBounds"))
+            coveredPixels(view) { frame ->
+                CompanionPixels.isCovered(frame, width, height, masks, witnesses, witnessBounds)
+            }.handle { frame, _ -> frame }.thenCompose { frame ->
                 val proof = JSONObject().put("proof", plan.getString("proof"))
                 ask(tab, "end", proof).handle { verified, failed ->
-                    if (failed != null || verified != true || port !== boundPort || view?.session !== session) {
-                        frame.recycle()
+                    if (frame == null || failed != null || verified != true || port !== boundPort || view?.session !== session) {
+                        frame?.recycle()
                         throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
                     }
                     frame
                 }.thenApplyAsync({ verifiedFrame ->
                     try {
-                        CompanionPixels.page(verifiedFrame, width, height, crop, masks)
+                        CompanionPixels.page(verifiedFrame, width, height, crop, covers + masks + CompanionMask(witnessBounds))
                             ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
                     } finally {
                         verifiedFrame.recycle()
@@ -231,6 +245,23 @@ internal class CompanionGecko(
                 }, io)
             }
         }
+
+    private fun coveredPixels(view: GeckoView?, covered: (Bitmap) -> Boolean): CompletableFuture<Bitmap> {
+        val result = CompletableFuture<Bitmap>()
+        fun request(remaining: Int) {
+            rawPixels(view).whenComplete { bitmap, failure ->
+                if (failure != null) result.completeExceptionally(failure)
+                else if (runCatching { covered(bitmap) }.getOrDefault(false)) result.complete(bitmap)
+                else {
+                    bitmap.recycle()
+                    if (remaining > 1 && !closed) handler.postDelayed({ request(remaining - 1) }, 32)
+                    else result.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
+                }
+            }
+        }
+        request(4)
+        return result
+    }
 
     private fun rawPixels(view: GeckoView?): CompletableFuture<Bitmap> {
         if (view == null || view.session !== session || !view.isShown) return unavailable()

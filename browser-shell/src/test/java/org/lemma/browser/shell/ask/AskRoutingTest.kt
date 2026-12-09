@@ -2,12 +2,20 @@
 package org.lemma.browser.shell.ask
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.features.geckoWebAddress
 import java.net.URI
 
 class AskRoutingTest {
+    @Test fun legacyDraftsRemainAvailableWithoutACompanionTransport() {
+        assertFalse(usesCompanion(installed = true, explicit = false, attached = false, hasTransport = false))
+        assertTrue(usesCompanion(installed = true, explicit = true, attached = false, hasTransport = false))
+        assertTrue(usesCompanion(installed = true, explicit = false, attached = false, hasTransport = true))
+        assertFalse(usesCompanion(installed = true, explicit = false, attached = true, hasTransport = true))
+    }
     @Test fun explicitAtAskIsReservedForTheCompanion() {
         val question = "@ask What does this say?"
         val route = AddressBarInput.Ask(question, companion = true)
