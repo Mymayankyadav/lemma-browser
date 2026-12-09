@@ -62,7 +62,7 @@ object DriveRuntimeFixture {
     }
 
     class GatewayCheckout internal constructor(
-        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, merchant: URI, allowHosted: Boolean,
+        activity: Activity, runtime: GeckoRuntime, extension: WebExtension, private val merchant: URI, allowHosted: Boolean,
         network: NetworkGuard, audit: DriveAudit, handover: PaymentHandover,
     ) : AutoCloseable {
         private val scheduler = AndroidDriveScheduler()
@@ -70,6 +70,8 @@ object DriveRuntimeFixture {
         private lateinit var boundary: DrivePaymentBoundary
         private val stepAudit = PaymentStepAudit()
         private val navigationStages = ArrayDeque<String>()
+        private val usesOwnerTap = merchant.rawQuery == "owner"
+        private var startupInspection: Pair<GeckoDriveBrowser.ReadBinding, CompletableFuture<Boolean>>? = null
         private val hosted = URI("http://localhost:${merchant.port}/b24-hosted.html")
         var gatewayRefusedByHost = false
             private set
@@ -135,8 +137,80 @@ object DriveRuntimeFixture {
             browser.openOwnerPage(merchant)
         }
 
-        fun start() = browser.readBinding() != null && runner.giveBack()
-        fun run(step: DriveStep): CompletableFuture<List<StepResult>> = stepAudit.track { runner.run(listOf(step)) }
+        fun start(): Boolean {
+            val binding = browser.readBinding() ?: return false
+            if (usesOwnerTap) {
+                if (binding.context.page != merchant) return false
+                // The direct gateway denial can settle before the payment probe identifies its tab.
+                val inspection = startupInspection?.takeIf { it.first == binding }?.second
+                    ?: boundary.inspect().also { startupInspection = binding to it }
+                if (!inspection.isDone) return false
+                if (!inspection.getNow(false)) {
+                    startupInspection = null
+                    return false
+                }
+            }
+            return runner.giveBack()
+        }
+
+        fun run(step: DriveStep): CompletableFuture<List<StepResult>> {
+            val batch = stepAudit.track { runner.run(listOf(step)) }
+            if (!usesOwnerTap) return batch
+            return batch.thenCompose { result ->
+                if (boundary.publishedStatus == PaymentStatus.YOUR_TURN) {
+                    awaitCheckoutFrame().thenApply { result }
+                } else CompletableFuture.completedFuture(result)
+            }
+        }
+
+        private fun awaitCheckoutFrame(): CompletableFuture<Unit> {
+            val ready = CompletableFuture<Unit>()
+            val session = gecko.session
+            val deadline = scheduler.after(5_000) {
+                ready.completeExceptionally(
+                    IllegalStateException("The merchant checkout did not draw at its handoff size. ${trace()}")
+                )
+            }
+            ready.whenComplete { _, _ -> deadline.close() }
+
+            fun capture() {
+                if (ready.isDone) return
+                if (gecko.session !== session || boundary.publishedStatus != PaymentStatus.YOUR_TURN) {
+                    ready.completeExceptionally(
+                        IllegalStateException("The merchant checkout changed before the owner tap. ${trace()}")
+                    )
+                    return
+                }
+                if (!browser.isAvailable() || view.isLayoutRequested || gecko.isLayoutRequested ||
+                    gecko.width == 0 || gecko.height == 0
+                ) {
+                    gecko.postOnAnimation(::capture)
+                    return
+                }
+                val width = gecko.width
+                val height = gecko.height
+                val pixels = try {
+                    gecko.capturePixels()
+                } catch (_: IllegalStateException) {
+                    gecko.postOnAnimation(::capture)
+                    return
+                }
+                pixels.accept({ frame ->
+                    val current = frame != null && frame.width == width && frame.height == height &&
+                        gecko.session === session && browser.isAvailable() &&
+                        boundary.publishedStatus == PaymentStatus.YOUR_TURN &&
+                        gecko.width == width && gecko.height == height && !view.isLayoutRequested && !gecko.isLayoutRequested
+                    frame?.recycle()
+                    if (current) ready.complete(Unit) else gecko.postOnAnimation(::capture)
+                }, { gecko.postOnAnimation(::capture) })
+            }
+
+            // The payment band resizes the Gecko view. Use a compositor frame at the new
+            // size before the test calculates the coordinates for its single physical tap.
+            gecko.postOnAnimation(::capture)
+            return ready
+        }
+
         fun selectedTab() = runner.tabs().singleOrNull()?.takeIf(DriveTab::selected)?.id
         fun trace() = "available=${browser.isAvailable()} attached=${gecko.isAttachedToWindow} shown=${gecko.isShown} " +
             "focus=${gecko.hasWindowFocus()} size=${gecko.width}x${gecko.height} ime=${gecko.keyboardVisible()} " +
