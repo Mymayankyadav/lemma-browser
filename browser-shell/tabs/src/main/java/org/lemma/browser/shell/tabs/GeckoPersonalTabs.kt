@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.tabs
 
+import android.view.accessibility.AccessibilityEvent
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.mozilla.geckoview.GeckoSession
@@ -9,9 +10,18 @@ import org.mozilla.geckoview.GeckoView
 class GeckoTabSessionView(val view: GeckoView) : TabSessionView<GeckoSession> {
     override val session: GeckoSession? get() = view.session
 
-    override fun releaseSession(): GeckoSession? = view.releaseSession()
+    override fun releaseSession(): GeckoSession? = view.releaseSession()?.also { notifyDocumentChanged() }
 
-    override fun setSession(session: GeckoSession) = view.setSession(session)
+    override fun setSession(session: GeckoSession) {
+        val previous = view.session
+        view.setSession(session)
+        if (view.session !== previous) notifyDocumentChanged()
+    }
+
+    private fun notifyDocumentChanged() {
+        // Gecko 145 swaps the virtual accessibility provider without announcing its new subtree.
+        view.parent?.notifySubtreeAccessibilityStateChanged(view, view, AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE)
+    }
 }
 
 /** Uses the session's own profile, including the contexts used by Drive and agent lookups. */

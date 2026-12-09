@@ -175,8 +175,15 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
     }
 
     private fun requireCaptureDenial(fixture: B32SiteFixture, route: String, attempt: Int) {
-        requireNode("B32 $route request $attempt NotAllowedError")
         requireCaptureReceipt(fixture, route, attempt, "NotAllowedError")
+        // The receipt follows the DOM update. Read the current virtual nodes from the owning GeckoView.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
+        val prefix = "B32 $route request "
+        val label = "$prefix$attempt NotAllowedError"
+        requireNode(label, matchesLabel = { it?.startsWith(prefix) == true }) { status ->
+            status.refresh() && status.isVisibleToUser &&
+                (status.text?.toString() == label || status.contentDescription?.toString() == label)
+        }
     }
 
     private fun requireCaptureReceipt(fixture: B32SiteFixture, route: String, attempt: Int, outcome: String) {
