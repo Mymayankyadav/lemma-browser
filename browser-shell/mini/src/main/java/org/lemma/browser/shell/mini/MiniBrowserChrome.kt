@@ -16,7 +16,9 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.accessibility.AccessibilityEvent
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -248,13 +250,21 @@ internal class MiniBubble(context: Context, private val colors: MiniColors) : Fr
 }
 
 /** Gecko measures the wider layout; Android maps both drawing and touch into the fitted frame. */
-internal class MiniPageFrame(context: Context) : FrameLayout(context) {
+internal class MiniPageFrame(context: Context, private val onAccessiblePageAction: () -> Unit) : FrameLayout(context) {
     var pageLayoutWidth: Float? = null
         set(value) {
             if (field == value) return
             field = value
             requestLayout()
         }
+
+    override fun onRequestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            onAccessiblePageAction()
+        }
+        return super.onRequestSendAccessibilityEvent(child, event)
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)

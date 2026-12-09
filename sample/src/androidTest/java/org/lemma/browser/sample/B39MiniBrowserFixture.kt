@@ -857,14 +857,14 @@ internal object B39MiniBrowserFixture {
         override fun onPageStart(location: String) { pageStarts += location }
     }
 
-    private fun fixturePagePainted(instrumentation: Instrumentation, view: GeckoView): Boolean {
+    internal fun fixturePagePainted(instrumentation: Instrumentation, view: GeckoView,
+                                   color: Int = Color.rgb(49, 91, 146)): Boolean {
         val painted = instrumentation.onUi {
             if (!view.isShown || view.width <= 0 || view.height <= 0) return@onUi null
             CompletableFuture<Boolean>().also { result ->
                 view.capturePixels().accept({ frame ->
                     val match = try {
-                        frame != null && frame.getPixel(frame.width * 9 / 10, frame.height / 2) ==
-                            Color.rgb(49, 91, 146)
+                        frame != null && frame.getPixel(frame.width * 9 / 10, frame.height / 2) == color
                     } finally {
                         frame?.recycle()
                     }

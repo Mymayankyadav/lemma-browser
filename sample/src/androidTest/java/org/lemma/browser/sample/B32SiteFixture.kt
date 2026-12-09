@@ -5,6 +5,8 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 
 /** Serves a synthetic camera request and verifies a cookie through actual HTTP requests. */
@@ -15,6 +17,7 @@ internal class B32SiteFixture : AutoCloseable {
     val otherOrigin = "http://127.0.0.1:${listener.localPort}"
     @Volatile var captureLoads = 0
         private set
+    val captureEvents = CopyOnWriteArrayList<Map<String, String>>()
     @Volatile var autoplayLoads = 0
         private set
     @Volatile var lastAcceptLanguage: String = ""
@@ -46,6 +49,13 @@ internal class B32SiteFixture : AutoCloseable {
             .flatMap { it.substringAfter(':').split(';').asSequence() }
             .any { it.trim() == COOKIE }
         val path = request[1].substringBefore('?')
+        if (path == "/b32/capture-event") {
+            captureEvents.add(request[1].substringAfter('?').split('&').associate {
+                it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8")
+            })
+            connection.getOutputStream().write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+            return
+        }
         if (path == "/b32/languages") lastAcceptLanguage = headers
             .firstOrNull { it.startsWith("Accept-Language:", ignoreCase = true) }?.substringAfter(':')?.trim().orEmpty()
         val stage = request[1].substringAfter('?', "fixture").takeIf { SAFE_STAGE.matches(it) } ?: "fixture"
@@ -79,9 +89,10 @@ internal class B32SiteFixture : AutoCloseable {
             else -> "text/html; charset=utf-8"
         }
         val cookieHeader = if (path == "/b32/seed") "Set-Cookie: $COOKIE; Path=/b32; HttpOnly; SameSite=Lax\r\n" else ""
+        val captureConnection = if (path == "/b32/camera" || path == "/b32/microphone") "connect-src 'self'; " else ""
         connection.getOutputStream().apply {
             write(("HTTP/1.1 $status\r\nContent-Type: $type\r\n" +
-                "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; media-src 'self' blob:; frame-src http://127.0.0.1:*\r\n" +
+                "Content-Security-Policy: default-src 'none'; ${captureConnection}script-src 'unsafe-inline'; media-src 'self' blob:; frame-src http://127.0.0.1:*\r\n" +
                 "Cache-Control: no-store\r\n$cookieHeader" +
                 "Connection: close\r\nContent-Length: ${body.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))
             write(body)
@@ -243,13 +254,23 @@ internal class B32SiteFixture : AutoCloseable {
             <!doctype html><html lang="en">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>B32 $kind fixture</title>
+            <body bgcolor="#d1eac8">
             <input id="note" aria-label="Unsaved fixture note">
-            <button type="button" id="request">Request fixture $kind</button>
+            <button type="button" id="request" aria-label="Request fixture $kind">Request fixture $kind</button>
             <p id="outcome" role="status"></p>
             <script>
             let attempts = 0;
+            function report(attempt, outcome) {
+              const status = document.getElementById('outcome').getBoundingClientRect();
+              const details = new URLSearchParams({
+                page: location.href, attempt, outcome, focused: document.hasFocus(), visibility: document.visibilityState,
+                viewport: innerWidth + 'x' + innerHeight, statusY: status.top + '..' + status.bottom
+              });
+              fetch('/b32/capture-event?' + details).catch(() => {});
+            }
             document.getElementById('request').addEventListener('click', async () => {
               const attempt = ++attempts;
+              report(attempt, 'started');
               try {
                 const stream=await navigator.mediaDevices.getUserMedia({${if (kind == "camera") "video" else "audio"}:true});
                 window.fixtureStream=stream;
@@ -259,9 +280,11 @@ internal class B32SiteFixture : AutoCloseable {
                     ? 'B32 $kind stopped with note intact' : 'B32 $kind capture remains';
                 };
                 document.title=stream.getTracks().some(track => track.readyState==='live') ? 'B32 $kind granted' : 'B32 $kind inactive';
+                report(attempt, document.title);
               } catch(error) {
                 document.title='B32 $kind '+error.name;
                 document.getElementById('outcome').textContent='B32 $kind request '+attempt+' '+error.name;
+                report(attempt, error.name);
               }
             });
             </script></html>

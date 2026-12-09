@@ -163,7 +163,13 @@ class MiniBrowserView(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private val pageArea = FrameLayout(activity)
-    private val pageFrame = MiniPageFrame(activity)
+    private val pageFrame = MiniPageFrame(activity) {
+        // A virtual Gecko node can be activated without Android dispatching a touch DOWN to its view.
+        if (hasWindowFocus() && canInteractWithPage(controller.selectedTab?.session)) {
+            controller.setFocus(MiniFocus.BROWSER)
+            if (!geckoView.isFocused) geckoView.requestFocus()
+        }
+    }
     private val visiblePageBounds = Rect()
     private val checkPageVisibility = ViewTreeObserver.OnPreDrawListener {
         updatePageVisibility()
@@ -601,11 +607,7 @@ class MiniBrowserView(
                 MiniTabBinding(
                     activity, tab, host.presentationFor(tab), host.playbackFor(tab), favicons,
                     hasMiniSurface = { geckoView.session === tab.session },
-                    canInteract = {
-                        isInteractivePage() && controller.snapshot.foreground && !controller.snapshot.obscured &&
-                            !openingAddress && addressOverlay == null && windowVisibility == VISIBLE &&
-                            geckoView.isShown && geckoView.session === tab.session
-                    },
+                    canInteract = { canInteractWithPage(tab.session) },
                     onDownloaded = { saved ->
                         bindings[tab.id]?.downloads?.let { downloads -> showDownloaded(downloads, saved) }
                     },
@@ -1163,6 +1165,10 @@ class MiniBrowserView(
     private fun isInteractive(): Boolean = !closed && !inPip && controller.snapshot.visible
     private fun isInteractivePage(): Boolean = isInteractive() && controller.snapshot.state.isWindow &&
         !controller.snapshot.layout.dockCollapsed
+    private fun canInteractWithPage(session: GeckoSession?): Boolean = session != null &&
+        isInteractivePage() && controller.snapshot.foreground && !controller.snapshot.obscured &&
+        !openingAddress && addressOverlay == null && windowVisibility == VISIBLE &&
+        geckoView.isShown && geckoView.session === session
     private fun prefersReducedMotion() = reducedMotion || !ValueAnimator.areAnimatorsEnabled()
     private fun visibleWhen(visible: Boolean) = if (visible) VISIBLE else GONE
     private fun buttonSize() = LinearLayout.LayoutParams(context.miniPx(TARGET), context.miniPx(TARGET))
