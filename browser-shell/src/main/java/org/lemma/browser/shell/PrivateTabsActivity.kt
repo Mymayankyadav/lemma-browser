@@ -232,6 +232,7 @@ class PrivateTabsActivity : Activity() {
         tray?.let {
             it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             it.visibility = View.VISIBLE
+            it.refreshPrivateThumbnails()
             lockScreen.visibility = View.GONE
         }
         drainSystemResult()
@@ -244,6 +245,7 @@ class PrivateTabsActivity : Activity() {
         val view = tray ?: ManualTabView.privateTabs(
             this,
             startPage = privateLaunchStartPage(launch?.action != MOVE_TABS, addresses) ?: BLANK,
+            canRenderThumbnails = { lock.canRenderThumbnails },
             leavePrivate = ::leavePrivate,
             showSwitcherInitially = true,
             onSystemOwnerInvalidated = ::invalidateSystemOwner,

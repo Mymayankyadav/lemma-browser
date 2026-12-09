@@ -71,6 +71,7 @@ class ManualTabView private constructor(
     private val store: PersonalTabStore?,
     private val openPrivate: (() -> Unit)?,
     extraControls: List<View>,
+    private val canRenderPrivateThumbnails: () -> Boolean = { false },
     private val leavePrivate: () -> Unit = {},
     initiallyLocked: Boolean = false,
     showSwitcherInitially: Boolean = false,
@@ -481,6 +482,11 @@ class ManualTabView private constructor(
     internal fun currentPrivateSystemOwner(): ManualPageFeatures? = attached?.takeIf {
         privateMode && !closed && !privateLocked && !switcherOpen && !it.released
     }?.features
+
+    internal fun refreshPrivateThumbnails() {
+        if (!privateMode || !switcherOpen || !canRenderThumbnails()) return
+        pages.forEach { (id, page) -> switcher.updatePreview(id, page.preview) }
+    }
 
     internal fun setPrivateLocked(locked: Boolean, retainOwner: ManualPageFeatures? = null) {
         if (!privateMode || closed || privateLocked == locked) return
@@ -1045,16 +1051,19 @@ class ManualTabView private constructor(
         }
     }
 
+    private fun canRenderThumbnails(): Boolean =
+        !closed && (!privateMode || (!privateLocked && canRenderPrivateThumbnails()))
+
     private fun capturePreview(page: Page?) {
         val id = page?.tabId ?: return
-        if (closed || privateLocked || page.released || !page.painted) return
+        if (!canRenderThumbnails() || page.released || !page.painted) return
         val gecko = page.browser?.view as? GeckoView ?: return
         if (!gecko.isShown || gecko.width == 0 || gecko.height == 0) return
         val generation = ++page.previewGeneration
         try {
             gecko.capturePixels().accept({ frame ->
                 if (frame != null) {
-                    if (closed || privateLocked || page.released || generation != page.previewGeneration) {
+                    if (!canRenderThumbnails() || page.released || generation != page.previewGeneration) {
                         frame.recycle()
                     } else {
                         val scale = minOf(1f, PREVIEW_WIDTH.toFloat() / frame.width, PREVIEW_HEIGHT.toFloat() / frame.height)
@@ -1162,7 +1171,7 @@ class ManualTabView private constructor(
                     ?: hostname
                     ?: resources.getString(R.string.new_tab),
                 host = hostname,
-                preview = page?.preview.takeUnless { privateLocked },
+                preview = page?.preview.takeIf { canRenderThumbnails() },
                 favicon = page?.icon ?: address?.let { faviconCache.get(it) },
                 badge = if (privateMode) null else badgeProvider?.badgeFor(tab.id),
             )
@@ -1190,14 +1199,15 @@ class ManualTabView private constructor(
         internal fun privateTabs(
             activity: Activity,
             startPage: String,
+            canRenderThumbnails: () -> Boolean,
             leavePrivate: () -> Unit = { activity.finish() },
             initiallyLocked: Boolean = false,
             showSwitcherInitially: Boolean = false,
             onSystemOwnerInvalidated: (ManualPageFeatures) -> Unit = {},
             onSystemOwnerReady: () -> Unit = {},
         ): ManualTabView = ManualTabView(
-            activity, startPage, true, null, null, emptyList(), leavePrivate, initiallyLocked, showSwitcherInitially,
-            onSystemOwnerInvalidated, onSystemOwnerReady,
+            activity, startPage, true, null, null, emptyList(), canRenderThumbnails, leavePrivate, initiallyLocked,
+            showSwitcherInitially, onSystemOwnerInvalidated, onSystemOwnerReady,
         )
     }
 }
