@@ -241,11 +241,13 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB32DefaultBrowserOpensWebIntentInANewPersonalTab() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
+            var supportsBrowserActions = new AtomicBoolean();
             getInstrumentation().runOnMainSync(() -> {
                 ViewGroup content = activity.findViewById(android.R.id.content);
-                assertTrue("The active Personal view must supply B32 activity callbacks",
+                supportsBrowserActions.set(
                         content.getChildAt(0) instanceof org.lemma.browser.shell.settings.BrowserActivityActions);
             });
+            assertTrue("The active Personal view must supply B32 activity callbacks", supportsBrowserActions.get());
             var before = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
             Intent http = new Intent(Intent.ACTION_VIEW, Uri.parse(CATALOGUE + "book.html"))
                     .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(activity.getPackageName());
