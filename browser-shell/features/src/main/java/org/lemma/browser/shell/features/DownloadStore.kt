@@ -125,8 +125,13 @@ internal class DownloadStore(private val file: File) {
     private val pending = File(file.parentFile, "${file.name}.new")
     private val visible = read().associateByTo(linkedMapOf()) { it.record.id }
 
-    fun records(): List<DownloadRecord> = visible.values.map { it.record }
-        .sortedWith(compareByDescending<DownloadRecord> { it.createdAtMillis }.thenByDescending { it.id })
+    /** Active transfers can supply controls even after their persisted history has been cleared. */
+    fun records(active: Collection<DownloadEntry> = emptyList()): List<DownloadRecord> =
+        (visible.values.asSequence().map { it.record } + active.asSequence().map { it.record }.filter {
+            it.state == DownloadState.DOWNLOADING || it.state == DownloadState.PAUSED
+        }).distinctBy { it.id }
+            .sortedWith(compareByDescending<DownloadRecord> { it.createdAtMillis }.thenByDescending { it.id })
+            .toList()
 
     fun get(id: String): DownloadEntry? = visible[id]
 

@@ -309,6 +309,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B33DownloadFixture.pauseAndResume(activity, getInstrumentation()));
     }
 
+    public void testB33DownloadRemainsControllableAfterClearingHistoryWithNotificationsDenied() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.downloadAfterClearingHistory(activity, getInstrumentation()));
+    }
+
     public void testB33AuthenticatedDownloadRetryKeepsSession() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), false));

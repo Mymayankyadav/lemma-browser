@@ -476,14 +476,13 @@ class DownloadController private constructor(private val context: Context) {
     private fun updateTransfer(transfer: DownloadTransfer, record: DownloadRecord) = updateEntry(transfer.entry, record)
 
     private fun updateEntry(entry: DownloadEntry, record: DownloadRecord) {
-        val listed = try {
+        try {
             store.update(entry, record)
         } catch (_: IOException) {
             // The current transfer can still finish if the metadata volume is temporarily full.
             entry.record = record
-            store.get(record.id) === entry
         }
-        if (listed) publish()
+        publish()
         notifications.update(record)
     }
 
@@ -495,7 +494,9 @@ class DownloadController private constructor(private val context: Context) {
     }
 
     private fun publish() {
-        snapshot = store.records()
+        val rows = store.records(active.values.map { it.entry })
+        if (rows == snapshot) return
+        snapshot = rows
         ui.post { listeners.forEach { it(records()) } }
     }
 

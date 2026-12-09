@@ -73,6 +73,29 @@ class DownloadStoreTest {
         assertTrue(DownloadStore(file).records().isEmpty())
     }
 
+    @Test fun clearingHistoryKeepsLiveControlsWithoutRestoringTheRowWhenTheTransferEnds() {
+        val file = temp.root.resolve("downloads")
+        val store = DownloadStore(file)
+        val older = record("older", 0)
+        val paused = DownloadEntry(record("paused", 2).copy(state = DownloadState.PAUSED, bytesDownloaded = 100))
+        val active = listOf(paused)
+        store.add(DownloadEntry(older))
+        store.add(paused)
+        store.add(DownloadEntry(record("recent-completed", 3)))
+        assertEquals(listOf("recent-completed", "paused", "older"), store.records(active).map { it.id })
+
+        assertEquals(2, store.removeInRange(1, 3).count)
+        assertEquals(listOf(older), DownloadStore(file).records())
+        assertEquals(listOf(paused.record, older), store.records(active))
+
+        val resumed = paused.record.copy(state = DownloadState.DOWNLOADING, bytesDownloaded = 150)
+        assertFalse(store.update(paused, resumed))
+        assertEquals(listOf(resumed, older), store.records(active))
+        assertFalse(store.update(paused, resumed.copy(state = DownloadState.COMPLETE, bytesDownloaded = 200)))
+        assertEquals(listOf(older), store.records(active))
+        assertEquals(listOf(older), DownloadStore(file).records())
+    }
+
     @Test fun determinesFileCategoriesAndRiskFromBothNamesAndMimeTypes() {
         val example = record("file", 0)
         assertEquals(DownloadCategory.DOCUMENTS, example.copy(name = "letter.DOCX").category)

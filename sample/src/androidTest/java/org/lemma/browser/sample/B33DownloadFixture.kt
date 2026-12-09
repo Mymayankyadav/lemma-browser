@@ -2,14 +2,20 @@
 package org.lemma.browser.sample
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.accessibilityservice.AccessibilityService
 import android.app.ActivityOptions
 import android.app.Instrumentation
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ContentUris
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.provider.MediaStore
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -18,6 +24,7 @@ import android.widget.EditText
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertNotNull
 import junit.framework.Assert.assertTrue
+import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
@@ -26,6 +33,9 @@ import org.lemma.browser.shell.features.DownloadState
 import org.lemma.browser.shell.features.B33DownloadTestHooks
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.ReadingListEntry
+import org.lemma.browser.shell.library.ClearDataRange
+import org.lemma.browser.shell.library.ClearDataResult
+import org.lemma.browser.shell.library.ClearDataType
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebResponse
@@ -314,33 +324,141 @@ object B33DownloadFixture {
         }
     }
 
+    @JvmStatic fun downloadAfterClearingHistory(activity: MainActivity, instrumentation: Instrumentation) {
+        val manager = activity.getSystemService(NotificationManager::class.java)
+        val downloads = DownloadController.forContext(activity)
+        val permissionGranted = manager.areNotificationsEnabled()
+        if (permissionGranted) {
+            manager.createNotificationChannel(NotificationChannel(DOWNLOAD_CHANNEL,
+                activity.getString(R.string.browser_downloads_channel), NotificationManager.IMPORTANCE_LOW))
+        }
+        val restoreChannel = permissionGranted &&
+            manager.getNotificationChannel(DOWNLOAD_CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
+        try {
+            if (restoreChannel) setDownloadChannelEnabled(activity, instrumentation, manager, enabled = false)
+            ThrottledResponse().use { server ->
+                fun row() = downloads.records().firstOrNull { it.name == server.filename }
+                fun savedFile(): Uri? {
+                    val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                    return activity.contentResolver.query(collection, arrayOf(MediaStore.Downloads._ID),
+                        "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.IS_PENDING} = 0",
+                        arrayOf(server.filename), null)?.use {
+                        if (it.moveToFirst()) ContentUris.withAppendedId(collection, it.getLong(0)) else null
+                    }
+                }
+                try {
+                    instrumentation.runOnMainSync {
+                        activity.findViewById<EditText>(R.id.browser_address).apply {
+                            setText(server.address)
+                            onEditorAction(EditorInfo.IME_ACTION_GO)
+                        }
+                    }
+                    control(activity, instrumentation, "Download throttled fixture", click = true)
+                    control(activity, instrumentation, "Download file?")
+                    control(activity, instrumentation, "Save", click = true)
+                    if (!permissionGranted) {
+                        respondToNotificationRequest(instrumentation, allow = false)
+                        assertTrue("Notification permission remains denied", !manager.areNotificationsEnabled())
+                    }
+                    await("First bytes reached the download") {
+                        row()?.let { it.state == DownloadState.DOWNLOADING && it.bytesDownloaded > 0 } == true
+                    }
+                    control(activity, instrumentation, "Menu", click = true)
+                    control(activity, instrumentation, "Downloads", click = true)
+                    control(activity, instrumentation, "Pause", click = true)
+                    await("Download paused") { row()?.state == DownloadState.PAUSED }
+                    val paused = checkNotNull(row())
+
+                    val deletion = LinkedBlockingQueue<Result<ClearDataResult>>()
+                    instrumentation.runOnMainSync {
+                        val browser = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+                        browser.clearData(ClearDataRange.LAST_15_MINUTES, setOf(ClearDataType.DOWNLOADS)) { deletion.add(it) }
+                    }
+                    val deleted = checkNotNull(deletion.poll(10, TimeUnit.SECONDS)).getOrThrow()
+                    assertEquals(setOf(ClearDataType.DOWNLOADS), deleted.cleared)
+                    assertTrue(deleted.removedRows.getValue(ClearDataType.DOWNLOADS) >= 1)
+                    assertTrue("No notification can provide the controls for this transfer", manager.activeNotifications.none {
+                        it.notification.extras.getString(Notification.EXTRA_TITLE) == server.filename
+                    })
+                    assertEquals("The paused row survives only as a live transfer", paused.id, row()?.id)
+                    control(activity, instrumentation, "Cancel")
+                    server.sendWhilePaused.countDown()
+                    server.sendRest.countDown()
+                    control(activity, instrumentation, "Resume", click = true)
+
+                    await("The download finished and its cleared history stayed empty") { row() == null && savedFile() != null }
+                    val bytes = activity.contentResolver.openInputStream(checkNotNull(savedFile()))?.use { it.readBytes() }
+                    assertTrue("Resume saved every byte of the attachment", bytes?.contentEquals(server.body) == true)
+                } finally {
+                    row()?.let { record ->
+                        downloads.cancel(record.id)
+                        downloads.remove(record.id) { }
+                    }
+                    savedFile()?.let { activity.contentResolver.delete(it, null, null) }
+                }
+            }
+        } finally {
+            if (restoreChannel) {
+                setDownloadChannelEnabled(activity, instrumentation, manager, enabled = true)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !permissionGranted) {
+                // The controller asks once per process. Other fixtures still need notification actions.
+                instrumentation.uiAutomation.grantRuntimePermission(activity.packageName, POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun setDownloadChannelEnabled(activity: MainActivity, instrumentation: Instrumentation,
+        manager: NotificationManager, enabled: Boolean,
+    ) {
+        fun channelEnabled() = manager.getNotificationChannel(DOWNLOAD_CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
+        if (channelEnabled() == enabled) return
+        instrumentation.runOnMainSync {
+            activity.startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, DOWNLOAD_CHANNEL))
+        }
+        control(activity, instrumentation, "Show notifications", click = true, ownerPackage = "com.android.settings")
+        await("The operating system changed the download channel") { channelEnabled() == enabled }
+        assertTrue(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+        await("Returned to the sample browser") {
+            instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString() == activity.packageName
+        }
+    }
+
     @JvmStatic fun allowNotificationsIfRequested(activity: MainActivity, instrumentation: Instrumentation) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             activity.checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        respondToNotificationRequest(instrumentation, allow = true)
+        await("Notification permission accepted") {
+            activity.checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun respondToNotificationRequest(instrumentation: Instrumentation, allow: Boolean) {
+        val label = if (allow) "Allow" else "Don't allow"
+        val button = if (allow) "permission_allow_button" else "permission_deny_button"
         await("Save requested notification permission") {
             val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
             if (root.packageName?.toString()?.contains("permissioncontroller") != true) return@await false
             val nodes = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
             repeat(128) {
                 val node = nodes.pollFirst() ?: return@await false
-                val allow = node.viewIdResourceName?.endsWith(":id/permission_allow_button") == true ||
-                    node.text?.toString() == "Allow"
-                if (node.isVisibleToUser && allow && clickNode(node)) return@await true
+                val matches = node.viewIdResourceName?.endsWith(":id/$button") == true || node.text?.toString() == label
+                if (node.isVisibleToUser && matches && clickNode(node)) return@await true
                 repeat(node.childCount.coerceAtMost(128 - nodes.size)) { index ->
                     node.getChild(index)?.let(nodes::addLast)
                 }
             }
             false
         }
-        await("Notification permission accepted") {
-            activity.checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        }
     }
 
-    fun control(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false) {
+    fun control(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false,
+        ownerPackage: String = activity.packageName,
+    ) {
         await("Accessible control: $label") {
             val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
-            if (root.packageName?.toString() != activity.packageName) return@await false
+            if (root.packageName?.toString() != ownerPackage) return@await false
             val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
             repeat(192) {
                 val node = queue.pollFirst() ?: return@await false
@@ -412,7 +530,8 @@ object B33DownloadFixture {
         private fun respond(client: Socket) {
             client.soTimeout = 5_000
             val request = client.getInputStream().bufferedReader()
-            val target = request.readLine()?.split(' ')?.getOrNull(1) ?: return
+            val requestLine = request.readLine()?.split(' ') ?: return
+            val target = requestLine.getOrNull(1) ?: return
             val headers = mutableListOf<String>()
             while (true) {
                 val header = request.readLine()
@@ -484,4 +603,6 @@ object B33DownloadFixture {
             const val CHUNK = 16 * 1024
         }
     }
+
+    private const val DOWNLOAD_CHANNEL = "lemma_browser_downloads"
 }
