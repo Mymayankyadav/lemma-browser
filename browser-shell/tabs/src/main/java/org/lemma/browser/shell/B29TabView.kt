@@ -78,6 +78,7 @@ import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.features.MediaPlaybackService
 import org.lemma.browser.shell.features.downloadOrigin
 import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.HistoryControls
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.HistoryVisits
@@ -1144,7 +1145,8 @@ class ManualTabView private constructor(
         registerMenuAction(MenuIds.Bookmark, { _, context ->
             history != null && context.url?.let(::historyAddress) != null
         }) { page, context ->
-            if (context.bookmarkSaved != null) context.url?.let { toggleBookmark(page, it, context.title.orEmpty()) }
+            val displayedSaved = context.bookmarkSaved ?: return@registerMenuAction
+            context.url?.let { applyBookmarkStar(page, it, context.title.orEmpty(), displayedSaved) }
         }
         registerMenuAction(MenuIds.DownloadPage, { _, context -> context.url != null }) { page, _ ->
             downloadPage(PageStamp(page))
@@ -1585,19 +1587,19 @@ class ManualTabView private constructor(
         }
     }
 
-    private fun toggleBookmark(page: Page, url: String, title: String) {
+    private fun applyBookmarkStar(page: Page, url: String, title: String, displayedSaved: Boolean) {
         val store = history ?: return
         val target = historyAddress(url) ?: return
         val stamp = PageStamp(page)
-        store.toggleBookmark(target, title) { result ->
+        store.applyBookmarkStar(target, title, displayedSaved) { result ->
             if (stamp.isCurrent()) result.fold(
-                { saved -> if (saved) showBookmarkSnackbar(stamp, target, title) else showNotice(R.string.browser_bookmark_removed) },
+                { saved -> if (saved != null) showBookmarkSnackbar(stamp, saved) else showNotice(R.string.browser_bookmark_removed) },
                 { showNotice(R.string.history_unavailable) },
             )
         }
     }
 
-    private fun showBookmarkSnackbar(stamp: PageStamp, url: String, title: String) {
+    private fun showBookmarkSnackbar(stamp: PageStamp, saved: Bookmark) {
         hideBookmarkSnackbar()
         val snackbar = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -1608,7 +1610,7 @@ class ManualTabView private constructor(
             addView(menuText(activity, resources.getString(R.string.browser_bookmark_saved), 16), LayoutParams(0, WRAP_CONTENT, 1f))
             addView(menuButton(activity, resources.getString(R.string.browser_bookmark_edit)) {
                 hideBookmarkSnackbar()
-                if (stamp.isCurrent()) editBookmark(stamp, url, title)
+                if (stamp.isCurrent()) editBookmark(stamp, saved)
             })
         }
         val inset = menuDp(activity, 12)
@@ -1631,10 +1633,10 @@ class ManualTabView private constructor(
         bookmarkSnackbar = null
     }
 
-    private fun editBookmark(stamp: PageStamp, url: String, title: String) {
+    private fun editBookmark(stamp: PageStamp, saved: Bookmark) {
         val store = history ?: return
         val editor = EditText(activity).apply {
-            setText(title.take(512))
+            setText(saved.title.take(512))
             setHint(R.string.browser_bookmark_title)
             setSingleLine()
             importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
@@ -1646,12 +1648,11 @@ class ManualTabView private constructor(
             .setPositiveButton(R.string.browser_save) { _, _ ->
                 if (stamp.isCurrent()) {
                     val newTitle = editor.text.toString().trim().take(512)
-                    store.query({
-                        bookmarkByAddress(url)?.let { existing ->
-                            editBookmark(existing.id, newTitle, url)
+                    store.query({ renameSavedBookmark(saved, newTitle) }) { result ->
+                        if (stamp.isCurrent()) {
+                            result.onSuccess { updated -> if (!updated) showNotice(R.string.browser_bookmark_gone) }
+                                .onFailure { showNotice(R.string.history_unavailable) }
                         }
-                    }) { result ->
-                        if (result.isFailure && stamp.isCurrent()) showNotice(R.string.history_unavailable)
                     }
                 }
             }.create()

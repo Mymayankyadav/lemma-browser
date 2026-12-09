@@ -25,6 +25,7 @@
     <string name="browser_bookmark_state">%1$s, %2$s</string>
     <string name="browser_bookmark_saved">Saved to Bookmarks</string>
     <string name="browser_bookmark_removed">Removed from Bookmarks</string>
+    <string name="browser_bookmark_gone">This bookmark no longer exists.</string>
     <string name="browser_bookmark_edit">Edit</string>
     <string name="browser_edit_bookmark">Edit bookmark</string>
     <string name="browser_bookmark_title">Bookmark title</string>
