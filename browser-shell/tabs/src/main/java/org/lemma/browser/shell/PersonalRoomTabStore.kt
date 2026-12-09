@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import org.lemma.browser.shell.tabs.TabDatabase
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.util.concurrent.Callable
+
+internal fun PersonalTabStore.Companion.personal(context: Context, startPage: String): PersonalTabStore {
+    val app = context.applicationContext
+    val file = File(app.noBackupFilesDir, LEGACY_FILE_NAME)
+    val database = File(app.noBackupFilesDir, TabDatabase.FILE_NAME)
+    return PersonalTabStore(file, startPage, PersonalRoomTabStore(app, database, PersonalTabStore(file, startPage)))
+}
+
+private class PersonalRoomTabStore(
+    private val app: Context,
+    private val file: File,
+    private val legacy: PersonalTabStore,
+) : PersonalTabStore.Persistence {
+    private var room: TabDatabase? = null
+
+    private fun database(): TabDatabase = room ?: run {
+        if (!file.exists()) legacy.load()?.let(::seedVersionOne)
+        // ManualTabs publishes a change once this bounded local transaction commits, as in the B7 store.
+        Room.databaseBuilder(app, TabDatabase::class.java, file.absolutePath)
+            .addMigrations(TabDatabase.MIGRATION_1_2)
+            .allowMainThreadQueries()
+            .build().also { room = it }
+    }
+
+    private fun seedVersionOne(snapshot: TabSnapshot) {
+        val temporary = File.createTempFile(file.name, ".pending", file.parentFile)
+        try {
+            SQLiteDatabase.openOrCreateDatabase(temporary, null).use { db ->
+                db.beginTransaction()
+                try {
+                    db.execSQL(TabDatabase.STATUS_V1)
+                    db.execSQL(TabDatabase.OPEN_TABS_V1)
+                    db.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+                    db.execSQL("INSERT INTO room_master_table VALUES (42, ?)", arrayOf(TabDatabase.V1_IDENTITY))
+                    db.execSQL("INSERT INTO tab_snapshot VALUES (1, ?, ?)",
+                        arrayOf<Any?>(snapshot.revision, snapshot.selected))
+                    snapshot.tabs.forEachIndexed { position, tab ->
+                        db.execSQL("INSERT INTO open_tabs VALUES (?, ?, ?)", arrayOf<Any?>(tab.id, tab.address, position))
+                    }
+                    db.version = 1
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            Files.move(temporary.toPath(), file.toPath(), ATOMIC_MOVE)
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    override fun load(): TabSnapshot? = transaction {
+        val dao = snapshot()
+        val status = dao.status() ?: return@transaction null
+        val groups = dao.groups().map { TabGroup(it.id, it.name, colour(it.colour), it.badge, it.collapsed) }
+        val details = dao.details().associateBy { it.id }
+        val tabs = dao.tabs().map { tab ->
+            val detail = details[tab.id]
+            ManualTab(tab.id, tab.address, detail?.title.orEmpty(), detail?.lastTouchedAt ?: 0L,
+                detail?.pinned ?: false, detail?.groupId)
+        }
+        if (tabs.isEmpty()) throw IOException("The personal tab snapshot has no open tabs")
+        val selected = status.selected.takeIf { id -> tabs.any { it.id == id } } ?: tabs.first().id
+        TabSnapshot(status.revision, tabs, selected, groups, dao.recent().mapNotNull { readRecent(it) })
+    }
+
+    override fun save(previous: TabSnapshot, next: TabSnapshot) = transaction {
+        val dao = snapshot()
+        if ((dao.status()?.revision ?: 0L) != previous.revision) throw IOException("Stale personal tab snapshot")
+        val before = if (previous.revision == 0L) emptyList() else previous.tabs
+        if (before.map { it.id to it.address } != next.tabs.map { it.id to it.address }) {
+            dao.clearTabs()
+            dao.putTabs(next.tabs.mapIndexed { position, tab -> TabDatabase.OpenTab(tab.id, tab.address, position) })
+        }
+        val nextIds = next.tabs.mapTo(mutableSetOf(), ManualTab::id)
+        val removed = before.map(ManualTab::id).filterNot(nextIds::contains)
+        if (removed.isNotEmpty()) dao.removeDetails(removed)
+        val oldDetails = before.associate { it.id to it.copy(address = null) }
+        val modified = next.tabs.filter { it.copy(address = null) != oldDetails[it.id] }
+        dao.putDetails(modified.map { TabDatabase.Details(it.id, it.title, it.lastTouchedAt, it.pinned, it.groupId) })
+        if (previous.groups != next.groups) {
+            dao.clearGroups()
+            dao.putGroups(next.groups.mapIndexed { position, group ->
+                TabDatabase.Group(group.id, group.name, group.colour.name, group.badge, group.collapsed, position)
+            })
+        }
+        if (previous.recentlyClosed != next.recentlyClosed) {
+            dao.clearRecent()
+            dao.putRecent(next.recentlyClosed.mapIndexed { position, closed ->
+                TabDatabase.Recent(closed.id, position, writeRecent(closed))
+            })
+        }
+        dao.putStatus(TabDatabase.Status(1, next.revision, checkNotNull(next.selected)))
+    }
+
+    private fun <T> transaction(operation: TabDatabase.() -> T): T = try {
+        val db = database()
+        db.runInTransaction(Callable { db.operation() })
+    } catch (error: RuntimeException) {
+        throw IOException("Personal tab storage failed", error)
+    }
+
+    override fun close() {
+        room?.close()
+        room = null
+    }
+}
+
+private fun colour(raw: String): TabGroupColour = TabGroupColour.entries.firstOrNull { it.name == raw }
+    ?: TabGroupColour.GREY
+
+private fun writeRecent(closed: ClosedTabs): String = JSONObject().apply {
+    put("selected", closed.selected)
+    put("replacementId", closed.replacementId)
+    put("isGroup", closed.isGroup)
+    put("tabs", JSONArray(closed.tabs.zip(closed.positions).map { (tab, position) ->
+        JSONObject().apply {
+            put("id", tab.id)
+            put("address", tab.address)
+            put("title", tab.title)
+            put("lastTouchedAt", tab.lastTouchedAt)
+            put("pinned", tab.pinned)
+            put("groupId", tab.groupId)
+            put("position", position)
+        }
+    }))
+    put("groups", JSONArray(closed.groups.mapIndexed { index, group ->
+        JSONObject().apply {
+            put("id", group.id)
+            put("name", group.name)
+            put("colour", group.colour.name)
+            put("badge", group.badge)
+            put("collapsed", group.collapsed)
+            put("position", closed.groupPositions.getOrNull(index) ?: Int.MAX_VALUE)
+        }
+    }))
+}.toString()
+
+private fun readRecent(row: TabDatabase.Recent): ClosedTabs? = try {
+    val data = JSONObject(row.payload)
+    val tabs = data.getJSONArray("tabs").objects()
+    val groups = data.getJSONArray("groups").objects()
+    ClosedTabs(
+        row.id,
+        tabs.map { tab ->
+            ManualTab(tab.getString("id"), tab.optionalString("address"), tab.getString("title"),
+                tab.getLong("lastTouchedAt"), tab.getBoolean("pinned"), tab.optionalString("groupId"))
+        },
+        groups.map { group ->
+            TabGroup(group.getString("id"), group.getString("name"), colour(group.getString("colour")),
+                group.optionalString("badge"), group.getBoolean("collapsed"))
+        },
+        tabs.map { it.getInt("position") }, data.optionalString("selected"), data.optionalString("replacementId"),
+        data.getBoolean("isGroup"),
+        groups.map { it.optInt("position", Int.MAX_VALUE) },
+    )
+} catch (_: JSONException) {
+    null
+}
+
+private fun JSONObject.optionalString(key: String): String? = if (isNull(key)) null else getString(key)
+
+private fun JSONArray.objects(): List<JSONObject> = List(length(), ::getJSONObject)
