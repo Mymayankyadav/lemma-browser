@@ -16,6 +16,7 @@ import org.lemma.browser.rules.*
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Exercise the real client and authorization Binder while holding service/guard startup. */
@@ -51,7 +52,7 @@ object ResearchAuthorizationFixture {
             AuditDestination("b38-authorization-fixture", NetworkAudit { })).read(URL, null, 1_000,
             PublicResearchReadPermit(URL, access))
         fun connect(held: HeldContext) {
-            val connection = held.connection.get(5, TimeUnit.SECONDS)
+            val connection = held.connection.await("research service binding")
             instrumentation.runOnMainSync {
                 connection.onServiceConnected(ComponentName(context, ResearchDocumentService::class.java), service.binder)
             }
@@ -60,10 +61,10 @@ object ResearchAuthorizationFixture {
         // Revoke after bindService accepted the request, before onServiceConnected can send READ.
         val connecting = HeldContext(context)
         val first = request(connecting)
-        connecting.connection.get(5, TimeUnit.SECONDS)
+        connecting.connection.await("initial research service binding")
         approved.set(false)
         connect(connecting)
-        connecting.released.get(5, TimeUnit.SECONDS)
+        connecting.released.await("revoked research binding release")
         instrumentation.waitForIdleSync()
         check(first.isCompletedExceptionally && messages.isEmpty()) { "A revoked binding sent READ" }
 
@@ -78,11 +79,14 @@ object ResearchAuthorizationFixture {
             val authorization = checkNotNull(data.getBinder("authorization"))
             fun allowed(): Boolean {
                 val answer = CompletableFuture<Boolean>()
-                GuardChannel.call(authorization, GuardChannel.EVALUATE,
-                    Bundle().apply { putString("document", URL) }).accept({
-                    answer.complete(it?.getBoolean("allowed") == true)
-                }, answer::completeExceptionally)
-                return answer.get(5, TimeUnit.SECONDS)
+                // GeckoResult delivers listeners on the Looper that created it.
+                instrumentation.runOnMainSync {
+                    GuardChannel.call(authorization, GuardChannel.EVALUATE,
+                        Bundle().apply { putString("document", URL) }).accept({
+                        answer.complete(it?.getBoolean("allowed") == true)
+                    }, answer::completeExceptionally)
+                }
+                return answer.await("research authorization reply")
             }
             check(allowed()) { "Current approval was not available at navigation" }
             approved.set(false)
@@ -92,8 +96,14 @@ object ResearchAuthorizationFixture {
             check(!allowed()) { "Cancelled request regained authorization" }
         } finally {
             second.cancel(false)
-            starting.released.get(5, TimeUnit.SECONDS)
+            starting.released.await("cancelled research binding release")
         }
+    }
+
+    private fun <T> CompletableFuture<T>.await(stage: String): T = try {
+        get(5, TimeUnit.SECONDS)
+    } catch (error: TimeoutException) {
+        throw AssertionError("Timed out waiting for $stage", error)
     }
 
     private class HeldContext(context: Context) : ContextWrapper(context.applicationContext) {
