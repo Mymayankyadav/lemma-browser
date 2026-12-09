@@ -74,6 +74,26 @@ test('rejects page replay, credentials and foreign origins before the fallback r
   assert.equal(reader.replies.length, 1);
 });
 
+test('only applies a manifest icon to its live document and rejects a foreign candidate', async () => {
+  const requests = [];
+  const reader = documentReader(['/icons/standard.png'], async url => {
+    requests.push(url);
+    return imageResponse();
+  });
+  const live = 'https://fixture.example.invalid/document?synthetic=marker';
+  reader.command({ type: 'read', epoch: 1, preferred: '/icons/manifest.png', document: live });
+  await settle();
+  reader.command({ type: 'read', epoch: 2, preferred: '/icons/stale.png', document: live + '2' });
+  await settle();
+  reader.command({ type: 'read', epoch: 3, preferred: 'https://foreign.example.invalid/icon.png', document: live });
+  await settle();
+  assert.deepEqual(requests, [
+    'https://fixture.example.invalid/icons/manifest.png',
+    'https://fixture.example.invalid/icons/standard.png',
+    'https://fixture.example.invalid/icons/standard.png',
+  ]);
+});
+
 test('Private lock aborts the request and suppresses a late response', async () => {
   let finish;
   let signal;

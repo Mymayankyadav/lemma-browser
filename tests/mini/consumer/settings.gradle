@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MPL-2.0
+pluginManagement {
+    repositories {
+        google {
+            content {
+                includeGroupByRegex 'com[.]android.*'
+                includeGroupByRegex 'com[.]google[.]testing.*'
+                includeGroupByRegex 'androidx[.].*'
+            }
+        }
+        maven {
+            name = 'KotlinPluginCentral'
+            url = uri('https://repo.maven.apache.org/maven2')
+            content { includeModule 'org.jetbrains.kotlin', 'kotlin-gradle-plugin' }
+            metadataSources { gradleMetadata() }
+        }
+        mavenCentral()
+        gradlePluginPortal {
+            content { excludeModule('org.jetbrains.kotlin.android', 'org.jetbrains.kotlin.android.gradle.plugin') }
+        }
+    }
+}
+
+rootProject.name = 'pinned-mini-consumer'
+def kit = file(providers.gradleProperty('browserKitCheckout').get())
+// Reuse the pinned plugin declarations from the Kit's build script.
+rootProject.buildFileName = rootDir.toPath().relativize(new File(kit, 'build.gradle').toPath()).toString()
+include ':browser-shell', ':browser-core'
+project(':browser-shell').projectDir = new File(kit, 'browser-shell')
+project(':browser-core').projectDir = new File(kit, 'browser-core')
+// Configure the real shell without resolving the unrelated core compile dependencies.
+project(':browser-core').buildFileName = 'mini-consumer-config-only.gradle'
+
+gradle.rootProject { consumer ->
+    consumer.apply from: new File(rootDir, 'verify-mini-sources.gradle')
+}

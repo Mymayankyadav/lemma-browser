@@ -302,6 +302,68 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B25ApprovalFixture.runtimeFocusAndHandoff(getActivity(), getInstrumentation());
     }
 
+    public void testB39MiniBrowserTransfersLivePersonalTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            B39MiniBrowserFixture.transfer(activity, getInstrumentation());
+            B39MiniBrowserFixture.deniedNavigationDoesNotFetchIcons(activity, getInstrumentation());
+        });
+    }
+
+    public void testB39MiniBrowserRequestsNoOverlayPermission() {
+        B39MiniBrowserFixture.noOverlayPermission(getActivity());
+    }
+
+    public void testB39MiniBrowserDragClosesAboveFloatingPage() {
+        B39MiniBrowserFixture.dropToClose(getActivity(), getInstrumentation());
+    }
+
+    public void testB39MiniBrowserBubbleDragCanMoveAndClose() {
+        B39MiniBrowserFixture.bubbleDragToClose(getActivity(), getInstrumentation());
+    }
+
+    public void testB39MiniBrowserNarrowDockKeepsOmniboxTarget() {
+        B39MiniBrowserFixture.narrowDockAddress(getActivity(), getInstrumentation());
+    }
+
+    public void testB39MiniBrowserShortDockKeepsPageVisibleWithCompanion() {
+        B39MiniBrowserFixture.shortDockCompanion(getActivity(), getInstrumentation());
+    }
+
+    public void testB39InactiveMiniMemberKeepsFullBrowserDelegates() {
+        B39MiniBrowserFixture.fullTabDelegates(getActivity(), getInstrumentation(), this::clickTabControl);
+    }
+
+    public void testB39InlineAudioLeavesWithoutPictureInPicture() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B39MiniMediaFixture.inlineAudioLeavesWithoutPictureInPicture(
+                        activity, getInstrumentation(), () -> clickTabControl("Play fixture audio")));
+    }
+
+    public void testB39InlineVideoEntersPictureInPicture() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B39MiniMediaFixture.inlineVideoEntersPictureInPicture(
+                        activity, getInstrumentation(), () -> clickTabControl("Play inline fixture video")));
+    }
+
+    public void testB39PlayingFullTabKeepsBubbleControls() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-media.html");
+            awaitManualTitle(activity, "Fixture browser media");
+            B39MiniMediaFixture.playingFullTabKeepsBubbleControls(activity, getInstrumentation(), () -> {
+                clickTabControl("Play fixture audio");
+                awaitManualTitle(activity, "Fixture audio playing");
+            }, this::clickTabControl);
+        });
+    }
+
+    public void testB39MiniTabsShowWindowBadgeUntilEvicted() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B39MiniBrowserFixture.windowBadges(activity, getInstrumentation(), index -> {
+                    clickTabControl("New tab");
+                    enterAddress(activity, CATALOGUE + "b9-links.html?window=" + index);
+                }));
+    }
+
     public void testB30GeckoContextMenusAndOwnerActions() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B30MenuFixture.contextMenus(activity, getInstrumentation()));
