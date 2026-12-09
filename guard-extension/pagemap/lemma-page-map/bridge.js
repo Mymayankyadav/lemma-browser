@@ -308,8 +308,8 @@ async function beginCompanionCapture(options, refuse) {
   const padding = Math.max(2, Math.ceil(3 / scale));
   const opaque = plan.rectangles.map(([x, y, right, bottom]) => [
     Math.max(0, Math.floor(x) - padding), Math.max(0, Math.floor(y) - padding),
-    Math.min(Math.floor(width), Math.ceil(right) + padding),
-    Math.min(Math.floor(height), Math.ceil(bottom) + padding),
+    Math.min(width, Math.ceil(right) + padding),
+    Math.min(height, Math.ceil(bottom) + padding),
   ]).filter(([x, y, right, bottom]) => right > x && bottom > y);
   // Corners at opposite edges bind both axes of the document-to-pixel projection.
   // The Android encoder covers these four small witnesses before encoding.

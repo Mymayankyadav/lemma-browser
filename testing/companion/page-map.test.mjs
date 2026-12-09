@@ -12,6 +12,33 @@ const bridge = await readFile(new URL('bridge.js', assetRoot), 'utf8');
 const page = await readFile(new URL('../fixtures/b34-companion.html', import.meta.url), 'utf8');
 const isolatedAPI = 'const browser = { dom: { openOrClosedShadowRoot(element) { return element.shadowRoot; } } };';
 
+test('a protected control crossing fractional viewport edges is covered to the last pixel', async t => {
+  const shim = isolatedAPI + `
+    const listener = { addListener() {} };
+    browser.runtime = { onMessage: listener, connectNative: () => ({
+      onMessage: listener, onDisconnect: listener, postMessage() {},
+    }) };
+    globalThis.lemmaNativeCompanionCover = () => () => true;
+  `;
+  const html = '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<input type="password" aria-label="Password" style="position:absolute;left:320px;top:365px;width:120px;height:95px">';
+  const browser = await fixtureBrowser(t, { '/': html }, [shim, ...scripts, secureClassifier, bridge]);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 411, height: 454, deviceScaleFactor: 2.625, mobile: true });
+  await browser.load('/');
+  await browser.command('Emulation.setPageScaleFactor', { pageScaleFactor: 1.125 });
+  const plan = await browser.evaluate(`(async () => {
+    lemmaFillFields.enableDetection();
+    return beginCompanionCapture({address: location.href}, () => null);
+  })()`, true);
+  assert.ok(plan);
+  const { width, height } = plan.view;
+  assert.ok(!Number.isInteger(width) && !Number.isInteger(height));
+  const field = plan.rectangles[plan.reasons.indexOf('password')];
+  assert.deepEqual(field.slice(2), [width, height]);
+  assert.ok(plan.opaque.some(([left, top, right, bottom]) =>
+    left <= field[0] && top <= field[1] && right >= width && bottom >= height));
+});
+
 test('S-1 and S-4: the live page-map covers every classified field in page, area and element plans', async t => {
   const browser = await fixtureBrowser(t, { '/': page }, [isolatedAPI, ...scripts, secureClassifier]);
   await browser.load('/');
