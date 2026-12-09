@@ -4,68 +4,298 @@ package org.lemma.browser.shell
 import java.util.UUID
 
 internal const val MAX_TABS = 24
+internal const val MAX_RECENTLY_CLOSED = 25
+internal const val DAY_MILLIS = 24 * 60 * 60 * 1000L
 
-internal data class ManualTab(val id: String, val address: String? = null)
+internal data class ManualTab(
+    val id: String,
+    val address: String? = null,
+    val title: String = "",
+    val lastTouchedAt: Long = 0,
+    val pinned: Boolean = false,
+    val groupId: String? = null,
+) {
+    val host: String? get() = address?.let(::webAddress)?.host
+}
 
-internal data class TabSnapshot(val revision: Long, val tabs: List<ManualTab>, val selected: String?)
+internal data class TabSnapshot(
+    val revision: Long,
+    val tabs: List<ManualTab>,
+    val selected: String?,
+    val groups: List<TabGroup> = emptyList(),
+    val recentlyClosed: List<ClosedTabs> = emptyList(),
+)
 
+internal data class ClosedTabs(
+    val id: String,
+    val tabs: List<ManualTab>,
+    val groups: List<TabGroup>,
+    val positions: List<Int>,
+    val selected: String?,
+    val replacementId: String?,
+    val isGroup: Boolean = false,
+    val groupPositions: List<Int> = emptyList(),
+)
+
+/** The Personal tray retains a start tab and persists. Private tabs are owned by the current tray. */
 internal class ManualTabs(
     restored: TabSnapshot? = null,
     private val retainLastTab: Boolean,
     private val save: (previous: TabSnapshot, next: TabSnapshot) -> Unit = { _, _ -> },
     private val newId: () -> String = { UUID.randomUUID().toString() },
+    private val now: () -> Long = { 0L },
+    private val startPage: String? = null,
 ) {
-    var snapshot: TabSnapshot = restored ?: fresh(0L)
+    // Private only keeps the ID of the current Undo token. The tray owns its short-lived contents.
+    private var undoId: String? = null
+    // Only replacements created in this process and never used by the owner may be discarded.
+    // A URL equal to the start page is not evidence that the tab has no live browsing history.
+    private val unusedReplacements = mutableSetOf<String>()
+    var snapshot: TabSnapshot = (if (retainLastTab) restored else null) ?: fresh()
         private set
 
+    val tabGroups = TabGroups { name, colour, badge -> createGroup(name, colour, emptyList(), badge) }
+
     fun initialize() {
-        if (snapshot.revision == 0L) commit(snapshot.tabs, snapshot.selected)
+        if (snapshot.revision == 0L) commit(snapshot)
     }
 
     fun open() {
-        if (snapshot.tabs.size >= MAX_TABS) return
-        val tab = ManualTab(newId())
+        insert(listOf(null))
+    }
+
+    /** Returns accepted input indices so the sending Personal tray can remove exactly those tabs. */
+    fun openAddresses(addresses: List<String>): Set<Int> = insert(addresses).indices.toSet()
+
+    private fun insert(addresses: List<String?>): List<ManualTab> {
+        val batch = addresses.take(MAX_TABS - snapshot.tabs.size).map { ManualTab(newId(), it, lastTouchedAt = now()) }
+        if (batch.isEmpty()) return batch
         val ordered = snapshot.tabs.toMutableList()
-        val index = ordered.indexOfFirst { it.id == snapshot.selected }
-        ordered.add(index + 1, tab)
-        commit(ordered, tab.id)
+        val selectedIndex = ordered.indexOfFirst { it.id == snapshot.selected }
+        val pinnedCount = ordered.count(ManualTab::pinned)
+        ordered.addAll(maxOf(selectedIndex + 1, pinnedCount), batch)
+        commit(snapshot.copy(tabs = ordered, selected = batch.last().id))
+        return batch
     }
 
     fun select(id: String) {
-        if (id != snapshot.selected && snapshot.tabs.any { it.id == id }) commit(snapshot.tabs, id)
+        if (id == snapshot.selected || snapshot.tabs.none { it.id == id }) return
+        unusedReplacements.remove(id)
+        val tabs = snapshot.tabs.map { if (it.id == id) it.copy(lastTouchedAt = now()) else it }
+        commit(snapshot.copy(tabs = tabs, selected = id))
     }
 
-    fun close(id: String) {
-        val index = snapshot.tabs.indexOfFirst { it.id == id }
-        if (index < 0) return
-        val remaining = snapshot.tabs.toMutableList().apply { removeAt(index) }
-        if (remaining.isEmpty() && retainLastTab) {
-            val replacement = fresh(snapshot.revision)
-            commit(replacement.tabs, replacement.selected)
-            return
-        }
-        val selection = if (snapshot.selected == id) {
-            remaining.getOrNull(minOf(index, remaining.lastIndex))?.id
-        } else {
-            snapshot.selected
-        }
-        commit(remaining, selection)
+    fun touch(id: String) {
+        unusedReplacements.remove(id)
+        updateTab(id) { it.copy(lastTouchedAt = now()) }
     }
 
     fun remember(id: String, address: String?) {
-        val tab = snapshot.tabs.firstOrNull { it.id == id } ?: return
-        if (tab.address == address) return
-        commit(snapshot.tabs.map { if (it.id == id) tab.copy(address = address) else it }, snapshot.selected)
+        if (address != null && address != startPage) unusedReplacements.remove(id)
+        updateTab(id) {
+            if (it.address == address) it else it.copy(address = address, title = "")
+        }
     }
 
-    private fun commit(tabs: List<ManualTab>, selected: String?) {
-        val next = TabSnapshot(Math.addExact(snapshot.revision, 1), tabs, selected)
-        save(snapshot, next)
+    fun rememberTitle(id: String, title: String) = updateTab(id) { it.copy(title = title.take(512)) }
+
+    fun pin(id: String, pinned: Boolean) {
+        val tab = snapshot.tabs.firstOrNull { it.id == id } ?: return
+        if (tab.pinned == pinned) return
+        val tabs = snapshot.tabs.filterNot { it.id == id }.toMutableList()
+        tabs.add(tabs.count(ManualTab::pinned), tab.copy(pinned = pinned))
+        commit(snapshot.copy(tabs = tabs))
+    }
+
+    fun reorder(id: String, targetId: String, grouped: Boolean = true, groupMembers: Set<String>? = null) {
+        val order = if (grouped) groupedTabOrder(snapshot.tabs, groupMembers) else snapshot.tabs
+        val from = order.indexOfFirst { it.id == id }
+        val targetIndex = order.indexOfFirst { it.id == targetId }
+        if (from == targetIndex || from < 0 || targetIndex < 0) return
+        val moving = order[from]
+        val target = order[targetIndex]
+        if (moving.pinned != target.pinned) return
+        fun visibleGroup(tab: ManualTab) = tab.groupId.takeIf {
+            grouped && !tab.pinned && (groupMembers == null || tab.id in groupMembers)
+        }
+        val targetGroup = visibleGroup(target)
+        val crossesGroup = grouped && !moving.pinned && visibleGroup(moving) != targetGroup
+        // A short drop reorders; joining the target group requires the separate 500 ms dwell.
+        // Place outside its whole block, never at an invisible position between its members.
+        val to = if (crossesGroup && targetGroup != null) {
+            if (from < targetIndex) order.indexOfLast { visibleGroup(it) == targetGroup }
+            else order.indexOfFirst { visibleGroup(it) == targetGroup }
+        } else targetIndex
+        val tabs = order.toMutableList()
+        tabs.removeAt(from)
+        tabs.add(to, if (crossesGroup) moving.copy(groupId = null) else moving)
+        val groups = snapshot.groups.filter { group ->
+            group.id != moving.groupId || tabs.any { it.groupId == group.id }
+        }
+        commit(snapshot.copy(tabs = pinnedFirst(tabs), groups = groups))
+    }
+
+    fun search(query: String): List<ManualTab> {
+        val text = query.trim()
+        return snapshot.tabs.filter { tab ->
+            tab.title.contains(text, ignoreCase = true) || tab.host?.contains(text, ignoreCase = true) == true
+        }
+    }
+
+    fun inactiveTabs(days: Int): List<ManualTab> {
+        if (days !in setOf(7, 14, 21, 30)) return emptyList()
+        val cutoff = now() - days * DAY_MILLIS
+        return snapshot.tabs.filter { !it.pinned && it.lastTouchedAt <= cutoff }
+    }
+
+    fun createGroup(name: String, colour: TabGroupColour, ids: Collection<String>, badge: String? = null): TabGroup {
+        val group = TabGroup(UUID.randomUUID().toString(), groupName(name), colour, badge?.take(64))
+        assignGroup(ids, group.id, snapshot.groups + group)
+        return group
+    }
+
+    fun groupTogether(id: String, targetId: String, name: String): TabGroup? {
+        if (id == targetId || snapshot.tabs.none { it.id == id }) return null
+        val target = snapshot.tabs.firstOrNull { it.id == targetId } ?: return null
+        val existing = snapshot.groups.firstOrNull { it.id == target.groupId }
+        if (existing != null) {
+            addToGroup(listOf(id), existing.id)
+            return existing
+        }
+        val colour = TabGroupColour.entries[snapshot.groups.size % TabGroupColour.entries.size]
+        return createGroup(name, colour, listOf(id, targetId))
+    }
+
+    fun addToGroup(ids: Collection<String>, groupId: String) {
+        if (snapshot.groups.any { it.id == groupId }) assignGroup(ids, groupId, snapshot.groups)
+    }
+
+    fun renameGroup(id: String, name: String) = updateGroup(id) { it.copy(name = groupName(name)) }
+
+    fun changeGroupColour(id: String, colour: TabGroupColour) = updateGroup(id) { it.copy(colour = colour) }
+
+    fun setGroupCollapsed(id: String, collapsed: Boolean) = updateGroup(id) { it.copy(collapsed = collapsed) }
+
+    fun ungroup(id: String) {
+        val tabs = snapshot.tabs.map { if (it.groupId == id) it.copy(groupId = null) else it }
+        commit(snapshot.copy(tabs = tabs, groups = snapshot.groups.filterNot { it.id == id }))
+    }
+
+    fun close(id: String): ClosedTabs? = closeTabs(listOf(id))
+
+    fun closeTabs(ids: Collection<String>): ClosedTabs? = remove(ids.toSet())
+
+    fun closeGroup(id: String): ClosedTabs? {
+        val group = snapshot.groups.firstOrNull { it.id == id } ?: return null
+        return remove(snapshot.tabs.filter { it.groupId == id }.map(ManualTab::id).toSet(), group)
+    }
+
+    fun removeForPrivate(ids: Collection<String>) {
+        remove(ids.toSet(), record = false)
+    }
+
+    private fun remove(ids: Set<String>, group: TabGroup? = null, record: Boolean = true): ClosedTabs? {
+        val removed = snapshot.tabs.withIndex().filter { it.value.id in ids }
+        if (removed.isEmpty() && group == null) return null
+        val remaining = snapshot.tabs.filterNot { it.id in ids }
+        val replacement = if (remaining.isEmpty() && retainLastTab) fresh().tabs.single() else null
+        val open = replacement?.let(::listOf) ?: remaining
+        val selectedIndex = snapshot.tabs.indexOfFirst { it.id == snapshot.selected }
+        val selected = when {
+            replacement != null -> replacement.id
+            snapshot.selected !in ids -> snapshot.selected
+            else -> remaining.firstOrNull { tab -> snapshot.tabs.indexOf(tab) > selectedIndex }?.id
+                ?: remaining.lastOrNull()?.id
+        }
+        val affectedGroups = removed.mapNotNull { it.value.groupId }.toSet() + listOfNotNull(group?.id)
+        val liveGroups = remaining.mapNotNull(ManualTab::groupId).toSet()
+        val groups = snapshot.groups.filter { it.id !in affectedGroups || it.id in liveGroups }
+        val undo = if (record) closed(removed, group, replacement?.id) else null
+        val recent = when {
+            !retainLastTab || undo == null -> snapshot.recentlyClosed
+            group != null || removed.size == 1 -> (listOf(undo) + snapshot.recentlyClosed).take(MAX_RECENTLY_CLOSED)
+            else -> (removed.map { closed(listOf(it), null, replacement?.id) } + snapshot.recentlyClosed)
+                .take(MAX_RECENTLY_CLOSED)
+        }
+        commit(snapshot.copy(tabs = open, selected = selected, groups = groups, recentlyClosed = recent))
+        unusedReplacements.removeAll(ids)
+        replacement?.let { unusedReplacements.add(it.id) }
+        if (undo != null) undoId = undo.id
+        return undo
+    }
+
+    private fun closed(removed: List<IndexedValue<ManualTab>>, group: TabGroup?, replacementId: String?): ClosedTabs {
+        val tabs = removed.map { it.value }
+        val groupIds = tabs.mapNotNull(ManualTab::groupId).toSet() + listOfNotNull(group?.id)
+        val groups = snapshot.groups.withIndex().filter { it.value.id in groupIds }
+        return ClosedTabs(
+            UUID.randomUUID().toString(), tabs, groups.map { it.value },
+            removed.map { it.index }, snapshot.selected?.takeIf { id -> tabs.any { it.id == id } },
+            replacementId, isGroup = group != null, groupPositions = groups.map { it.index },
+        )
+    }
+
+    fun restore(entry: ClosedTabs): Boolean {
+        val closed = snapshot.recentlyClosed.firstOrNull { it.id == entry.id }
+            ?: entry.takeIf { it.id == undoId } ?: return false
+        val restoring = closed.tabs.map(ManualTab::id).toSet()
+        val needsReplacementSlot = snapshot.tabs.size + restoring.size > MAX_TABS
+        val open = snapshot.tabs.filterNot {
+            snapshot.tabs.size == 1 && (it.id == closed.replacementId || needsReplacementSlot) &&
+                it.id in unusedReplacements &&
+                !it.pinned && it.groupId == null
+        }.toMutableList()
+        if (open.size + restoring.size > MAX_TABS || open.any { it.id in restoring }) return false
+        closed.tabs.zip(closed.positions).forEach { (tab, position) -> open.add(position.coerceIn(0, open.size), tab) }
+        val groups = snapshot.groups.toMutableList()
+        closed.groups.forEachIndexed { index, group ->
+            if (groups.none { it.id == group.id }) {
+                val position = closed.groupPositions.getOrNull(index) ?: groups.size
+                groups.add(position.coerceIn(0, groups.size), group)
+            }
+        }
+        val selected = closed.selected ?: snapshot.selected?.takeIf { id -> open.any { it.id == id } }
+            ?: open.firstOrNull()?.id
+        val recent = snapshot.recentlyClosed.filterNot { recent ->
+            recent.id == closed.id || recent.tabs.any { it.id in restoring }
+        }
+        commit(snapshot.copy(tabs = pinnedFirst(open), selected = selected, groups = groups, recentlyClosed = recent))
+        unusedReplacements.retainAll(open.map(ManualTab::id).toSet())
+        if (closed.id == undoId) undoId = null
+        return true
+    }
+
+    private fun updateTab(id: String, change: (ManualTab) -> ManualTab) {
+        val tabs = snapshot.tabs.map { if (it.id == id) change(it) else it }
+        commit(snapshot.copy(tabs = tabs))
+    }
+
+    private fun updateGroup(id: String, change: (TabGroup) -> TabGroup) {
+        val groups = snapshot.groups.map { if (it.id == id) change(it) else it }
+        commit(snapshot.copy(groups = groups))
+    }
+
+    private fun assignGroup(ids: Collection<String>, groupId: String, groups: List<TabGroup>) {
+        val reassign = ids.toSet()
+        val affected = snapshot.tabs.filter { it.id in reassign }.mapNotNull(ManualTab::groupId).toSet()
+        val tabs = snapshot.tabs.map { if (it.id in reassign) it.copy(groupId = groupId) else it }
+        val used = tabs.mapNotNull(ManualTab::groupId).toSet()
+        commit(snapshot.copy(tabs = tabs, groups = groups.filter { it.id !in affected || it.id in used }))
+    }
+
+    private fun groupName(name: String): String = name.trim().take(120).also { require(it.isNotEmpty()) }
+
+    private fun pinnedFirst(tabs: List<ManualTab>): List<ManualTab> = tabs.sortedByDescending(ManualTab::pinned)
+
+    private fun commit(candidate: TabSnapshot) {
+        if (snapshot.revision != 0L && snapshot == candidate) return
+        val next = candidate.copy(revision = Math.addExact(snapshot.revision, 1))
+        if (retainLastTab) save(snapshot, next)
         snapshot = next
     }
 
-    private fun fresh(revision: Long): TabSnapshot {
-        val tab = ManualTab(newId())
-        return TabSnapshot(revision, listOf(tab), tab.id)
+    private fun fresh(): TabSnapshot {
+        val tab = ManualTab(newId(), lastTouchedAt = now())
+        return TabSnapshot(0L, listOf(tab), tab.id)
     }
 }
