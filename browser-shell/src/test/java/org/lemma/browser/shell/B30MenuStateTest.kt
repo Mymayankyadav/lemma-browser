@@ -41,7 +41,7 @@ class B30MenuStateTest {
     @Test fun backgroundTabPersistsOneSnapshotWithOriginalSelection() {
         val before = TabSnapshot(4, listOf(ManualTab("a"), ManualTab("b")), "a")
         val writes = mutableListOf<Pair<TabSnapshot, TabSnapshot>>()
-        val after = menuPersistBackground(before, "new", "https://example.test/file") { old, next -> writes += old to next }
+        val after = menuPersistBackground(before, "new", "https://example.test/file", 100) { old, next -> writes += old to next }
         assertEquals(listOf("a", "new", "b"), after.tabs.map { it.id })
         assertEquals("a", after.selected)
         assertEquals(5L, after.revision)
@@ -49,21 +49,24 @@ class B30MenuStateTest {
         assertEquals(listOf("a", "b"), before.tabs.map { it.id })
         var live = before
         try {
-            live = menuPersistBackground(before, "failed", null) { _, _ -> throw IOException("Full disk") }
+            live = menuPersistBackground(before, "failed", null, 100) { _, _ -> throw IOException("Full disk") }
             fail("A failed write must not publish the next tab state")
         } catch (_: IOException) { assertSame(before, live) }
     }
 
-    @Test fun backgroundInsertionPreservesThePinnedPrefixGroupsAndUndoHistory() {
+    @Test fun backgroundInsertionIsActiveAndPreservesPinnedTabsGroupsAndUndoHistory() {
+        val now = 1_700_000_000_000L
         val group = TabGroup("group", "Study", TabGroupColour.BLUE)
         val closed = ClosedTabs("undo", listOf(ManualTab("closed")), emptyList(), listOf(1), "closed", null)
         val before = TabSnapshot(4, listOf(ManualTab("a", pinned = true), ManualTab("b", pinned = true),
             ManualTab("c", groupId = group.id)), "a", listOf(group), listOf(closed))
-        val after = menuBackgroundSnapshot(before, "new", "https://example.test/file")
+        val after = menuBackgroundSnapshot(before, "new", "https://example.test/file", now)
         assertEquals(listOf("a", "b", "new", "c"), after.tabs.map(ManualTab::id))
         assertEquals(before.selected, after.selected)
         assertEquals(before.groups, after.groups)
         assertEquals(before.recentlyClosed, after.recentlyClosed)
+        assertEquals(now, after.tabs.first { it.id == "new" }.lastTouchedAt)
+        assertFalse(ManualTabs(after, retainLastTab = true, now = { now }).inactiveTabs(14).any { it.id == "new" })
     }
 
     @Test fun pictureInPictureRequiresBothFullscreenAcknowledgmentsForTheExactTarget() {

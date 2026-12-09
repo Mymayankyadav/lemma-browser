@@ -132,6 +132,7 @@ class ManualTabView private constructor(
         },
         retainLastTab = !privateMode,
         save = { before, after -> store?.save(before, after) },
+        now = System::currentTimeMillis,
     )
     private val pages = mutableMapOf<String, Page>()
     private val popups = mutableListOf<Page>()
@@ -580,10 +581,13 @@ class ManualTabView private constructor(
         val id = java.util.UUID.randomUUID().toString()
         try {
             // Persist the insertion and unchanged selection together; a failed write changes neither.
-            val next = menuPersistBackground(before, id, store?.addressFor(url)) { previous, after ->
+            val next = menuPersistBackground(before, id, store?.addressFor(url), System.currentTimeMillis()) { previous, after ->
                 store?.save(previous, after)
             }
-            tabs = ManualTabs(next, retainLastTab = true, save = { previous, after -> store?.save(previous, after) })
+            tabs = ManualTabs(
+                next, retainLastTab = true, save = { previous, after -> store?.save(previous, after) },
+                now = System::currentTimeMillis,
+            )
             pages[id] = Page(id, url, checkInitialAttachment = true)
             renderTray(next)
         } catch (_: IOException) {
@@ -2491,17 +2495,17 @@ internal class MenuFocusHandoff(
 internal fun menuSameMediaElement(first: MenuContext, second: MenuContext): Boolean =
     !first.mediaElementId.isNullOrBlank() && first.mediaElementId == second.mediaElementId && first.url == second.url
 
-internal fun menuBackgroundSnapshot(before: TabSnapshot, id: String, address: String?): TabSnapshot {
+internal fun menuBackgroundSnapshot(before: TabSnapshot, id: String, address: String?, openedAt: Long): TabSnapshot {
     require(before.tabs.none { it.id == id } && before.tabs.size < MAX_TABS)
     val items = before.tabs.toMutableList()
     val selectedIndex = items.indexOfFirst { it.id == before.selected }
-    items.add(maxOf(selectedIndex + 1, items.count(ManualTab::pinned)), ManualTab(id, address))
+    items.add(maxOf(selectedIndex + 1, items.count(ManualTab::pinned)), ManualTab(id, address, lastTouchedAt = openedAt))
     return before.copy(revision = Math.addExact(before.revision, 1), tabs = items)
 }
 
 internal fun menuPersistBackground(
-    before: TabSnapshot, id: String, address: String?, save: (TabSnapshot, TabSnapshot) -> Unit,
-): TabSnapshot = menuBackgroundSnapshot(before, id, address).also { save(before, it) }
+    before: TabSnapshot, id: String, address: String?, openedAt: Long, save: (TabSnapshot, TabSnapshot) -> Unit,
+): TabSnapshot = menuBackgroundSnapshot(before, id, address, openedAt).also { save(before, it) }
 
 internal fun menuCanEnterPictureInPicture(
     requested: String?, current: String?, elementFullscreen: Boolean, pageFullscreen: Boolean, currentPage: Boolean,

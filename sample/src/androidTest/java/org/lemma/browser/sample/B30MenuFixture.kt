@@ -68,7 +68,6 @@ object B30MenuFixture {
     @JvmStatic
     fun contextMenus(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
-            run.click("1 tab")
             val link = run.openContext("link", ContextElement.TYPE_NONE)
             check(link.linkUri == LINK && link.textContent == LINK_TEXT)
             run.node(LINK_TEXT, ShellR.id.browser_menu_sheet)
@@ -95,14 +94,13 @@ object B30MenuFixture {
             run.node("2 tabs")
             check(instrumentation.onUi { run.tray.selectedPersonalTab() == first && activity.title.toString() == run.expectedTitle("link") })
             run.click("2 tabs")
-            check(run.node("Personal tab 1").isSelected)
-            check(!run.node("Personal tab 2").isSelected)
-            run.click("Personal tab 2")
+            val cards = run.tabCards(2)
+            check(cards.first().isSelected && !cards.last().isSelected)
+            check(cards.last().performAction(AccessibilityNodeInfo.ACTION_CLICK))
             await("the book opening in a separate Gecko tab") {
                 instrumentation.onUi { activity.title.toString() == "Sample book record" }.takeIf { it }
             }
             check(instrumentation.onUi { run.tray.selectedPersonalTab()?.let { it.id != first.id && it.address == LINK } } == true)
-            run.click("2 tabs")
 
             val image = run.openContext("image", ContextElement.TYPE_IMAGE)
             check(image.altText == "Synthetic orange swatch" && image.srcUri == run.assets.swatchUrl)
@@ -147,11 +145,10 @@ object B30MenuFixture {
             run.click("Open in new tab", ShellR.id.browser_menu_sheet)
             run.node("3 tabs")
             run.click("3 tabs")
-            run.click("Personal tab 3")
+            check(run.tabCards(3).last().performAction(AccessibilityNodeInfo.ACTION_CLICK))
             run.node("Could not save the download.")
             await("the protected attachment response") { run.assets.served.contains("b30-attachment.bin").takeIf { it } }
             check(!run.hasNode("Download file?"))
-            run.click("3 tabs")
 
             val audio = run.openContext("audio", ContextElement.TYPE_AUDIO)
             check(audio.srcUri == TONE)
@@ -213,7 +210,6 @@ object B30MenuFixture {
     @JvmStatic
     fun repeatedImageContext(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
-            run.click("1 tab")
             run.enableInputLogging()
             checkRepeatedImageContext(run)
         }
@@ -232,7 +228,6 @@ object B30MenuFixture {
     @JvmStatic
     fun ordinaryAttachment(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
-            run.click("1 tab")
             run.load("auth-seed")
             run.load("gzip-link")
             run.click("Download fixture gzip export")
@@ -244,7 +239,6 @@ object B30MenuFixture {
     @JvmStatic
     fun accessibility(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
-            run.click("1 tab")
             run.load("link")
             run.load("image")
             run.goBackToLink()
@@ -495,6 +489,7 @@ object B30MenuFixture {
             // A repeated URL/title cannot prove that Gecko painted the newly requested document.
             if (target != "auth-seed") navigationEpochs[target] = ++navigationSequence
             instrumentation.onUi {
+                tray.openOmnibox()
                 val address = activity.findViewById<EditText>(ShellR.id.browser_address)
                 address.setText(url(target))
                 address.onEditorAction(EditorInfo.IME_ACTION_GO)
@@ -843,6 +838,12 @@ object B30MenuFixture {
         fun node(label: String, panel: Int? = null): AccessibilityNodeInfo =
             await("the Android accessibility node for $label") { findNode(label, panel) }
 
+        fun tabCards(count: Int): List<AccessibilityNodeInfo> = await("$count tab switcher cards") {
+            automation.rootInActiveWindow?.descendants()?.filter {
+                it.isVisibleToUser && it.viewIdResourceName?.endsWith("/tab_switcher_tab") == true
+            }?.toList()?.takeIf { it.size == count }
+        }
+
         fun hasNode(label: String) = findNode(label, null) != null
 
         fun checkPictureInPicture() {
@@ -902,7 +903,7 @@ object B30MenuFixture {
                 instrumentation.onUi { checkNotNull(gecko().session).exitFullScreen() }
                 await("the native browser chrome returning after picture-in-picture") {
                     instrumentation.onUi {
-                        val address = tray.findViewById<View>(ShellR.id.browser_address)
+                        val address = tray.findViewById<View>(ShellR.id.browser_omnibox_pill)
                         (!activity.isInPictureInPictureMode && activity.hasWindowFocus() &&
                             address?.isShown == true && address.getGlobalVisibleRect(Rect())).takeIf { it }
                     }
@@ -948,7 +949,7 @@ object B30MenuFixture {
         }
 
         fun checkPendingBookmark() = instrumentation.onUi {
-            val menu = tray.descendants().filterIsInstance<Button>().first { it.text.toString() == "Menu" }
+            val menu = checkNotNull(tray.findViewById<View>(ShellR.id.browser_menu))
             check(menu.performClick())
             val sheet = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull { it.findViewById<View>(ShellR.id.browser_menu_sheet) }
             val bookmark = checkNotNull(sheet).actions().first { it.spokenLabel() == "Bookmark" }
