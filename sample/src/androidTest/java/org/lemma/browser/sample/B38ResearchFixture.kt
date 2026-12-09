@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
-import android.app.Instrumentation
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Instrumentation
+import android.app.KeyguardManager
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import org.lemma.browser.guard.AuditDestination
 import org.lemma.browser.guard.NetworkAudit
@@ -25,8 +30,16 @@ internal object B38ResearchFixture {
         lateinit var feature: ResearchFeature
         lateinit var controller: ResearchRunController
         lateinit var view: ResearchWatchView
+        lateinit var browserContent: View
+        val power = requireNotNull(activity.getSystemService(PowerManager::class.java))
+        val keyguard = requireNotNull(activity.getSystemService(KeyguardManager::class.java))
+        val automation = instrumentation.uiAutomation
+        val accessibility = automation.serviceInfo
+        val originalFlags = accessibility.flags
+        var screenNeedsWake = false
         var starts = 0
         instrumentation.b38OnUi {
+            browserContent = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
             val tray = activity.researchTabTray
             feature = checkNotNull(ResearchFeature.install(
                 activity, ResearchDistribution.CANARY, privateHost = false,
@@ -63,6 +76,16 @@ internal object B38ResearchFixture {
             activity.setContentView(view)
             view.setForeground(true)
         }
+
+        fun wakeAndUnlock() {
+            instrumentation.runShell("input keyevent 224")
+            instrumentation.runShell("wm dismiss-keyguard")
+            waitFor("research focus after wake") {
+                power.isInteractive && !keyguard.isKeyguardLocked && instrumentation.b38OnUi { view.hasWindowFocus() }
+            }
+            screenNeedsWake = false
+        }
+
         try {
             waitFor("research surface focus") { instrumentation.b38OnUi { view.hasWindowFocus() } }
             instrumentation.b38OnUi {
@@ -70,11 +93,10 @@ internal object B38ResearchFixture {
             }
             waitFor("setup owns focus") { instrumentation.b38OnUi { !view.hasWindowFocus() } }
             check(instrumentation.b38OnUi { starts == 0 })
-            val accessibility = instrumentation.uiAutomation.serviceInfo
             accessibility.flags = accessibility.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-            instrumentation.uiAutomation.serviceInfo = accessibility
+            automation.serviceInfo = accessibility
             waitFor("setup Start action") {
-                val root = instrumentation.uiAutomation.rootInActiveWindow
+                val root = automation.rootInActiveWindow
                 val button = root?.findAccessibilityNodeInfosByViewId("org.lemma.browser.sample:id/research_start_button")?.firstOrNull()
                 button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             }
@@ -113,18 +135,17 @@ internal object B38ResearchFixture {
             }
 
             // A real screen-off broadcast exercises lock observation in the native view.
-            instrumentation.uiAutomation.executeShellCommand("input keyevent 223").close()
+            screenNeedsWake = true
+            instrumentation.runShell("input keyevent 223")
             waitFor("visible research pause on lock") {
-                instrumentation.b38OnUi { controller.progress()?.state == ResearchState.PAUSED }
+                !power.isInteractive && instrumentation.b38OnUi { controller.progress()?.state == ResearchState.PAUSED }
             }
             instrumentation.b38OnUi {
                 view.refreshWatchState()
                 check(!controller.resume())
                 check(loads.last().isCancelled)
             }
-            instrumentation.uiAutomation.executeShellCommand("input keyevent 224").close()
-            instrumentation.uiAutomation.executeShellCommand("wm dismiss-keyguard").close()
-            waitFor("research focus after wake") { instrumentation.b38OnUi { view.hasWindowFocus() } }
+            wakeAndUnlock()
             instrumentation.b38OnUi {
                 view.setForeground(true)
                 view.refreshWatchState()
@@ -138,9 +159,21 @@ internal object B38ResearchFixture {
                 check(stops.size == 1)
             }
         } finally {
-            instrumentation.uiAutomation.executeShellCommand("input keyevent 224").close()
-            instrumentation.uiAutomation.executeShellCommand("wm dismiss-keyguard").close()
-            instrumentation.b38OnUi { feature.close() }
+            try {
+                if (screenNeedsWake) wakeAndUnlock()
+            } finally {
+                accessibility.flags = originalFlags
+                automation.serviceInfo = accessibility
+                instrumentation.b38OnUi {
+                    feature.close()
+                    activity.setContentView(browserContent)
+                }
+            }
+        }
+        waitFor("restored browser focus") {
+            power.isInteractive && !keyguard.isKeyguardLocked && instrumentation.b38OnUi {
+                browserContent.isAttachedToWindow && activity.hasWindowFocus()
+            }
         }
     }
 
@@ -156,6 +189,10 @@ internal object B38ResearchFixture {
             check(SystemClock.elapsedRealtime() < deadline) { "Timed out waiting for $label" }
             SystemClock.sleep(25)
         }
+    }
+
+    private fun Instrumentation.runShell(command: String) {
+        ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command)).use { it.readBytes() }
     }
 }
 

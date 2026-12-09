@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
         setContentView(researchFixture ?: tray)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!tray.isShown || !tray.onBackPressed()) {
+                if (researchFixture?.isShown == true || !tray.onBackPressed()) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
                     isEnabled = true

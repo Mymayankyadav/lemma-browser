@@ -88,7 +88,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB38QueuedResearchRechecksApprovalBeforeServiceRead() {
-        org.lemma.browser.guard.ResearchAuthorizationFixture.run(getActivity(), getInstrumentation());
+        org.lemma.browser.guard.ResearchAuthorizationFixture.run(getInstrumentation().getTargetContext(), getInstrumentation());
     }
 
     public void testB38ReadRecipesInitializeAndResolveBoundedArguments() {
