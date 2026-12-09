@@ -405,13 +405,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
-        // Reproduce a previous fixture leaving its HTTP authentication tab selected at shutdown.
-        Context context = getInstrumentation().getTargetContext();
-        PersonalTabsFixture.reset(context);
-        String tab = "00000000-0000-4000-8000-000000000048";
-        String previousSession = "lemma-tabs-v1\t1\t" + tab + "\t1\n" + tab + "\t" + CATALOGUE + "b9/auth\n";
-        Files.write(PersonalTabsFixture.snapshot(context).toPath(), previousSession.getBytes(StandardCharsets.UTF_8));
-
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();
         connection.setConnectTimeout(5000);
@@ -426,6 +419,13 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         } finally {
             connection.disconnect();
         }
+
+        // Reproduce a previous fixture leaving its HTTP authentication tab selected at shutdown.
+        Context context = getInstrumentation().getTargetContext();
+        PersonalTabsFixture.reset(context);
+        String tab = "00000000-0000-4000-8000-000000000048";
+        String previousSession = "lemma-tabs-v1\t1\t" + tab + "\t1\n" + tab + "\t" + CATALOGUE + "b9/auth\n";
+        Files.write(PersonalTabsFixture.snapshot(context).toPath(), previousSession.getBytes(StandardCharsets.UTF_8));
 
         awaitCatalogueTitle(openFreshPersonalTabs());
     }
