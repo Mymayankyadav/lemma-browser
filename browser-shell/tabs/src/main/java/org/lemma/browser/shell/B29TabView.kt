@@ -356,6 +356,9 @@ class ManualTabView private constructor(
         return SelectedTab(page.tabId ?: return null, page.actionAddress ?: return null)
     }
 
+    internal fun selectedPersonalSession(tab: SelectedTab): GeckoSession? =
+        attached?.session?.takeIf { selectedPersonalTab() == tab && it.isOpen && !it.settings.usePrivateMode }
+
     /** Lends a rendered Personal tab to the mini host. The full shell retains ownership. */
     fun personalTabForMini(id: String): MiniPersonalTab<GeckoSession>? {
         if (closed || privateMode || tabs.snapshot.tabs.none { it.id == id }) return null
@@ -1731,6 +1734,12 @@ class ManualTabView private constructor(
         }
         private val rewind = menuButton(activity, resources.getString(R.string.browser_media_rewind)) { seek(-10.0) }
         private val advance = menuButton(activity, resources.getString(R.string.browser_media_advance)) { seek(10.0) }
+        private val save = menuButton(activity, resources.getString(R.string.browser_media_save_options)) {
+            if (stamp.isCurrent() && page.hasMediaTarget(context)) menuRegistry.perform(MenuIds.MediaSaveOptions, context)
+        }.apply {
+            contentDescription = text
+            text = "⋯"
+        }
         val view = HorizontalScrollView(activity).apply {
             id = R.id.browser_media_controls_panel
             background = menuBackground(activity, R.color.browser_menu_surface, 18, border = true)
@@ -1743,6 +1752,7 @@ class ManualTabView private constructor(
                 addView(play)
                 addView(rewind)
                 addView(advance)
+                addView(save)
                 addView(menuButton(activity, resources.getString(R.string.browser_media_close_controls), ::hideMediaControls))
             })
         }
@@ -1756,6 +1766,7 @@ class ManualTabView private constructor(
             val seekable = page.canSeek(context)
             rewind.visibility = if (seekable) VISIBLE else GONE
             advance.visibility = if (seekable) VISIBLE else GONE
+            save.visibility = if (menuRegistry.isAvailable(MenuIds.MediaSaveOptions, context)) VISIBLE else GONE
         }
 
         fun retarget(owner: Page, current: MenuContext): Boolean {

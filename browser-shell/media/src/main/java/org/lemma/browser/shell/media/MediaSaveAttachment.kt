@@ -5,11 +5,7 @@ import android.app.Activity
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewTreeObserver
-import android.widget.Button
-import android.widget.HorizontalScrollView
-import android.widget.LinearLayout
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,7 +18,6 @@ import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ensureMenuExtension
 import org.mozilla.geckoview.GeckoSession
-import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.Executors
@@ -53,11 +48,6 @@ class MediaSaveAttachment @JvmOverloads constructor(
     private val layout = ViewTreeObserver.OnGlobalLayoutListener(::update)
     private val saveOptions: (MenuContext) -> Unit = { show(it) }
     private val previousSaveOptions = browser.menuHost.saveOptions
-    private val more = Button(activity).apply {
-        text = "⋯"
-        contentDescription = resources.getString(R.string.browser_media_save_options)
-        setOnClickListener { showSaveOptions() }
-    }
 
     init {
         browser.menuHost.saveOptions = saveOptions
@@ -243,7 +233,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
     private fun selection(): Selection? {
         if (!canPresent() || !browser.isAttachedToWindow) return null
         val tab = browser.selectedPersonalTab() ?: return null
-        val session = shownGeckoView(browser)?.session?.takeIf { it.isOpen && !it.settings.usePrivateMode } ?: return null
+        val session = browser.selectedPersonalSession(tab) ?: return null
         return Selection(tab, session)
     }
 
@@ -275,7 +265,6 @@ class MediaSaveAttachment @JvmOverloads constructor(
         }
         val retired = connections.keys.filterNot { it.isOpen }
         retired.forEach { connections.remove(it)?.close() }
-        updateControls(owner != null)
         if (owner == null) return
         val installed = extension
         if (installed == null) {
@@ -302,14 +291,6 @@ class MediaSaveAttachment @JvmOverloads constructor(
         }, { installing = false })
     }
 
-    private fun updateControls(visible: Boolean) {
-        val controls = if (visible) browser.findViewById<HorizontalScrollView>(R.id.browser_media_controls_panel) else null
-        val row = controls?.getChildAt(0) as? LinearLayout
-        if (more.parent === row) return
-        (more.parent as? ViewGroup)?.removeView(more)
-        if (row != null) row.addView(more, (row.childCount - 1).coerceAtLeast(0))
-    }
-
     private fun unavailable(): Boolean {
         Toast.makeText(activity, R.string.browser_media_unavailable, Toast.LENGTH_SHORT).show()
         return false
@@ -320,7 +301,6 @@ class MediaSaveAttachment @JvmOverloads constructor(
         closed = true
         beginFlow()
         browser.viewTreeObserver.removeOnGlobalLayoutListener(layout)
-        updateControls(false)
         if (browser.menuHost.saveOptions === saveOptions) browser.menuHost.saveOptions = previousSaveOptions
         listOf(INBOX, PAUSED_MEDIA, MenuIds.MediaSaveMoment).forEach(browser.menuRegistry::unregister)
         connections.values.forEach(MediaDocumentConnection::close)
@@ -334,13 +314,4 @@ class MediaSaveAttachment @JvmOverloads constructor(
         const val INBOX = "media.capture-inbox"
         const val PAUSED_MEDIA = "media.page-options"
     }
-}
-
-private fun shownGeckoView(view: View): GeckoView? {
-    if (!view.isShown) return null
-    if (view is GeckoView) return view
-    if (view is ViewGroup) for (index in 0 until view.childCount) {
-        shownGeckoView(view.getChildAt(index))?.let { return it }
-    }
-    return null
 }

@@ -309,6 +309,27 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
     dnsQueries, dnsState, loadContext, interfaces: context.Ci, media, safeBrowsing };
 }
 
+test('a trusted media context restores the paused player’s native port and lists only that player', async () => {
+  const doc = startBridge(bridge, { media: true });
+  delete doc.sandbox.lemmaOwnerMediaCommand;
+  doc.run(mediaBridge);
+  doc.ports[0].closed();
+  const e = engine('audio', { currentSrc: 'http://127.0.0.1:8765/b9/tone.wav' }, true, doc.sandbox);
+  e.document.querySelectorAll = query => query === '*' ? [e.node, { ...e.node, id: 'second-player' }] : [];
+  await e.press(false);
+  assert.equal(doc.ports.length, 1);
+  await e.press();
+  const media = doc.ports.find((port, index) => index > 0 && port.name === 'lemma.media_save');
+  assert.ok(media, 'the media route must reopen without a DOM mutation or a new navigation');
+  assert.equal(JSON.parse(media.messages[0]).present, true);
+  await media.receive({ operation: 'b36-list', request: 21, token: e.actor.target.token });
+  await new Promise(resolve => setImmediate(resolve));
+  const response = JSON.parse(media.messages.at(-1));
+  assert.equal(response.request, 21);
+  assert.equal(response.media.length, 1);
+  assert.equal(response.media[0].source, e.node.currentSrc);
+});
+
 test('B36 uses live decoder evidence for its own file format boundary', async () => {
   for (const [fields, expected] of [
     [{ currentSrc: 'https://fixture.invalid/playlist.m3u8' }, 'STREAM'],

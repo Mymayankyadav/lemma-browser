@@ -323,6 +323,9 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       } catch { /* The originating document or native view was closed. */ }
     };
     if (['audio', 'video'].includes(initial.type)) {
+      // A paused player may have lost its native port since document_end. Restore the
+      // document's own media route while its trusted context gesture is still current.
+      if (this.bindMedia(extension)) sandbox.lemmaOwnerMediaRootReady?.();
       const events = ['timeupdate', 'play', 'pause', 'durationchange', 'loadedmetadata', 'encrypted', 'emptied', 'loadstart'];
       const update = event => {
         if (event.type === 'emptied' || event.type === 'loadstart') target.invalid = true;

@@ -165,14 +165,14 @@ object B30MenuFixture {
             run.expectClipboard(TONE)
 
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
+            run.expectSaveOptions("Save options…", ShellR.id.browser_menu_sheet)
+            run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             run.click("Loop", ShellR.id.browser_menu_sheet)
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(run.expose("Loop", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
             run.expectPlayback(playing = false)
-            run.click("Save options", ShellR.id.browser_media_controls_panel)
-            run.node("Save this moment")
-            clickDialogButton(instrumentation, activity.getString(android.R.string.cancel))
+            run.expectSaveOptions("Save options", ShellR.id.browser_media_controls_panel)
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
@@ -1034,6 +1034,39 @@ object B30MenuFixture {
         fun click(label: String, panel: Int? = null) {
             val control = if (panel == null) node(label) else expose(label, panel)
             check(control.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate $label through Android accessibility" }
+        }
+
+        fun expectSaveOptions(label: String, panel: Int) {
+            click(label, panel)
+            try {
+                await("B36's Save options dialog after $label from ${activity.resources.getResourceEntryName(panel)}") {
+                    val root = automation.rootInActiveWindow ?: return@await null
+                    // The underlying B30 sheet can briefly still expose its own Save this moment row.
+                    if (root.findAccessibilityNodeInfosByViewId("android:id/button2").none { it.isVisibleToUser }) return@await null
+                    root.descendants().firstOrNull { it.isVisibleToUser && it.spokenLabel() == "Save this moment" }
+                }
+            } catch (failure: IllegalStateException) {
+                val state = instrumentation.onUi {
+                    fun field(owner: Any?, name: String) = owner?.let {
+                        it.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(it)
+                    }
+                    val attachment = field(activity, "mediaSave")
+                    val session = gecko().session
+                    val connection = (field(attachment, "connections") as? Map<*, *>)?.get(session)
+                    val documents = (field(connection, "documents") as? Map<*, *>)?.values.orEmpty()
+                    val address = tray.selectedPersonalTab()?.address
+                    val matchingRoots = documents.count {
+                        val port = field(it, "port") as? org.mozilla.geckoview.WebExtension.Port
+                        port?.sender?.isTopLevel == true && field(it, "address") == address && field(it, "hasMedia") == true
+                    }
+                    "selectedSession=${session != null && field(attachment, "active") === session}, " +
+                        "connection=${connection != null}, documents=${documents.size}, matchingMediaRoots=$matchingRoots"
+                }
+                val labels = automation.rootInActiveWindow?.descendants()?.filter { it.isVisibleToUser }
+                    ?.map { it.spokenLabel() }?.filter { it.isNotBlank() }?.take(12)?.toList()
+                throw IllegalStateException("${failure.message}; $state; active window labels=$labels", failure)
+            }
+            clickDialogButton(instrumentation, activity.getString(android.R.string.cancel))
         }
 
         fun privateMenuLabels(): Set<String> {
