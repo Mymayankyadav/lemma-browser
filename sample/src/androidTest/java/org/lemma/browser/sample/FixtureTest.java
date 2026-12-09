@@ -680,8 +680,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             @Override public void stop() { notification.clear(this); operations.add("stop"); }
         };
         var display = activity.getSystemService(PowerManager.class);
-        getInstrumentation().runOnMainSync(() -> notification.started(commands, title));
+        // The synthetic narrator has no audio device. Keep the guest CPU running to send the next
+        // notification action even while playback is paused and the display remains asleep.
+        var controls = display.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lemma:ReaderNotificationFixture");
+        controls.acquire();
         try {
+            getInstrumentation().runOnMainSync(() -> notification.started(commands, title));
             awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
             runNarrationShellCommand("input keyevent KEYCODE_SLEEP");
             long deadline = SystemClock.elapsedRealtime() + 5_000;
@@ -697,9 +701,17 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             assertEquals("stop", operations.poll(5, TimeUnit.SECONDS));
             assertFalse("The playback controls should leave the display asleep", display.isInteractive());
         } finally {
-            getInstrumentation().runOnMainSync(() -> notification.clear(commands));
-            runNarrationShellCommand("input keyevent KEYCODE_WAKEUP");
-            runNarrationShellCommand("wm dismiss-keyguard");
+            try {
+                runNarrationShellCommand("input keyevent KEYCODE_WAKEUP");
+                runNarrationShellCommand("wm dismiss-keyguard");
+                awaitActivityFocus(activity, "restore the browser after the screen-off narration fixture");
+            } finally {
+                try {
+                    getInstrumentation().runOnMainSync(commands::stop);
+                } finally {
+                    controls.release();
+                }
+            }
         }
     }
 
