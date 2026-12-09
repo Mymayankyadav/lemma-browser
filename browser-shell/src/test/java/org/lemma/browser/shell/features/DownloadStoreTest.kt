@@ -11,13 +11,13 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicInteger
 
 class DownloadStoreTest {
@@ -130,51 +130,21 @@ class DownloadStoreTest {
         assertFalse(after.matchesSource("https://museum.example.invalid/view?room=3"))
     }
 
-    @Test fun pauseStopsWritingEvenWhenMoreBytesBecomeAvailable() {
-        val row = record("flow", 0).copy(state = DownloadState.DOWNLOADING, bytesDownloaded = 0)
-        val transfer = DownloadTransfer(DownloadEntry(row))
-        val readingNextChunk = CountDownLatch(1)
-        val releaseNextChunk = CountDownLatch(1)
-        val nextChunkIssued = CountDownLatch(1)
-        val input = object : InputStream() {
-            private var chunk = 0
-            override fun read(): Int = error("Use bulk reads")
-            override fun read(target: ByteArray, offset: Int, length: Int): Int = when (chunk++) {
-                0 -> {
-                    target[offset] = 23
-                    1
-                }
-                1 -> {
-                    readingNextChunk.countDown()
-                    check(releaseNextChunk.await(5, TimeUnit.SECONDS))
-                    target[offset] = 71
-                    nextChunkIssued.countDown()
-                    1
-                }
-                else -> -1
-            }
-        }
-        val worker = Executors.newSingleThreadExecutor()
-        val output = ByteArrayOutputStream()
-        try {
-            val done = worker.submit { transfer.copy(input, output) {} }
-            assertTrue(readingNextChunk.await(5, TimeUnit.SECONDS))
-            assertTrue(transfer.pause())
-            releaseNextChunk.countDown()
-            assertTrue(nextChunkIssued.await(5, TimeUnit.SECONDS))
-            assertThrows(TimeoutException::class.java) { done.get(200, TimeUnit.MILLISECONDS) }
-            assertEquals(1L, transfer.bytes)
-            assertTrue(transfer.resume())
-            done.get(5, TimeUnit.SECONDS)
-            assertEquals(listOf<Byte>(23, 71), output.toByteArray().toList())
-        } finally {
-            worker.shutdownNow()
-        }
+    @Test fun singleUseTransferRejectsPauseAndCanCloseBeforeCopyStarts() {
+        val closed = CountDownLatch(1)
+        val source = unreadableResponse(closed)
+        val transfer = DownloadTransfer(DownloadEntry(record("one-use", 0)), initialInput = source)
+        assertFalse(transfer.pause())
+        assertFalse(transfer.resume())
+        assertEquals(1L, closed.count)
+        assertTrue(transfer.cancel(InputStream::close))
+        assertEquals(0L, closed.count)
     }
 
-    @Test fun networkPauseClosesTheStreamAndVerifiesTheSavedPrefixBeforeAppending() {
-        for (changed in listOf(false, true)) {
+    @Test fun networkPauseClosesTheStreamAndResumeCanAppendOrReplaceTheRetainedBytes() {
+        for (append in listOf(true, false)) {
             val bytes = ByteArray(128 * 1024) { (it * 19).toByte() }
+            val expected = bytes.copyOf().apply { if (!append) this[0] = 77 }
             val prefixSize = 8192
             val blocked = CountDownLatch(1)
             val closed = CountDownLatch(1)
@@ -195,29 +165,26 @@ class DownloadStoreTest {
             }
             val partial = temp.newFile()
             val replays = AtomicInteger()
-            val transfer = DownloadTransfer(DownloadEntry(record("replay-$changed", 0)), replayable = true)
+            val transfer = DownloadTransfer(DownloadEntry(record("replay-$append", 0)), replayable = true)
             val executor = Executors.newSingleThreadExecutor()
             try {
                 val done = executor.submit {
-                    partial.outputStream().use { output ->
-                        transfer.copy(original, output, reopen = {
+                    transfer.copy(DownloadCopyInput(original, bytes.size.toLong()),
+                        { joining -> FileOutputStream(partial, joining) }, reopen = { _, offset, _ ->
+                            assertEquals(prefixSize.toLong(), offset)
                             replays.incrementAndGet()
-                            bytes.copyOf().apply { if (changed) this[0] = 77 }.inputStream()
-                        }, savedPrefix = { partial.inputStream() }) { }
-                    }
+                            val resumed = if (append) expected.copyOfRange(prefixSize, expected.size) else expected
+                            DownloadCopyInput(resumed.inputStream(), expected.size.toLong(), append = append)
+                        },
+                    ) {}
                 }
                 assertTrue(blocked.await(5, TimeUnit.SECONDS))
                 assertTrue(transfer.pause())
                 assertTrue("Pause releases the live Gecko-like producer", closed.await(5, TimeUnit.SECONDS))
                 assertEquals(prefixSize.toLong(), transfer.bytes)
                 assertTrue(transfer.resume())
-                if (changed) {
-                    assertTrue(assertThrows(ExecutionException::class.java) { done.get(5, TimeUnit.SECONDS) }.cause is IOException)
-                    assertEquals(prefixSize.toLong(), partial.length())
-                } else {
-                    done.get(5, TimeUnit.SECONDS)
-                    assertTrue(bytes.contentEquals(partial.readBytes()))
-                }
+                done.get(5, TimeUnit.SECONDS)
+                assertTrue(expected.contentEquals(partial.readBytes()))
                 assertEquals(1, replays.get())
             } finally { executor.shutdownNow(); original.close() }
         }
@@ -236,10 +203,10 @@ class DownloadStoreTest {
             assertTrue(transfer.pause())
             assertEquals("Pause closes the original response before copy starts", 0L, closed.count)
             val done = worker.submit {
-                transfer.copy(original, output, reopen = {
+                transfer.copy(DownloadCopyInput(original, bytes.size.toLong()), { output }, reopen = { _, _, _ ->
                     replays.incrementAndGet()
-                    ByteArrayInputStream(bytes)
-                }, savedPrefix = { ByteArrayInputStream(output.toByteArray()) }) {}
+                    DownloadCopyInput(ByteArrayInputStream(bytes), bytes.size.toLong())
+                }) {}
             }
             assertThrows(TimeoutException::class.java) { done.get(200, TimeUnit.MILLISECONDS) }
             assertEquals(0, replays.get())
@@ -267,13 +234,14 @@ class DownloadStoreTest {
             assertTrue(transfer.pause())
             assertTrue(transfer.resume())
             val done = worker.submit {
-                transfer.copy(original, output, reopen = {
-                    if (replays.incrementAndGet() == 1) {
+                transfer.copy(DownloadCopyInput(original, bytes.size.toLong()), { output }, reopen = { _, _, _ ->
+                    val response = if (replays.incrementAndGet() == 1) {
                         opening.countDown()
                         check(release.await(5, TimeUnit.SECONDS))
                         unreadableResponse(staleClosed)
                     } else ByteArrayInputStream(bytes)
-                }, savedPrefix = { ByteArrayInputStream(output.toByteArray()) }) {}
+                    DownloadCopyInput(response, bytes.size.toLong())
+                }) {}
             }
             assertTrue(opening.await(5, TimeUnit.SECONDS))
             assertTrue(transfer.pause())
@@ -290,20 +258,31 @@ class DownloadStoreTest {
         }
     }
 
-    @Test fun pdfProducerDrainsToDiskBeforeThePausableReaderStarts() {
-        val directory = temp.newFolder()
-        val bytes = ByteArray(256 * 1024) { (it * 7).toByte() }
-        val drained = CountDownLatch(1)
-        val source = object : java.io.ByteArrayInputStream(bytes) {
-            override fun close() { super.close(); drained.countDown() }
-        }
-        val executor = Executors.newSingleThreadExecutor()
-        val spool = DownloadSpool(directory, source, executor)
-        try {
-            assertTrue("An idle or paused consumer does not park the live PDF producer", drained.await(5, TimeUnit.SECONDS))
-            assertTrue(bytes.contentEquals(spool.readBytes()))
-        } finally { spool.close(); executor.shutdownNow() }
-        assertTrue(directory.listFiles().isNullOrEmpty())
+    @Test fun onlyACompleteValidatedByteSuffixCanBeAppended() {
+        val headers = mapOf("Accept-Ranges" to "bytes", "ETag" to "\"fixture-v1\"")
+        val range = checkNotNull(DownloadRange.from(headers, 100))
+        assertEquals("bytes=12-", range.request(12)["Range"])
+        assertEquals("\"fixture-v1\"", range.request(12)["If-Range"])
+        assertTrue(range.request(0).isEmpty())
+        assertTrue(range.request(100).isEmpty())
+        val suffix = mapOf("Content-Range" to "bytes 12-99/100")
+        assertEquals(100L, range.responseSize(12, suffix, 88))
+        assertNull(range.responseSize(12, suffix, 87))
+        assertNull(range.responseSize(13, suffix, 88))
+        assertNull(range.responseSize(12, suffix + ("ETag" to "\"fixture-v2\""), 88))
+        assertNull(range.responseSize(12, suffix + ("Content-Encoding" to "gzip"), 88))
+        assertNull(range.responseSize(12, mapOf("Content-Range" to "bytes 12-98/100"), 87))
+    }
+
+    @Test fun rangeRequestsUseOnlySafeValidatorsForTheStoredRepresentation() {
+        val modified = "Wed, 21 Oct 2015 07:28:00 GMT"
+        val headers = mapOf("Accept-Ranges" to "bytes", "Last-Modified" to modified)
+        assertEquals(modified, DownloadRange.from(headers, null)?.request(23)?.get("If-Range"))
+        assertNull(DownloadRange.from(headers - "Accept-Ranges", 75))
+        assertNull(DownloadRange.from(headers + ("Accept-Ranges" to "none"), 75))
+        assertNull(DownloadRange.from(headers + ("ETag" to "W/\"fixture\""), 75))
+        assertNull(DownloadRange.from(headers + ("ETag" to "\"bad\r\nvalue\""), 75))
+        assertNull(DownloadRange.from(headers + ("Content-Encoding" to "gzip"), 75))
     }
 
     private fun unreadableResponse(closed: CountDownLatch) = object : InputStream() {

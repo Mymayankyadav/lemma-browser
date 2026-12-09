@@ -81,7 +81,7 @@ internal class DownloadsScreen(
         val running = record.state == DownloadState.DOWNLOADING
         val paused = record.state == DownloadState.PAUSED
         val fraction = total?.let { (record.bytesDownloaded.toDouble() / it).coerceIn(0.0, 1.0) }
-        val state = ui.getString(record.state.label())
+        val state = ui.getString(if (running && record.restarted) R.string.browser_download_restarted else record.state.label())
         val status = if (fraction != null && (running || paused)) {
             ui.getString(R.string.library_item_details, state, percentage.format(fraction))
         } else state
@@ -92,7 +92,7 @@ internal class DownloadsScreen(
             open = if (complete) ({ open(record, DownloadFileAction.OPEN) }) else null,
             actions = fileActions(record, complete, running, paused),
             quickActions = when {
-                running -> listOf(pause(record), cancel(record))
+                running -> if (record.canPause) listOf(pause(record), cancel(record)) else listOf(cancel(record))
                 paused -> listOf(resume(record), cancel(record))
                 record.state == DownloadState.FAILED && record.canRetry -> listOf(retry(record))
                 else -> emptyList()
@@ -115,7 +115,7 @@ internal class DownloadsScreen(
             }
             add(action(R.string.library_delete_file) { deleteFile(record) })
         }
-        if (running) add(pause(record))
+        if (running && record.canPause) add(pause(record))
         if (paused) add(resume(record))
         if (running || paused) add(cancel(record))
         if (record.state == DownloadState.FAILED) add(retry(record))

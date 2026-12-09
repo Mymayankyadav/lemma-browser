@@ -36,6 +36,8 @@ data class DownloadRecord internal constructor(
     internal val fileIdentity: String? = null,
     internal val sourceTitle: String? = null,
     internal val offlineLinkPending: Boolean = false,
+    internal val canPause: Boolean = false,
+    internal val restarted: Boolean = false,
 ) {
     val risk: DownloadRisk? get() = downloadRisk(name, mimeType) ?: declaredRisk
     val isPdf: Boolean get() = normalMimeType(mimeType) in PDF_TYPES || fileExtension(name) == "pdf"

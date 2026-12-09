@@ -58,6 +58,7 @@ internal object BrowserDownloadRetry {
     }
 
     fun open(context: Context, prior: DownloadRecord, sourceSession: (String) -> GeckoSession?,
+        headers: Map<String, String> = emptyMap(),
         cancelled: () -> Boolean,
     ): DownloadResponse {
         check(Looper.myLooper() != Looper.getMainLooper())
@@ -126,6 +127,7 @@ internal object BrowserDownloadRetry {
                 var target = address
                 var script: String? = null
                 val blank = "about:blank?lemma-download=${UUID.randomUUID()}"
+                val ranged = headers.isNotEmpty()
                 var retrySession: GeckoSession? = null
                 fun inherit(origin: GeckoSession) {
                     inheriting = true
@@ -141,10 +143,16 @@ internal object BrowserDownloadRetry {
 
                     override fun onLocation(location: String) { committed = location }
 
-                    override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> =
-                        GeckoResult.fromValue(if (request.uri == "about:blank" || request.uri == blank ||
+                    override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> {
+                        // A validator belongs to the requested resource and must not follow a redirect.
+                        if (ranged && request.isRedirect) {
+                            complete(Result.failure(IOException("The range request was redirected")))
+                            return GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                        return GeckoResult.fromValue(if (request.uri == "about:blank" || request.uri == blank ||
                             (issued && request.uri == script) || retryDownloadAddress(request.uri) != null)
                             AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+                    }
 
                     override fun onExternalResponse(external: WebResponse): Boolean {
                         val body = external.body
@@ -166,6 +174,10 @@ internal object BrowserDownloadRetry {
                     }
 
                     override fun onPageStop(success: Boolean) {
+                        if (ranged && success && targetStarted && !delivered.get()) {
+                            complete(Result.failure(IOException("No download body was delivered for the range request")))
+                            return
+                        }
                         if (!success || delivered.get() || issued) return
                         if (inheriting && committed == blank) {
                             // Only our clean inherited document runs code; the fetched resource never does.
@@ -188,7 +200,14 @@ internal object BrowserDownloadRetry {
                 val session = checkNotNull((retryPage.view as GeckoView).session)
                 retrySession = session
                 session.settings.allowJavascript = false
-                if (source != null) inherit(source)
+                if (ranged) {
+                    val loader = GeckoSession.Loader().uri(address)
+                        .additionalHeaders(headers)
+                        .headerFilter(GeckoSession.HEADER_FILTER_UNRESTRICTED_UNSAFE)
+                        .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                    if (source != null) loader.referrer(source)
+                    session.load(loader)
+                } else if (source != null) inherit(source)
                 else session.load(GeckoSession.Loader().uri(address).flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE))
             } catch (error: Exception) {
                 complete(Result.failure(error))

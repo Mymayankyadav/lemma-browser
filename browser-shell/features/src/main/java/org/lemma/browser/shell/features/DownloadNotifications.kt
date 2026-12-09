@@ -22,11 +22,8 @@ internal class DownloadNotifications(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun update(record: DownloadRecord) {
-        val command = when (record.state) {
-            DownloadState.DOWNLOADING -> DownloadCommand.PAUSE
-            DownloadState.PAUSED -> DownloadCommand.RESUME
-            else -> return remove(record.id)
-        }
+        val playing = record.state == DownloadState.DOWNLOADING
+        if (!playing && record.state != DownloadState.PAUSED) return remove(record.id)
         if (!manager.areNotificationsEnabled() || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) return
         manager.createNotificationChannel(NotificationChannel(CHANNEL,
@@ -34,18 +31,26 @@ internal class DownloadNotifications(private val context: Context) {
         val size = record.totalBytes
         val determinate = size != null && size > 0
         val progress = if (determinate) (record.bytesDownloaded * 100.0 / checkNotNull(size)).toInt().coerceIn(0, 100) else 0
-        val playing = command == DownloadCommand.PAUSE
+        val status = when {
+            !playing -> R.string.browser_download_paused
+            record.restarted -> R.string.browser_download_restarted
+            else -> R.string.browser_download_running
+        }
         val notification = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(record.name)
-            .setContentText(context.getString(if (playing) R.string.browser_download_running else R.string.browser_download_paused))
+            .setContentText(context.getString(status))
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setOngoing(true)
             .setProgress(100, progress, playing && !determinate)
-            .addAction(action(record.id, command))
+            .apply {
+                if (!playing || record.canPause) {
+                    addAction(action(record.id, if (playing) DownloadCommand.PAUSE else DownloadCommand.RESUME))
+                }
+            }
             .addAction(action(record.id, DownloadCommand.CANCEL))
             .build()
         // Revocation can race the permission check while a download is active.

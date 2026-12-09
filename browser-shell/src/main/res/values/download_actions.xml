@@ -2,6 +2,7 @@
 <resources>
     <string name="browser_downloads_channel">Downloads</string>
     <string name="browser_download_running">Downloading</string>
+    <string name="browser_download_restarted">Restarted</string>
     <string name="browser_download_paused">Paused</string>
     <string name="browser_download_resume">Resume</string>
     <string name="browser_download_open_with">Open with</string>

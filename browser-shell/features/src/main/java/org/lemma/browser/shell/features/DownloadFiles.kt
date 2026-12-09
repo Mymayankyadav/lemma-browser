@@ -17,9 +17,9 @@ import android.provider.MediaStore
 import org.lemma.browser.shell.R
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
-import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -28,8 +28,7 @@ internal class DownloadFiles(private val context: Context) {
     data class Saved(val location: String, val name: String, val fileIdentity: String? = null)
     interface Pending {
         val location: String
-        fun output(): OutputStream
-        fun prefix(): InputStream
+        fun output(append: Boolean = false): OutputStream
         fun publish(): Saved
         fun discard()
     }
@@ -55,8 +54,8 @@ internal class DownloadFiles(private val context: Context) {
     private fun scoped(uri: Uri, name: String): Pending {
         return object : Pending {
             override val location = uri.toString()
-            override fun output() = resolver.openOutputStream(uri) ?: throw IOException("Could not open download")
-            override fun prefix() = resolver.openInputStream(uri) ?: throw IOException("Could not read saved prefix")
+            override fun output(append: Boolean) =
+                resolver.openOutputStream(uri, if (append) "wa" else "wt") ?: throw IOException("Could not open download")
             override fun publish(): Saved {
                 val published = resolver.update(uri, ContentValues().apply {
                     put(MediaStore.Downloads.IS_PENDING, 0)
@@ -86,8 +85,7 @@ internal class DownloadFiles(private val context: Context) {
     private fun legacy(partial: File, name: String): Pending {
         return object : Pending {
             override val location = Uri.fromFile(partial).toString()
-            override fun output() = partial.outputStream()
-            override fun prefix() = partial.inputStream()
+            override fun output(append: Boolean) = FileOutputStream(partial, append)
             override fun publish(): Saved {
                 val identity = LegacyDownloadFile.identity(partial)
                 val base = name.substringBeforeLast('.', name)

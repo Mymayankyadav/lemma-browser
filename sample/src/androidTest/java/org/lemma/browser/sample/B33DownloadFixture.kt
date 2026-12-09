@@ -22,6 +22,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import junit.framework.Assert.assertEquals
+import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNotNull
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.ManualTabView
@@ -230,10 +231,12 @@ object B33DownloadFixture {
         return null
     }
 
-    @JvmStatic fun pauseAndResume(activity: MainActivity, instrumentation: Instrumentation) {
+    @JvmStatic @JvmOverloads fun pauseAndResume(activity: MainActivity, instrumentation: Instrumentation,
+        useRange: Boolean = true,
+    ) {
         val manager = activity.getSystemService(NotificationManager::class.java)
         val downloads = DownloadController.forContext(activity)
-        ThrottledResponse().use { server ->
+        ThrottledResponse(rangeSupported = useRange, replaceOnRestart = !useRange).use { server ->
             fun row() = downloads.records().firstOrNull { it.name == server.filename }
             var finished: DownloadRecord? = null
             try {
@@ -286,6 +289,17 @@ object B33DownloadFixture {
                 await("Resumed download advanced past the paused offset") {
                     row()?.let { it.state == DownloadState.DOWNLOADING && it.bytesDownloaded > pausedBytes } == true
                 }
+                if (useRange) {
+                    assertEquals("bytes=$pausedBytes-", server.resumeRange.get())
+                    assertEquals(server.validator, server.resumeValidator.get())
+                } else {
+                    control(activity, instrumentation, "Restarted")
+                    await("The notification also reports the restart") {
+                        notification()?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString() == "Restarted"
+                    }
+                    assertEquals(null, server.resumeRange.get())
+                    assertEquals(null, server.resumeValidator.get())
+                }
                 control(activity, instrumentation, "Pause")
                 server.sendRest.countDown()
                 await("Download completed") { row()?.state == DownloadState.COMPLETE }
@@ -296,14 +310,15 @@ object B33DownloadFixture {
                 val uri = downloads.fileUri(finished)
                 assertNotNull(uri)
                 val stored = activity.contentResolver.openInputStream(checkNotNull(uri))?.use { it.readBytes() }
-                assertTrue("The published file exactly matches the throttled response", stored?.contentEquals(server.body) == true)
-                assertEquals("Resume replayed one request and verified its retained prefix", 2, server.requests.get())
+                assertTrue("The published file exactly matches the resumed representation",
+                    stored?.contentEquals(server.completedBody) == true)
+                assertEquals("Resume issued one new request", 2, server.requests.get())
                 await("The running notification is gone") { notification() == null }
                 control(activity, instrumentation, activity.getString(R.string.library_row_options, server.filename), click = true)
                 control(activity, instrumentation, "Remove from list", click = true)
                 await("The completed download was removed from its row menu") { row() == null }
                 assertTrue("Removing a row preserves its file", activity.contentResolver.openInputStream(checkNotNull(uri))?.use {
-                    it.readBytes().contentEquals(server.body)
+                    it.readBytes().contentEquals(server.completedBody)
                 } == true)
                 control(activity, instrumentation, "Undo", click = true)
                 val completedId = checkNotNull(finished).id
@@ -408,12 +423,11 @@ object B33DownloadFixture {
     }
 
     @JvmStatic fun saveOneUsePostAttachment(activity: MainActivity, instrumentation: Instrumentation) {
+        val manager = activity.getSystemService(NotificationManager::class.java)
         val downloads = DownloadController.forContext(activity)
         ThrottledResponse(postOnly = true).use { server ->
             fun row() = downloads.records().firstOrNull { it.name == server.filename }
             try {
-                server.sendWhilePaused.countDown()
-                server.sendRest.countDown()
                 instrumentation.runOnMainSync {
                     activity.findViewById<EditText>(R.id.browser_address).apply {
                         setText(server.address)
@@ -424,6 +438,26 @@ object B33DownloadFixture {
                 control(activity, instrumentation, "Download file?")
                 control(activity, instrumentation, "Save", click = true)
                 allowNotificationsIfRequested(activity, instrumentation)
+                await("The original POST is downloading") {
+                    row()?.let { it.state == DownloadState.DOWNLOADING && it.bytesDownloaded > 0 } == true
+                }
+                await("The one-use notification only offers Cancel") {
+                    val task = manager.activeNotifications.firstOrNull {
+                        it.notification.extras.getString(Notification.EXTRA_TITLE) == server.filename
+                    }
+                    task?.notification?.actions?.map { it.title.toString().lowercase() } == listOf("cancel")
+                }
+                control(activity, instrumentation, "Menu", click = true)
+                control(activity, instrumentation, "Downloads", click = true)
+                control(activity, instrumentation, "Cancel")
+                assertFalse("The one-use row offers no Pause", findControl(instrumentation, "Pause", false, activity.packageName))
+                control(activity, instrumentation, activity.getString(R.string.library_row_options, server.filename), click = true)
+                control(activity, instrumentation, "Cancel")
+                assertFalse("The one-use row menu offers no Pause",
+                    findControl(instrumentation, "Pause", false, activity.packageName))
+                assertTrue(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+                server.sendWhilePaused.countDown()
+                server.sendRest.countDown()
                 await("The one-use POST attachment completed") { row()?.state == DownloadState.COMPLETE }
                 val uri = checkNotNull(downloads.fileUri(checkNotNull(row())))
                 val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -493,25 +527,27 @@ object B33DownloadFixture {
     fun control(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false,
         ownerPackage: String = activity.packageName,
     ) {
-        await("Accessible control: $label") {
-            val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
-            if (root.packageName?.toString() != ownerPackage) return@await false
-            val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
-            repeat(192) {
-                val node = queue.pollFirst() ?: return@await false
-                val summary = node.contentDescription?.toString()
-                val text = node.text?.toString()
-                val matches = text.equals(label, ignoreCase = true) || summary.equals(label, ignoreCase = true) ||
-                    !click && listOfNotNull(summary, text).any { value -> value.lineSequence().any {
-                        it.equals(label, ignoreCase = true) || it.startsWith("$label · ", ignoreCase = true)
-                    } }
-                if (node.isVisibleToUser && matches && (!click || clickNode(node))) return@await true
-                repeat(node.childCount.coerceAtMost(192 - queue.size)) { index ->
-                    node.getChild(index)?.let(queue::addLast)
-                }
+        await("Accessible control: $label") { findControl(instrumentation, label, click, ownerPackage) }
+    }
+
+    private fun findControl(instrumentation: Instrumentation, label: String, click: Boolean, ownerPackage: String): Boolean {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != ownerPackage) return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+        repeat(192) {
+            val node = queue.pollFirst() ?: return false
+            val summary = node.contentDescription?.toString()
+            val text = node.text?.toString()
+            val matches = text.equals(label, ignoreCase = true) || summary.equals(label, ignoreCase = true) ||
+                !click && listOfNotNull(summary, text).any { value -> value.lineSequence().any {
+                    it.equals(label, ignoreCase = true) || it.startsWith("$label · ", ignoreCase = true)
+                } }
+            if (node.isVisibleToUser && matches && (!click || clickNode(node))) return true
+            repeat(node.childCount.coerceAtMost(192 - queue.size)) { index ->
+                node.getChild(index)?.let(queue::addLast)
             }
-            false
         }
+        return false
     }
 
     private fun clickNode(node: AccessibilityNodeInfo): Boolean {
@@ -538,6 +574,8 @@ object B33DownloadFixture {
     private class ThrottledResponse(private val failFirstRequest: Boolean = false,
         private val inlineDownload: Boolean = false, private val redirectRetry: Boolean = false,
         private val postOnly: Boolean = false,
+        private val rangeSupported: Boolean = false,
+        replaceOnRestart: Boolean = false,
     ) : AutoCloseable {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val workers = Executors.newCachedThreadPool()
@@ -545,6 +583,10 @@ object B33DownloadFixture {
         private val path = "/b33/${UUID.randomUUID()}/"
         val address = "http://127.0.0.1:${listener.localPort}$path"
         val body = ByteArray(48 * CHUNK) { ((it * 31) xor (it ushr 8)).toByte() }
+        val completedBody = if (replaceOnRestart) body.copyOf().apply { this[0] = 93 } else body
+        val validator = "\"lemma-fixture-v1\""
+        val resumeRange = AtomicReference<String?>()
+        val resumeValidator = AtomicReference<String?>()
         val sendWhilePaused = CountDownLatch(1)
         val firstResponseClosed = CountDownLatch(1)
         val sendRest = CountDownLatch(1)
@@ -596,10 +638,27 @@ object B33DownloadFixture {
                         "Content-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
                     return
                 }
-                output.write(("HTTP/1.1 200 OK\r\nContent-Type: " +
+                fun header(name: String) = headers.firstOrNull { it.substringBefore(':').equals(name, ignoreCase = true) }
+                    ?.substringAfter(':')?.trim()
+                val requestedRange = header("Range")
+                val ifRange = header("If-Range")
+                if (number > 1) {
+                    resumeRange.set(requestedRange)
+                    resumeValidator.set(ifRange)
+                }
+                val offset = if (rangeSupported && ifRange == validator) {
+                    requestedRange?.removePrefix("bytes=")?.removeSuffix("-")?.toIntOrNull()
+                        ?.takeIf { it in 1 until body.size } ?: 0
+                } else 0
+                val data = if (number == 1) body else completedBody
+                val status = if (offset > 0) "206 Partial Content" else "200 OK"
+                output.write(("HTTP/1.1 $status\r\nContent-Type: " +
                     (if (inlineDownload) "text/plain" else "application/octet-stream") + "\r\n" +
                     (if (inlineDownload) "" else "Content-Disposition: attachment; filename=$filename\r\n") +
-                    "Content-Length: ${body.size}\r\n" +
+                    (if (rangeSupported) "Accept-Ranges: bytes\r\nETag: $validator\r\n" else "") +
+                    (if (postOnly) "X-Lemma-Verified-Download-Get: GET\r\n" else "") +
+                    (if (offset > 0) "Content-Range: bytes $offset-${body.lastIndex}/${body.size}\r\n" else "") +
+                    "Content-Length: ${body.size - offset}\r\n" +
                     "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
                 if (failFirstRequest) {
                     output.write(body, 0, if (attempt == 1) CHUNK else body.size)
@@ -607,13 +666,14 @@ object B33DownloadFixture {
                     return
                 }
                 try {
-                    for (index in 0 until 48) {
-                        when (index) {
-                            12 -> if (number == 1 && !sendWhilePaused.await(25, TimeUnit.SECONDS)) return
-                            27 -> if (!sendRest.await(25, TimeUnit.SECONDS)) return
-                        }
-                        output.write(body, index * CHUNK, CHUNK)
+                    var position = offset
+                    while (position < data.size) {
+                        if (number == 1 && position >= 12 * CHUNK && !sendWhilePaused.await(25, TimeUnit.SECONDS)) return
+                        if (position >= 27 * CHUNK && !sendRest.await(25, TimeUnit.SECONDS)) return
+                        val size = minOf(CHUNK, data.size - position)
+                        output.write(data, position, size)
                         output.flush()
+                        position += size
                         Thread.sleep(110)
                     }
                 } finally { if (number == 1) firstResponseClosed.countDown() }

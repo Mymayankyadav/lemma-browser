@@ -7,7 +7,7 @@ import java.io.OutputStream
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-/** Network Pause closes Gecko's unbounded response queue; Resume verifies the retained prefix. */
+/** Network Pause releases Gecko's producer before waiting for the next request. */
 internal class DownloadTransfer(
     val entry: DownloadEntry,
     initialBytes: Long = 0,
@@ -28,12 +28,10 @@ internal class DownloadTransfer(
 
     fun pause(discard: (InputStream) -> Unit = { it.close() }): Boolean {
         val stream = lock.withLock {
-            if (publishing || state != DownloadState.DOWNLOADING) return false
+            if (!replayable || publishing || state != DownloadState.DOWNLOADING) return false
             state = DownloadState.PAUSED
-            if (replayable) {
-                generation++
-                input.also { input = null }
-            } else null
+            generation++
+            input.also { input = null }
         }
         stream?.let(discard)
         return true
@@ -73,74 +71,71 @@ internal class DownloadTransfer(
         true
     }
 
-    fun copy(initial: InputStream, destination: OutputStream, reopen: ((Long) -> InputStream)? = null,
-        savedPrefix: (() -> InputStream)? = null, initialGeneration: Long = 0L, checkpoint: () -> Unit,
+    fun copy(
+        initial: DownloadCopyInput,
+        openOutput: (append: Boolean) -> OutputStream,
+        reopen: ((attempt: Long, offset: Long, range: DownloadRange?) -> DownloadCopyInput)? = null,
+        initialGeneration: Long = 0L,
+        resumedWith: (attempt: Long, response: DownloadCopyInput) -> Unit = { _, _ -> },
+        checkpoint: () -> Unit,
     ) {
-        var source = initial
+        var response = initial
+        var range = initial.range
         var attempt = initialGeneration
         try {
-            if (!bindSource(source, attempt)) runCatching { source.close() }
+            if (!bindSource(response.body, attempt)) runCatching { response.body.close() }
             val buffer = ByteArray(32 * 1024)
             while (true) {
                 val current = awaitRunningGeneration()
                 try {
                     if (current != attempt) {
-                        runCatching { source.close() }
+                        runCatching { response.body.close() }
                         attempt = current
-                        source = checkNotNull(reopen) { "Download cannot be replayed" }.invoke(attempt)
-                        if (!bindSource(source, attempt)) {
-                            runCatching { source.close() }
+                        response = checkNotNull(reopen).invoke(attempt, bytes, range)
+                        if (!bindSource(response.body, attempt)) {
+                            runCatching { response.body.close() }
                             continue
                         }
-                        destination.flush()
-                        checkAttempt(attempt)
-                        checkNotNull(savedPrefix).invoke().use { prefix -> verifyPrefix(source, prefix, bytes, attempt) }
                     }
-                    checkAttempt(attempt)
-                    val size = source.read(buffer)
-                    val written = lock.withLock {
-                        awaitRunning()
-                        if (generation != attempt) false else {
-                            if (size < 0) return
-                            destination.write(buffer, 0, size)
-                            copied += size
-                            true
+                    val output = lock.withLock {
+                        checkAttempt(attempt)
+                        openOutput(response.append).also {
+                            if (!response.append) copied = 0
+                            range = response.range
                         }
                     }
-                    if (written) checkpoint()
+                    output.use { destination ->
+                        if (attempt != initialGeneration) resumedWith(attempt, response)
+                        while (true) {
+                            lock.withLock { checkAttempt(attempt) }
+                            val size = response.body.read(buffer)
+                            lock.withLock {
+                                checkAttempt(attempt)
+                                if (size < 0) {
+                                    if (response.totalBytes != null && response.totalBytes != copied) {
+                                        throw IOException("Incomplete download")
+                                    }
+                                    return
+                                }
+                                destination.write(buffer, 0, size)
+                                copied += size
+                            }
+                            checkpoint()
+                        }
+                    }
                 } catch (error: IOException) {
                     if (!isObsolete(attempt)) throw error
                 }
             }
         } finally {
             lock.withLock { input = null }
-            source.close()
+            response.body.close()
         }
     }
 
-    private fun checkAttempt(attempt: Long) = lock.withLock {
-        awaitRunning()
+    private fun checkAttempt(attempt: Long) {
+        if (state == DownloadState.CANCELLED) throw DownloadCancelled()
         if (generation != attempt) throw IOException("Download was paused")
-    }
-
-    private fun verifyPrefix(source: InputStream, prefix: InputStream, count: Long, attempt: Long) {
-        val incoming = ByteArray(32 * 1024)
-        val saved = ByteArray(incoming.size)
-        var remaining = count
-        while (remaining > 0) {
-            checkAttempt(attempt)
-            val length = source.read(incoming, 0, minOf(incoming.size.toLong(), remaining).toInt())
-            if (length < 0) throw IOException("The resumed file is shorter than the saved prefix")
-            if (length == 0) continue
-            var read = 0
-            while (read < length) {
-                val size = prefix.read(saved, read, length - read)
-                if (size <= 0) throw IOException("The saved prefix is unavailable")
-                read += size
-            }
-            if ((0 until length).any { incoming[it] != saved[it] }) throw IOException("The source file changed")
-            remaining -= length
-        }
     }
 
     fun beginPublishing() = lock.withLock {
@@ -153,5 +148,13 @@ internal class DownloadTransfer(
         if (state == DownloadState.CANCELLED) throw DownloadCancelled()
     }
 }
+
+internal data class DownloadCopyInput(
+    val body: InputStream,
+    val totalBytes: Long?,
+    val range: DownloadRange? = null,
+    val append: Boolean = false,
+    val sourceHost: String? = null,
+)
 
 internal class DownloadCancelled : IOException("Download cancelled")

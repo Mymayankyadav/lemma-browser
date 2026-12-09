@@ -23,6 +23,8 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
+private typealias OpenDownload = (DownloadTransfer, Long, Map<String, String>) -> DownloadResponse
+
 /** Personal downloads and their file actions are shared across the shell and notification. */
 class DownloadController private constructor(private val context: Context) {
     private val disk = Executors.newSingleThreadExecutor()
@@ -35,13 +37,12 @@ class DownloadController private constructor(private val context: Context) {
     private val listeners = CopyOnWriteArrayList<(List<DownloadRecord>) -> Unit>()
     private val store by lazy { DownloadStore(File(context.noBackupFilesDir, "lemma-downloads")) }
     private var askedNotificationPermission = false
-    private val spoolRoot = File(context.cacheDir, "lemma-download-spools")
-    private val spoolDirectory = File(spoolRoot, UUID.randomUUID().toString())
     @Volatile private var snapshot: List<DownloadRecord> = emptyList()
 
     init {
         disk.execute {
-            spoolRoot.listFiles()?.filter { it != spoolDirectory }?.forEach { runCatching { it.deleteRecursively() } }
+            // Clean up temporary PDF spools from earlier builds.
+            runCatching { File(context.cacheDir, "lemma-download-spools").deleteRecursively() }
             runCatching { notifications.clearInterrupted() }
             runCatching {
                 for (row in store.records()) {
@@ -101,7 +102,7 @@ class DownloadController private constructor(private val context: Context) {
             if (next == DownloadState.CANCELLED) {
                 downloadWorkers.execute { runCatching { files.discardUnpublished(previous) } }
             }
-            updateTransfer(transfer, previous.copy(state = next, bytesDownloaded = transfer.bytes))
+            updateTransfer(transfer, previous.copy(state = next, bytesDownloaded = transfer.bytes, restarted = false))
         }
     }
 
@@ -119,12 +120,14 @@ class DownloadController private constructor(private val context: Context) {
                     if (prepareRetry(entry, retainBytes = true)) retryPublication(entry) else finishNotice(false)
                 }
                 prior.retryAddress != null -> {
-                    val replay: (DownloadTransfer, Long) -> DownloadResponse = { transfer, generation ->
-                        BrowserDownloadRetry.open(activity.applicationContext, prior, sourceSession) {
+                    val replay: OpenDownload = { transfer, generation, headers ->
+                        BrowserDownloadRetry.open(activity.applicationContext, prior, sourceSession, headers) {
                             transfer.isObsolete(generation)
                         }
                     }
-                    if (prepareRetry(entry)) start(entry, ::finishNotice, reopen = replay) else finishNotice(false)
+                    if (prepareRetry(entry, canPause = downloadAddress(prior.retryAddress) != null)) {
+                        start(entry, ::finishNotice, reopen = replay)
+                    } else finishNotice(false)
                 }
                 prior.generatedPdf && prior.sourceAddress != null && regeneratePdf != null ->
                     retryGeneratedPdf(entry, prior.sourceAddress, regeneratePdf)
@@ -133,11 +136,11 @@ class DownloadController private constructor(private val context: Context) {
         }
     }
 
-    private fun prepareRetry(entry: DownloadEntry, retainBytes: Boolean = false): Boolean {
+    private fun prepareRetry(entry: DownloadEntry, retainBytes: Boolean = false, canPause: Boolean = false): Boolean {
         val before = entry.record
         val next = if (retainBytes) before.copy(state = DownloadState.DOWNLOADING)
             else before.copy(state = DownloadState.DOWNLOADING, bytesDownloaded = 0,
-                location = null, readyToPublish = false)
+                location = null, readyToPublish = false, canPause = canPause, restarted = false)
         return runCatching { store.update(entry, next).also { publish() } }.getOrDefault(false)
     }
 
@@ -155,8 +158,7 @@ class DownloadController private constructor(private val context: Context) {
                     body?.let(::discardBody)
                 } else if (body != null && prepareRetry(entry)) {
                     val record = entry.record
-                    val spooled = DownloadSpool(spoolDirectory, body, downloadWorkers)
-                    start(entry, ::finishNotice, DownloadResponse(spooled, record.name, record.mimeType, null))
+                    start(entry, ::finishNotice, DownloadResponse(body, record.name, record.mimeType, null))
                 } else {
                     body?.let(::discardBody)
                     finishNotice(false)
@@ -243,13 +245,19 @@ class DownloadController private constructor(private val context: Context) {
             networkDownload = false, sourceTitle = title, result = result)
     }
 
-    internal fun enqueue(address: String, response: DownloadResponse, sourceSession: (String) -> GeckoSession?) =
-        enqueue(address, response, networkDownload = true, sourceSession = sourceSession, result = ::finishNotice)
+    internal fun enqueue(
+        address: String,
+        response: DownloadResponse,
+        repeatable: Boolean,
+        sourceSession: (String) -> GeckoSession?,
+    ) = enqueue(address, response, networkDownload = true, repeatable = repeatable,
+        sourceSession = sourceSession, result = ::finishNotice)
 
     private fun enqueue(
         address: String,
         response: DownloadResponse,
         networkDownload: Boolean,
+        repeatable: Boolean = false,
         sourceTitle: String? = null,
         sourceSession: (String) -> GeckoSession? = { null },
         result: (Result<DownloadRecord>) -> Unit,
@@ -257,6 +265,7 @@ class DownloadController private constructor(private val context: Context) {
         val source = downloadPageAddress(geckoWebAddress(address)?.toASCIIString() ?: address)
         val host = source?.let { URI(it).host }
             ?: geckoWebAddress(address.removePrefix("blob:"))?.host.orEmpty()
+        val canPause = repeatable && downloadAddress(address) != null
         val record = DownloadRecord(
             id = UUID.randomUUID().toString(),
             name = response.name,
@@ -267,30 +276,29 @@ class DownloadController private constructor(private val context: Context) {
             totalBytes = response.totalBytes,
             state = DownloadState.DOWNLOADING,
             sourceAddress = source,
-            retryAddress = if (networkDownload) retryDownloadAddress(address) else null,
+            retryAddress = if (canPause || networkDownload && address.startsWith("blob:")) retryDownloadAddress(address) else null,
             location = null,
             generatedPdf = !networkDownload,
             declaredRisk = downloadRisk(response.name, response.mimeType),
             sourceTitle = sourceTitle,
+            canPause = canPause,
         )
-        val replay: ((DownloadTransfer, Long) -> DownloadResponse)? = if (record.retryAddress != null) {
-            { transfer, generation ->
-                BrowserDownloadRetry.open(context, record, sourceSession) { transfer.isObsolete(generation) }
+        val replay: OpenDownload? = if (canPause) {
+            { transfer, generation, headers ->
+                BrowserDownloadRetry.open(context, record, sourceSession, headers) { transfer.isObsolete(generation) }
             }
         } else null
-        val initial = if (replay == null) response.copy(body = DownloadSpool(spoolDirectory, response.body, downloadWorkers))
-            else response
         disk.execute {
             val entry = DownloadEntry(record)
             try {
                 store.add(entry)
             } catch (error: Exception) {
-                discardBody(initial.body)
+                discardBody(response.body)
                 ui.post { result(Result.failure(error)) }
                 return@execute
             }
             publish()
-            start(entry, result, initial, replay)
+            start(entry, result, response, replay)
         }
     }
 
@@ -298,20 +306,19 @@ class DownloadController private constructor(private val context: Context) {
         entry: DownloadEntry,
         result: (Result<DownloadRecord>) -> Unit,
         initialResponse: DownloadResponse? = null,
-        reopen: ((DownloadTransfer, Long) -> DownloadResponse)? = null,
+        reopen: OpenDownload? = null,
     ) {
         val initial = entry.record
-        val transfer = register(entry, replayable = reopen != null, initialInput = initialResponse?.body)
+        val transfer = register(entry, initialInput = initialResponse?.body)
         downloadWorkers.execute { transferFile(transfer, initial, initialResponse, result, reopen) }
     }
 
     private fun register(
         entry: DownloadEntry,
-        replayable: Boolean = false,
         initialInput: InputStream? = null,
     ): DownloadTransfer {
         val initial = entry.record
-        return DownloadTransfer(entry, initial.bytesDownloaded, replayable, initialInput).also {
+        return DownloadTransfer(entry, initial.bytesDownloaded, initial.canPause, initialInput).also {
             active[initial.id] = it
             notifications.update(initial)
         }
@@ -337,14 +344,14 @@ class DownloadController private constructor(private val context: Context) {
         initial: DownloadRecord,
         initialResponse: DownloadResponse?,
         result: (Result<DownloadRecord>) -> Unit,
-        reopen: ((DownloadTransfer, Long) -> DownloadResponse)?,
+        reopen: OpenDownload?,
     ) {
         var pending: DownloadFiles.Pending? = null
         var containsCompleteBody = false
         val saved = runCatching {
             val (input, generation) = if (initialResponse != null) initialResponse to 0L
                 else openRetryResponse(transfer, checkNotNull(reopen))
-            input.body.use { source ->
+            input.body.use {
                 if (transfer.cancelled) throw DownloadCancelled()
                 val destination = files.create(initial.id, input.name, input.mimeType).also { pending = it }
                 disk.submit<Unit> {
@@ -356,30 +363,32 @@ class DownloadController private constructor(private val context: Context) {
                         declaredRisk = downloadRisk(input.name, input.mimeType) ?: row.declaredRisk))
                 }.get()
                 var lastUpdate = 0L
-                destination.output().use { out ->
-                    val replay: ((Long) -> InputStream)? = reopen?.let { openAgain -> { attempt ->
-                        val next = openAgain(transfer, attempt)
-                        if (next.mimeType != input.mimeType || next.name != input.name ||
-                            (input.totalBytes != null && next.totalBytes != null && input.totalBytes != next.totalBytes)) {
-                            discardBody(next.body)
-                            throw IOException("The source file changed")
-                        }
-                        disk.execute {
-                            if (transfer.isObsolete(attempt)) return@execute
-                            val row = transfer.entry.record
-                            updateTransfer(transfer, row.copy(sourceHost = next.sourceHost ?: row.sourceHost))
-                        }
-                        next.body
-                    } }
-                    transfer.copy(source, out, replay, destination::prefix, generation) {
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastUpdate >= 750) {
-                            lastUpdate = now
-                            disk.execute { checkpoint(transfer) }
+                val replay = reopen?.let { openAgain ->
+                    { attempt: Long, offset: Long, range: DownloadRange? ->
+                        resumeDownload(input, offset, range, { transfer.isObsolete(attempt) }) { headers ->
+                            openAgain(transfer, attempt, headers)
                         }
                     }
                 }
-                if (input.totalBytes != null && input.totalBytes != transfer.bytes) throw IOException("Incomplete download")
+                transfer.copy(input.copyInput(), destination::output, replay, generation,
+                    resumedWith = { attempt, resumed ->
+                        disk.execute {
+                            if (transfer.isObsolete(attempt)) return@execute
+                            val row = transfer.entry.record
+                            updateTransfer(transfer, row.copy(
+                                bytesDownloaded = if (resumed.append) transfer.bytes else 0,
+                                totalBytes = resumed.totalBytes, restarted = !resumed.append,
+                                sourceHost = resumed.sourceHost ?: row.sourceHost,
+                            ))
+                        }
+                    },
+                ) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUpdate >= 750) {
+                        lastUpdate = now
+                        disk.execute { checkpoint(transfer) }
+                    }
+                }
             }
             containsCompleteBody = true
             transfer.beginPublishing()
@@ -397,12 +406,12 @@ class DownloadController private constructor(private val context: Context) {
 
     private fun openRetryResponse(
         transfer: DownloadTransfer,
-        open: (DownloadTransfer, Long) -> DownloadResponse,
+        open: OpenDownload,
     ): Pair<DownloadResponse, Long> {
         while (true) {
             val generation = transfer.awaitRunningGeneration()
             try {
-                val response = open(transfer, generation)
+                val response = open(transfer, generation, emptyMap())
                 if (transfer.bindSource(response.body, generation)) return response to generation
                 discardBody(response.body)
             } catch (error: IOException) {
@@ -410,6 +419,54 @@ class DownloadController private constructor(private val context: Context) {
             }
         }
     }
+
+    private fun resumeDownload(
+        original: DownloadResponse,
+        offset: Long,
+        range: DownloadRange?,
+        obsolete: () -> Boolean,
+        open: (Map<String, String>) -> DownloadResponse,
+    ): DownloadCopyInput {
+        val headers = range?.request(offset).orEmpty()
+        if (headers.isNotEmpty()) {
+            val next = try {
+                open(headers)
+            } catch (error: IOException) {
+                if (obsolete()) throw error
+                null
+            }
+            if (next != null) {
+                val size = range?.responseSize(offset, next.headers, next.totalBytes)
+                if (next.statusCode == 206 && size != null) {
+                    checkDownloadType(original, next)
+                    return DownloadCopyInput(next.body, size, range, append = true, sourceHost = next.sourceHost)
+                }
+                if (next.statusCode == 200) {
+                    checkDownloadType(original, next)
+                    return next.copyInput()
+                }
+                discardBody(next.body)
+            }
+        }
+        if (obsolete()) throw DownloadCancelled()
+        val next = open(emptyMap())
+        if (next.statusCode != 200) {
+            discardBody(next.body)
+            throw IOException("A full download response was expected")
+        }
+        checkDownloadType(original, next)
+        return next.copyInput()
+    }
+
+    private fun checkDownloadType(original: DownloadResponse, next: DownloadResponse) {
+        if (next.mimeType != original.mimeType || next.name != original.name) {
+            discardBody(next.body)
+            throw IOException("The source file type or name changed")
+        }
+    }
+
+    private fun DownloadResponse.copyInput() = DownloadCopyInput(body, totalBytes,
+        if (statusCode == 200) DownloadRange.from(headers, totalBytes) else null, sourceHost = sourceHost)
 
     private fun finishTransfer(
         transfer: DownloadTransfer,
@@ -424,11 +481,13 @@ class DownloadController private constructor(private val context: Context) {
             val finished = when {
                 file != null -> previous.copy(name = file.name, state = DownloadState.COMPLETE,
                     bytesDownloaded = transfer.bytes, totalBytes = transfer.bytes,
-                    retryAddress = null, location = file.location, readyToPublish = false, fileIdentity = file.fileIdentity)
+                    retryAddress = null, location = file.location, readyToPublish = false, fileIdentity = file.fileIdentity,
+                    canPause = false, restarted = false)
                 transfer.cancelled -> previous.copy(state = DownloadState.CANCELLED,
-                    bytesDownloaded = transfer.bytes, retryAddress = null, location = null, readyToPublish = false)
+                    bytesDownloaded = transfer.bytes, retryAddress = null, location = null, readyToPublish = false,
+                    canPause = false, restarted = false)
                 else -> previous.copy(state = DownloadState.FAILED, bytesDownloaded = transfer.bytes,
-                    location = retained, readyToPublish = retained != null)
+                    location = retained, readyToPublish = retained != null, canPause = false, restarted = false)
             }
             val address = finished.sourceAddress
             if (file != null && finished.generatedPdf && address != null) {

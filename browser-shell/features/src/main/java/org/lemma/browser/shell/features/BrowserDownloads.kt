@@ -22,8 +22,13 @@ internal class BrowserDownloads(
     private val privateMode: Boolean,
     private val sourceSession: (String) -> GeckoSession?,
 ) {
+    init {
+        if (!privateMode) DownloadRequestObserver.install(activity)
+    }
+
     fun offer(response: WebResponse) {
         val body = response.body ?: return
+        val repeatable = !privateMode && DownloadRequestObserver.confirmsGet(response)
         val mimeType = normalMimeType(response.headers["Content-Type"])
         val filename = guessDownloadName(response.uri, response.headers["Content-Disposition"], mimeType)
         val size = responseSize(response.headers["Content-Length"], response.headers["Content-Encoding"])
@@ -38,10 +43,11 @@ internal class BrowserDownloads(
                 BrowserSystemActivity.permit(activity, permissions) { allowed ->
                     if (!allowed) request.cancel()
                     else request.finish {
-                        val download = DownloadResponse(body, filename, mimeType, size)
+                        val download = DownloadResponse(body, filename, mimeType, size,
+                            statusCode = response.statusCode, headers = response.headers)
                         if (privateMode) savePrivate(activity.applicationContext, download)
                         else DownloadController.forContext(activity).let { controller ->
-                            controller.enqueue(response.uri, download, sourceSession)
+                            controller.enqueue(response.uri, download, repeatable, sourceSession)
                             // Saving proceeds even if the independent notification request is denied.
                             controller.requestNotifications(activity)
                         }
@@ -82,6 +88,8 @@ internal data class DownloadResponse(
     val mimeType: String,
     val totalBytes: Long?,
     val sourceHost: String? = null,
+    val statusCode: Int = 200,
+    val headers: Map<String, String> = emptyMap(),
 )
 
 internal fun retryDownloadResponse(response: WebResponse, prior: DownloadRecord, body: InputStream): DownloadResponse {
@@ -95,7 +103,8 @@ internal fun retryDownloadResponse(response: WebResponse, prior: DownloadRecord,
     val name = if (disposition != null || downloadRisk(suggested, type) != null) suggested else prior.name
     val host = geckoWebAddress(response.uri.removePrefix("blob:"))?.host ?: throw IOException("Invalid download source")
     return DownloadResponse(body, name, type,
-        responseSize(response.headers["Content-Length"], response.headers["Content-Encoding"]), host)
+        responseSize(response.headers["Content-Length"], response.headers["Content-Encoding"]), host,
+        response.statusCode, response.headers)
 }
 
 private fun responseSize(length: String?, encoding: String?): Long? =
