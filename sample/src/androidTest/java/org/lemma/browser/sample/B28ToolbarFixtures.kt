@@ -267,6 +267,20 @@ object B28ToolbarFixtures {
         await(instrumentation, "Forward from native home skipped the first history entry") {
             shell(activity).selectedPersonalTab()?.address == CATALOGUE
         }
+        instrumentation.onMain { openNewTab(activity) }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        await(instrumentation, "Back did not close the new tab's omnibox and keyboard") {
+            !activity.findViewById<View>(R.id.omnibox_overlay).isShown &&
+                activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) != true
+        }
+        instrumentation.onMain {
+            assertTrue(activity.findViewById<View>(R.id.new_tab_search).isShown)
+            assertFalse(activity.isFinishing)
+        }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        await(instrumentation, "Back at the start of history did not return to the Activity") {
+            activity.isFinishing || !activity.hasWindowFocus()
+        }
     }
 
     @JvmStatic fun titleOnlyTabAndClipboard(activity: MainActivity, instrumentation: Instrumentation) {
