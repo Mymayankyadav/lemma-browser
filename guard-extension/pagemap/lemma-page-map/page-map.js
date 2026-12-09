@@ -1881,9 +1881,16 @@ const lemmaPageMap = (() => {
     return id;
   }
 
-  function companionTarget(id) {
+  function companionTarget(id, allowFrames = false) {
     const item = companionRefs.get(id);
-    if (!item?.node.isConnected || item.frames.length || pagePrivacy.ownerDocument(item.node) !== document) return null;
+    if (!item?.node.isConnected || !allowFrames && item.frames.length) return null;
+    let owner = document;
+    for (const frame of item.frames) {
+      if (!frame.isConnected || pagePrivacy.ownerDocument(frame) !== owner || hiddenAncestry(frame)) return null;
+      owner = frame.contentDocument;
+      if (!owner || owner.location?.origin !== document.location.origin) return null;
+    }
+    if (pagePrivacy.ownerDocument(item.node) !== owner) return null;
     const element = item.node.nodeType === Node.TEXT_NODE ? parentOf(item.node) : item.node;
     if (!element || hiddenAncestry(element) || pagePrivacy.editable(element) ||
         companionFieldReason(element) || pagePrivacy.sensitive(element)) return null;
@@ -2093,11 +2100,12 @@ const lemmaPageMap = (() => {
   }
 
   async function companionReveal(id) {
-    const item = companionTarget(id);
+    const item = companionTarget(id, true);
     if (!item) return null;
+    for (const frame of item.frames) frame.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     item.element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const current = companionTarget(id);
+    const current = companionTarget(id, true);
     const view = viewport();
     const rect = current && viewportRect(current.node, current.frames, view);
     return rect && { width: view.width, height: view.height, rect };

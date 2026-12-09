@@ -53,6 +53,7 @@ function attestRoot(root, node, doc) {
 export class LemmaNativeEditorChild extends JSWindowActorChild {
   didDestroy() {
     this.releaseInputFence?.();
+    this.releaseCompanionCover?.();
   }
 
   receiveMessage({ name, data }) {
@@ -65,8 +66,69 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
     const sandbox = isolated(document);
     if (Object.hasOwn(sandbox, 'lemmaNativeEditor')) {
       return typeof sandbox.lemmaNativeEditor === 'function' && typeof sandbox.lemmaNativeInputFence === 'function' &&
-        typeof sandbox.lemmaNativeWorkerController === 'function';
+        typeof sandbox.lemmaNativeWorkerController === 'function' && typeof sandbox.lemmaNativeCompanionCover === 'function';
     }
+
+    Cu.exportFunction(serialized => {
+      let content;
+      try {
+        if (window.document !== document || window !== window.top || typeof serialized !== 'string' ||
+            serialized.length > 120_000) return null;
+        const { width, height, left, top, regions } = JSON.parse(serialized);
+        const view = window.visualViewport;
+        if (width !== view.width || height !== view.height || left !== view.offsetLeft || top !== view.offsetTop ||
+            ![width, height, left, top].every(Number.isFinite) || width < 24 || height < 24 ||
+            width * height > 16_000_000 || !Array.isArray(regions) || regions.length < 4 || regions.length > 1028) return null;
+        const valid = regions.every(region => {
+          if (!Array.isArray(region) || region.length !== 5) return false;
+          const [x, y, right, bottom, color] = region;
+          return [x, y, right, bottom].every(Number.isFinite) && x >= 0 && y >= 0 && right <= width &&
+            bottom <= height && right > x && bottom > y && typeof color === 'string' && /^#[0-9a-f]{6}$/.test(color);
+        });
+        if (!valid) return null;
+
+        // Firefox's browser-owned canvas frame is outside the page's DOM and
+        // cascade. Author code cannot inspect or paint the one-use witness.
+        this.releaseCompanionCover?.();
+        content = document.insertAnonymousContent();
+        const canvas = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
+        canvas.width = Math.ceil(width);
+        canvas.height = Math.ceil(height);
+        canvas.style.cssText = 'position:absolute!important;pointer-events:none!important;' +
+          `left:${left}px!important;top:${top}px!important;width:${canvas.width}px!important;height:${canvas.height}px!important`;
+        canvas.setAttribute('aria-hidden', 'true');
+        const paint = canvas.getContext('2d', { alpha: true });
+        for (const [x, y, right, bottom, color] of regions) {
+          paint.fillStyle = color;
+          paint.fillRect(x, y, right - x, bottom - y);
+        }
+        content.root.appendChild(canvas);
+        const release = () => {
+          if (this.releaseCompanionCover !== release) return;
+          this.releaseCompanionCover = null;
+          document.removeAnonymousContent(content);
+        };
+        this.releaseCompanionCover = release;
+        let transaction = null;
+        return Cu.exportFunction(operation => {
+          if (operation === 'release') {
+            release();
+            return true;
+          }
+          if (this.releaseCompanionCover !== release || window.document !== document) return false;
+          const current = window.windowUtils.lastTransactionId;
+          if (!Number.isSafeInteger(current) || current <= 0) return false;
+          if (operation === 'seal' && transaction === null) {
+            transaction = current;
+            return true;
+          }
+          return operation === 'verify' && transaction === current;
+        }, sandbox);
+      } catch {
+        if (content) document.removeAnonymousContent(content);
+        return null;
+      }
+    }, sandbox, { defineAs: 'lemmaNativeCompanionCover' });
 
     // Use the current PresShell's visual transform, including the initial zoom
     // on pages without a mobile viewport. Return only widget pixel coordinates.

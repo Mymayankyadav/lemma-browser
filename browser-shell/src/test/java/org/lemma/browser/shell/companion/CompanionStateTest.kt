@@ -62,9 +62,14 @@ class CompanionStateTest {
         opened.draft = "What is on this page?"
         val picked = CaptureDraft(page, CaptureKind.ELEMENT, safeUrl = page.address, text = "Plan table")
         val drawn = CaptureDraft(page, CaptureKind.AREA, safeUrl = page.address)
-        val chips = mutableListOf(picked, drawn)
+        val context = CompanionDrafts()
+        context.openSheet()
+        assertTrue(context.stage(CompanionChip.ELEMENT, listOf(picked)))
+        assertTrue(context.stage(CompanionChip.AREA, listOf(drawn)))
         sender.forget()
-        chips.clear()
+        context.closeSheet()
+        assertTrue(context.chips.isEmpty())
+        assertFalse(context.stage(CompanionChip.AREA, listOf(drawn)))
         assertEquals(0, relay.authorizations)
         assertEquals(0, relay.writes)
 
@@ -74,6 +79,16 @@ class CompanionStateTest {
         assertTrue(noOwnerSend.isFailure)
         assertEquals(0, relay.authorizations)
         assertEquals(0, relay.writes)
+    }
+
+    @Test fun aNewDraftHasADifferentRevisionFromTheQuestionInFlight() {
+        val thread = CompanionThread().apply { draft = "Earlier question" }
+        val sent = thread.draftRevision
+        thread.draft = "Second draft"
+        assertTrue(thread.draftRevision > sent)
+        thread.newTopic()
+        assertEquals("", thread.draft)
+        assertTrue(thread.draftRevision > sent)
     }
 
     @Test fun unicodeSelectionQuestionAndOutlineLimitsPreserveWholeCharacters() {
