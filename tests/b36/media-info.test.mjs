@@ -14,16 +14,33 @@ test('media_info screens the S-7 fixtures and never publishes a download address
   for (const name of ['direct-ask', 'direct-off', 'hls', 'dash', 'mse', 'eme']) {
     pages['/' + name + '.html'] = await fixture(name);
   }
+  pages['/protected.mp4'] = await readFile(new URL('../../testing/fixtures/b36/protected.mp4', import.meta.url));
   const browser = await fixtureBrowser(t, pages, [
     'const browser = { dom: { openOrClosedShadowRoot() { return null; } } };',
-    // Chromium has no Gecko decoder delegate. Simulate only its closed set of evidence.
-    'globalThis.lemmaNativeMediaEvidence = (_, source, reply) => reply(source.endsWith("/protected.mp4") ? "protected" : "direct");',
+    // Chromium exposes the decoder's EME event in place of Gecko's native isEncrypted flag.
+    `const encryptedPlayers = new WeakSet();
+     document.addEventListener('encrypted', event => {
+       if (event.isTrusted && event.initDataType === 'cenc' && event.initData?.byteLength) {
+         encryptedPlayers.add(event.target);
+       }
+     }, true);
+     globalThis.lemmaNativeMediaEvidence = (node, _, reply) =>
+       reply(encryptedPlayers.has(node) ? 'protected' : 'direct');`,
     ...scripts,
   ]);
   for (const [name, expected] of Object.entries({
     'direct-ask': 'direct', 'direct-off': 'direct', hls: 'stream', dash: 'stream', mse: 'stream', eme: 'protected',
   })) {
     await browser.load('/' + name + '.html');
+    if (name === 'eme') {
+      await browser.evaluate(`(async () => {
+        const player = document.querySelector('video');
+        if (!encryptedPlayers.has(player)) {
+          await new Promise(resolve => player.addEventListener('encrypted', resolve, { once: true }));
+        }
+      })()`, true);
+      assert.equal(await browser.evaluate('document.title'), 'B36 EME encrypted');
+    }
     const read = await browser.evaluate(`(async () => {
       const data = await lemmaPageMap.mediaInfo();
       return { data, proof: lemmaPageMap.validateRead(data.id) };

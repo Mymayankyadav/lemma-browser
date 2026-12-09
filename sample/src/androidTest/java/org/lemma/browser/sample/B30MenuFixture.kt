@@ -176,6 +176,11 @@ object B30MenuFixture {
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
+            // Gecko rechecks the media target before the shell removes the native controls.
+            await("the media controls panel to close") {
+                instrumentation.onUi { run.tray.findViewById<View>(ShellR.id.browser_media_controls_panel) == null }
+                    .takeIf { it && !run.hasNode("Hide controls") }
+            }
             check(!run.hasNode("Hide controls"))
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(!run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
