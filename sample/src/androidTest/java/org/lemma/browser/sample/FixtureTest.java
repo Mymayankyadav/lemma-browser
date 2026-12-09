@@ -35,6 +35,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -1007,30 +1008,58 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void enterActiveAddress(String address) {
-        // Private tabs live in another process; use the actual owner's editable accessibility node.
-        AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
-        assertNotNull("No active omnibox", root);
-        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-        queue.add(root);
-        boolean entered = false;
-        while (!queue.isEmpty()) {
-            AccessibilityNodeInfo node = queue.removeFirst();
-            if (!entered && node.isVisibleToUser() && node.isEditable()) {
-                android.os.Bundle arguments = new android.os.Bundle();
-                arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, address);
-                entered = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
-            }
-            if (!entered) {
-                for (int index = 0; index < node.getChildCount(); index++) {
-                    AccessibilityNodeInfo child = node.getChild(index);
-                    if (child != null) queue.add(child);
+        // The Private window is in a different process and the IME may be the active window.
+        var instrumentation = getInstrumentation();
+        var automation = instrumentation.getUiAutomation();
+        var context = instrumentation.getTargetContext();
+        var info = automation.getServiceInfo();
+        int savedFlags = info.flags;
+        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        automation.setServiceInfo(info);
+        String fieldId = context.getResources().getResourceName(org.lemma.browser.shell.R.id.browser_address);
+        var arguments = new android.os.Bundle();
+        arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, address);
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        try {
+            do {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache();
+                for (var window : automation.getWindows()) {
+                    try {
+                        if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                        var root = window.getRoot();
+                        if (root == null) continue;
+                        try {
+                            if (!context.getPackageName().equals(String.valueOf(root.getPackageName()))) continue;
+                            var fields = root.findAccessibilityNodeInfosByViewId(fieldId);
+                            try {
+                                for (var field : fields) {
+                                    if (!field.isVisibleToUser() || !field.isEditable()
+                                            || !field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) continue;
+                                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !field.performAction(
+                                            AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) {
+                                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+                                    }
+                                    instrumentation.waitForIdleSync();
+                                    return;
+                                }
+                            } finally {
+                                fields.forEach(AccessibilityNodeInfo::recycle);
+                            }
+                        } finally {
+                            root.recycle();
+                        }
+                    } finally {
+                        window.recycle();
+                    }
                 }
-            }
-            node.recycle();
+                SystemClock.sleep(100);
+            } while (SystemClock.elapsedRealtime() < deadline);
+            fail("The private omnibox did not accept the fixture address");
+        } finally {
+            info.flags = savedFlags;
+            automation.setServiceInfo(info);
         }
-        assertTrue("The private omnibox did not accept the fixture address", entered);
-        getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
-        getInstrumentation().waitForIdleSync();
     }
 
     private void clickDialogButton(String displayedLabel) {
@@ -1268,7 +1297,13 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         try {
             verifyB7PrivateTrayControls(snapshot, before);
         } finally {
-            if (tabControl("Done", false, 500)) tabControl("Done", true, 5_000);
+            if (!activityHasFocus(activity)) {
+                tabControl("Close address bar", true, 500);
+                if (!tabControl("Done", false, 500) && !tabControl("2 tabs", true, 500)) {
+                    tabControl("1 tab", true, 500);
+                }
+                tabControl("Done", true, 5_000);
+            }
         }
     }
 
@@ -1278,8 +1313,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         openTabTray();
         assertTrue("Private tab was not shown", tabControl("Private tab 1", false, 15_000));
         assertFalse("Personal tray appeared inside private host", tabControl("Personal tab 1", false, 500));
-        clickTabControl("New tab");
+        clickTabControl("New private tab");
         enterActiveAddress(CATALOGUE);
+        assertTrue("The new private tab did not navigate", tabControl("Read the sample book record", false, 15_000));
         openTabTray();
         assertTrue("Private tab did not open", tabControl("Private tab 2", false, 15_000));
         clickTabControl("2 tabs");
