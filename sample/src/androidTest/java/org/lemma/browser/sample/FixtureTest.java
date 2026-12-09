@@ -34,6 +34,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.EditorInfo;
@@ -208,6 +209,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private MainActivity awaitFocusedDriveHost() {
         MainActivity activity = getActivity();
+        // Drive needs an attended window throughout its device fixture. Keep the display on
+        // while this test activity is visible, including when it runs late in the suite.
+        getInstrumentation().runOnMainSync(() ->
+                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
         // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
         // current window focus at construction, which can arrive after getActivity returns.
         awaitActivityFocus(activity, "Drive fixture setup");
@@ -532,6 +537,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             }
             assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
             clickDialogButton("CANCEL");
+            awaitActivityFocus(activity, "dismiss the HTTP authentication dialog");
         });
     }
 
