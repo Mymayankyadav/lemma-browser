@@ -31,6 +31,7 @@ import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNotNull
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.HistoryDatabase
@@ -599,9 +600,10 @@ object B28ToolbarFixtures {
         instrumentation.waitForIdleSync()
     }
 
-    private fun shell(activity: Activity): ManualTabView =
-        if (activity is MainActivity) activity.tray
-        else activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+    private fun shell(activity: Activity): ManualTabView {
+        val root = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        return if (root is CompanionBrowser) root.browser else root as ManualTabView
+    }
 
     private fun labelledTarget(view: View?) {
         assertNotNull("A new control is missing", view)

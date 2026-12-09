@@ -317,6 +317,16 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B34CompanionFixture.exerciseRestoredHandOff(activity, getInstrumentation()));
     }
 
+    public void testB34OnlyHttpsPageChipsReachTheFakeRelay() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseHttpsCapture(activity, getInstrumentation()));
+    }
+
+    public void testB34DefaultCompanionKeepsLateHostCallback() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseDefaultAskHost(activity, getInstrumentation()));
+    }
+
     public void testB34SendUsesCurrentHttpsContextAfterChatOpenFails() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B34CompanionFixture.exerciseSendWithContext(activity, getInstrumentation()));
