@@ -268,6 +268,30 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                         activity, getInstrumentation(), () -> clickTabControl("Play fixture audio")));
     }
 
+    public void testB39InlineVideoEntersPictureInPicture() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B39MiniMediaFixture.inlineVideoEntersPictureInPicture(
+                        activity, getInstrumentation(), () -> clickTabControl("Play inline fixture video")));
+    }
+
+    public void testB39PlayingFullTabKeepsBubbleControls() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-media.html");
+            awaitManualTitle(activity, "Fixture browser media");
+            clickTabControl("Play fixture audio");
+            awaitManualTitle(activity, "Fixture audio playing");
+            B39MiniMediaFixture.playingFullTabKeepsBubbleControls(activity, getInstrumentation(), this::clickTabControl);
+        });
+    }
+
+    public void testB39MiniTabsShowWindowBadgeUntilEvicted() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B39MiniBrowserFixture.windowBadges(activity, getInstrumentation(), index -> {
+                    clickTabControl("New tab");
+                    enterAddress(activity, CATALOGUE + "b9-links.html?window=" + index);
+                }));
+    }
+
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
         URL ready = new URL("http://127.0.0.1:8765/ready");
         HttpURLConnection connection = (HttpURLConnection) ready.openConnection();

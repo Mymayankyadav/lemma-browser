@@ -24,3 +24,6 @@ tasks.register('verifyPinnedMiniSources') {
         }
     }
 }
+tasks.named('verifyPinnedMiniSources') {
+    dependsOn ':browser-shell:verifyB29Sources'
+}

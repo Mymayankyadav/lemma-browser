@@ -2,9 +2,8 @@
 package org.lemma.browser.shell.mini
 
 /**
- * Playback known to the existing tab owner. Fullscreen video metadata or a
- * host playback observer can confirm video. Unclassified playback and known
- * audio use the media notification.
+ * Playback for the selected tab. Video evidence comes from a playing inline
+ * element, fullscreen metadata, or the host's per-tab observer.
  */
 data class MiniPlaybackState(val playing: Boolean = false, val video: Boolean? = null) {
     val wantsPictureInPicture: Boolean get() = playing && video == true

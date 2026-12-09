@@ -15,15 +15,17 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import org.lemma.browser.core.ProfileManager
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.R
 import org.lemma.browser.shell.mini.MiniBrowserHost
 import org.lemma.browser.shell.mini.MiniBrowserView
-import org.lemma.browser.shell.mini.MiniOmnibox
 import org.lemma.browser.shell.mini.MiniState
 import org.lemma.browser.shell.mini.MiniTabPresentation
 import org.lemma.browser.shell.tabs.MiniPersonalTab
 import org.lemma.browser.shell.tabs.MiniTabOpenResult
 import org.lemma.browser.shell.tabs.geckoPersonalTab
 import org.mozilla.geckoview.GeckoSession
+import java.util.function.Consumer
 
 internal object B39MiniMediaFixture {
     private const val AUDIO_FIXTURE_URL = "http://127.0.0.1:8765/b9-media.html"
@@ -32,22 +34,13 @@ internal object B39MiniMediaFixture {
     fun inlineAudioLeavesWithoutPictureInPicture(
         activity: MainActivity, instrumentation: Instrumentation, playFixtureAudio: Runnable,
     ) {
-        check(activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            "The fixture requires a PiP-capable device so an erroneous request would be observable"
-        }
-        val fixture = instrumentation.onUi { AudioTab(activity) }
+        requirePictureInPicture(activity)
+        val fixture = instrumentation.onUi { MediaTab(activity) }
         try {
-            await("the B9 media page visible in the mini window") {
-                instrumentation.onUi {
-                    activity.hasWindowFocus() && fixture.title == "Fixture browser media" &&
-                        fixture.mini.controller.snapshot.pageVisible
-                }
-            }
+            awaitVisible(activity, instrumentation, fixture)
             playFixtureAudio.run()
-            await("the B9 audio notification reporting playing media") {
-                instrumentation.onUi { fixture.title == "Fixture audio playing" } &&
-                    audioNotification(activity)?.playbackState?.state == PlaybackState.STATE_PLAYING
-            }
+            awaitTitle(instrumentation, fixture, "Fixture audio playing")
+            val audio = awaitPlayingNotification(activity)
 
             instrumentation.onUi {
                 check(fixture.mini.controller.snapshot.pageVisible)
@@ -57,13 +50,16 @@ internal object B39MiniMediaFixture {
             }
             await("the same audio notification playing with the sample in the background") {
                 instrumentation.onUi { !activity.hasWindowFocus() } &&
-                    audioNotification(activity)?.playbackState?.state == PlaybackState.STATE_PLAYING
+                    mediaNotifications(activity).any {
+                        it.sessionToken == audio.sessionToken && it.playbackState?.state == PlaybackState.STATE_PLAYING
+                    }
             }
             instrumentation.onUi(fixture::checkBackgroundBubble)
         } finally {
             instrumentation.onUi {
                 try {
-                    audioNotification(activity)?.transportControls?.stop()
+                    mediaNotifications(activity).firstOrNull { it.fixtureTitle == "Lemma test tone" }
+                        ?.transportControls?.stop()
                 } finally {
                     fixture.close()
                 }
@@ -71,13 +67,107 @@ internal object B39MiniMediaFixture {
         }
     }
 
-    private class AudioTab(private val activity: MainActivity) : AutoCloseable {
+    @JvmStatic
+    fun inlineVideoEntersPictureInPicture(
+        activity: MainActivity, instrumentation: Instrumentation, playFixtureVideo: Runnable,
+    ) {
+        requirePictureInPicture(activity)
+        val fixture = instrumentation.onUi { MediaTab(activity) }
+        try {
+            awaitVisible(activity, instrumentation, fixture)
+            playFixtureVideo.run()
+            awaitTitle(instrumentation, fixture, "Fixture inline video playing")
+            instrumentation.onUi {
+                check(fixture.mini.controller.snapshot.pageVisible)
+                fixture.mini.onHostUserLeaveHint()
+            }
+            await("Android picture-in-picture for an inline video that never entered fullscreen") {
+                instrumentation.onUi {
+                    fixture.pipRequested && activity.isInPictureInPictureMode &&
+                        fixture.mini.geckoView.session === fixture.tab.session
+                }
+            }
+        } finally {
+            instrumentation.onUi(fixture::close)
+        }
+    }
+
+    @JvmStatic
+    fun playingFullTabKeepsBubbleControls(
+        activity: MainActivity, instrumentation: Instrumentation, click: Consumer<String>,
+    ) {
+        val audio = awaitPlayingNotification(activity)
+        val mini = instrumentation.onUi {
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            val shell = root.getChildAt(0) as ManualTabView
+            val selection = checkNotNull(shell.selectedPersonalTab())
+            val tab = checkNotNull(shell.personalTabForMini(selection.id))
+            MiniBrowserView(activity, object : MiniBrowserHost {
+                override fun openInFull(tab: MiniPersonalTab<GeckoSession>) = Unit
+                override fun openPrivateLink(address: String) = error("Unexpected Private link route")
+                override fun presentationFor(tab: MiniPersonalTab<GeckoSession>) =
+                    MiniTabPresentation(address = selection.address)
+            }).apply {
+                activity.addContentView(this, matchParent())
+                check(openTab(tab, MiniState.BUBBLE) == MiniTabOpenResult.Opened(tab, null))
+            }
+        }
+        try {
+            await("the transferred tab's bubble") {
+                instrumentation.onUi { mini.findViewById<View>(R.id.mini_bubble).let { it.isShown && it.width > 0 } }
+            }
+            openBubbleMenu(instrumentation, mini)
+            click.accept(activity.getString(R.string.browser_pause))
+            await("the original full tab's media session to pause from the bubble") {
+                audio.playbackState?.state == PlaybackState.STATE_PAUSED
+            }
+            openBubbleMenu(instrumentation, mini)
+            click.accept(activity.getString(R.string.browser_play))
+            await("the original full tab's media session to resume from the bubble") {
+                audio.playbackState?.state == PlaybackState.STATE_PLAYING
+            }
+        } finally {
+            instrumentation.onUi {
+                audio.transportControls.stop()
+                mini.close()
+                (mini.parent as? ViewGroup)?.removeView(mini)
+            }
+        }
+    }
+
+    private fun openBubbleMenu(instrumentation: Instrumentation, mini: MiniBrowserView) {
+        instrumentation.onUi { check(mini.findViewById<View>(R.id.mini_bubble).performLongClick()) }
+    }
+
+    private fun requirePictureInPicture(activity: MainActivity) {
+        check(activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            "The fixture requires a PiP-capable device"
+        }
+    }
+
+    private fun awaitVisible(activity: MainActivity, instrumentation: Instrumentation, fixture: MediaTab) {
+        await("the B9 media page visible in the mini window") {
+            instrumentation.onUi {
+                activity.hasWindowFocus() && fixture.title == "Fixture browser media" &&
+                    fixture.mini.controller.snapshot.pageVisible
+            }
+        }
+    }
+
+    private fun awaitTitle(instrumentation: Instrumentation, fixture: MediaTab, expected: String) {
+        await("Gecko to report \"$expected\"", detail = { instrumentation.onUi { "Last title: ${fixture.title}" } }) {
+            instrumentation.onUi { fixture.title == expected }
+        }
+    }
+
+    private class MediaTab(private val activity: MainActivity) : AutoCloseable {
         var title = ""
             private set
         private val full = ProfileManager(activity).openPersonal(activity, AUDIO_FIXTURE_URL) { title = it }
-        private val tab = geckoPersonalTab("b39-audio", full)
+        val tab = geckoPersonalTab("b39-media", full)
         private val layer = FrameLayout(activity)
-        private var pipRequested = false
+        var pipRequested = false
+            private set
         val mini = MiniBrowserView(activity, object : MiniBrowserHost {
             override fun openInFull(tab: MiniPersonalTab<GeckoSession>) = error("Unexpected full-browser handoff")
             override fun openPrivateLink(address: String) = error("Unexpected Private link route")
@@ -86,7 +176,7 @@ internal object B39MiniMediaFixture {
             override fun onMiniPictureInPictureChanged(inPictureInPicture: Boolean) {
                 if (inPictureInPicture) pipRequested = true
             }
-        }, MiniOmnibox { _, _, _ -> error("Unexpected omnibox opening") })
+        })
 
         init {
             layer.addView(full.view, matchParent())
@@ -118,23 +208,38 @@ internal object B39MiniMediaFixture {
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun audioNotification(context: Context): MediaController? {
-        val notifications = checkNotNull(context.getSystemService(NotificationManager::class.java))
-        for (posted in notifications.activeNotifications) {
-            val notification = posted.notification
-            if (notification.channelId != "lemma_browser_media") continue
-            val token = notification.extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION) ?: continue
-            val controller = MediaController(context, token)
-            if (controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) == "Lemma test tone") return controller
+    private fun awaitPlayingNotification(context: Context): MediaController {
+        var playing: MediaController? = null
+        await(
+            "Android to publish the playing B9 audio notification",
+            detail = { mediaNotifications(context).map { it.fixtureTitle to it.playbackState?.state }.toString() },
+        ) {
+            playing = mediaNotifications(context).firstOrNull {
+                it.fixtureTitle == "Lemma test tone" && it.playbackState?.state == PlaybackState.STATE_PLAYING
+            }
+            playing != null
         }
-        return null
+        return checkNotNull(playing)
     }
 
-    private fun await(description: String, condition: () -> Boolean) {
+    private val MediaController.fixtureTitle: String?
+        get() = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+
+    @Suppress("DEPRECATION")
+    private fun mediaNotifications(context: Context): List<MediaController> {
+        val notifications = checkNotNull(context.getSystemService(NotificationManager::class.java))
+        return notifications.activeNotifications.mapNotNull { posted ->
+            val notification = posted.notification
+            if (notification.channelId != "lemma_browser_media") return@mapNotNull null
+            val token = notification.extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION)
+            token?.let { MediaController(context, it) }
+        }
+    }
+
+    private fun await(description: String, detail: () -> String = { "" }, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 15_000
         while (!condition()) {
-            check(SystemClock.elapsedRealtime() < deadline) { "Timed out waiting for $description" }
+            check(SystemClock.elapsedRealtime() < deadline) { "Timed out waiting for $description. ${detail()}" }
             SystemClock.sleep(50)
         }
     }

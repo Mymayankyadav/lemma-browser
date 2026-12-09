@@ -3,14 +3,19 @@ package org.lemma.browser.shell.mini
 
 import android.app.Activity
 import org.json.JSONObject
+import org.lemma.browser.core.ManualTabIcons
+import org.lemma.browser.shell.TabInlineVideo
+import org.lemma.browser.shell.TabMediaDelegate
 import org.lemma.browser.shell.features.AppLinks
 import org.lemma.browser.shell.features.BrowserDownloads
 import org.lemma.browser.shell.features.BrowserMedia
 import org.lemma.browser.shell.features.BrowserPermissions
 import org.lemma.browser.shell.features.BrowserPrompts
+import org.lemma.browser.shell.features.MediaPlaybackService
 import org.lemma.browser.shell.features.OwnerInteraction
 import org.lemma.browser.shell.features.browserOrigin
 import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.startIconReader
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -29,12 +34,22 @@ internal class MiniTabBinding(
     onDownloaded: (MiniDownloads.SavedDownload) -> Unit,
     private val onChanged: () -> Unit,
 ) : AutoCloseable {
+    private val originalMedia = session.mediaSessionDelegate
+    private val fullMedia = originalMedia as? TabMediaDelegate
+    private val sharedMedia = originalMedia ?:
+        TabMediaDelegate(BrowserMedia(activity.applicationContext), MediaPlaybackService::clear)
+    private var inlineVideo: TabInlineVideo? = fullMedia?.inlineVideo
+    private var closed = false
+
     var page = initial.copy(address = checkedAddress(initial.address))
         private set
-    var media: MediaSession? = initialPlayback.media
-        private set
-    var playbackState = initialPlayback.state
-        private set
+    private var media: MediaSession? = initialPlayback.media ?: fullMedia?.mediaSession
+    private var enginePlayback = if (initialPlayback != MiniTabPlayback()) initialPlayback.state
+        else MiniPlaybackState(playing = fullMedia?.playing == true, video = true.takeIf { fullMedia?.fullscreenVideo == true })
+    val playbackState: MiniPlaybackState
+        get() = if (inlineVideo?.playing == true) MiniPlaybackState(playing = true, video = true) else enginePlayback
+    val canControlPlayback: Boolean
+        get() = media != null || inlineVideo?.canControl == true
 
     private val owner = OwnerInteraction(secureDialogs = false) {
         canInteract() && activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed
@@ -47,8 +62,6 @@ internal class MiniTabBinding(
     private var hasHostFavicon = initial.favicon != null
     private var requestedFavicon: Pair<String, String?>? = null
     private var iconRequest: AutoCloseable? = null
-    private val originalMedia = session.mediaSessionDelegate
-    private val sharedMedia = originalMedia ?: BrowserMedia(activity.applicationContext)
     private val suspendMedia = session.settings.suspendMediaWhenInactive
 
     private inner class SurfaceDelegates {
@@ -132,7 +145,8 @@ internal class MiniTabBinding(
             (originalProgress ?: object : GeckoSession.ProgressDelegate {}) {
             override fun onPageStart(session: GeckoSession, url: String) {
                 originalProgress?.onPageStart(session, url)
-                playbackState = playbackState.copy(video = null)
+                if (fullMedia?.inlineVideo !== inlineVideo) inlineVideo?.resetDocument()
+                enginePlayback = enginePlayback.copy(video = null)
                 publishPage(page.copy(loading = true, progress = 0))
             }
 
@@ -174,13 +188,13 @@ internal class MiniTabBinding(
         override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
             sharedMedia.onPlay(session, mediaSession)
             trackMedia(mediaSession)
-            playbackState = playbackState.copy(playing = true)
+            enginePlayback = enginePlayback.copy(playing = true)
             onChanged()
         }
 
         override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
             sharedMedia.onPause(session, mediaSession)
-            playbackState = playbackState.copy(playing = false)
+            enginePlayback = enginePlayback.copy(playing = false)
             onChanged()
         }
 
@@ -203,15 +217,27 @@ internal class MiniTabBinding(
             sharedMedia.onFullscreen(session, mediaSession, enabled, meta)
             if (enabled && meta != null && (meta.videoTrackCount > 0 || meta.width > 0 && meta.height > 0)) {
                 trackMedia(mediaSession)
-                playbackState = playbackState.copy(video = true)
-                onChanged()
+                enginePlayback = enginePlayback.copy(video = true)
+            } else if (!enabled) {
+                enginePlayback = enginePlayback.copy(video = null)
             }
+            onChanged()
         }
     }
 
     init {
         session.settings.suspendMediaWhenInactive = false
         session.mediaSessionDelegate = playback
+        if (inlineVideo == null) {
+            startIconReader({
+                ManualTabIcons.install(activity, privateMode = false).accept({ extension ->
+                    if (!closed && extension != null) {
+                        fullMedia?.bindInlineVideo(session, extension)
+                        inlineVideo = fullMedia?.inlineVideo ?: TabInlineVideo.bind(session, extension)
+                    }
+                }, {})
+            }, {})
+        }
     }
 
     fun syncSurface(latestPresentation: () -> MiniTabPresentation) {
@@ -223,7 +249,7 @@ internal class MiniTabBinding(
         surface = SurfaceDelegates().also(SurfaceDelegates::install)
         val latest = latestPresentation()
         if (latest != MiniTabPresentation()) {
-            if (latest.address != page.address) playbackState = playbackState.copy(video = null)
+            if (latest.address != page.address) enginePlayback = enginePlayback.copy(video = null)
             update(latest.copy(canGoBack = latest.canGoBack ?: page.canGoBack.takeIf { latest.address == page.address }))
         } else {
             requestFavicon()
@@ -270,13 +296,20 @@ internal class MiniTabBinding(
 
     fun updateInlinePlayback(mediaSession: MediaSession?, state: MiniPlaybackState) {
         media = mediaSession ?: media
-        playbackState = state
+        enginePlayback = state
         onChanged()
+    }
+
+    fun togglePlayback() {
+        val video = inlineVideo
+        if (video?.playing == true || media == null) video?.togglePlayback()
+        else if (enginePlayback.playing) media?.pause() else media?.play()
     }
 
     fun cancelInteraction() = owner.cancel()
 
     override fun close() {
+        closed = true
         releaseSurface()
         prompts.clearCaptures()
         // A previously delegate-less tab can keep using the B9 notification after transfer.
@@ -297,12 +330,12 @@ internal class MiniTabBinding(
 
     private fun clearPlayback() {
         media = null
-        playbackState = MiniPlaybackState()
+        enginePlayback = MiniPlaybackState()
         onChanged()
     }
 
     private fun trackMedia(mediaSession: MediaSession) {
-        if (media != null && media !== mediaSession) playbackState = MiniPlaybackState()
+        if (media != null && media !== mediaSession) enginePlayback = MiniPlaybackState()
         media = mediaSession
     }
 

@@ -70,7 +70,7 @@ def miniBoundaryTest = tasks.register('miniBoundaryTest', Exec) {
     group = 'verification'
     description = 'Checks that mini sessions retain the existing runtime and permission boundary.'
     workingDir rootProject.projectDir
-    commandLine 'node', '--test', 'tests/mini/mini-boundary.test.mjs'
+    commandLine 'node', '--test', 'tests/mini/mini-boundary.test.mjs', 'tests/mini/mini-video.test.mjs'
 }
 tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
     dependsOn(':browser-shell:testDebugUnitTest', miniBoundaryTest)

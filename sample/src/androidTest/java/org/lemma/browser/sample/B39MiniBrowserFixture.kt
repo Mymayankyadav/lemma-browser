@@ -12,9 +12,12 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.FrameLayout
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ProfileManager
+import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.mini.MiniBrowserHost
 import org.lemma.browser.shell.mini.MiniBrowserView
@@ -36,6 +39,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.function.Consumer
+import java.util.function.IntConsumer
 import kotlin.math.roundToInt
 
 internal object B39MiniBrowserFixture {
@@ -200,6 +204,9 @@ internal object B39MiniBrowserFixture {
                 }
             }
             try {
+                await("the original document in the side dock") {
+                    instrumentation.onUi { fixture.events.location == server.url }
+                }
                 await("the side-docked browser layout") {
                     instrumentation.onUi { fixture.mini.controller.snapshot.pageVisible }
                 }
@@ -227,15 +234,84 @@ internal object B39MiniBrowserFixture {
                 }
                 await("the omnibox mounted at the expanded window width") {
                     instrumentation.onUi {
-                        val omnibox = fixture.omniboxSurface
+                        val omnibox = fixture.mini.findViewById<View>(R.id.omnibox_overlay)
                         omnibox.isShown && omnibox.width > 0 &&
                             omnibox.width == fixture.miniCard().width && !fixture.mini.controller.snapshot.pageVisible
+                    }
+                }
+                val target = CATALOGUE + "b9-links.html"
+                instrumentation.onUi {
+                    val overlay = fixture.mini.findViewById<View>(R.id.omnibox_overlay)
+                    val field = overlay.findViewById<EditText>(R.id.browser_address)
+                    check(field.hasFocus() && field.width >= fixture.px(48))
+                    val input = checkNotNull(field.onCreateInputConnection(EditorInfo()))
+                    check(input.commitText(target, 1) && field.text.toString() == target)
+                    check(input.performEditorAction(EditorInfo.IME_ACTION_GO))
+                }
+                await("the typed URL committed in the same mini session") {
+                    instrumentation.onUi {
+                        fixture.events.location == target && fixture.mini.geckoView.session === fixture.tab.session &&
+                            fixture.mini.findViewById<View>(R.id.omnibox_overlay) == null
                     }
                 }
             } finally {
                 instrumentation.onUi(fixture::close)
             }
         }
+    }
+
+    @JvmStatic
+    fun windowBadges(activity: MainActivity, instrumentation: Instrumentation, openTab: IntConsumer) {
+        val shell = instrumentation.onUi { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView }
+        val mini = instrumentation.onUi {
+            MiniBrowserView(activity, object : MiniBrowserHost {
+                override fun openInFull(tab: MiniPersonalTab<GeckoSession>) = Unit
+                override fun openPrivateLink(address: String) = error("Unexpected Private link route")
+            }).apply { bindTabSwitcher(shell) }
+        }
+        try {
+            val members = mutableListOf<MiniPersonalTab<GeckoSession>>()
+            for (index in 0..5) {
+                val expected = if (index == 0) CATALOGUE else CATALOGUE + "b9-links.html?window=$index"
+                if (index > 0) openTab.accept(index)
+                lateinit var tab: MiniPersonalTab<GeckoSession>
+                await("Personal tab $index before lending it to the mini window") {
+                    instrumentation.onUi {
+                        val selected = shell.selectedPersonalTab()?.takeIf { it.address == expected } ?: return@onUi false
+                        val ready = shell.personalTabForMini(selected.id) ?: return@onUi false
+                        tab = ready
+                        true
+                    }
+                }
+                instrumentation.onUi {
+                    shell.openTabSwitcher()
+                    check(!hasWindowBadge(shell, tab.id))
+                    val evicted = members.firstOrNull().takeIf { members.size == 5 }
+                    check(mini.openTab(tab, MiniState.BUBBLE) == MiniTabOpenResult.Opened(tab, evicted))
+                    check(hasWindowBadge(shell, tab.id)) { "Admitting a tab must update its open switcher card" }
+                    if (evicted != null) {
+                        check(!hasWindowBadge(shell, evicted.id)) { "The evicted tab kept its badge" }
+                        check(evicted.fullView.session === evicted.session)
+                    }
+                }
+                members += tab
+            }
+        } finally {
+            instrumentation.onUi(mini::close)
+        }
+    }
+
+    private fun hasWindowBadge(view: View, tabId: String): Boolean {
+        val card = findTabCard(view, tabId) ?: error("Missing switcher card for $tabId")
+        return card.contentDescription.toString().contains(view.context.getString(R.string.mini_window_badge))
+    }
+
+    private fun findTabCard(view: View, tabId: String): View? {
+        if (view.id == R.id.tab_switcher_tab && view.tag == tabId) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) findTabCard(view.getChildAt(index), tabId)?.let { return it }
+        }
+        return null
     }
 
     @JvmStatic
@@ -351,7 +427,6 @@ internal object B39MiniBrowserFixture {
         val tab = geckoPersonalTab("b39-transfer", full)
         private val layer = FrameLayout(activity)
         val density = activity.resources.displayMetrics.density
-        val omniboxSurface = View(activity)
         val companionSurface = View(activity)
         var latestFavicon: Bitmap? = null
             private set
@@ -371,11 +446,7 @@ internal object B39MiniBrowserFixture {
             override fun onMiniPageChanged(tabId: String?, page: MiniTabPresentation?) {
                 latestFavicon = page?.favicon
             }
-        }, MiniOmnibox { _, parent, _ ->
-            check(controls) { "The transfer fixture does not open the omnibox" }
-            parent.addView(omniboxSurface, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            AutoCloseable { parent.removeView(omniboxSurface) }
-        }, if (controls) MiniCompanion { _, _ -> companionSurface } else null)
+        }, companion = if (controls) MiniCompanion { _, _ -> companionSurface } else null)
 
         init {
             layer.addView(full.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -596,9 +667,11 @@ internal object B39MiniBrowserFixture {
 
     private class PageEvents : BrowserPage.Events {
         var title = ""
+        var location = ""
         val pageStarts = mutableListOf<String>()
 
         override fun onTitle(title: String) { this.title = title }
+        override fun onLocation(location: String) { this.location = location }
         override fun onPageStart(location: String) { pageStarts += location }
     }
 

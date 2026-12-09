@@ -24,8 +24,19 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import org.lemma.browser.agent.watch.WatchGeckoView
+import org.lemma.browser.core.ManualTabIcons
+import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.TabBadge
+import org.lemma.browser.shell.TabBadgeProvider
 import org.lemma.browser.shell.features.BrowserFullscreen
+import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.omnibox.AddressBarPosition
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.omnibox.OmniboxHostHooks
+import org.lemma.browser.shell.omnibox.OmniboxOverlay
+import org.lemma.browser.shell.omnibox.OmniboxTab
+import org.lemma.browser.shell.startIconReader
 import org.lemma.browser.shell.tabs.MiniPersonalTab
 import org.lemma.browser.shell.tabs.MiniTabOpenResult
 import org.lemma.browser.shell.tabs.TabSessionKind
@@ -45,7 +56,7 @@ import kotlin.math.roundToInt
 class MiniBrowserView(
     private val activity: Activity,
     private val host: MiniBrowserHost,
-    private val omnibox: MiniOmnibox,
+    private val omnibox: MiniOmnibox? = null,
     private val companion: MiniCompanion? = null,
 ) : FrameLayout(activity), AutoCloseable {
     val geckoView = WatchGeckoView(activity).apply {
@@ -60,6 +71,12 @@ class MiniBrowserView(
     private val fullscreen = BrowserFullscreen(activity, privateMode = false)
     private val favicons = MiniFaviconLoader()
     private val bindings = linkedMapOf<String, MiniTabBinding>()
+    private val chromePreferences = BrowserChromePreferences(activity)
+    private val windowBadge = TabBadgeProvider { id ->
+        if (controller.hasWindowBadge(id)) TabBadge(context.getString(R.string.mini_window_badge)) else null
+    }
+    private var tabSwitcher: ManualTabView? = null
+    private var badgeTabIds = emptySet<String>()
     private var selectedId: String? = null
     private val selected get() = selectedId?.let(bindings::get)
     private var closed = false
@@ -212,6 +229,9 @@ class MiniBrowserView(
             TabSessionKind.PERSONAL -> Unit
             else -> return MiniLinkResult.Refused(origin)
         }
+        if (mode != MiniState.FULL) {
+            startIconReader({ ManualTabIcons.install(activity, privateMode = false) }, {})
+        }
         val tab = host.createPersonalTab(checked) ?: return MiniLinkResult.Unavailable
         if (mode == MiniState.FULL) {
             val kind = geckoTabSessionKind(tab.session)
@@ -242,6 +262,14 @@ class MiniBrowserView(
 
     fun show(mode: MiniState) {
         controller.show(mode)?.let(host::openInFull)
+    }
+
+    /** Updates the ordinary Personal cards while this window owns mini members. */
+    fun bindTabSwitcher(tabs: ManualTabView?) {
+        if (closed || tabSwitcher === tabs) return
+        tabSwitcher?.clearTabBadgeProvider(windowBadge)
+        tabSwitcher = tabs
+        tabs?.setTabBadgeProvider(windowBadge)
     }
 
     fun setObscured(obscured: Boolean) = controller.setObscured(obscured)
@@ -396,6 +424,7 @@ class MiniBrowserView(
 
     override fun close() {
         if (closed) return
+        bindTabSwitcher(null)
         closed = true
         removePageVisibilityListener()
         controller.setPageVisible(false)
@@ -538,6 +567,10 @@ class MiniBrowserView(
     private fun syncBindings() {
         val tabs = controller.miniTabs
         val ids = tabs.map { it.id }.toSet()
+        if (ids != badgeTabIds) {
+            badgeTabIds = ids
+            tabSwitcher?.refreshTabBadges(windowBadge)
+        }
         val nextId = controller.selectedTab?.id
         if (nextId != selectedId) {
             val previous = selected
@@ -757,7 +790,7 @@ class MiniBrowserView(
         controller.setOmniboxFocused(true)
         addressSlot.visibility = VISIBLE
         try {
-            val overlay = omnibox.open(activity, addressSlot, MiniOmniboxRequest(
+            val request = MiniOmniboxRequest(
                 tabId = id,
                 address = binding.page.address,
                 navigate = { target ->
@@ -777,7 +810,8 @@ class MiniBrowserView(
                 ask = if (companion != null || host.askTutor != null) {
                     { dismissAddress(); showAsk() }
                 } else null,
-            ))
+            )
+            val overlay = omnibox?.open(activity, addressSlot, request) ?: openSharedOmnibox(request)
             if (openingAddress) addressOverlay = overlay else overlay.close()
         } catch (failure: RuntimeException) {
             dismissAddress()
@@ -785,6 +819,27 @@ class MiniBrowserView(
         } finally {
             openingAddress = false
         }
+    }
+
+    private fun openSharedOmnibox(request: MiniOmniboxRequest): AutoCloseable {
+        val overlay = OmniboxOverlay(
+            activity, privateMode = false, preferences = chromePreferences, history = HistoryStore.personal(activity),
+            tabs = {
+                controller.miniTabs.map { tab ->
+                    val page = bindings[tab.id]?.page
+                    OmniboxTab(tab.id, page?.address?.takeIf(String::isNotBlank), page?.title.orEmpty())
+                }
+            },
+            navigate = { request.navigate(it) },
+            selectTab = { request.selectTab(it) },
+            share = ::share,
+            onDismiss = request.dismiss,
+        )
+        request.ask?.let { ask -> overlay.setHostHooks(OmniboxHostHooks(onAsk = { ask() })) }
+        addressSlot.addView(overlay.view, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        // In a small dock the editor stays above the IME while suggestions scroll inside the card.
+        overlay.show(request.address, AddressBarPosition.TOP, restoreFocus = address)
+        return overlay
     }
 
     private fun dismissAddress() {
@@ -859,6 +914,10 @@ class MiniBrowserView(
 
     private fun share() {
         val url = selected?.page?.address?.takeIf(String::isNotBlank) ?: return
+        share(url)
+    }
+
+    private fun share(url: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
         try {
             activity.startActivity(Intent.createChooser(send, context.getString(R.string.share_page)))
@@ -935,9 +994,9 @@ class MiniBrowserView(
         val tab = selected ?: return
         showItems(bubble, buildList {
             add(item(R.string.mini_restore) { perform(MiniAction.RESTORE) })
-            tab.media?.let { media ->
-                add(if (tab.playbackState.playing) item(R.string.browser_pause) { media.pause() }
-                    else item(R.string.browser_play) { media.play() })
+            if (tab.canControlPlayback) {
+                val label = if (tab.playbackState.playing) R.string.browser_pause else R.string.browser_play
+                add(item(label, run = tab::togglePlayback))
             }
             addAll(moveMenuItems())
             add(item(R.string.mini_close) { perform(MiniAction.CLOSE) })

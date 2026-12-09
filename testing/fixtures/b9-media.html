@@ -3,6 +3,7 @@
 <title>Fixture browser media</title>
 <h1>Fixture browser media</h1>
 <button id="play">Play fixture audio</button>
+<button id="inline">Play inline fixture video</button>
 <button id="full">Open full-screen fixture video</button>
 <button id="full-page">Open fixture full screen</button>
 <audio loop src="/b9/tone.wav"></audio>
@@ -13,17 +14,32 @@
   const video = document.querySelector('video');
   document.querySelector('#full-page').onclick = () => document.documentElement.requestFullscreen();
   document.querySelector('#play').onclick = async () => {
-    navigator.mediaSession.metadata = new MediaMetadata({title: 'Lemma test tone'});
-    await audio.play();
-    document.title = 'Fixture audio playing';
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({title: 'Lemma test tone'});
+      await audio.play();
+      document.title = 'Fixture audio playing';
+    } catch (error) {
+      document.title = 'Fixture audio failed: ' + error.name;
+    }
   };
-  document.querySelector('#full').onclick = () => {
+  function startVideo() {
     const canvas = document.querySelector('canvas');
     const context = canvas.getContext('2d');
+    video.srcObject = canvas.captureStream(10);
     context.fillStyle = '#315a7f';
     context.fillRect(0, 0, 320, 180);
-    video.srcObject = canvas.captureStream(10);
-    video.play();
+    return video.play();
+  }
+  document.querySelector('#inline').onclick = async () => {
+    try {
+      await startVideo();
+      document.title = 'Fixture inline video playing';
+    } catch (error) {
+      document.title = 'Fixture video failed: ' + error.name;
+    }
+  };
+  document.querySelector('#full').onclick = () => {
+    void startVideo();
     video.requestFullscreen();
   };
 </script>

@@ -2,10 +2,10 @@
 // B29 is a shell feature source set; the public ManualTabView API stays unchanged.
 if (rootProject.ext.has('b29SourcesConfigured')) return
 rootProject.ext.b29SourcesConfigured = true
-project(':browser-core').plugins.withId('com.android.library') {
-    project(':browser-core').android.sourceSets.main.java.srcDir(rootProject.file('browser-shell/tabs/src/core/java'))
-}
 def shellProject = project(':browser-shell')
+project(':browser-core').plugins.withId('com.android.library') {
+    project(':browser-core').android.sourceSets.main.java.srcDir(shellProject.file('tabs/src/core/java'))
+}
 shellProject.plugins.withId('com.android.library') {
     shellProject.android {
         sourceSets {
@@ -19,9 +19,11 @@ shellProject.plugins.withId('com.android.library') {
             test.resources.srcDir shellProject.file('schemas')
         }
     }
-    shellProject.kotlin.sourceSets.named('main') {
-        kotlin.srcDir shellProject.file('tabs/src/main/java')
-        kotlin.exclude 'org/lemma/browser/shell/ManualTabView.kt'
+    shellProject.plugins.withId('org.jetbrains.kotlin.android') {
+        shellProject.kotlin.sourceSets.named('main') {
+            kotlin.srcDir shellProject.file('tabs/src/main/java')
+            kotlin.exclude 'org/lemma/browser/shell/ManualTabView.kt'
+        }
     }
     // Android supplies Java roots to Kotlin separately, bypassing KotlinSourceSet's path filter.
     // Filter the physical legacy file from the real compiler input for every variant too.
@@ -54,15 +56,16 @@ shellProject.plugins.withId('com.android.library') {
     }
 }
 
-project(':sample').plugins.withId('com.android.application') {
-    project(':sample').android.sourceSets.androidTest.assets.srcDir(rootProject.file('browser-shell/schemas'))
-    def tabIconsTest = project(':sample').tasks.register('b29TabIconsTest', Exec) {
+def sample = findProject(':sample')
+sample?.plugins?.withId('com.android.application') {
+    sample.android.sourceSets.androidTest.assets.srcDir(shellProject.file('schemas'))
+    def tabIconsTest = sample.tasks.register('b29TabIconsTest', Exec) {
         workingDir rootProject.projectDir
         commandLine 'node', '--test', 'tests/tabs/tab_icons.test.cjs'
     }
-    project(':sample').tasks.matching { it.name == 'testDebugUnitTest' }.configureEach { dependsOn tabIconsTest }
+    sample.tasks.matching { it.name == 'testDebugUnitTest' }.configureEach { dependsOn tabIconsTest }
     // The existing PR and device gates invoke these sample tasks. Include the feature's actual JVM suite.
-    project(':sample').tasks.matching {
+    sample.tasks.matching {
         it.name in ['testDebugUnitTest', 'connectedDebugAndroidTest']
     }.configureEach { dependsOn ':browser-shell:testDebugUnitTest' }
 }

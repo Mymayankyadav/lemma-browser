@@ -1,13 +1,13 @@
 {
   "manifest_version": 2,
   "name": "Lemma tab icons",
-  "version": "1.0",
+  "version": "1.1",
   "browser_specific_settings": { "gecko": { "id": "tab-icons@lemma.invalid" } },
   "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent"],
   "content_scripts": [{
     "matches": ["http://*/*", "https://*/*"],
     "all_frames": false,
     "run_at": "document_idle",
-    "js": ["icons.js"]
+    "js": ["icons.js", "video.js"]
   }]
 }

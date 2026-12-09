@@ -74,6 +74,8 @@ import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.OmniboxHostHooks
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.omnibox.OmniboxTab
+import org.lemma.browser.shell.tabs.MiniPersonalTab
+import org.lemma.browser.shell.tabs.geckoPersonalTab
 import org.lemma.browser.shell.omnibox.SuggestionProvider
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -257,6 +259,13 @@ class ManualTabView private constructor(
         return SelectedTab(page.tabId ?: return null, page.actionAddress ?: return null)
     }
 
+    /** Lends a rendered Personal tab to the mini host. The full shell retains ownership. */
+    fun personalTabForMini(id: String): MiniPersonalTab<GeckoSession>? {
+        if (closed || privateMode || tabs.snapshot.tabs.none { it.id == id }) return null
+        val view = pages[id]?.takeIf { it.actionAddress != null }?.browser?.view as? GeckoView ?: return null
+        return view.session?.let { geckoPersonalTab(id, view) }
+    }
+
     /** The phone supplies the transport for an already-attached owner-visible chat on the UI thread. */
     fun setAttachedAskChat(chat: AskChatTransport?) {
         if (privateMode || closed) return
@@ -411,8 +420,7 @@ class ManualTabView private constructor(
     private fun startFaviconReader() {
         if (iconInstallStarted) return
         iconInstallStarted = true
-        // BrowserPage has already opened its session on the normal foreground runtime.
-        // Presentation can bind to that runtime, but cannot postpone or restart page creation.
+        // Start the packaged observers on the foreground runtime without delaying page creation.
         startIconReader({
             ManualTabIcons.install(activity, privateMode).accept({ extension ->
                 handler.post {
@@ -435,6 +443,14 @@ class ManualTabView private constructor(
         if (privateMode || closed) return
         badgeProvider = provider
         switcher.refresh()
+    }
+
+    internal fun clearTabBadgeProvider(provider: TabBadgeProvider) {
+        if (badgeProvider === provider) setTabBadgeProvider(null)
+    }
+
+    internal fun refreshTabBadges(provider: TabBadgeProvider) {
+        if (!closed && badgeProvider === provider) switcher.refresh()
     }
 
     fun setSendTabsToWeb(send: ((List<SelectedTab>) -> Unit)?) {
@@ -735,6 +751,7 @@ class ManualTabView private constructor(
             )
             page.navigation.atNativeHome -> viewport.addView(homePage.value, FrameParams(MATCH_PARENT, MATCH_PARENT))
             else -> {
+                if (page.tabId != null) startFaviconReader()
                 val browser = page.browser ?: page.open()
                 if (page.failure != null || page.navigation.atNativeHome) {
                     // The initial Gecko load may deny synchronously and render native UI.
@@ -742,7 +759,6 @@ class ManualTabView private constructor(
                     renderPage(page)
                 } else if (browser != null) {
                     viewport.addView(browser.view, FrameParams(MATCH_PARENT, MATCH_PARENT))
-                    if (page.tabId != null) startFaviconReader()
                 } else {
                     page.title = resources.getString(R.string.tab_open_failed)
                     viewport.addView(button(R.string.tab_retry) { renderPage(page) },
@@ -1302,6 +1318,7 @@ class ManualTabView private constructor(
             if (released || iconConnection != null) return
             val session = (browser?.view as? GeckoView)?.session ?: return
             val extension = iconExtension ?: return
+            media.bindInlineVideo(session, extension)
             iconConnection = TabIconConnection(session, extension, faviconCache,
                 allowed = { switcherOpen && !closed && !released && !privateLocked && !retainedForUndo },
                 canRead = { document ->
@@ -1483,6 +1500,7 @@ class ManualTabView private constructor(
 
         fun closeBrowser() {
             finishLoad()
+            media.closeInlineVideo()
             iconConnection?.close()
             iconConnection = null
             icon = null
@@ -1543,6 +1561,7 @@ class ManualTabView private constructor(
 
         override fun onPageStart(location: String) {
             if (location == GeckoChromeSession.ERROR_DOCUMENT || failure != null) return
+            media.inlineVideo?.resetDocument()
             if (privateMode) cancelOwnerInteraction()
             clearFavicon()
             painted = false

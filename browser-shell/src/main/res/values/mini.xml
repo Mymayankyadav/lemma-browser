@@ -2,6 +2,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
     <string name="mini_browser">Mini browser</string>
+    <string name="mini_window_badge">Open in mini browser</string>
     <string name="mini_address_value">Edit web address, %1$s</string>
     <string name="mini_expand">Expand mini browser</string>
     <string name="mini_close">Close mini browser</string>
