@@ -85,52 +85,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         super(MainActivity.class);
     }
 
-    public void testB28OmniboxKeyboardTopBottomAndLabels() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.overlay(activity, getInstrumentation()));
-    }
-
-    public void testB28NativeNewTabTilesAndContinue() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.newTab(activity, getInstrumentation()));
-    }
-
-    public void testB28TitleOnlyTabAndSensitiveClipboard() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.titleOnlyTabAndClipboard(activity, getInstrumentation()));
-    }
-
-    public void testB28HistoryAndSystemBack() throws Exception {
-        Instrumentation instrumentation = getInstrumentation();
-        Context context = instrumentation.getTargetContext();
-        File snapshot = personalTabSnapshot(context);
-        Files.deleteIfExists(snapshot.toPath());
-        deletePersonalTabDatabase(context);
-        Intent intent = new Intent(context, B28BackHostActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        B28BackHostActivity activity = (B28BackHostActivity) instrumentation.startActivitySync(intent);
-        try {
-            B28ToolbarFixtures.navigation(activity, instrumentation, () -> clickTabControl("Read the sample book record"));
-        } finally {
-            instrumentation.runOnMainSync(activity::finish);
-            instrumentation.waitForIdleSync();
-            Files.deleteIfExists(snapshot.toPath());
-            deletePersonalTabDatabase(context);
-        }
-    }
-
-    public void testB28SwipeSwitchScrollHideAndReload() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.gestures(activity, getInstrumentation()));
-    }
-
-    public void testB28OfflineDnsAndCertificatePages() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.errors(activity, getInstrumentation()));
-    }
-
-    public void testB28SlowPageStop() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.slowPage(activity, getInstrumentation()));
-    }
-
-    public void testB28LargeTextLabelsAndTargets() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> B28ToolbarFixtures.largeText(activity, getInstrumentation()));
-    }
-
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }
@@ -300,14 +254,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void awaitCatalogueTitle(MainActivity activity) {
-        AtomicReference<String> title = new AtomicReference<>();
-        long deadline = SystemClock.elapsedRealtime() + 180000;
-        do {
-            getInstrumentation().runOnMainSync(() -> title.set(activity.getTitle().toString()));
-            if ("Lemma browser fixture".equals(title.get())) return;
-            SystemClock.sleep(250);
-        } while (SystemClock.elapsedRealtime() < deadline);
-        assertEquals("Gecko did not load the catalogue", "Lemma browser fixture", title.get());
+        PersonalTabsFixture.awaitCatalogueTitle(getInstrumentation(), activity);
     }
 
     public void testB7ManualPersonalTabsKeepSeparateIdsAndRestore() throws Exception {
@@ -933,34 +880,8 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
-    @FunctionalInterface
-    private interface PersonalTabsCheck {
-        void run(MainActivity activity, Context context, File snapshot) throws Exception;
-    }
-
-    private void withFreshPersonalTabs(PersonalTabsCheck check) throws Exception {
-        Context context = getInstrumentation().getTargetContext();
-        File snapshot = personalTabSnapshot(context);
-        // The instrumentation APK runs against a disposable sample-app data directory.
-        Files.deleteIfExists(snapshot.toPath());
-        deletePersonalTabDatabase(context);
-        MainActivity activity = getActivity();
-        try {
-            awaitCatalogueTitle(activity);
-            check.run(activity, context, snapshot);
-        } finally {
-            MainActivity current = getActivity();
-            getInstrumentation().runOnMainSync(current::finish);
-            getInstrumentation().waitForIdleSync();
-            Files.deleteIfExists(snapshot.toPath());
-            deletePersonalTabDatabase(context);
-        }
-    }
-
-    private static void deletePersonalTabDatabase(Context context) throws Exception {
-        for (String suffix : new String[] {"", "-wal", "-shm", "-journal"}) {
-            Files.deleteIfExists(new File(context.getNoBackupFilesDir(), "manual-personal-tabs.db" + suffix).toPath());
-        }
+    private void withFreshPersonalTabs(PersonalTabsFixture.Check check) throws Exception {
+        PersonalTabsFixture.withFreshTabs(getInstrumentation(), this::getActivity, check);
     }
 
     private void enterAddress(MainActivity activity, String location) {
@@ -1090,7 +1011,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private static File personalTabSnapshot(Context context) {
-        return new File(context.getNoBackupFilesDir(), "manual-personal-tabs.v1");
+        return PersonalTabsFixture.snapshot(context);
     }
 
     private static String tabId(String row) {
@@ -1215,32 +1136,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         if (label.matches("(?:Close )?Personal tab [0-9]+")) {
             return numberedTabControl(label, click, timeoutMs);
         }
-        String samplePackage = getInstrumentation().getTargetContext().getPackageName();
-        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
-        do {
-            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
-            if (root != null && samplePackage.equals(String.valueOf(root.getPackageName()))) {
-                ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-                queue.add(root);
-                // Gecko supplies virtual children through its node provider, including the owned page link.
-                for (int visited = 0; visited < 192 && !queue.isEmpty(); visited++) {
-                    AccessibilityNodeInfo node = queue.removeFirst();
-                    if (node.isVisibleToUser()
-                            && (controlType == null || controlType.getName().equals(String.valueOf(node.getClassName())))
-                            && (label.equals(String.valueOf(node.getText()))
-                            || label.equals(String.valueOf(node.getContentDescription())))) {
-                        if (!click || activateFixtureControl(node, samplePackage)) return true;
-                    }
-                    int children = Math.min(node.getChildCount(), 192 - queue.size());
-                    for (int i = 0; i < children; i++) {
-                        AccessibilityNodeInfo child = node.getChild(i);
-                        if (child != null) queue.addLast(child);
-                    }
-                }
-            }
-            SystemClock.sleep(100);
-        } while (SystemClock.elapsedRealtime() < deadline);
-        return false;
+        return PersonalTabsFixture.findControl(getInstrumentation(), label, click, timeoutMs, controlType);
     }
 
     private boolean numberedTabControl(String label, boolean click, long timeoutMs) {
@@ -1279,16 +1175,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             }
         }
         return null;
-    }
-
-    private static boolean activateFixtureControl(AccessibilityNodeInfo node, String samplePackage) {
-        for (int level = 0; level < 4 && node != null; level++, node = node.getParent()) {
-            if (!node.isVisibleToUser() || !samplePackage.equals(String.valueOf(node.getPackageName()))) return false;
-            if (node.isClickable() || node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)) {
-                return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            }
-        }
-        return false;
     }
 
     public void testB6PersonalUsesPinnedRecommendedTrackingDefaults() throws Exception {
