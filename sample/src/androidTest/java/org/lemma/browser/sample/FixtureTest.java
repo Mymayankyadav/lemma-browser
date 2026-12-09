@@ -121,23 +121,23 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testBf2TrustedStepsAndOwnerPause() {
-        Bf2DriveFixture.run(getActivity(), getInstrumentation());
+        Bf2DriveFixture.run(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf2HeldGeckoRequestApprovals() {
-        Bf2HeldRequestFixture.run(getActivity(), getInstrumentation());
+        Bf2HeldRequestFixture.run(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4ClassifiedReviewStopsTheNextStep() {
-        Bf4ReviewFixture.run(getActivity(), getInstrumentation());
+        Bf4ReviewFixture.run(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4KnownCheckoutHandsOffWithoutReadApproval() {
-        Bf4ReviewFixture.checkout(getActivity(), getInstrumentation());
+        Bf4ReviewFixture.checkout(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4RefusesReviewWhenTheGuardDeniesRead() {
-        Bf4ReviewFixture.guardDeniesRead(getActivity(), getInstrumentation());
+        Bf4ReviewFixture.guardDeniesRead(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4TrapsInGeckoWithOnlyTheNetworkGuard() {
@@ -145,31 +145,31 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testBf4LiveTrapClassificationAndReview() {
-        Bf4TrapMatrixFixture.run(getActivity(), getInstrumentation());
+        Bf4TrapMatrixFixture.run(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4LiveFetchCartApproval() {
-        Bf4LiveCartFixture.fetch(getActivity(), getInstrumentation());
+        Bf4LiveCartFixture.fetch(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4LiveBeaconCartApproval() {
-        Bf4LiveCartFixture.beacon(getActivity(), getInstrumentation());
+        Bf4LiveCartFixture.beacon(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4LiveWorkerCartApproval() {
-        Bf4LiveCartFixture.worker(getActivity(), getInstrumentation());
+        Bf4LiveCartFixture.worker(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4LiveExplicitGetCartApproval() {
-        Bf4LiveCartFixture.explicitGet(getActivity(), getInstrumentation());
+        Bf4LiveCartFixture.explicitGet(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4LivePlannedPostCartApproval() {
-        Bf4LiveCartFixture.plannedPost(getActivity(), getInstrumentation());
+        Bf4LiveCartFixture.plannedPost(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4LiveClassifiedGatewayHandoff() {
-        Bf4LiveCartFixture.gatewayHandoff(getActivity(), getInstrumentation());
+        Bf4LiveCartFixture.gatewayHandoff(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testBf4WatchSettingsBundle() {
@@ -185,7 +185,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB24PaymentHandoverOpensChooserOnlyFromOwnerTap() {
-        B24PaymentFixture.run(getActivity(), getInstrumentation());
+        B24PaymentFixture.run(awaitFocusedDriveHost(), getInstrumentation());
     }
 
     public void testB24GatewayRetryFromLiveOwnerCheckout() {
@@ -202,6 +202,20 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB24OwnerGatewayRespectsHostNavigationPolicy() {
         B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), B24PaymentFixture.GatewayEntry.OWNER_TAP, false);
+    }
+
+    private MainActivity awaitFocusedDriveHost() {
+        MainActivity activity = getActivity();
+        AtomicBoolean focused = new AtomicBoolean();
+        long deadline = SystemClock.uptimeMillis() + 15_000L;
+        // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
+        // current window focus at construction, which can arrive after getActivity returns.
+        do {
+            getInstrumentation().runOnMainSync(() -> focused.set(activity.hasWindowFocus()));
+            if (focused.get()) return activity;
+            SystemClock.sleep(50);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("The owner window did not gain focus before Drive fixture setup");
     }
 
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {

@@ -357,8 +357,11 @@ internal object Bf2HeldRequestFixture {
             check(instrumentation.onUi { runner.state.mode == DriveMode.STOPPED && !runner.giveBack() })
             check(observe() == "$beforeStop\n" + """late-receipt {"item":"lab book","quantity":3}""")
         } catch (failure: Exception) {
-            val detail = instrumentation.onUi { "${runner.state.mode}/${runner.state.pauseReason}, $proofs" }
-            throw AssertionError("Held request fixture ($detail)", failure)
+            val detail = instrumentation.onUi {
+                "${runner.state.mode}/${runner.state.pauseReason}, ownerFocus=${activity.hasWindowFocus()}, " +
+                    "lifecycleAvailable=${lifetime.isAvailable()}, browserAvailable=${browser.isAvailable()}, $proofs"
+            }
+            throw AssertionError("Held request fixture ($detail): ${failure.message}", failure)
         } finally {
             instrumentation.onUi {
                 runner.stop()
