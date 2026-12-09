@@ -2,11 +2,13 @@
 // This API is available only to the packaged extension's parent process.
 const { TranslationsParent } = ChromeUtils.importESModule("resource://gre/actors/TranslationsParent.sys.mjs");
 const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+const { RemoteSettings } = ChromeUtils.importESModule("resource://services-settings/remote-settings.sys.mjs");
 
 const RECENT_TARGETS = "browser.translations.mostRecentTargetLanguages";
+const PRIVATE_MODEL_CACHE_BYTES = 128 * 1024 * 1024;
 const LANG_TAG = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?$/;
 const translating = new WeakSet();
-let privateHistoryGuard;
+let privateStorageGuard;
 
 function webUrl(raw) {
   try {
@@ -34,11 +36,60 @@ function currentDocument(sessionId, expectedUrl, privateMode) {
   return null;
 }
 
-function enablePrivateHistoryGuard() {
+function keepPrivateModelsInMemory() {
+  const client = RemoteSettings("translations-models-v2");
+  // Preserve Gecko's hash validation, version matching and retry policy. The pinned client exposes
+  // its attachment downloader separately from the collection metadata database.
+  const attachments = new client.attachments.constructor(client);
+  const files = new Map();
+  let bytes = 0;
+  function remove(id) {
+    const entry = files.get(id);
+    if (!entry) return;
+    bytes -= entry.blob.size;
+    files.delete(id);
+  }
+  function store(id, entry) {
+    remove(id);
+    if (entry.blob.size > PRIVATE_MODEL_CACHE_BYTES) return;
+    files.set(id, entry);
+    bytes += entry.blob.size;
+    for (const oldest of files.keys()) {
+      if (bytes <= PRIVATE_MODEL_CACHE_BYTES) break;
+      remove(oldest);
+    }
+  }
+  Object.defineProperty(attachments, "cacheImpl", { value: {
+    get: async id => files.get(id),
+    set: async (id, entry) => store(id, entry),
+    setMultiple: async entries => { for (const [id, entry] of entries) store(id, entry); },
+    delete: async id => remove(id),
+    prune: async ids => {
+      const retained = new Set(ids);
+      for (const id of files.keys()) if (!retained.has(id)) remove(id);
+    },
+    hasData: async () => files.size > 0,
+  } });
+
+  // The model URL itself contains the pair's attachment identity. Keep it out of the HTTP cache.
+  const network = Cu.Sandbox(Services.scriptSecurityManager.getSystemPrincipal(), {
+    sandboxName: "LemmaPrivateTranslationModels",
+    wantGlobalProperties: ["fetch"],
+  });
+  attachments._fetchAttachment = async url => {
+    if (!Services.io.newURI(url).schemeIs("https")) throw new Error("Invalid model URL");
+    const response = await network.fetch(url, { cache: "no-store", credentials: "omit" });
+    if (!response.ok) throw new Error(`Model download failed (${response.status})`);
+    return response.arrayBuffer();
+  };
+  Object.defineProperty(client, "attachments", { value: attachments });
+}
+
+function enablePrivateStorageGuard() {
   // B6 gives Strict Private its own Gecko process and on-disk profile. Never touch a regular profile.
   if (Services.dirsvc.get("ProfD", Ci.nsIFile).leafName !== "lemma-b6-foreground-private" ||
       Services.prefs.prefIsLocked(RECENT_TARGETS)) return false;
-  if (!privateHistoryGuard) {
+  if (!privateStorageGuard) {
     const clear = () => {
       if (Services.prefs.prefHasUserValue(RECENT_TARGETS)) Services.prefs.clearUserPref(RECENT_TARGETS);
     };
@@ -47,7 +98,13 @@ function enablePrivateHistoryGuard() {
     // Gecko calls pref observers synchronously. The profile writer collects user prefs later
     // on the parent thread, after this observer has cleared the engine's temporary write.
     Services.prefs.addObserver(RECENT_TARGETS, observer);
-    privateHistoryGuard = observer;
+    try {
+      keepPrivateModelsInMemory();
+    } catch (error) {
+      Services.prefs.removeObserver(RECENT_TARGETS, observer);
+      throw error;
+    }
+    privateStorageGuard = observer;
   }
   return true;
 }
@@ -64,6 +121,7 @@ this.lemmaPageTranslations = class extends ExtensionAPI {
           const document = currentDocument(sessionId, url, privateMode);
           if (!document || document.id !== documentId) return "stale";
 
+          if (privateMode && !enablePrivateStorageGuard()) return "unavailable";
           if (!allowDownload) {
             const bytes = await TranslationsParent.getExpectedTranslationDownloadSize(source, target);
             const latest = currentDocument(sessionId, url, privateMode);
@@ -72,7 +130,6 @@ this.lemmaPageTranslations = class extends ExtensionAPI {
           }
           // Gecko restarts the page if translate() is called again on an already translated actor.
           if (translating.has(document.global) || document.actor.languageState.requestedLanguagePair) return "unavailable";
-          if (privateMode && !enablePrivateHistoryGuard()) return "unavailable";
           translating.add(document.global);
           try {
             await document.actor.translate({ sourceLanguage: source, targetLanguage: target }, !allowDownload);

@@ -56,13 +56,6 @@ def b30MenuEngineTest = tasks.register('b30MenuEngineTest', Exec) {
     workingDir rootProject.projectDir
     commandLine 'node', '--test', 'tests/b30/menu-engine.test.mjs'
 }
-def b31ReaderViewTest = tasks.register('b31ReaderViewTest', Exec) {
-    group = 'verification'
-    description = 'Checks the isolated reader with the pinned component’s packaged parser.'
-    dependsOn ':browser-shell:prepareReaderAssets'
-    workingDir rootProject.projectDir
-    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs'
-}
 def b31DocumentTranslationTest = tasks.register('b31DocumentTranslationTest', Exec) {
     group = 'verification'
     description = 'Checks Gecko parent translation dispatch and Private preference handling.'
@@ -70,7 +63,7 @@ def b31DocumentTranslationTest = tasks.register('b31DocumentTranslationTest', Ex
     commandLine 'node', '--test', 'tests/b31/document-translation.test.mjs'
 }
 tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
-    dependsOn b30MenuEngineTest, b31ReaderViewTest, b31DocumentTranslationTest
+    dependsOn b30MenuEngineTest, b31DocumentTranslationTest, ':browser-shell:b31ReaderViewTest'
 }
 
 androidComponents.finalizeDsl { sample ->

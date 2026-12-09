@@ -9,14 +9,47 @@ const sessionId = 'a'.repeat(32);
 const url = 'https://books.example.test/hindi';
 const recentTargets = 'browser.translations.mostRecentTargetLanguages';
 const privateProfile = 'lemma-b6-foreground-private';
+const attachmentUrl = 'https://models.example.test/hi-en-model';
 
 function gecko({
-  privateMode = false, profile = 'lemma-personal', locked = false, size = async () => 0,
-  beforeTranslate = async () => {},
+  privateMode = false, profile = 'lemma-personal', locked = false, size,
+  beforeTranslate = async () => {}, withModel = false,
 } = {}) {
   const calls = [];
   const preferences = new Map();
   const observers = new Map();
+  const indexedDb = new Map();
+  const httpCache = new Set();
+  const modelDownloads = [];
+  const model = { id: 'hi-en', sourceLanguage: 'hi', targetLanguage: 'en', attachment: { size: 12, hash: 'hash-v1' } };
+  const systemPrincipal = {};
+  // Gecko's downloader receives the record, fetches bytes, and then uses its selected attachment cache.
+  class Attachments {
+    get cacheImpl() {
+      const diskCache = {
+        get: async id => indexedDb.get(id),
+        set: async (id, entry) => { indexedDb.set(id, entry); },
+      };
+      Object.defineProperty(this, 'cacheImpl', { value: diskCache });
+      return diskCache;
+    }
+    async isDownloaded(record) {
+      const entry = await this.cacheImpl.get(record.id);
+      return entry?.record.attachment.hash === record.attachment.hash;
+    }
+    async download(record) {
+      if (await this.isDownloaded(record)) return;
+      const buffer = await this._fetchAttachment(attachmentUrl);
+      await this.cacheImpl.set(record.id, { record: structuredClone(record), blob: new Blob([buffer]) });
+    }
+    async _fetchAttachment(address) {
+      httpCache.add(address);
+      return new ArrayBuffer(model.attachment.size);
+    }
+  }
+  const diskAttachments = new Attachments();
+  assert.ok(diskAttachments.cacheImpl.get);
+  const modelClient = { get attachments() { return diskAttachments; } };
   const notify = name => observers.get(name)?.observe();
   const prefs = {
     prefIsLocked: () => locked,
@@ -29,6 +62,7 @@ function gecko({
       notify(name);
     },
     addObserver(name, observer) { observers.set(name, observer); },
+    removeObserver(name, observer) { if (observers.get(name) === observer) observers.delete(name); },
   };
   const browser = { currentURI: { spec: url }, browsingContext: {} };
   function commit(innerWindowId, address = url) {
@@ -37,6 +71,7 @@ function gecko({
       async translate({ sourceLanguage, targetLanguage }, autoTranslate) {
         calls.push({ innerWindowId, sourceLanguage, targetLanguage, autoTranslate });
         await beforeTranslate();
+        if (withModel) await modelClient.attachments.download(model);
         this.languageState.requestedLanguagePair = { sourceLanguage, targetLanguage };
         prefs.setCharPref(recentTargets, targetLanguage);
       },
@@ -57,15 +92,38 @@ function gecko({
     ChromeUtils: {
       importESModule(uri) {
         if (uri.endsWith('/TranslationsParent.sys.mjs')) {
-          return { TranslationsParent: { getExpectedTranslationDownloadSize: size } };
+          const estimate = async () => !withModel || await modelClient.attachments.isDownloaded(model) ? 0 : model.attachment.size;
+          return { TranslationsParent: { getExpectedTranslationDownloadSize: size ?? estimate } };
+        }
+        if (uri.endsWith('/remote-settings.sys.mjs')) {
+          return { RemoteSettings(name) {
+            assert.equal(name, 'translations-models-v2');
+            return modelClient;
+          } };
         }
         assert.ok(uri.endsWith('/PrivateBrowsingUtils.sys.mjs'));
         return { PrivateBrowsingUtils: { isBrowserPrivate: () => privateMode } };
       },
     },
     Ci: { nsIFile: {} },
+    Cu: {
+      Sandbox(principal, options) {
+        assert.equal(principal, systemPrincipal);
+        assert.ok(options.wantGlobalProperties.includes('fetch'));
+        return {
+          async fetch(address, { cache, credentials }) {
+            assert.equal(address, attachmentUrl);
+            assert.equal(credentials, 'omit');
+            if (cache !== 'no-store') httpCache.add(address);
+            modelDownloads.push(model.attachment.hash);
+            return { ok: true, arrayBuffer: async () => new ArrayBuffer(model.attachment.size) };
+          },
+        };
+      },
+    },
     Services: {
       prefs,
+      scriptSecurityManager: { getSystemPrincipal: () => systemPrincipal },
       wm: {
         getEnumerator(windowType) {
           assert.equal(windowType, 'navigator:geckoview');
@@ -109,13 +167,15 @@ function gecko({
     return reply.status;
   }
   return {
-    calls, commit, request,
+    calls, commit, request, modelDownloads,
     capture: () => request('capture'),
     translate: (documentId, allowDownload = false) => request('translate', {
       documentId, source: 'hi', target: 'en', allowDownload,
     }),
     readProfileSnapshot: () => new Map(preferences),
+    readNetworkSnapshot: () => ({ indexedDb: new Map(indexedDb), httpCache: new Set(httpCache) }),
     seedRecentTarget: value => prefs.setCharPref(recentTargets, value),
+    updateModel: hash => { model.attachment.hash = hash; },
   };
 }
 
@@ -174,6 +234,23 @@ test('Private translation clears Gecko’s recent target before a profile snapsh
   assert.equal(engine.readProfileSnapshot().has(recentTargets), false);
 });
 
+test('Private model files remain usable in memory and leave no IndexedDB or HTTP cache entry', async () => {
+  const engine = gecko({ privateMode: true, profile: privateProfile, withModel: true });
+  assert.equal(await engine.translate(await engine.capture()), 'needs-model');
+  assert.deepEqual(engine.modelDownloads, []);
+  assert.equal(await engine.translate(await engine.capture(), true), 'started');
+  engine.commit(102);
+  assert.equal(await engine.translate(await engine.capture()), 'started');
+  assert.deepEqual(engine.modelDownloads, ['hash-v1']);
+  engine.updateModel('hash-v2');
+  engine.commit(103);
+  assert.equal(await engine.translate(await engine.capture()), 'needs-model');
+  assert.deepEqual(engine.modelDownloads, ['hash-v1']);
+  assert.equal(await engine.translate(await engine.capture(), true), 'started');
+  assert.deepEqual(engine.modelDownloads, ['hash-v1', 'hash-v2']);
+  assert.deepEqual(engine.readNetworkSnapshot(), { indexedDb: new Map(), httpCache: new Set() });
+});
+
 test('duplicate requests cannot trigger Gecko’s translate-after-reload path', async () => {
   let began;
   let finish;
@@ -203,10 +280,11 @@ test('a missing or ineffective Private preference guard refuses the request with
     assert.deepEqual(engine.calls, []);
     assert.equal(engine.readProfileSnapshot().get(recentTargets), 'de');
   }
-  const regular = gecko();
+  const regular = gecko({ withModel: true });
   assert.equal(await regular.request('capture', { privateMode: true }), 'stale');
   assert.equal(await regular.translate(await regular.capture(), true), 'started');
   assert.equal(regular.readProfileSnapshot().get(recentTargets), 'en');
+  assert.equal(regular.readNetworkSnapshot().indexedDb.get('hi-en').record.targetLanguage, 'en');
 });
 
 test('the packaged translation bridge has no page permissions or content scripts', async () => {

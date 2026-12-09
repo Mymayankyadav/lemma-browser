@@ -97,6 +97,7 @@ private class TranslationChannel(runtime: GeckoRuntime, privateMode: Boolean) {
         val registry = runtime.webExtensionController
         registry.ensureBuiltIn(ASSET, EXTENSION_ID).then { installed ->
             val addon = checkNotNull(installed)
+            check(addon.isBuiltIn && addon.id == EXTENSION_ID)
             if (!privateMode || addon.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(addon)
             else registry.setAllowedInPrivateBrowsing(addon, true)
         }.accept({ addon ->
@@ -104,7 +105,7 @@ private class TranslationChannel(runtime: GeckoRuntime, privateMode: Boolean) {
                 override fun onConnect(candidate: WebExtension.Port) {
                     val sender = candidate.sender
                     if (sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION ||
-                        sender.session != null || sender.webExtension.id != EXTENSION_ID) {
+                        sender.session != null || !sender.webExtension.isBuiltIn || sender.webExtension.id != EXTENSION_ID) {
                         candidate.disconnect()
                         return
                     }

@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 
 const assets = process.env.B31_READER_COMPONENT_ASSETS ??
-  'browser-shell/build/generated/readerAssets/extensions/lemma-reader';
+  'browser-shell/build/generated/assets/prepareReaderAssets/extensions/lemma-reader';
 
 test('the isolated reader renders and highlights the pinned component’s cleaned article', async () => {
   const fixture = readFileSync('testing/fixtures/b31-reader.html', 'utf8')

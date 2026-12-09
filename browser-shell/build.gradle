@@ -106,8 +106,18 @@ abstract class PrepareReaderAssets extends DefaultTask {
 def prepareReaderAssets = tasks.register('prepareReaderAssets', PrepareReaderAssets) {
     readerArchive.from(configurations.readerComponentAssets)
     readerAssets.set(layout.projectDirectory.dir('pagetools/reader'))
-    outputDirectory.set(layout.buildDirectory.dir('generated/readerAssets'))
 }
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     variant.sources.assets.addGeneratedSourceDirectory(prepareReaderAssets) { it.outputDirectory }
+}
+
+tasks.register('b31ReaderViewTest', Exec) {
+    group = 'verification'
+    description = 'Checks the isolated reader with the pinned component’s packaged parser.'
+    dependsOn prepareReaderAssets
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs'
+    doFirst {
+        environment 'B31_READER_COMPONENT_ASSETS', prepareReaderAssets.get().outputDirectory.dir('extensions/lemma-reader').get().asFile
+    }
 }
