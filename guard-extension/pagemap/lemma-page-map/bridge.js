@@ -272,6 +272,7 @@ function stopCompanionCapture() {
   companionCapture = null;
   capture?.listeners.abort();
   capture?.mutations.disconnect();
+  capture?.unpaint?.('release');
   if (capture) {
     cancelAnimationFrame(capture.sample);
     clearTimeout(capture.timeout);
@@ -282,12 +283,38 @@ function stopCompanionCapture() {
 async function beginCompanionCapture(options) {
   stopCompanionCapture();
   if (document.visibilityState !== 'visible' || !document.documentElement) return null;
-  // Read layout after the native UI has left the content viewport. No page styles or
-  // nodes are written. The native host paints the masks into the unencoded pixels.
+  if (typeof globalThis.lemmaNativeCompanionCover !== 'function') {
+    await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+  }
+  const cover = globalThis.lemmaNativeCompanionCover;
+  if (typeof cover !== 'function') return null;
+  // Read layout after the native picker has left the content viewport.
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   if (location.href !== options.address || document.visibilityState !== 'visible') return null;
   const plan = lemmaPageMap.companionPlan(options);
   if (!plan) return null;
+  const { width, height, left, top, scale } = plan.view;
+  if (width < 24 || height < 24 || !Number.isFinite(scale) || scale <= 0) return null;
+  const padding = Math.max(2, Math.ceil(3 / scale));
+  const opaque = plan.rectangles.map(([x, y, right, bottom]) => [
+    Math.max(0, Math.floor(x) - padding), Math.max(0, Math.floor(y) - padding),
+    Math.min(Math.floor(width), Math.ceil(right) + padding),
+    Math.min(Math.floor(height), Math.ceil(bottom) + padding),
+  ]).filter(([x, y, right, bottom]) => right > x && bottom > y);
+  // Keep the witness inside a cover when one can hold it. Otherwise it takes one
+  // small corner of the viewport and is painted black by the Android encoder.
+  const inside = opaque.find(([x, y, right, bottom]) => right - x >= 18 && bottom - y >= 18);
+  const x = (inside?.[0] ?? 0) + 2;
+  const y = (inside?.[1] ?? 0) + 2;
+  const proofBounds = [x, y, x + 16, y + 16];
+  const random = crypto.getRandomValues(new Uint8Array(12));
+  const witnesses = Array.from({ length: 4 }, (_, index) => {
+    const left = x + (index % 2) * 8;
+    const top = y + Math.floor(index / 2) * 8;
+    const color = '#' + Array.from(random.subarray(index * 3, index * 3 + 3), byte =>
+      (32 + byte % 192).toString(16).padStart(2, '0')).join('');
+    return [left, top, left + 8, top + 8, color];
+  });
   const listeners = new AbortController();
   const changes = new MutationObserver(() => stopCompanionCapture());
   const capture = { id: crypto.randomUUID(), plan, listeners, mutations: changes };
@@ -307,7 +334,8 @@ async function beginCompanionCapture(options) {
     }
   }
   const eventOptions = { capture: true, signal: listeners.signal };
-  for (const type of ['scroll','resize','focusin','focusout','input','change','visibilitychange','transitionrun','animationstart','load']) {
+  for (const type of ['scroll','resize','focusin','focusout','input','change','visibilitychange','transitionrun','animationstart','load',
+    'pointerdown','touchmove','keydown']) {
     window.addEventListener(type, stopCompanionCapture, eventOptions);
   }
   for (const type of ['scroll','resize']) visualViewport.addEventListener(type, stopCompanionCapture, eventOptions);
@@ -318,16 +346,27 @@ async function beginCompanionCapture(options) {
     else capture.sample = requestAnimationFrame(sample);
   };
   capture.unchanged = unchanged;
+  const regions = [...opaque.map(rect => [...rect, '#000000']), ...witnesses];
+  capture.unpaint = cover(JSON.stringify({ width, height, left, top, regions }));
   companionCapture = capture;
+  if (typeof capture.unpaint !== 'function') {
+    stopCompanionCapture();
+    return null;
+  }
   capture.timeout = setTimeout(stopCompanionCapture, 2500);
   capture.sample = requestAnimationFrame(sample);
-  return { ...plan, proof: capture.id };
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (!unchanged() || !capture.unpaint('seal')) {
+    if (companionCapture === capture) stopCompanionCapture();
+    return null;
+  }
+  return { ...plan, opaque, witnesses, proofBounds, proof: capture.id };
 }
 
 function endCompanionCapture(proof) {
   const capture = companionCapture;
   if (!capture || capture.id !== proof) return false;
-  const valid = !capture.mutations.takeRecords().length && capture.unchanged();
+  const valid = !capture.mutations.takeRecords().length && capture.unchanged() && capture.unpaint('verify');
   stopCompanionCapture();
   return valid;
 }

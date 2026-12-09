@@ -8,6 +8,7 @@ const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', impor
 const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js']
   .map(name => readFile(new URL(name, assetRoot), 'utf8')));
 const secureClassifier = await readFile(new URL('../../secure-fill/web/fill-fields.js', import.meta.url), 'utf8');
+const bridge = await readFile(new URL('bridge.js', assetRoot), 'utf8');
 const page = await readFile(new URL('../fixtures/b34-companion.html', import.meta.url), 'utf8');
 const isolatedAPI = 'const browser = { dom: { openOrClosedShadowRoot(element) { return element.shadowRoot; } } };';
 
@@ -85,14 +86,18 @@ test('selection requires top-document range provenance and text refs can be reve
     range.selectNodeContents(foreign.contentDocument.querySelector('p'));
     foreign.contentDocument.getSelection().addRange(range);
     const rejected = lemmaPageMap.companionSelection('Unrelated frame selection');
-    foreign.remove();
+    foreign.contentDocument.getSelection().removeAllRanges();
+    foreign.blur();
     const map = await lemmaPageMap.companionMap(false);
     const item = map.entries.find(entry => entry.role === 'text' && entry.name === 'Annual plan costs less.');
     const ref = await lemmaPageMap.companionReveal(item.id);
-    return { rejected, ref };
+    const nestedItem = map.entries.find(entry => entry.role === 'text' && entry.name === 'Unrelated frame selection');
+    const nestedRef = await lemmaPageMap.companionReveal(nestedItem.id);
+    return { rejected, ref, nestedRef };
   })()`, true);
   assert.equal(result.rejected, null);
   assert.equal(result.ref.rect.length, 4);
+  assert.equal(result.nestedRef.rect.length, 4);
 });
 
 test('a focused editable masks the dropdown region and an animated layout is refused', async t => {
@@ -107,4 +112,54 @@ test('a focused editable masks the dropdown region and an animated layout is ref
   await browser.evaluate(`document.activeElement.blur();
     document.querySelector('table').animate([{transform:'translateY(0px)'},{transform:'translateY(20px)'}], {duration:10000})`);
   assert.equal(await browser.evaluate('lemmaPageMap.companionPlan({})', true), null);
+});
+
+test('a changed layout retires its native paint proof before any frame can be encoded', async t => {
+  const shim = `
+    const channels = new Map(), replies = new Map();
+    const browser = {
+      dom: { openOrClosedShadowRoot(element) { return element.shadowRoot; } },
+      runtime: {
+        onMessage: {addListener() {}},
+        connectNative(name) {
+          return {
+            onMessage: {addListener(accept) { channels.set(name, accept); }},
+            onDisconnect: {addListener() {}},
+            postMessage(raw) {
+              const message = JSON.parse(raw);
+              replies.get(message.request)?.(message.data);
+            }
+          };
+        }
+      }
+    };
+    let lastPaint, released = false, sealed = false;
+    globalThis.lemmaNativeCompanionCover = raw => {
+      lastPaint = JSON.parse(raw);
+      return operation => {
+        if (operation === 'release') released = true;
+        if (operation === 'seal') sealed = true;
+        return sealed && !released;
+      };
+    };
+    const request = (id, operation, options = {}) => new Promise(resolve => {
+      replies.set(id, resolve);
+      channels.get('lemma.companion')({ request: id, operation, options: { address: location.href, ...options } });
+    });
+  `;
+  const browser = await fixtureBrowser(t, { '/': page }, [shim, ...scripts, secureClassifier, bridge]);
+  await browser.load('/');
+  const result = await browser.evaluate(`(async () => {
+    const plan = await request(1, 'begin');
+    const css = document.querySelector('style').textContent;
+    document.querySelector('section').style.marginTop = '76px';
+    const verified = await request(2, 'end', { proof: plan?.proof });
+    return { paint: lastPaint, proof: plan?.proof, sealed, released, verified, cssUnchanged: css === document.querySelector('style').textContent };
+  })()`, true);
+  assert.equal(result.sealed, true);
+  assert.equal(result.released, true);
+  assert.equal(result.verified, false);
+  assert.equal(result.cssUnchanged, true);
+  assert.ok(result.proof);
+  assert.equal(result.paint.regions.slice(-4).filter(box => box[4] !== '#000000').length, 4);
 });

@@ -5,10 +5,14 @@ import android.app.Instrumentation
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.MenuContext
+import org.lemma.browser.shell.MenuIds
+import org.lemma.browser.shell.MenuTarget
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -85,6 +89,50 @@ object B34CompanionFixture {
             val fake = checkNotNull(activity.companionFixture)
             check(fake.uploads.isEmpty() && fake.captureRequests.isEmpty() && fake.messages.isEmpty())
         }
+        navigate(activity, test, "http://127.0.0.1:8765/b34-companion.html#shift-fixture")
+        B34GeckoFixture.moved(activity.companion, test)
+    }
+
+    @JvmStatic fun exerciseStaging(activity: MainActivity, test: Instrumentation) {
+        val address = "http://127.0.0.1:8765/b34-companion.html"
+        val other = "http://127.0.0.1:8765/book.html"
+        navigate(activity, test, address)
+        val main = checkNotNull(activity.companionFixture)
+        onUi(test) {
+            check(activity.tray.menuRegistry.perform(MenuIds.OpenLinkNewTab,
+                MenuContext(MenuTarget.LINK, false, url = address, linkUrl = other)))
+            check(activity.tray.selectedPersonalTab()?.address == address)
+            activity.findViewById<View>(R.id.companion_action).performClick()
+        }
+
+        addContext(activity, test, "Element")
+        await(test) { described(activity.companion, "Select an element on the page")?.width?.let { it > 0 } == true }
+        onUi(test) {
+            val overlay = checkNotNull(described(activity.companion, "Select an element on the page"))
+            val dp = activity.resources.displayMetrics.density
+            motion(overlay, MotionEvent.ACTION_DOWN, 25 * dp, 18 * dp)
+            motion(overlay, MotionEvent.ACTION_UP, 25 * dp, 18 * dp)
+        }
+        await(test) { described(activity.companion, "Remove Element") != null }
+
+        addContext(activity, test, "Area")
+        await(test) { described(activity.companion, "Draw over the area to share")?.width?.let { it > 0 } == true }
+        onUi(test) {
+            val overlay = checkNotNull(described(activity.companion, "Draw over the area to share"))
+            motion(overlay, MotionEvent.ACTION_DOWN, overlay.width * .03f, overlay.height * .01f)
+            motion(overlay, MotionEvent.ACTION_MOVE, overlay.width * .9f, overlay.height * .6f)
+            motion(overlay, MotionEvent.ACTION_UP, overlay.width * .9f, overlay.height * .6f)
+        }
+        await(test) { described(activity.companion, "Remove Area") != null }
+
+        addContext(activity, test, "Another tab")
+        clickWindowText(test, other)
+        await(test, 16_000) { described(activity.companion, "Remove Another tab") != null &&
+            activity.tray.selectedPersonalTab()?.address == address }
+        onUi(test) {
+            check(activity.companion.hide())
+            check(main.authorizations == 0 && main.captureRequests.isEmpty() && main.uploads.isEmpty() && main.messages.isEmpty())
+        }
     }
 
     private fun navigate(activity: MainActivity, test: Instrumentation, url: String) {
@@ -112,6 +160,39 @@ object B34CompanionFixture {
             return null
         }
         onUi(test) { check(checkNotNull(find(activity.companion)).performClick()) }
+    }
+
+    private fun addContext(activity: MainActivity, test: Instrumentation, chip: String) {
+        onUi(test) { check(checkNotNull(described(activity.companion, "Add context")).performClick()) }
+        clickWindowText(test, chip)
+    }
+
+    private fun described(view: View, description: String): View? {
+        if (view.isShown && view.contentDescription == description) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) {
+            described(view.getChildAt(index), description)?.let { return it }
+        }
+        return null
+    }
+
+    private fun clickWindowText(test: Instrumentation, label: String) {
+        val end = SystemClock.elapsedRealtime() + 8_000
+        do {
+            val root = test.uiAutomation.rootInActiveWindow
+            val row = root?.findAccessibilityNodeInfosByText(label)?.firstOrNull { it.text?.toString() == label }
+            if (row?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true ||
+                row?.parent?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+            ) return
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < end)
+        error("Could not choose $label")
+    }
+
+    private fun motion(view: View, action: Int, x: Float, y: Float) {
+        val now = SystemClock.uptimeMillis()
+        val event = MotionEvent.obtain(now, now, action, x, y, 0)
+        try { check(view.dispatchTouchEvent(event)) }
+        finally { event.recycle() }
     }
 
     private fun await(test: Instrumentation, timeout: Long = 8_000, condition: () -> Boolean) {

@@ -145,8 +145,15 @@ internal class CompanionThread {
     var topic = 0L
         private set
     var draft: String = ""
+        set(value) {
+            if (field != value) draftRevision++
+            field = value
+        }
+    var draftRevision = 0L
+        private set
     var liveTopic: Long? = null
     val turns = mutableMapOf<String, Pair<Long, CompanionTab>>()
+    val pendingLaunches = mutableMapOf<CompanionTab, CompanionWire.Turn>()
     var lastLivePage: CompanionTab? = null
     var attachOffer: CompanionAttachOffer? = null
     var pendingAttachment: CompanionAttachment? = null
@@ -154,6 +161,7 @@ internal class CompanionThread {
     fun newTopic() {
         messages.clear()
         turns.clear()
+        pendingLaunches.clear()
         lastLivePage = null
         draft = ""
         topic++

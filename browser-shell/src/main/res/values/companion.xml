@@ -31,6 +31,7 @@
     <string name="companion_send_failed">Could not send your question.</string>
     <string name="companion_needs_chat">Install Claude or set your chat in Settings › Browser › AI in the browser.</string>
     <string name="companion_reopen_chat">Open chat app</string>
+    <string name="companion_turn_pending">Your question is ready to open in Claude.</string>
     <string name="companion_prompt">Answer my Lemma browser question: %1$s</string>
     <string name="companion_attachment">Add context</string>
     <string name="companion_remove">Remove %1$s</string>

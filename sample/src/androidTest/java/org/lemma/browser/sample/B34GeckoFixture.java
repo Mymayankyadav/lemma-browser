@@ -9,6 +9,8 @@ import org.lemma.browser.agent.CompanionJpeg;
 import org.lemma.browser.agent.CompanionMask;
 import org.lemma.browser.agent.CompanionMaskReason;
 import org.lemma.browser.agent.CompanionRect;
+import org.lemma.browser.agent.CompanionPaintWitness;
+import org.lemma.browser.agent.CompanionPixels;
 import org.lemma.browser.shell.companion.CaptureDraft;
 import org.lemma.browser.shell.companion.CaptureRequest;
 import org.lemma.browser.shell.companion.CompanionBrowser;
@@ -21,6 +23,7 @@ import org.mozilla.geckoview.GeckoView;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -72,6 +75,37 @@ final class B34GeckoFixture {
             } catch (ExecutionException refused) {
                 assertEquals("refused:never_ask", refused.getCause().getMessage());
             }
+        }
+    }
+
+    static void moved(CompanionBrowser view, Instrumentation test) throws Exception {
+        Session moved = session(view, test);
+        awaitMap(test, moved);
+        CaptureDraft result = capture(test, moved, new CaptureRequest.Page(false, true));
+        checkMasks(result, null);
+        Bitmap decoded = BitmapFactory.decodeByteArray(result.getJpeg().getBytes(), 0, result.getJpeg().getBytes().length);
+        try {
+            for (int y = 0; y < decoded.getHeight(); y++) {
+                for (int x = 0; x < decoded.getWidth(); x++) {
+                    assertTrue("A previous compositor frame retained red password glyphs", !glyphInk(decoded.getPixel(x, y)));
+                }
+            }
+        } finally {
+            decoded.recycle();
+        }
+
+        Bitmap stale = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+        stale.eraseColor(Color.BLACK);
+        try {
+            var witnesses = List.of(
+                new CompanionPaintWitness(new CompanionRect(0, 0, 8, 8), Color.RED),
+                new CompanionPaintWitness(new CompanionRect(8, 0, 16, 8), Color.BLUE),
+                new CompanionPaintWitness(new CompanionRect(0, 8, 8, 16), Color.GREEN),
+                new CompanionPaintWitness(new CompanionRect(8, 8, 16, 16), Color.WHITE));
+            assertTrue(!CompanionPixels.INSTANCE.isCovered(stale, 64, 64, List.of(), witnesses,
+                new CompanionRect(0, 0, 16, 16)));
+        } finally {
+            stale.recycle();
         }
     }
 
@@ -150,7 +184,8 @@ final class B34GeckoFixture {
     }
 
     private static boolean glyphInk(int pixel) {
-        return Color.red(pixel) - Color.green(pixel) > 60 && Color.red(pixel) - Color.blue(pixel) > 60;
+        return Color.red(pixel) <= 215 && Color.red(pixel) - Color.green(pixel) > 60 &&
+            Color.red(pixel) - Color.blue(pixel) > 60;
     }
 
     private static <T> T onUi(Instrumentation test, Callable<T> work) throws Exception {

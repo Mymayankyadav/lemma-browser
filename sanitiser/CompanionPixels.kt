@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.abs
 
 data class CompanionRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
     fun valid() = listOf(left, top, right, bottom).all(Float::isFinite) && right > left && bottom > top
@@ -26,6 +27,7 @@ data class CompanionJpeg(
     val height: Int,
     val redactions: List<CompanionMask>,
 )
+data class CompanionPaintWitness(val rect: CompanionRect, val color: Int)
 
 /** The only encoder for Companion images. Web pixels are painted on a private copy before scaling. */
 object CompanionPixels {
@@ -34,6 +36,57 @@ object CompanionPixels {
     private const val MAX_PIXELS = 16_000_000L
     private const val MASK_PADDING = 4
     const val COVER = Color.BLACK
+
+    /** Verify the actual compositor pixels, including the browser's one-use colored witness. */
+    fun isCovered(
+        frame: Bitmap,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        masks: List<CompanionMask>,
+        witnesses: List<CompanionPaintWitness>,
+        witnessBounds: CompanionRect,
+    ): Boolean {
+        if (frame.width.toLong() * frame.height > MAX_PIXELS || witnesses.size != 4 ||
+            !viewportWidth.isFinite() || !viewportHeight.isFinite() || viewportWidth <= 0 || viewportHeight <= 0
+        ) return false
+        val xScale = frame.width / viewportWidth
+        val yScale = frame.height / viewportHeight
+        fun pixels(rect: CompanionRect) = Rect(
+            ceil(rect.left * xScale).toInt().coerceIn(0, frame.width),
+            ceil(rect.top * yScale).toInt().coerceIn(0, frame.height),
+            floor(rect.right * xScale).toInt().coerceIn(0, frame.width),
+            floor(rect.bottom * yScale).toInt().coerceIn(0, frame.height),
+        )
+        val skip = Rect(floor(witnessBounds.left * xScale).toInt() - 1, floor(witnessBounds.top * yScale).toInt() - 1,
+            ceil(witnessBounds.right * xScale).toInt() + 1, ceil(witnessBounds.bottom * yScale).toInt() + 1)
+        val row = IntArray(frame.width)
+        var budget = MAX_PIXELS * 4
+        fun painted(rect: Rect, expected: Int, skipRect: Rect?): Boolean {
+            if (rect.isEmpty) return false
+            budget -= rect.width().toLong() * rect.height()
+            if (budget < 0) return false
+            for (y in rect.top until rect.bottom) {
+                frame.getPixels(row, 0, rect.width(), rect.left, y, rect.width(), 1)
+                for (dx in 0 until rect.width()) {
+                    if (skipRect?.contains(dx + rect.left, y) == true) continue
+                    val value = row[dx]
+                    if (Color.alpha(value) != 255 || abs(Color.red(value) - Color.red(expected)) > 2 ||
+                        abs(Color.green(value) - Color.green(expected)) > 2 ||
+                        abs(Color.blue(value) - Color.blue(expected)) > 2) return false
+                }
+            }
+            return true
+        }
+        return witnesses.all { witness ->
+            val cell = pixels(witness.rect)
+            cell.inset(1, 1)
+            cell.width() >= 2 && cell.height() >= 2 && painted(cell, witness.color, null)
+        } && masks.all { mask ->
+            val region = pixels(mask.rect)
+            // Subpixel edges are extended again by the Android encoder.
+            region.isEmpty || painted(region, COVER, skip)
+        }
+    }
 
     fun page(
         source: Bitmap,
