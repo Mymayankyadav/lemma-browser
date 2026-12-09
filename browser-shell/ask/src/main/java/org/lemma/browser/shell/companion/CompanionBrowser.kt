@@ -684,10 +684,11 @@ class CompanionBrowser private constructor(
             ?: CompletableFuture.completedFuture(PageLabel("", ""))
         label.thenComposeAsync({ source ->
             check(stillAllowed())
-            localDrafts.send(page, question, attached, source, ::stillAllowed)
-        }, main).whenCompleteAsync({ sent, requestFailure ->
+            localDrafts.send(page, question, attached, source, ::stillAllowed).thenApply { it to source }
+        }, main).whenCompleteAsync({ completed, requestFailure ->
+            val sent = completed?.first
             val persistenceFailure = if (sent is SendResult.HandOff) runCatching {
-                handOffs.remember(sent.turn, page, Instant.now())
+                handOffs.remember(sent.turn, page, checkNotNull(completed).second, Instant.now())
             }.exceptionOrNull() else null
             val failure = requestFailure ?: persistenceFailure
             if (closed) return@whenCompleteAsync
@@ -874,9 +875,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun savedAnswer(page: CompanionTab, answer: CompanionSay): AskSayAnswer {
-        val sourceUrl = webUri(page.address)?.let { uri ->
-            runCatching { java.net.URI(uri.scheme, null, uri.host, uri.port, uri.path, null, null).toASCIIString() }.getOrNull()
-        }
+        val sourceUrl = webUri(page.address)?.let(::localPageAddress)
         return AskSayAnswer(answer.text, answer.references.take(50).map { reference ->
             AskSource("[${reference.number}]" + reference.quote?.takeIf(String::isNotEmpty)?.let { " $it" }.orEmpty())
         },

@@ -16,13 +16,14 @@ internal data class PendingHandOff(val code: String, val page: CompanionTab, val
 internal class CompanionHandOffStore(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "lemma-companion-handoff.v1.json"))
 
-    fun remember(turn: CompanionWire.Turn, page: CompanionTab, now: Instant) = synchronized(disk) {
+    fun remember(turn: CompanionWire.Turn, page: CompanionTab, localLabel: PageLabel, now: Instant) = synchronized(disk) {
         val current = checkNotNull(webUri(page.address))
-        val labelled = webUri(turn.label.url)?.takeIf {
-            it.host == current.host && it.port == current.port && it.scheme == current.scheme
+        val labelled = webUri(localLabel.url)?.takeIf {
+            it.host.equals(current.host, ignoreCase = true) && it.port == current.port && it.scheme.equals(current.scheme, ignoreCase = true)
         }
-        val address = URI(current.scheme, null, current.host, current.port, labelled?.path ?: "/", null, null)
-        val saved = PendingHandOff(turn.code, page.copy(address = address.toASCIIString(), title = turn.label.title), turn.expiresAt)
+        val address = labelled?.let(::localPageAddress)
+            ?: URI(current.scheme, null, current.host, current.port, "/", null, null).toASCIIString()
+        val saved = PendingHandOff(turn.code, page.copy(address = address, title = localLabel.title), turn.expiresAt)
         val otherTurns = read().filter { it.expiresAt > now && (it.page.group != page.group || it.code != turn.code) }
         write(otherTurns + saved)
     }

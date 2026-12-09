@@ -48,6 +48,8 @@ internal fun webUri(address: String): URI? {
     }
 }
 
+internal fun localPageAddress(uri: URI): String = uri.toASCIIString().substringBefore('?').substringBefore('#')
+
 /** Use the B11 canonical origin for both HTTP and HTTPS representations of a host. */
 internal fun policyOrigin(uri: URI): Origin? {
     val host = uri.host.lowercase(Locale.ROOT).trimEnd('.')
