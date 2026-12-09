@@ -197,18 +197,23 @@ object B28ToolbarFixtures {
         val browser = instrumentation.onMain { shell(activity) }
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
         val hostSheet = TextView(activity).apply { text = "Fixture host sheet" }
+        lateinit var browserContent: View
+        fun detachBrowser() {
+            browserContent = root.getChildAt(0)
+            root.removeView(browserContent)
+        }
         val hostBackCalls = AtomicInteger()
         val hostBack = OnBackInvokedCallback {
             hostBackCalls.incrementAndGet()
             root.removeView(hostSheet)
-            root.addView(browser)
+            root.addView(browserContent)
         }
         // Like the installed Activity, the Manual shell is nested in a host and is detached
         // when the host handles its own sheet. The host has no callback into the tab history.
         instrumentation.onMain {
-            root.removeView(browser)
+            detachBrowser()
             activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, hostBack)
-            root.addView(browser)
+            root.addView(browserContent)
         }
         try {
             await(instrumentation, "The fixture title is missing", 90_000) {
@@ -228,7 +233,7 @@ object B28ToolbarFixtures {
             }
             await(instrumentation, "Forward did not restore the document") { browser.selectedPersonalTab()?.address == book }
             instrumentation.onMain {
-                root.removeView(browser)
+                detachBrowser()
                 root.addView(hostSheet)
             }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -238,9 +243,9 @@ object B28ToolbarFixtures {
         } finally {
             instrumentation.onMain {
                 activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(hostBack)
-                if (browser.parent == null) {
+                if (browserContent.parent == null) {
                     root.removeView(hostSheet)
-                    root.addView(browser)
+                    root.addView(browserContent)
                 }
             }
         }
@@ -265,6 +270,13 @@ object B28ToolbarFixtures {
         instrumentation.onMain { activity.findViewById<View>(R.id.browser_forward).performClick() }
         await(instrumentation, "Forward from native home skipped the first history entry") {
             shell(activity).selectedPersonalTab()?.address == CATALOGUE
+        }
+        await(instrumentation, "The second history entry was lost after returning from native home") {
+            activity.findViewById<View>(R.id.browser_forward).isEnabled
+        }
+        instrumentation.onMain { activity.findViewById<View>(R.id.browser_forward).performClick() }
+        await(instrumentation, "The second Forward from native home did not reopen the book") {
+            shell(activity).selectedPersonalTab()?.address == book
         }
         instrumentation.onMain { openNewTab(activity) }
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)

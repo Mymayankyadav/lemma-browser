@@ -242,6 +242,7 @@ class PrivateTabsActivity : Activity() {
         val launch = incoming
         incoming = null
         val addresses = launch?.endpoint?.let(PrivateTabTransfer::receive).orEmpty()
+        val creatingTray = tray == null
         val view = tray ?: ManualTabView.privateTabs(
             this,
             startPage = privateLaunchStartPage(launch?.action != MOVE_TABS, addresses) ?: BLANK,
@@ -256,6 +257,7 @@ class PrivateTabsActivity : Activity() {
         }
         privateLaunchStartPage(launch?.action != MOVE_TABS, addresses)?.let(view::setPrivateStartPage)
         when (launch?.action) {
+            NEW_TAB -> view.openNewTab(reusePrivateSeed = creatingTray)
             OPEN_PAGE -> {
                 view.openPrivateAddresses(addresses)
                 view.showPrivatePage()
@@ -328,12 +330,15 @@ class PrivateTabsActivity : Activity() {
 
     companion object {
         private const val BLANK = "about:blank"
+        private const val NEW_TAB = "org.lemma.browser.shell.NEW_PRIVATE_TAB"
         private const val OPEN_PAGE = "org.lemma.browser.shell.OPEN_PRIVATE_PAGE"
         private const val SHOW_SWITCHER = "org.lemma.browser.shell.SHOW_PRIVATE_SWITCHER"
         private const val MOVE_TABS = "org.lemma.browser.shell.MOVE_TO_PRIVATE"
         private const val MAX_ADDRESS_LENGTH = 8_192
         // BrowserSystemActivity's existing private ResultReceiver extra; never exported to other apps.
         private const val SYSTEM_RECEIVER = "receiver"
+
+        internal fun openNewTab(activity: Activity) = launch(activity, NEW_TAB)
 
         fun open(activity: Activity, startPage: String) =
             launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)))
@@ -354,21 +359,27 @@ class PrivateTabsActivity : Activity() {
         private fun privateAddress(address: String): String? = address.takeIf { it.length <= MAX_ADDRESS_LENGTH }
             ?.let(::webAddress)?.toASCIIString()?.takeIf { it.length <= MAX_ADDRESS_LENGTH }
 
-        private fun launch(activity: Activity, action: String, addresses: List<String>, onMoved: ((Set<Int>) -> Unit)? = null) {
+        private fun launch(
+            activity: Activity,
+            action: String,
+            addresses: List<String>? = null,
+            onMoved: ((Set<Int>) -> Unit)? = null,
+        ) {
             if (activity.isFinishing || activity.isDestroyed) {
                 onMoved?.invoke(emptySet())
                 return
             }
-            val request = PrivateTabTransfer(addresses, onMoved)
+            val request = addresses?.let { PrivateTabTransfer(it, onMoved) }
             val intent = Intent(activity, PrivateTabsActivity::class.java).setAction(action).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
-            ).putExtras(Bundle().apply { putBinder(PrivateTabTransfer.EXTRA, request) })
+            )
+            if (request != null) intent.putExtras(Bundle().apply { putBinder(PrivateTabTransfer.EXTRA, request) })
             try {
                 activity.startActivity(intent)
             } catch (_: ActivityNotFoundException) {
-                request.finish(emptySet())
+                request?.finish(emptySet())
             } catch (_: SecurityException) {
-                request.finish(emptySet())
+                request?.finish(emptySet())
             }
         }
     }

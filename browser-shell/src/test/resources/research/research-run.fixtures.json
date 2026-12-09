@@ -1,0 +1,356 @@
+{
+  "valid": [
+    {
+      "run_id": "3b4fa5d2-9dd8-4500-8bc6-a4a008a9ed14",
+      "question": "How has urban tree cover changed?",
+      "sub_questions": [
+        "Which years can be compared?"
+      ],
+      "depth": "quick",
+      "budget": {
+        "pages": 10,
+        "minutes": 5
+      },
+      "prefer": [
+        "https://data.example.org"
+      ],
+      "avoid": [],
+      "visible": false,
+      "state": "done",
+      "sources": [
+        {
+          "url": "https://data.example.org/tree-cover",
+          "title": "Tree cover survey",
+          "used_for": "Yearly estimates",
+          "status": "read",
+          "quotes": [
+            {
+              "text": "Plots were surveyed annually.",
+              "fragment": "#:~:text=Plots%20were%20surveyed%20annually."
+            }
+          ]
+        },
+        {
+          "url": "https://archive.example.org/tree-cover",
+          "title": "Quarantined page",
+          "used_for": "",
+          "status": "quarantined",
+          "quotes": []
+        }
+      ],
+      "report": {
+        "reader_ref": "5f378016-e549-4238-92a6-7f15ac40c151",
+        "format": "markdown"
+      }
+    },
+    {
+      "run_id": "3b4fa5d2-9dd8-4500-8bc6-a4a008a9ed14",
+      "question": "How has urban tree cover changed?",
+      "sub_questions": [
+        "Which years can be compared?"
+      ],
+      "depth": "standard",
+      "budget": {
+        "pages": 30,
+        "minutes": 15
+      },
+      "prefer": [
+        "https://data.example.org"
+      ],
+      "avoid": [],
+      "visible": false,
+      "state": "planned",
+      "sources": []
+    },
+    {
+      "run_id": "3b4fa5d2-9dd8-4500-8bc6-a4a008a9ed14",
+      "question": "How has urban tree cover changed?",
+      "sub_questions": [
+        "Which years can be compared?"
+      ],
+      "depth": "deep",
+      "budget": {
+        "pages": 80,
+        "minutes": 45
+      },
+      "prefer": [
+        "https://data.example.org"
+      ],
+      "avoid": [],
+      "visible": true,
+      "state": "paused",
+      "sources": []
+    },
+    {
+      "run_id": "3b4fa5d2-9dd8-4500-8bc6-a4a008a9ed14",
+      "question": "How has urban tree cover changed?",
+      "sub_questions": [
+        "Which years can be compared?"
+      ],
+      "depth": "quick",
+      "budget": {
+        "pages": 10,
+        "minutes": 5
+      },
+      "prefer": [
+        "https://data.example.org"
+      ],
+      "avoid": [],
+      "visible": false,
+      "state": "stopped",
+      "sources": [
+        {
+          "url": "https://data.example.org/tree-cover",
+          "title": "Tree cover survey",
+          "used_for": "Yearly estimates",
+          "status": "read",
+          "quotes": [
+            {
+              "text": "Plots were surveyed annually.",
+              "fragment": "#:~:text=Plots%20were%20surveyed%20annually."
+            }
+          ],
+          "id": "ebeb0ae4-ea85-4548-a075-7f621aff15df",
+          "fetched_at": "2026-12-08T08:01:00Z"
+        },
+        {
+          "url": "https://archive.example.org/tree-cover",
+          "title": "Quarantined page",
+          "used_for": "",
+          "status": "quarantined",
+          "quotes": []
+        }
+      ],
+      "report": {
+        "reader_ref": "5f378016-e549-4238-92a6-7f15ac40c151",
+        "format": "markdown"
+      },
+      "phase": "checking",
+      "stop_reason": "page_budget",
+      "pages_used": 10,
+      "created_at": "2026-12-08T08:00:00Z",
+      "updated_at": "2026-12-08T08:04:00Z",
+      "deadline_at": "2026-12-08T08:05:00Z",
+      "notes": [
+        {
+          "text": "Estimates use comparable survey windows.",
+          "source_id": "ebeb0ae4-ea85-4548-a075-7f621aff15df",
+          "created_at": "2026-12-08T08:03:00Z"
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "run_id": "3b4fa5d2-9dd8-4500-8bc6-a4a008a9ed14",
+      "question": "How has urban tree cover changed?",
+      "sub_questions": [
+        "Which years can be compared?"
+      ],
+      "depth": "quick",
+      "budget": {
+        "pages": 30,
+        "minutes": 5
+      },
+      "prefer": [
+        "https://data.example.org"
+      ],
+      "avoid": [],
+      "visible": false,
+      "state": "done",
+      "sources": [
+        {
+          "url": "https://data.example.org/tree-cover",
+          "title": "Tree cover survey",
+          "used_for": "Yearly estimates",
+          "status": "read",
+          "quotes": [
+            {
+              "text": "Plots were surveyed annually.",
+              "fragment": "#:~:text=Plots%20were%20surveyed%20annually."
+            }
+          ]
+        },
+        {
+          "url": "https://archive.example.org/tree-cover",
+          "title": "Quarantined page",
+          "used_for": "",
+          "status": "quarantined",
+          "quotes": []
+        }
+      ],
+      "report": {
+        "reader_ref": "5f378016-e549-4238-92a6-7f15ac40c151",
+        "format": "markdown"
+      }
+    },
+    {
+      "run_id": "3b4fa5d2-9dd8-4500-8bc6-a4a008a9ed14",
+      "question": "How has urban tree cover changed?",
+      "sub_questions": [
+        "Which years can be compared?"
+      ],
+      "depth": "deep",
+      "budget": {
+        "pages": 80,
+        "minutes": 15
+      },
+      "prefer": [
+        "https://data.example.org"
+      ],
+      "avoid": [],
+      "visible": true,
+      "state": "paused",
+      "sources": []
+    },
+    {
+      "run_id": "3b4fa5d2-9dd8-4500-8bc6-a4a008a9ed14",
+      "question": "How has urban tree cover changed?",
+      "sub_questions": [
+        "Which years can be compared?"
+      ],
+      "depth": "quick",
+      "budget": {
+        "pages": 10,
+        "minutes": 5
+      },
+      "prefer": [
+        "https://data.example.org"
+      ],
+      "avoid": [],
+      "visible": false,
+      "state": "done",
+      "sources": [
+        {
+          "url": "https://data.example.org/tree-cover",
+          "title": "Tree cover survey",
+          "used_for": "Yearly estimates",
+          "status": "read",
+          "quotes": [
+            {
+              "text": "Plots were surveyed annually.",
+              "fragment": "#:~:text=Plots%20were%20surveyed%20annually."
+            }
+          ]
+        },
+        {
+          "url": "https://archive.example.org/tree-cover",
+          "title": "Quarantined page",
+          "used_for": "",
+          "status": "quarantined",
+          "quotes": [
+            {
+              "text": "Plots were surveyed annually.",
+              "fragment": "#:~:text=Plots%20were%20surveyed%20annually."
+            }
+          ]
+        }
+      ],
+      "report": {
+        "reader_ref": "5f378016-e549-4238-92a6-7f15ac40c151",
+        "format": "markdown"
+      }
+    },
+    {
+      "run_id": "3b4fa5d2-9dd8-4500-8bc6-a4a008a9ed14",
+      "question": "How has urban tree cover changed?",
+      "sub_questions": [
+        "Which years can be compared?"
+      ],
+      "depth": "quick",
+      "budget": {
+        "pages": 10,
+        "minutes": 5
+      },
+      "prefer": [
+        "https://data.example.org/tree-cover"
+      ],
+      "avoid": [],
+      "visible": false,
+      "state": "done",
+      "sources": [
+        {
+          "url": "https://data.example.org/tree-cover",
+          "title": "Tree cover survey",
+          "used_for": "Yearly estimates",
+          "status": "read",
+          "quotes": [
+            {
+              "text": "Plots were surveyed annually.",
+              "fragment": "#:~:text=Plots%20were%20surveyed%20annually."
+            }
+          ]
+        },
+        {
+          "url": "https://archive.example.org/tree-cover",
+          "title": "Quarantined page",
+          "used_for": "",
+          "status": "quarantined",
+          "quotes": []
+        }
+      ],
+      "report": {
+        "reader_ref": "5f378016-e549-4238-92a6-7f15ac40c151",
+        "format": "markdown"
+      }
+    },
+    {
+      "run_id": "3b4fa5d2-9dd8-4500-8bc6-a4a008a9ed14",
+      "question": "How has urban tree cover changed?",
+      "sub_questions": [
+        "Which years can be compared?"
+      ],
+      "depth": "quick",
+      "budget": {
+        "pages": 10,
+        "minutes": 5
+      },
+      "prefer": [
+        "https://data.example.org"
+      ],
+      "avoid": [],
+      "visible": false,
+      "state": "stopped",
+      "sources": [
+        {
+          "url": "https://data.example.org/tree-cover",
+          "title": "Tree cover survey",
+          "used_for": "Yearly estimates",
+          "status": "read",
+          "quotes": [
+            {
+              "text": "Plots were surveyed annually.",
+              "fragment": "#:~:text=Plots%20were%20surveyed%20annually."
+            }
+          ],
+          "id": "ebeb0ae4-ea85-4548-a075-7f621aff15df",
+          "fetched_at": "2026-12-08T08:01:00Z"
+        },
+        {
+          "url": "https://archive.example.org/tree-cover",
+          "title": "Quarantined page",
+          "used_for": "",
+          "status": "quarantined",
+          "quotes": []
+        }
+      ],
+      "report": {
+        "reader_ref": "5f378016-e549-4238-92a6-7f15ac40c151",
+        "format": "markdown"
+      },
+      "phase": "checking",
+      "stop_reason": "page_budget",
+      "pages_used": 11,
+      "created_at": "2026-12-08T08:00:00Z",
+      "updated_at": "2026-12-08T08:04:00Z",
+      "deadline_at": "2026-12-08T08:05:00Z",
+      "notes": [
+        {
+          "text": "Estimates use comparable survey windows.",
+          "source_id": "ebeb0ae4-ea85-4548-a075-7f621aff15df",
+          "created_at": "2026-12-08T08:03:00Z"
+        }
+      ]
+    }
+  ]
+}

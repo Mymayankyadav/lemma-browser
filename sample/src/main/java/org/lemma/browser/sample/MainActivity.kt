@@ -11,14 +11,17 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.TabGroup
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.companion.CompanionDefault
 import org.lemma.browser.shell.companion.CompanionFilePicker
@@ -28,6 +31,7 @@ import org.json.JSONObject
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 internal const val COMPANION_DRAFTS_FIXTURE = "org.lemma.browser.sample.COMPANION_DRAFTS_FIXTURE"
+internal const val DRIVE_FIXTURE_WINDOW = "org.lemma.browser.sample.DRIVE_FIXTURE_WINDOW"
 
 class MainActivity : ComponentActivity() {
     internal val tray: ManualTabView get() = companion.browser
@@ -36,6 +40,8 @@ class MainActivity : ComponentActivity() {
     internal var companionFixture: SampleCompanion? = null
         private set
     private var aiFixture: AiFixturePanel? = null
+    private var researchFixture: B38ResearchSamplePanel? = null
+    internal val researchTabTray: ManualTabView get() = tray
     private val aiSettings by lazy { getSharedPreferences("sample-browser-ai", MODE_PRIVATE) }
     private var picked: ((Uri?) -> Unit)? = null
     private val photo = registerForActivityResult(ActivityResultContracts.PickVisualMedia(), ::picked)
@@ -43,11 +49,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (debuggable && (intent.getBooleanExtra(EXTRA_GECKO_FIXTURE_WINDOW, false) ||
+                intent.getBooleanExtra(DRIVE_FIXTURE_WINDOW, false))) {
+            // Drive and Watch instrumentation mount their own Gecko view in this activity.
+            ProfileManager(this).openPersonal(this, "about:blank") { }.close()
+            setContentView(FrameLayout(this))
+            return
+        }
         val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val privateEntry: (() -> Unit)? = if (privateAvailable) {
             { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
         } else null
-        val fixtureAvailable = privateAvailable && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val fixtureAvailable = privateAvailable && debuggable
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
             setText(R.string.open_private_fixture)
             isAllCaps = false
@@ -75,16 +89,25 @@ class MainActivity : ComponentActivity() {
         )
         companion = CompanionBrowser.personal(this, CATALOGUE, host, privateEntry, b6Fixture + listOfNotNull(aiFixture))
         tray.menuRegistry.register(MenuIds.Settings) { showAiSettings() }
-        setContentView(companion)
+        researchFixture = if (fixtureAvailable && intent.getBooleanExtra("org.lemma.browser.sample.RESEARCH_FIXTURE", false)) {
+            B38ResearchSamplePanel(this, tray, ::showCitedGroup)
+        } else null
+        setContentView(researchFixture ?: companion)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!companion.back() && !tray.onBackPressed()) {
+                if (researchFixture?.isShown == true || (!companion.back() && !tray.onBackPressed())) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
                     isEnabled = true
                 }
             }
         })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        researchFixture?.setForeground(true)
+        if (::companion.isInitialized) companion.setOwnerVisible(true)
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
@@ -113,19 +136,21 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
+    private fun showCitedGroup(group: TabGroup, addresses: List<String>): Boolean {
+        if (!tray.openTabGroupAddresses(group, addresses)) return false
+        setContentView(companion)
+        return true
+    }
+
     private fun openFixture(component: String) {
         startActivity(Intent().setClassName(packageName, component))
     }
 
     override fun onPause() {
+        researchFixture?.setForeground(false)
         aiFixture?.stop()
-        companion.setOwnerVisible(false)
+        if (::companion.isInitialized) companion.setOwnerVisible(false)
         super.onPause()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        companion.setOwnerVisible(true)
     }
 
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -134,10 +159,16 @@ class MainActivity : ComponentActivity() {
             companion.setBubble(inPictureInPictureMode)
             tray.onPictureInPictureModeChanged(inPictureInPictureMode)
         }
+        researchFixture?.setBubble(inPictureInPictureMode)
     }
 
     override fun onDestroy() {
+        researchFixture?.close()
         if (::companion.isInitialized) companion.close()
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_GECKO_FIXTURE_WINDOW = "org.lemma.browser.sample.GECKO_FIXTURE_WINDOW"
     }
 }

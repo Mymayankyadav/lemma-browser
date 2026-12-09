@@ -33,8 +33,9 @@ sourceSets {
     }
     agentTest {
         kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
-            rootProject.file('secure-fill/src/main/kotlin'),
-            'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin')
+            rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('approvals-ui'),
+            rootProject.file('browser-shell/features/src/main/java'), rootProject.file('memory-signals/src/main/java'),
+            'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin', 'src/test/presentation/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
             'SecureFill.kt', 'SecureFillRun.kt', 'approval/**',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
@@ -42,7 +43,12 @@ sourceSets {
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
             'org/lemma/browser/agent/watch/**',
-            'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt'
+            'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt',
+            'DrivePresentation.kt', 'LemmaTokens.kt', 'org/lemma/browser/approvals/B40DrivePresentationCheck.kt',
+            'org/lemma/browser/shell/features/SendToDevicesState.kt', 'org/lemma/browser/shell/features/BrowserMediaSurfaceState.kt',
+            'org/lemma/browser/shell/features/B40SendToDevicesCheck.kt', 'org/lemma/browser/shell/features/B40MediaSurfaceCheck.kt',
+            'org/lemma/browser/shell/memory/BrowsingMemory.kt', 'org/lemma/browser/shell/memory/MemoryInbox.kt',
+            'org/lemma/browser/shell/memory/B40MemoryUndoCheck.kt'
     }
     paymentTest {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
@@ -260,11 +266,26 @@ def collectorCheck = tasks.register('collectorCheck', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def b40Checks = [
+    b40DrivePresentationTest: 'org.lemma.browser.approvals.B40DrivePresentationCheck',
+    b40SendToDevicesTest: 'org.lemma.browser.shell.features.B40SendToDevicesCheck',
+    b40MediaSurfaceTest: 'org.lemma.browser.shell.features.B40MediaSurfaceCheck',
+    b40MemoryUndoTest: 'org.lemma.browser.shell.memory.B40MemoryUndoCheck',
+].collect { taskName, fixture ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        classpath = sourceSets.agentTest.runtimeClasspath
+        mainClass.set(fixture)
+        timeout.set(Duration.ofSeconds(20))
+    }
+}
+
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck, companionPageMapTest)
+    dependsOn(b40Checks)
 }
 
 def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')
@@ -316,4 +337,49 @@ project(':browser-core').plugins.withId('com.android.library') {
 
 project(':browser-core').dependencies {
     api project(':rules')
+}
+
+project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.debug {
+        java.srcDir(file('src/shellDebug/kotlin'))
+        manifest.srcFile(file('src/shellDebug/AndroidManifest.xml'))
+    }
+}
+
+def sampleProject = project(':sample')
+def registerB40ScreenshotFixture = {
+    def sample = sampleProject.android
+    sample.sourceSets.androidTest.java.srcDir(file('src/androidTest/kotlin'))
+    sample.sourceSets.androidTest.assets.srcDir(file('src/androidTest/assets'))
+    // :testing is evaluated after :sample's variants are finalized. AGP 8.11.1's
+    // connected task owns the final runner map; changing defaultConfig here is too late.
+    def selector = providers.gradleProperty('android.testInstrumentationRunnerArguments.class')
+    def classes = [sample.defaultConfig.testInstrumentationRunnerArguments.get('class'),
+        'org.lemma.browser.sample.B40SurfaceScreenshotTest'].findAll().join(',')
+    def connected = sampleProject.tasks.named('connectedDebugAndroidTest')
+    if (!selector.isPresent()) {
+        connected.configure { task -> task.testData.get().instrumentationRunnerArguments.put('class', classes) }
+    }
+    def registrationCheck = tasks.register('b40ScreenshotRegistrationTest') {
+        group = 'verification'
+        description = 'Checks the exact class selector passed by the sample connected test task.'
+        doLast {
+            def actual = connected.get().testData.get().instrumentationRunnerArguments.get().get('class')
+            if (selector.isPresent()) {
+                assert actual == selector.get(): 'Explicit instrumentation selector was changed'
+            } else {
+                assert actual.split(',').toList().containsAll([
+                    'org.lemma.browser.sample.FixtureTest',
+                    'org.lemma.browser.sample.SecureFillDeviceTest',
+                    'org.lemma.browser.sample.B40SurfaceScreenshotTest',
+                ]): 'The default device run is missing a required fixture class'
+            }
+        }
+    }
+    tasks.named('check') { dependsOn(registrationCheck) }
+}
+if (sampleProject.state.executed) {
+    registerB40ScreenshotFixture()
+} else {
+    sampleProject.afterEvaluate { registerB40ScreenshotFixture() }
 }

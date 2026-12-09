@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.graphics.Matrix
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.Os
@@ -26,6 +27,7 @@ import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.OptIn
+import androidx.room.Room
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuAskIntent
 import org.lemma.browser.shell.MenuAskRequest
@@ -33,6 +35,8 @@ import org.lemma.browser.shell.MenuMediaSource
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroupColour
+import org.lemma.browser.shell.history.Bookmark
+import org.lemma.browser.shell.history.HistoryDatabase
 import org.lemma.browser.shell.R as ShellR
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
@@ -42,6 +46,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.ContentDelegate.ContextElement
 import org.mozilla.geckoview.GeckoView
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -238,6 +243,69 @@ object B30MenuFixture {
         }
 
     @JvmStatic
+    fun menuOnNativeHome(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            run.click("Menu")
+            run.click("New tab", ShellR.id.browser_menu_sheet)
+            await("B28's new tab omnibox") {
+                instrumentation.onUi { activity.findViewById<View>(ShellR.id.omnibox_overlay)?.isShown }.takeIf { it == true }
+            }
+            instrumentation.onUi {
+                check(run.tray.handleBack())
+                check(activity.findViewById<View>(ShellR.id.new_tab_search).isShown)
+                check(run.tray.descendants().none { it is GeckoView && it.isShown })
+            }
+            val requests = LinkedBlockingQueue<Int>()
+            instrumentation.onUi { run.tray.menuHost.clearData = { requests.add(it) } }
+            run.click("Menu")
+            run.click("Last 15 minutes", ShellR.id.browser_menu_sheet)
+            check(requests.poll(10, TimeUnit.SECONDS) == 15) { "The native home menu did not dispatch to its live host" }
+        }
+
+    @JvmStatic
+    fun bookmarkIdentity(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            run.load("link")
+            val url = run.url("link")
+            val moved = "$url&edited=1"
+            val path = File(activity.noBackupFilesDir, "lemma-browsing.db").absolutePath
+            val database = Room.databaseBuilder(activity, HistoryDatabase::class.java, path)
+                .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+            val dao = database.history()
+            try {
+                // Migrated bookmarks keep the original URL as their ID when the Library edits the address.
+                dao.bookmark(Bookmark(url, "Original", 100L))
+                dao.editBookmark(url, "Moved", moved)
+                run.click("Menu")
+                await("the star for the original address") {
+                    run.expose("Bookmark", ShellR.id.browser_menu_sheet).takeIf {
+                        it.isEnabled && it.stateDescription.toString() == "Not bookmarked"
+                    }
+                }
+                run.click("Bookmark", ShellR.id.browser_menu_sheet)
+                run.node("Saved to Bookmarks")
+                val saved = checkNotNull(dao.bookmarkByAddress(url))
+                check(saved.id != url && dao.bookmarkByAddress(moved)?.id == url)
+                dao.markBookmarkOpened(saved.id, 200L)
+                run.click("Edit")
+                val dialog = await("the bookmark editor") {
+                    instrumentation.onUi { findNativePanel(android.R.id.button1)?.rootView }
+                }
+                instrumentation.onUi {
+                    dialog.descendants().filterIsInstance<EditText>().single().setText("Renamed")
+                    check(dialog.findViewById<View>(android.R.id.button1).performClick())
+                }
+                val renamed = await("the saved bookmark title") { dao.bookmarkByAddress(url)?.takeIf { it.title == "Renamed" } }
+                check(renamed.id == saved.id && renamed.lastOpenedAt == 200L)
+                check(dao.bookmarkByAddress(moved)?.title == "Moved")
+            } finally {
+                dao.removeBookmark(url)
+                dao.removeBookmark(moved)
+                database.close()
+            }
+        }
+
+    @JvmStatic
     fun tabMenuActions(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
             val groupName = "B30 fixture study group"
@@ -248,6 +316,12 @@ object B30MenuFixture {
                 checkNotNull(run.tray.selectedPersonalTab()).id
             }
             check(run.openContext("group-link", ContextElement.TYPE_NONE).linkUri == bookUrl)
+            run.click("Open in new tab in group", ShellR.id.browser_menu_sheet)
+            run.node(groupName)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            run.node("1 tab")
+            check(instrumentation.onUi { run.tray.selectedPersonalTab()?.id == openerId })
+            run.openContext("group-link", ContextElement.TYPE_NONE, navigate = false)
             run.click("Open in new tab in group", ShellR.id.browser_menu_sheet)
             run.click(groupName)
             if (!run.switcherAfterDialog("the group picker closing")) run.click("2 tabs")
@@ -304,8 +378,8 @@ object B30MenuFixture {
             run.goBackToLink()
             run.checkPendingBookmark()
             run.rowsInOrder("Forward", "Bookmark", "Download page", "Site information", "Reload", "New tab",
-                "Bookmarks", "History", "Find in page", "Desktop site")
-            run.noRows("Last 15 minutes", "Watch with Claude", "Let Claude drive")
+                "Bookmarks", "History", "Downloads", "Reading list", "Find in page", "Desktop site", "Last 15 minutes")
+            run.noRows("Watch with Claude", "Let Claude drive")
             await("the initial bookmark state") {
                 run.expose("Bookmark", ShellR.id.browser_menu_sheet).takeIf { it.isEnabled && it.stateDescription.toString() == "Not bookmarked" }
             }
@@ -325,7 +399,11 @@ object B30MenuFixture {
             await("the restored TalkBack bookmark state") {
                 run.expose("Bookmark", ShellR.id.browser_menu_sheet).stateDescription.toString().takeIf { it == "Not bookmarked" }
             }
-            run.backFromSheet()
+            run.click("Last 15 minutes", ShellR.id.browser_menu_sheet)
+            val range = activity.getString(ShellR.string.library_label_value,
+                activity.getString(ShellR.string.library_time_range), activity.getString(ShellR.string.library_last_15_minutes))
+            run.node(range)
+            run.click(activity.getString(ShellR.string.library_back))
 
             val deleteRequests = LinkedBlockingQueue<Int>()
             instrumentation.onUi { run.tray.menuHost.clearData = { deleteRequests.add(it) } }
@@ -370,9 +448,13 @@ object B30MenuFixture {
             val explained = asks.poll(10, TimeUnit.SECONDS)
             check(explained != null && explained.intent == MenuAskIntent.EXPLAIN && explained.context.quote == QUOTE)
 
-            instrumentation.onUi { PrivateTabsActivity.open(activity, run.url("link")) }
+            instrumentation.onUi { PrivateTabsActivity.open(activity, LINK) }
             try {
-                run.node(LINK_TEXT)
+                run.expectPrivateMarker("Temporary marker unset", timeoutMs = 60_000)
+                check(PersonalTabsFixture.findControl(instrumentation, "Set temporary tab marker", true, 15_000, null)) {
+                    "Could not mark the live Private document"
+                }
+                run.expectPrivateMarker("Temporary marker set")
                 run.click("Menu")
                 run.node("New tab", ShellR.id.browser_menu_sheet)
                 val rows = run.privateMenuLabels()
@@ -382,8 +464,18 @@ object B30MenuFixture {
                 await("the private menu returning to the personal workspace") {
                     instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it }
                 }
-                instrumentation.onUi { PrivateTabsActivity.openSwitcher(activity, run.url("link")) }
-                run.click("Close ${run.expectedTitle("link")}")
+                instrumentation.onUi { PrivateTabsActivity.openSwitcher(activity, "about:blank") }
+                val closeLabel = activity.getString(ShellR.string.close_tab, "Sample book record")
+                val close = run.privateSwitcherControl(ShellR.id.tab_switcher_close_tab) { it.spokenLabel() == closeLabel }
+                check(close.isEnabled && close.isClickable) { "The retained tab's Close button is unavailable at 200% text" }
+                val card = run.privateSwitcherControl(ShellR.id.tab_switcher_tab) { it.isSelected }
+                check(card.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not reopen the retained Private tab" }
+                // The marker lives only in this page instance. Recreating the tab or reloading it clears the marker.
+                run.expectPrivateMarker("Temporary marker set")
+                val tabs = await("the Private toolbar's tab switcher button") { run.visibleControl(ShellR.id.browser_tabs) }
+                check(tabs.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not reopen the Private switcher" }
+                check(run.privateSwitcherControl(ShellR.id.tab_switcher_close_tab) { it.spokenLabel() == closeLabel }
+                    .performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not close the Private fixture tab" }
             } finally {
                 if (!instrumentation.onUi { activity.hasWindowFocus() }) {
                     if (run.privateMenuIsOpen()) instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -868,7 +960,7 @@ object B30MenuFixture {
                 val windows = WindowInspector.getGlobalWindowViews().map { root ->
                     root.findViewById<View>(id)?.let { "shown=${it.isShown}, size=${it.width}x${it.height}" } ?: "no panel"
                 }
-                "focus=${activity.hasWindowFocus()}, loading=${page?.let { field(it, "loading") }}, " +
+                "focus=${activity.hasWindowFocus()}, loadStarted=${page?.let { field(it, "loadStarted") }}, " +
                     "installing=${page?.let { field(it, "menuInstalling") }}, " +
                     "extension=${page?.let { field(it, "menuExtension") } != null}, " +
                     "target=${page?.let { field(it, "menuTarget") } != null}, windows=$windows"
@@ -897,6 +989,45 @@ object B30MenuFixture {
 
         fun node(label: String, panel: Int? = null): AccessibilityNodeInfo =
             await("the Android accessibility node for $label") { findNode(label, panel) }
+
+        fun visibleControl(id: Int) = accessiblePanel(id)?.takeIf { it.isVisibleToUser }
+
+        fun expectPrivateMarker(label: String, timeoutMs: Long = 15_000) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
+            // Use the B7 marker lookup, which checks Gecko's text and description independently.
+            check(PersonalTabsFixture.findControl(instrumentation, label, false, timeoutMs, null)) {
+                val personalFocused = instrumentation.onUi { activity.hasWindowFocus() }
+                val locked = visibleControl(ShellR.id.private_tab_lock_heading) != null
+                val labels = automation.rootInActiveWindow?.descendants()?.filter { it.isVisibleToUser }?.map {
+                    listOfNotNull(it.text?.toString(), it.contentDescription?.toString()).distinct().joinToString(" / ")
+                }?.filter { it.isNotBlank() }?.take(16)?.toList()
+                "Could not find $label in the Private document; personalFocused=$personalFocused, locked=$locked, labels=$labels"
+            }
+        }
+
+        fun privateSwitcherControl(id: Int, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+            val name = activity.resources.getResourceName(id)
+            val profile = activity.resources.getResourceName(ShellR.id.tab_switcher_private)
+            try {
+                return await("the Private switcher's $name") {
+                    // The Private window is in another process. Read the current tree after switching tasks.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
+                    val switcher = visibleControl(ShellR.id.tab_switcher) ?: return@await null
+                    if (switcher.findAccessibilityNodeInfosByViewId(profile).none { it.isVisibleToUser && it.isSelected }) {
+                        return@await null
+                    }
+                    switcher.findAccessibilityNodeInfosByViewId(name).singleOrNull { it.isVisibleToUser && matches(it) }
+                }
+            } catch (failure: IllegalStateException) {
+                val personalFocused = instrumentation.onUi { activity.hasWindowFocus() }
+                val locked = visibleControl(ShellR.id.private_tab_lock_heading) != null
+                val controls = accessiblePanel(ShellR.id.tab_switcher)?.descendants()?.filter {
+                    it.viewIdResourceName == profile || it.viewIdResourceName?.endsWith("/tab_switcher_tab") == true ||
+                        it.viewIdResourceName?.endsWith("/tab_switcher_close_tab") == true
+                }?.take(8)?.map { "${it.spokenLabel()} (visible=${it.isVisibleToUser}, selected=${it.isSelected})" }?.toList()
+                throw IllegalStateException("${failure.message}; personalFocused=$personalFocused, locked=$locked, controls=$controls", failure)
+            }
+        }
 
         fun tabCards(count: Int): List<AccessibilityNodeInfo> = await("$count tab switcher cards") {
             automation.rootInActiveWindow?.descendants()?.filter {

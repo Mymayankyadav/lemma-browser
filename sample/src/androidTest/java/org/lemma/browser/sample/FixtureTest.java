@@ -7,6 +7,7 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Instrumentation;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.ComponentName;
@@ -24,6 +25,7 @@ import android.os.Debug;
 import android.os.Environment;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -34,6 +36,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.EditorInfo;
@@ -87,6 +90,42 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         super(MainActivity.class);
     }
 
+    public void testB38VisibleResearchPausesOnTouchBubbleLeaveAndLock() {
+        B38ResearchFixture.run(getActivity(), getInstrumentation());
+    }
+
+    public void testB38CitedSourcesOpenWithOnePersonalSlotFree() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.run(activity, getInstrumentation(), true));
+    }
+
+    public void testB38CitedSourcesStayGroupedWithTabGroupsDisabled() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.run(activity, getInstrumentation(), false));
+    }
+
+    public void testB38QueuedResearchRechecksApprovalBeforeServiceRead() {
+        org.lemma.browser.guard.ResearchAuthorizationFixture.run(getInstrumentation().getTargetContext(), getInstrumentation());
+    }
+
+    public void testB38ReadRecipesInitializeAndResolveBoundedArguments() {
+        org.lemma.browser.guard.ResearchAuthorizationFixture.checkRecipeTemplates();
+    }
+
+    public void testB38ResearchRejectsResponseCookiesAndPersonalProfileCookies() throws Exception {
+        MainActivity activity = getActivity();
+        ProfileManager profiles = new ProfileManager(activity, () -> true);
+        PageOpener<BrowserPage> personal = (url, onTitle) -> show(activity, profiles.openPersonal(activity, url, onTitle));
+        AutoCloseable seed = openAndExpect(personal, "seed-personal", "seeded-personal");
+        try {
+            assertTrue("Research accepted a response cookie or inherited the personal jar",
+                    org.lemma.browser.guard.ResearchCookieFixture.check(activity).get(75, TimeUnit.SECONDS));
+            verifyCookie(personal, "personal");
+        } finally {
+            closeOnMain(seed);
+        }
+    }
+
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }
@@ -119,29 +158,29 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB3OwnerProbeOnLoopback() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
-            // The probe adds its own footer and measures the full scroll panel.
+            B3OwnerTest.mountProbeShell(activity, getInstrumentation());
             B3OwnerProbe.verifyFixture(activity, getInstrumentation());
         });
     }
 
     public void testBf2TrustedStepsAndOwnerPause() {
-        Bf2DriveFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        Bf2DriveFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf2HeldGeckoRequestApprovals() {
-        Bf2HeldRequestFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        Bf2HeldRequestFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4ClassifiedReviewStopsTheNextStep() {
-        Bf4ReviewFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4ReviewFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4KnownCheckoutHandsOffWithoutReadApproval() {
-        Bf4ReviewFixture.checkout(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4ReviewFixture.checkout(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4RefusesReviewWhenTheGuardDeniesRead() {
-        Bf4ReviewFixture.guardDeniesRead(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4ReviewFixture.guardDeniesRead(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4TrapsInGeckoWithOnlyTheNetworkGuard() {
@@ -149,31 +188,31 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testBf4LiveTrapClassificationAndReview() {
-        Bf4TrapMatrixFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4TrapMatrixFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveFetchCartApproval() {
-        Bf4LiveCartFixture.fetch(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.fetch(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveBeaconCartApproval() {
-        Bf4LiveCartFixture.beacon(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.beacon(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveWorkerCartApproval() {
-        Bf4LiveCartFixture.worker(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.worker(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveExplicitGetCartApproval() {
-        Bf4LiveCartFixture.explicitGet(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.explicitGet(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LivePlannedPostCartApproval() {
-        Bf4LiveCartFixture.plannedPost(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.plannedPost(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4LiveClassifiedGatewayHandoff() {
-        Bf4LiveCartFixture.gatewayHandoff(awaitFocusedDriveHost(), getInstrumentation());
+        Bf4LiveCartFixture.gatewayHandoff(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4WatchSettingsBundle() {
@@ -181,15 +220,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testBf4WatchFirstPaintAndNativeCommands() {
-        Bf4WatchFixture.run(getActivity(), getInstrumentation());
+        Bf4WatchFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testBf4WatchGuardsLifecycleRequests() {
-        Bf4WatchFixture.guardLifecycle(getActivity(), getInstrumentation());
+        Bf4WatchFixture.guardLifecycle(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testB24PaymentHandoverOpensChooserOnlyFromOwnerTap() {
-        B24PaymentFixture.run(awaitFocusedDriveHost(), getInstrumentation());
+        B24PaymentFixture.run(awaitFocusedGeckoFixtureHost(), getInstrumentation());
     }
 
     public void testB24GatewayRetryFromLiveOwnerCheckout() {
@@ -208,12 +247,41 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B24PaymentFixture.runGateway(getActivity(), getInstrumentation(), B24PaymentFixture.GatewayEntry.OWNER_TAP, false);
     }
 
-    private MainActivity awaitFocusedDriveHost() {
+    private MainActivity awaitFocusedGeckoFixtureHost() {
+        var context = getInstrumentation().getTargetContext();
+        setActivityIntent(new Intent(Intent.ACTION_MAIN).setClass(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(MainActivity.EXTRA_GECKO_FIXTURE_WINDOW, true));
         MainActivity activity = getActivity();
+        getInstrumentation().runOnMainSync(() -> {
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            assertTrue("Gecko fixture must start with an empty window",
+                    content.getChildAt(0) instanceof ViewGroup host && host.getChildCount() == 0);
+            activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
         // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
         // current window focus at construction, which can arrive after getActivity returns.
-        awaitActivityFocus(activity, "Drive fixture setup");
+        awaitActivityFocus(activity, "Gecko fixture setup");
         return activity;
+    }
+
+    static String driveWindowState(MainActivity activity) {
+        return "ownerFocus=" + activity.hasWindowFocus()
+                + ", ownerLifecycle=" + activity.getLifecycle().getCurrentState()
+                + ", interactive=" + activity.getSystemService(PowerManager.class).isInteractive()
+                + ", keyguardLocked=" + activity.getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    static String currentFixtureWindow(Instrumentation instrumentation) {
+        try {
+            for (String line : windowDump(instrumentation, "displays").split("\n")) {
+                String summary = line.trim();
+                if (summary.startsWith("mCurrentFocus=")) return summary;
+            }
+        } catch (IOException unavailable) {
+            return "focused window unavailable";
+        }
+        return "focused window unavailable";
     }
 
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
@@ -244,6 +312,64 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     public void testB30OrdinaryAttachmentAndFixtureCookieScope() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B30MenuFixture.ordinaryAttachment(activity, getInstrumentation()));
+    }
+
+    public void testB30ToolbarMenuDispatchesOnNativeHome() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.menuOnNativeHome(activity, getInstrumentation()));
+    }
+
+    public void testB30PersonalMenuAddsAndSelectsNewPrivateTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enableSwitcherViewIds();
+            try {
+                getInstrumentation().runOnMainSync(() ->
+                        org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, CATALOGUE + "book.html"));
+                assertTrue(tabControl("Sample book record", false, 60_000));
+                openTabTray();
+                awaitPrivateCards(1);
+                clickTabControl("Personal tabs");
+                awaitActivityFocus(activity, "return to the Personal menu with one Private tab retained");
+
+                clickNewPrivateTabFromPersonalMenu();
+                assertPrivateNativeHome(activity);
+                openTabTray();
+                awaitPrivateCards(2);
+                List<AccessibilityNodeInfo> cards = activeSwitcherViews("tab_switcher_tab");
+                String newTab = activity.getString(org.lemma.browser.shell.R.string.browser_new_private_tab);
+                assertTrue("The new blank Private tab must be selected", cards.stream().anyMatch(card ->
+                        card.isSelected() && newTab.equals(String.valueOf(card.getContentDescription()))));
+                assertTrue("The original Private tab must remain in the background", cards.stream().anyMatch(card ->
+                        !card.isSelected() && String.valueOf(card.getContentDescription()).startsWith("Sample book record")));
+            } finally {
+                closePrivateFixtureTabs(activity);
+            }
+        });
+    }
+
+    public void testB30PersonalMenuCreatesOnePrivateTabOnFirstLaunch() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enableSwitcherViewIds();
+            try {
+                clickNewPrivateTabFromPersonalMenu();
+                assertPrivateNativeHome(activity);
+                openTabTray();
+                awaitPrivateCards(1);
+            } finally {
+                closePrivateFixtureTabs(activity);
+            }
+        });
+    }
+
+    private void clickNewPrivateTabFromPersonalMenu() {
+        clickTabControl("Menu");
+        clickTabControl("Expand menu");
+        clickTabControl("New private tab");
+    }
+
+    public void testB30MenuPreservesEditedLibraryBookmarkIdentity() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.bookmarkIdentity(activity, getInstrumentation()));
     }
 
     public void testB30TabMenuActionsUseTheLiveSwitcher() throws Exception {
@@ -476,6 +602,96 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         Bf1HistoryFixtures.runDaoTests(getInstrumentation().getTargetContext());
     }
 
+    public void testB33DeleteLastHourKeepsOlderFixtureHistory() {
+        B33ClearDataFixture.lastHour(getInstrumentation().getTargetContext(), getInstrumentation());
+    }
+
+    public void testB33RoomMigrationPreservesHistoryAndBookmarks() {
+        B33MigrationFixture.run(getInstrumentation().getTargetContext());
+    }
+
+    public void testB33BookmarkPickerUsesLocalDocumentsOnly() {
+        org.lemma.browser.shell.library.B33BookmarkPickerFixture.verify();
+    }
+
+    public void testB33WebUploadsKeepSingleAndMultipleFileSelections() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33PickerFixture.run(activity, getInstrumentation()));
+    }
+
+    public void testB33ClosingSelectedTabRefreshesTheNextTabsActivity() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33ClosedTabFixture.run(activity, getInstrumentation(), snapshot));
+    }
+
+    public void testB33LegacyOfflineAndSharedGrantsRejectReplacement() {
+        B33LegacyGrantFixture.run(getInstrumentation().getTargetContext());
+    }
+
+    public void testB33LargeHistoryRemainsPagedAndClearsInSql() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33LargeHistoryFixture.run(activity, getInstrumentation()));
+    }
+
+    public void testB33OfflinePdfRetryFinishesReadingListSave() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33DownloadFixture.retryOfflinePdf(activity, getInstrumentation()));
+    }
+
+    public void testB33PublishedPdfRecoveryFinishesReadingListSave() {
+        B33PdfRecoveryFixture.recover(getInstrumentation().getTargetContext());
+    }
+
+    public void testB33OfflinePdfRoomFailureRemainsRetryable() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> B33PdfRecoveryFixture.failedLink(activity, getInstrumentation()));
+    }
+
+    public void testB33ThrottledDownloadPauseAndResume() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.pauseAndResume(activity, getInstrumentation()));
+    }
+
+    public void testB33ThrottledDownloadRestartsWithoutAValidator() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.pauseAndResume(activity, getInstrumentation(), false));
+    }
+
+    public void testB33NotificationResumeHonorsRedirectRules() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.pauseAndResume(activity, getInstrumentation(), true, true));
+    }
+
+    public void testB33DownloadRemainsControllableAfterClearingHistoryWithNotificationsDenied() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.downloadAfterClearingHistory(activity, getInstrumentation()));
+    }
+
+    public void testB33OneUsePostAttachmentSavesItsOriginalResponse() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.saveOneUsePostAttachment(activity, getInstrumentation()));
+    }
+
+    public void testB33AuthenticatedDownloadRetryKeepsSession() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), false));
+    }
+
+    public void testB33LiveBlobDownloadRetriesAfterReadFailure() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), true));
+    }
+
+    public void testB33InlineTextDownloadRetriesAfterReadFailure() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), false, true, false));
+    }
+
+    public void testB33RedirectedRetryShowsTheSupplyingHost() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33DownloadFixture.retryAfterReadFailure(activity, getInstrumentation(), false, false, true));
+    }
+
+    public void testB33LibraryAccessibilityAndLastHourDeletion() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B33LibraryFixture.verify(getInstrumentation(), activity));
+    }
+
     public void testB8PrivateTabsNeverReachPersonalHistory() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             long since = System.currentTimeMillis();
@@ -531,6 +747,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 requestFixtureDownload(activity);
                 assertEquals(previous, b9Downloads(context));
                 clickDialogButton("SAVE");
+                B33DownloadFixture.allowNotificationsIfRequested(activity, getInstrumentation());
                 assertB9SavedDownload(context, previous);
             }
         });
@@ -601,7 +818,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 }
             }
             assertTrue("The HTTP authentication dialog did not expose a masked field", masked);
+            awaitActivityWindowFocus(activity, false, "The HTTP authentication dialog did not gain focus", 10_000);
             clickDialogButton("CANCEL");
+            awaitActivityFocus(activity, "dismiss the HTTP authentication dialog");
         });
     }
 
@@ -1531,8 +1750,12 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private String windowDump(String view) throws IOException {
+        return windowDump(getInstrumentation(), view);
+    }
+
+    private static String windowDump(Instrumentation instrumentation, String view) throws IOException {
         try (var reader = new BufferedReader(new InputStreamReader(new ParcelFileDescriptor.AutoCloseInputStream(
-                getInstrumentation().getUiAutomation().executeShellCommand("dumpsys -t 4 window " + view)),
+                instrumentation.getUiAutomation().executeShellCommand("dumpsys -t 4 window " + view)),
                 StandardCharsets.UTF_8))) {
             var dump = new StringBuilder();
             for (String line; (line = reader.readLine()) != null;) dump.append(line).append('\n');
@@ -1803,6 +2026,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         var focused = new AtomicBoolean();
         getInstrumentation().runOnMainSync(() -> focused.set(activity.hasWindowFocus()));
         return focused.get();
+    }
+
+    static String fixtureWindowState(Activity activity, Instrumentation instrumentation) {
+        var power = activity.getSystemService(PowerManager.class);
+        var keyguard = activity.getSystemService(KeyguardManager.class);
+        var root = instrumentation.getUiAutomation().getRootInActiveWindow();
+        String active = root == null ? "none" : root.getPackageName() + "/" + root.getClassName();
+        return "interactive=" + power.isInteractive() + ", keyguardLocked=" + keyguard.isKeyguardLocked()
+                + ", activeWindow=" + active;
     }
 
     private void awaitActivityFocus(MainActivity activity, String stage) {

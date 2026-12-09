@@ -48,4 +48,17 @@
     <string name="browser_exit_fullscreen">Exit full screen</string>
     <string name="browser_picture_in_picture">Picture-in-picture</string>
     <string name="browser_pip_unavailable">Picture-in-picture is unavailable.</string>
+    <string name="browser_pip_back_to_tab">Back to tab</string>
+    <string name="browser_lock_rotation">Lock rotation</string>
+    <string name="browser_unlock_rotation">Unlock rotation</string>
+    <item name="browser_fullscreen_rotate_lock" type="id" />
+    <string name="browser_send_to_devices">Send to your devices</string>
+    <string name="browser_send_tab_to">Send tab to…</string>
+    <string name="browser_send_tab">Send</string>
+    <string name="browser_handoff_qr">Show QR code</string>
+    <string name="browser_devices_empty">No other devices available.</string>
+    <string name="browser_device_waiting">Drive request waiting</string>
+    <string name="browser_tab_send_pending">Sending to %1$s…</string>
+    <string name="browser_device_send_failed">Could not send the tab. Try again.</string>
+    <string name="browser_tab_sent">Sent to %1$s</string>
 </resources>
