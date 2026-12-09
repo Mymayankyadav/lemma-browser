@@ -382,7 +382,6 @@ project(':browser-shell').plugins.withId('com.android.library') {
     project(':browser-shell').android.sourceSets.main.java.srcDir(rootProject.file('browser-shell/media/src/main/java'))
     project(':browser-shell').android.sourceSets.debug {
         java.srcDir(file('src/shellDebug/kotlin'))
-        manifest.srcFile(file('src/shellDebug/AndroidManifest.xml'))
     }
 }
 

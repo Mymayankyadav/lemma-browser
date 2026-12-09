@@ -47,6 +47,9 @@ configurations {
     }
 }
 
+// A pinned shell can be embedded in a Gradle root with its own version catalog.
+def mozillaComponentsVersion = '145.0.2'
+def readerComponent = "org.mozilla.components:feature-readerview:${mozillaComponentsVersion}"
 dependencies {
     implementation project(':browser-core')
     // The public history database and isolated DAO instrumentation expose Room types.
@@ -54,14 +57,14 @@ dependencies {
     annotationProcessor 'androidx.room:room-compiler:2.7.2'
     // browser-core packages this engine; shell delegates only need its public API to compile.
     compileOnly 'org.mozilla.geckoview:geckoview:145.0.20251124145406'
-    implementation libs.mozilla.reader.view
-    implementation libs.mozilla.pwa
+    implementation readerComponent
+    implementation "org.mozilla.components:feature-pwa:${mozillaComponentsVersion}"
     // feature-pwa uses these already pinned B2 components at runtime. The manifest adapter
     // also uses their public state and manifest types on the shell's compile classpath.
-    implementation libs.mozilla.browser.state
-    implementation libs.mozilla.engine.concept
-    implementation libs.zxing.core
-    readerComponentAssets(libs.mozilla.reader.view) {
+    implementation "org.mozilla.components:browser-state:${mozillaComponentsVersion}"
+    implementation "org.mozilla.components:concept-engine:${mozillaComponentsVersion}"
+    implementation 'com.google.zxing:core:3.5.4'
+    readerComponentAssets(readerComponent) {
         artifact { type = 'aar' }
     }
     testImplementation 'junit:junit:4.13.2'
