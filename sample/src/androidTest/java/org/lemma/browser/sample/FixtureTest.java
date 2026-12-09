@@ -945,6 +945,49 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
+    public void testB18AskProvidersScreenshot() throws Exception {
+        setActivityIntent(new Intent().putExtra(MainActivityKt.COMPANION_DRAFTS_FIXTURE, true));
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            String question = "Orchids & café?";
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
+            assertTrue(tabControl("Ask Claude", false, 5_000));
+            assertTrue(tabControl("Ask ChatGPT", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, false));
+
+            assertAskDraftIntent("Ask Claude", "claude.ai", "/new", "q", question);
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
+            assertAskDraftIntent("Ask ChatGPT", "chatgpt.com", "/", "prompt", question);
+        });
+    }
+
+    private void assertAskDraftIntent(String label, String host, String path, String param, String question) {
+        var launched = new AtomicReference<Intent>();
+        var monitor = new Instrumentation.ActivityMonitor() {
+            @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                if (!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
+                launched.set(intent);
+                return new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
+            }
+        };
+        getInstrumentation().addMonitor(monitor);
+        try {
+            clickTabControl(label);
+            getInstrumentation().waitForIdleSync();
+            Intent intent = launched.get();
+            assertNotNull("The provider did not receive the draft", intent);
+            assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE));
+            var address = intent.getData();
+            assertNotNull(address);
+            assertEquals("https", address.getScheme());
+            assertEquals(host, address.getHost());
+            assertEquals(path, address.getPath());
+            assertEquals(java.util.Set.of(param), address.getQueryParameterNames());
+            assertEquals(question, address.getQueryParameter(param));
+        } finally {
+            getInstrumentation().removeMonitor(monitor);
+        }
+    }
+
     public void testB18AddressQuestionsOpenCompanion() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             String question = "Orchids & café?";
