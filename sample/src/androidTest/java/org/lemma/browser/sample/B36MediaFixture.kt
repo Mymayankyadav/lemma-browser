@@ -74,13 +74,13 @@ object B36MediaFixture {
                     check(!has(instrumentation, direct) && !has(instrumentation, offered)) { "Save row leaked on $id" }
                     if (id == "direct-off") {
                         check(!has(instrumentation, why))
-                        click(instrumentation, activity.getString(android.R.string.cancel))
+                        B30MenuFixture.clickDialogButton(instrumentation, activity.getString(android.R.string.cancel))
                     } else {
                         click(instrumentation, why)
                         await("the protected explanation on $id") {
                             has(instrumentation, activity.getString(ShellR.string.browser_media_stream_explanation))
                         }
-                        click(instrumentation, activity.getString(android.R.string.ok))
+                        B30MenuFixture.clickDialogButton(instrumentation, activity.getString(android.R.string.ok))
                     }
                 }
             }
@@ -92,18 +92,18 @@ object B36MediaFixture {
         val save = activity.getString(ShellR.string.browser_save)
         click(instrumentation, direct)
         await("the first Ask confirmation") { has(instrumentation, ask) }
-        click(instrumentation, activity.getString(android.R.string.cancel))
+        B30MenuFixture.clickDialogButton(instrumentation, activity.getString(android.R.string.cancel))
         openOptions(instrumentation)
         click(instrumentation, direct)
         await("a second independent Ask confirmation") { has(instrumentation, ask) }
-        click(instrumentation, save)
+        B30MenuFixture.clickDialogButton(instrumentation, save)
         await("the Android download warning") { has(instrumentation, activity.getString(ShellR.string.browser_download)) }
         val licence = activity.getString(ShellR.string.browser_media_licence_cc)
         val warning = activity.getString(ShellR.string.browser_download_description, "Synthetic lecture.mp4")
         check(has(instrumentation, "$warning\nSynthetic lecture\n$origin\n$licence"))
         val directory = File(activity.noBackupFilesDir, "media-downloads")
         val existing = directory.listFiles().orEmpty().toSet()
-        click(instrumentation, save)
+        B30MenuFixture.clickDialogButton(instrumentation, save)
         var entry: File? = null
         var saved: Uri? = null
         try {

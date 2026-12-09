@@ -167,7 +167,7 @@ object B30MenuFixture {
             run.expectPlayback(playing = false)
             run.click("Save options", ShellR.id.browser_media_controls_panel)
             run.node("Save this moment")
-            run.click("Cancel")
+            clickDialogButton(instrumentation, activity.getString(android.R.string.cancel))
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
@@ -409,6 +409,17 @@ object B30MenuFixture {
                 ?.firstOrNull { it.isVisibleToUser && it.spokenLabel() == label }
         }
         check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate $label" }
+        instrumentation.waitForIdleSync()
+    }
+
+    internal fun clickDialogButton(instrumentation: Instrumentation, label: String) {
+        val button = await("the Android dialog button $label") {
+            instrumentation.uiAutomation.rootInActiveWindow?.descendants()?.firstOrNull {
+                it.isVisibleToUser && it.className?.toString() == Button::class.java.name &&
+                    it.text?.toString()?.equals(label, ignoreCase = true) == true
+            }
+        }
+        check(button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate dialog button $label" }
         instrumentation.waitForIdleSync()
     }
 
