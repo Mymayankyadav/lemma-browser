@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.omnibox
+
+import android.content.Context
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.widget.EditText
+import android.widget.ScrollView
+
+internal class OmniboxField(context: Context) : EditText(context) {
+    var removeCompletion: () -> Boolean = { false }
+    var closeOnBack: () -> Boolean = { false }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        (keyCode == KeyEvent.KEYCODE_DEL && removeCompletion()) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && closeOnBack()) return true
+        return super.onKeyPreIme(keyCode, event)
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val connection = super.onCreateInputConnection(outAttrs) ?: return null
+        return object : InputConnectionWrapper(connection, false) {
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
+                (beforeLength > 0 && afterLength == 0 && removeCompletion()) ||
+                    super.deleteSurroundingText(beforeLength, afterLength)
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
+                (beforeLength > 0 && afterLength == 0 && removeCompletion()) ||
+                    super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+        }
+    }
+}
+
+/** The field stays at the keyboard edge; the other controls and results share a scroll viewport. */
+internal class OmniboxSheet(context: Context, private val field: View, private val scroll: View) : ViewGroup(context) {
+    init { place(AddressBarPosition.BOTTOM) }
+
+    fun place(position: AddressBarPosition) {
+        removeAllViews()
+        if (position == AddressBarPosition.TOP) {
+            addView(field)
+            addView(scroll)
+        } else {
+            addView(scroll)
+            addView(field)
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val availableHeight = MeasureSpec.getSize(heightMeasureSpec)
+        val childWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
+        field.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.AT_MOST))
+        scroll.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight - field.measuredHeight, MeasureSpec.AT_MOST))
+        setMeasuredDimension(width, field.measuredHeight + scroll.measuredHeight)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        var childTop = 0
+        for (index in 0 until childCount) {
+            val child = getChildAt(index)
+            val childBottom = childTop + child.measuredHeight
+            child.layout(0, childTop, right - left, childBottom)
+            childTop = childBottom
+        }
+    }
+}
+
+/** When results grow upward, keep the previously visible items at the same scroll position. */
+internal class OmniboxResults(context: Context) : ScrollView(context) {
+    var fromBottom = true
+    private var reset = true
+    private var previousViewportHeight = 0
+
+    fun resetPosition() {
+        reset = true
+        scrollTo(0, 0)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val oldDistance = if (reset) 0 else (getChildAt(0).height - previousViewportHeight - scrollY).coerceAtLeast(0)
+        super.onLayout(changed, left, top, right, bottom)
+        if (fromBottom) scrollTo(0, (getChildAt(0).height - height - oldDistance).coerceAtLeast(0))
+        previousViewportHeight = height
+        reset = false
+    }
+}

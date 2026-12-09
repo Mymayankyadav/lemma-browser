@@ -1,0 +1,97 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="switcher_personal">Personal</string>
+    <string name="switcher_private">Private</string>
+    <string name="switcher_search">Search tabs</string>
+    <string name="switcher_close_search">Close tab search</string>
+    <string name="switcher_clear_search">Clear tab search</string>
+    <string name="switcher_actions">Tab switcher menu</string>
+    <string name="switcher_tab_actions">Tab actions</string>
+    <string name="switcher_select">Select tabs</string>
+    <string name="switcher_stop_selecting">Exit tab selection</string>
+    <string name="switcher_selected_actions">Selected tab actions</string>
+    <string name="switcher_close_selected">Close selected tabs</string>
+    <string name="switcher_close_all">Close all tabs</string>
+    <string name="switcher_groups">Tab groups</string>
+    <string name="switcher_recent">Recently closed</string>
+    <string name="switcher_show_list">Show as list</string>
+    <string name="switcher_show_grid">Show as grid</string>
+    <string name="switcher_settings">Settings</string>
+    <string name="switcher_settings_unavailable">Browser settings are unavailable here</string>
+    <string name="switcher_empty">No open tabs</string>
+    <string name="switcher_no_matches">No matching tabs</string>
+    <string name="switcher_no_closed_tabs">No recently closed tabs</string>
+    <string name="switcher_restore">Restore</string>
+    <string name="switcher_restore_label">Restore %1$s</string>
+    <string name="switcher_restore_capacity">Close some tabs before restoring</string>
+    <string name="switcher_pin">Pin</string>
+    <string name="switcher_unpin">Unpin</string>
+    <string name="switcher_pinned">Pinned</string>
+    <string name="switcher_current">Current tab</string>
+    <string name="switcher_add_to_group">Add to group</string>
+    <string name="switcher_group_selection">Group</string>
+    <string name="switcher_new_group">New group</string>
+    <string name="switcher_create_group">Create group</string>
+    <string name="switcher_default_group">Tab group</string>
+    <string name="switcher_group_name">Group name</string>
+    <string name="switcher_rename_group">Rename</string>
+    <string name="switcher_change_colour">Change colour</string>
+    <string name="switcher_ungroup">Ungroup</string>
+    <string name="switcher_close_group">Close group</string>
+    <string name="switcher_group_closed">Group closed</string>
+    <string name="switcher_group_actions">%1$s, group actions</string>
+    <string name="switcher_expand_group">Expand %1$s</string>
+    <string name="switcher_collapse_group">Collapse %1$s</string>
+    <string name="switcher_collapsed">Collapsed</string>
+    <string name="switcher_expanded">Expanded</string>
+    <string name="switcher_groups_off">Tab groups are turned off</string>
+    <string name="switcher_cover_badge">In mini browser window</string>
+    <string name="switcher_claude_badge">Claude</string>
+    <string name="switcher_move_private">Move to Private</string>
+    <string name="switcher_move_unavailable">Some tabs could not be moved to Private</string>
+    <string name="switcher_share_links">Share links</string>
+    <string name="switcher_bookmark">Bookmark</string>
+    <string name="switcher_send_web">Send to Lemma web</string>
+    <string name="switcher_can_move_earlier">Move tab earlier</string>
+    <string name="switcher_can_move_later">Move tab later</string>
+    <string name="switcher_close">Close</string>
+    <string name="switcher_tab_closed">Tab closed</string>
+    <string name="switcher_tabs_closed">Tabs closed</string>
+    <string name="switcher_undo">Undo</string>
+    <string name="switcher_inactive">Inactive tabs</string>
+    <string name="switcher_inactive_count">Inactive tabs · %1$d</string>
+    <string name="switcher_close_inactive">Close all inactive</string>
+    <string name="switcher_pink">Pink</string>
+    <string name="switcher_orange">Orange</string>
+    <string name="switcher_yellow">Yellow</string>
+    <string name="switcher_green">Green</string>
+    <string name="switcher_teal">Teal</string>
+    <string name="switcher_blue">Blue</string>
+    <string name="switcher_purple">Purple</string>
+    <string name="switcher_grey">Grey</string>
+    <plurals name="switcher_selection_count">
+        <item quantity="one">%d selected</item>
+        <item quantity="other">%d selected</item>
+    </plurals>
+    <plurals name="switcher_inactive_since">
+        <item quantity="one">Unopened for %d day</item>
+        <item quantity="other">Unopened for %d days</item>
+    </plurals>
+    <item type="id" name="tab_switcher" />
+    <item type="id" name="tab_switcher_toggle" />
+    <item type="id" name="tab_switcher_personal" />
+    <item type="id" name="tab_switcher_private" />
+    <item type="id" name="tab_switcher_search" />
+    <item type="id" name="tab_switcher_search_input" />
+    <item type="id" name="tab_switcher_add" />
+    <item type="id" name="tab_switcher_overflow" />
+    <item type="id" name="tab_switcher_tab" />
+    <item type="id" name="tab_switcher_favicon" />
+    <item type="id" name="tab_switcher_close_tab" />
+    <item type="id" name="tab_switcher_group" />
+    <item type="id" name="tab_switcher_group_badge" />
+    <item type="id" name="tab_switcher_undo" />
+    <item type="id" name="tab_switcher_group_name" />
+    <item type="id" name="tab_switcher_move_earlier" />
+    <item type="id" name="tab_switcher_move_later" />
+</resources>
