@@ -26,20 +26,34 @@ shellProject.plugins.withId('com.android.library') {
         }
     }
     // Android supplies Java roots to Kotlin separately, bypassing KotlinSourceSet's path filter.
-    // Filter the physical legacy file from the real compiler input for every variant too.
+    // The legacy view is replaced. The B38 adapters need the optional research source set.
+    def legacyTabView = shellProject.file('src/main/java/org/lemma/browser/shell/ManualTabView.kt')
+    def researchSources = shellProject.file('research/src/main/java')
+    def researchModels = new File(researchSources, 'org/lemma/browser/shell/research/ResearchModels.kt')
+    def researchAdapters = ['ResearchTabGroupsAdapter.kt', 'ResearchWatchTabs.kt'].collect {
+        shellProject.file("tabs/src/main/java/org/lemma/browser/shell/tabs/$it")
+    }.toSet()
+    def hasResearchSources = {
+        shellProject.android.sourceSets.main.java.srcDirs.contains(researchSources) ||
+            shellProject.kotlin.sourceSets.named('main').get().kotlin.srcDirs.contains(researchSources)
+    }
     def kotlinCompiles = shellProject.tasks.matching { it.name.startsWith('compile') && it.name.endsWith('Kotlin') }
     kotlinCompiles.configureEach { task ->
         task.exclude { entry ->
-            entry.file == shellProject.file('src/main/java/org/lemma/browser/shell/ManualTabView.kt')
+            entry.file == legacyTabView ||
+                (researchAdapters.contains(entry.file) && !hasResearchSources())
         }
     }
     def verifySources = shellProject.tasks.register('verifyB29Sources') {
         doLast {
             ['compileDebugKotlin', 'compileReleaseKotlin'].each { name ->
                 def sources = shellProject.tasks.named(name).get().sources.files
-                assert !sources.contains(shellProject.file('src/main/java/org/lemma/browser/shell/ManualTabView.kt'))
+                assert !sources.contains(legacyTabView)
                 assert sources.contains(shellProject.file('tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt'))
                 assert sources.contains(shellProject.file('src/main/java/org/lemma/browser/shell/ManualTabs.kt'))
+                def researchEnabled = hasResearchSources()
+                assert sources.contains(researchModels) == researchEnabled
+                assert researchAdapters.every { sources.contains(it) == researchEnabled }
             }
         }
     }
