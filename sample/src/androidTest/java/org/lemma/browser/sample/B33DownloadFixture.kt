@@ -399,8 +399,7 @@ object B33DownloadFixture {
 
                     val deletion = LinkedBlockingQueue<Result<ClearDataResult>>()
                     instrumentation.runOnMainSync {
-                        val browser = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
-                        browser.clearData(ClearDataRange.LAST_15_MINUTES, setOf(ClearDataType.DOWNLOADS)) { deletion.add(it) }
+                        activity.tray.clearData(ClearDataRange.LAST_15_MINUTES, setOf(ClearDataType.DOWNLOADS)) { deletion.add(it) }
                     }
                     val deleted = checkNotNull(deletion.poll(10, TimeUnit.SECONDS)).getOrThrow()
                     assertEquals(setOf(ClearDataType.DOWNLOADS), deleted.cleared)
@@ -542,7 +541,7 @@ object B33DownloadFixture {
     }
 
     private fun shell(activity: MainActivity): ManualTabView =
-        activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+        activity.tray
 
     private fun blockAddress(activity: MainActivity, instrumentation: Instrumentation, blocked: String): AtomicInteger {
         val denials = AtomicInteger()

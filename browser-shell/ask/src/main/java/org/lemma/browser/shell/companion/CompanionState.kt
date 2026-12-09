@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.companion
+
+import org.lemma.browser.rules.Origin
+import java.net.URI
+import java.time.Instant
+import java.util.Locale
+import java.util.UUID
+
+const val COMPANION_MAX_ATTACHMENTS = 12
+internal const val SELECTION_LIMIT = 8_000
+internal const val QUESTION_LIMIT = 2_000
+internal const val MAX_FILE_BYTES = 10 * 1024 * 1024
+
+/** Defaults from Settings › Browser › AI in the browser. */
+enum class CompanionDefault { NOTHING, SELECTION, VISIBLE_TEXT, PAGE_MAP }
+
+enum class CompanionChip {
+    SELECTION, ELEMENT, IMAGE, VIDEO_MOMENT, AREA, WHOLE_PAGE, FILE, ANOTHER_TAB, VISIBLE_TEXT,
+}
+
+internal fun defaultChip(setting: CompanionDefault, hasSelection: Boolean) = when (setting) {
+    CompanionDefault.NOTHING -> null
+    CompanionDefault.SELECTION -> CompanionChip.SELECTION.takeIf { hasSelection }
+    CompanionDefault.VISIBLE_TEXT -> CompanionChip.VISIBLE_TEXT
+    CompanionDefault.PAGE_MAP -> CompanionChip.WHOLE_PAGE
+}
+
+internal fun String.limitCharacters(limit: Int): String =
+    if (codePointCount(0, length) > limit) substring(0, offsetByCodePoints(0, limit)) else this
+
+internal data class SelectionText(val text: String, val cut: Boolean)
+
+internal fun selectionText(text: String): SelectionText =
+    SelectionText(text.limitCharacters(SELECTION_LIMIT), text.codePointCount(0, text.length) > SELECTION_LIMIT)
+
+internal fun validQuestion(value: String): Boolean =
+    value.isNotBlank() && value.codePointCount(0, value.length) <= QUESTION_LIMIT &&
+        value.none { it.isISOControl() && it !in "\t\r\n" }
+
+data class CompanionTab(val id: String, val group: String, val address: String, val title: String = "")
+
+internal fun webUri(address: String): URI? {
+    val uri = runCatching { URI(address) }.getOrNull() ?: return null
+    return uri.takeIf {
+        it.scheme?.lowercase(Locale.ROOT) in setOf("http", "https") &&
+            it.host != null && it.rawUserInfo == null && it.port in -1..65535
+    }
+}
+
+internal fun localPageAddress(uri: URI): String = uri.toASCIIString().substringBefore('?').substringBefore('#')
+
+/** Use the B11 canonical origin for both HTTP and HTTPS representations of a host. */
+internal fun policyOrigin(uri: URI): Origin? {
+    val host = uri.host.lowercase(Locale.ROOT).trimEnd('.')
+    val port = uri.port.takeIf { it > 0 && it != 443 && !(it == 80 && uri.scheme.equals("http", true)) }
+    return Origin.parse("https://$host" + (port?.let { ":$it" } ?: ""))
+}
+
+internal enum class CaptureRefusal(val wire: String) {
+    NEVER_ASK("refused:never_ask"), PRIVATE("refused:private"), UNAVAILABLE("refused:unavailable"),
+    LIMIT("refused:limit"),
+}
+
+internal class CaptureRefused(val refusal: CaptureRefusal) : IllegalStateException(refusal.wire)
+
+internal class CompanionAccess(
+    private val requestable: (Origin) -> Boolean,
+    private val additionallyOff: (String) -> Boolean = { false },
+) {
+    fun refusal(tab: CompanionTab?, private: Boolean = false): CaptureRefusal? {
+        if (private) return CaptureRefusal.PRIVATE
+        val address = tab?.address ?: return CaptureRefusal.UNAVAILABLE
+        val uri = webUri(address) ?: return CaptureRefusal.UNAVAILABLE
+        if (additionallyOff(address) || policyOrigin(uri)?.let { !requestable(it) } == true) {
+            return CaptureRefusal.NEVER_ASK
+        }
+        return null
+    }
+
+    fun captureRefusal(tab: CompanionTab?, private: Boolean = false): CaptureRefusal? =
+        refusal(tab, private) ?: CaptureRefusal.UNAVAILABLE.takeIf { tab?.address?.let(CompanionWire::safePage) == null }
+}
+
+/** Only an attachment update confirmed by the host can enter Listening. */
+data class CompanionAttachment(
+    val sessionId: UUID,
+    val version: Long,
+    val expiresAt: Instant,
+)
+
+sealed interface CompanionPresence {
+    data object HandOff : CompanionPresence
+    data class Listening(val attachment: CompanionAttachment) : CompanionPresence
+    data class Lapsed(val at: Instant) : CompanionPresence
+}
+
+internal class CompanionPresenceState {
+    private var attachment: CompanionAttachment? = null
+    private val retired = mutableMapOf<UUID, Long>()
+    private var stoppedAt: Instant? = null
+
+    fun confirmed(value: CompanionAttachment?, now: Instant) {
+        if (value != null && value.version <= (retired[value.sessionId] ?: -1)) return
+        val previous = attachment
+        if (value != null && previous?.sessionId == value.sessionId && value.version < previous.version) return
+        if (previous != null && (value == null || previous.sessionId != value.sessionId)) retire(previous)
+        attachment = value
+        if (value != null) stoppedAt = null
+        else if (previous != null) stoppedAt = minOf(now, previous.expiresAt)
+    }
+
+    fun deactivate(now: Instant): CompanionAttachment? {
+        val stopped = attachment ?: return null
+        retire(stopped)
+        stoppedAt = minOf(now, stopped.expiresAt)
+        attachment = null
+        return stopped
+    }
+
+    fun current(now: Instant): CompanionPresence {
+        val active = attachment
+        if (active != null && now < active.expiresAt) return CompanionPresence.Listening(active)
+        val lapse = active?.expiresAt ?: stoppedAt
+        return lapse?.let(CompanionPresence::Lapsed) ?: CompanionPresence.HandOff
+    }
+
+    private fun retire(attachment: CompanionAttachment) {
+        retired.merge(attachment.sessionId, attachment.version, ::maxOf)
+    }
+}
+
+data class CompanionReference(val number: Int, val elementId: String, val quote: String? = null)
+data class CompanionSay(val text: String, val references: List<CompanionReference>)
+
+internal data class CompanionMessage(
+    val question: String? = null,
+    val answer: CompanionSay? = null,
+    val page: CompanionTab? = null,
+    val chips: List<CompanionChip> = emptyList(),
+    val referenceSources: Map<String, CompanionTab> = emptyMap(),
+    val pinPage: CompanionTab? = null,
+)
+
+internal data class CompanionAnswerRoute(
+    val topic: Long,
+    val page: CompanionTab,
+    val sources: Map<String, CompanionTab>,
+) {
+    fun from(drafts: List<CaptureDraft>): CompanionAnswerRoute {
+        val additions = drafts.flatMap { draft -> draft.elementIds.map { it to draft.page } }
+        return copy(sources = sources + additions)
+    }
+}
+
+internal class CompanionThread {
+    val messages = mutableListOf<CompanionMessage>()
+    val presence = CompanionPresenceState()
+    var topic = 0L
+        private set
+    var draft: String = ""
+        set(value) {
+            if (field != value) draftRevision++
+            field = value
+        }
+    var draftRevision = 0L
+        private set
+    var liveReply: CompanionAnswerRoute? = null
+    private val turns = mutableMapOf<String, CompanionAnswerRoute>()
+    val pendingLaunches = mutableMapOf<CompanionTab, CompanionWire.Turn>()
+    var attachOffer: CompanionAttachOffer? = null
+    var pendingAttachment: CompanionAttachment? = null
+
+    fun newTopic() {
+        messages.clear()
+        pendingLaunches.clear()
+        liveReply = null
+        draft = ""
+        topic++
+    }
+
+    fun receive(answer: CompanionSay, route: CompanionAnswerRoute, pinPage: CompanionTab? = null) {
+        messages.add(CompanionMessage(answer = answer, page = route.page, referenceSources = route.sources, pinPage = pinPage))
+    }
+
+    fun rememberHandOff(code: String, route: CompanionAnswerRoute) {
+        turns[code] = route
+    }
+
+    fun receiveHandOff(code: String, answer: CompanionSay, pinPage: CompanionTab? = null, allowed: (CompanionTab) -> Boolean): CompanionTab? {
+        val turn = turns.remove(code)
+        val page = turn?.page ?: pinPage ?: return null
+        if (!allowed(page)) return null
+        if (turn != null) {
+            if (turn.topic == topic) receive(answer, turn, pinPage)
+        } else if (topic == 0L) {
+            // After recreation only the saved page is known. Bind its reference to the live tab on return.
+            messages.add(CompanionMessage(answer = answer, pinPage = page))
+        }
+        return page
+    }
+
+    fun messagesFor(page: CompanionTab): List<CompanionMessage> {
+        val address = webUri(page.address)?.let(::localPageAddress)
+        return messages.mapNotNull { message ->
+            val saved = message.pinPage
+            when {
+                message.page != null -> message
+                saved != null && saved.group == page.group && saved.address == address -> message.copy(page = page)
+                else -> null
+            }
+        }
+    }
+}

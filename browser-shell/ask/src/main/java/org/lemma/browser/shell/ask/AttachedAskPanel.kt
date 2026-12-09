@@ -164,7 +164,7 @@ internal fun cleanAnswer(answer: AskSayAnswer): AskSayAnswer? {
     return AskSayAnswer(body, sources, answer.title?.trim()?.take(120)?.takeIf(String::isNotBlank))
 }
 
-private class PinnedAnswers(context: Context) {
+internal class PinnedAnswers(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "lemma-pinned-answers.v1.json"))
 
     fun list(): List<AskSayAnswer> {
@@ -177,7 +177,8 @@ private class PinnedAnswers(context: Context) {
                 val source = sourceArray.getJSONObject(it)
                 AskSource(source.getString("label"), source.optString("address").takeIf(String::isNotEmpty))
             }
-            AskSayAnswer(answer.getString("say"), sources, answer.optString("title").takeIf(String::isNotEmpty))
+            AskSayAnswer(answer.getString("say"), sources, answer.optString("title").takeIf(String::isNotEmpty),
+                answer.optString("page").takeIf(String::isNotEmpty))
         }
     }
 
@@ -186,7 +187,7 @@ private class PinnedAnswers(context: Context) {
         if ((answer in before) == desired) return desired
         val after = if (desired) listOf(answer) + before else before - answer
         val json = JSONArray(after.map { entry ->
-            JSONObject().put("say", entry.say).put("title", entry.title.orEmpty()).put("sources", JSONArray(
+            JSONObject().put("say", entry.say).put("title", entry.title.orEmpty()).put("page", entry.page.orEmpty()).put("sources", JSONArray(
                 entry.sources.map { JSONObject().put("label", it.label).put("address", it.address.orEmpty()) },
             ))
         })

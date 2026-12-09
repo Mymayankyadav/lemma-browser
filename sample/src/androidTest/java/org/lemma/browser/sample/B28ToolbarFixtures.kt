@@ -31,6 +31,7 @@ import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNotNull
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.HistoryDatabase
@@ -196,18 +197,23 @@ object B28ToolbarFixtures {
         val browser = instrumentation.onMain { shell(activity) }
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
         val hostSheet = TextView(activity).apply { text = "Fixture host sheet" }
+        lateinit var browserContent: View
+        fun detachBrowser() {
+            browserContent = root.getChildAt(0)
+            root.removeView(browserContent)
+        }
         val hostBackCalls = AtomicInteger()
         val hostBack = OnBackInvokedCallback {
             hostBackCalls.incrementAndGet()
             root.removeView(hostSheet)
-            root.addView(browser)
+            root.addView(browserContent)
         }
         // Like the installed Activity, the Manual shell is nested in a host and is detached
         // when the host handles its own sheet. The host has no callback into the tab history.
         instrumentation.onMain {
-            root.removeView(browser)
+            detachBrowser()
             activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, hostBack)
-            root.addView(browser)
+            root.addView(browserContent)
         }
         try {
             await(instrumentation, "The fixture title is missing", 90_000) {
@@ -227,7 +233,7 @@ object B28ToolbarFixtures {
             }
             await(instrumentation, "Forward did not restore the document") { browser.selectedPersonalTab()?.address == book }
             instrumentation.onMain {
-                root.removeView(browser)
+                detachBrowser()
                 root.addView(hostSheet)
             }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -237,9 +243,9 @@ object B28ToolbarFixtures {
         } finally {
             instrumentation.onMain {
                 activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(hostBack)
-                if (browser.parent == null) {
+                if (browserContent.parent == null) {
                     root.removeView(hostSheet)
-                    root.addView(browser)
+                    root.addView(browserContent)
                 }
             }
         }
@@ -606,8 +612,10 @@ object B28ToolbarFixtures {
         instrumentation.waitForIdleSync()
     }
 
-    private fun shell(activity: Activity): ManualTabView =
-        activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+    private fun shell(activity: Activity): ManualTabView {
+        val root = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        return if (root is CompanionBrowser) root.browser else root as ManualTabView
+    }
 
     private fun labelledTarget(view: View?) {
         assertNotNull("A new control is missing", view)

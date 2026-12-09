@@ -604,9 +604,7 @@ object B30MenuFixture {
         private val recentGestures = ArrayDeque<List<B3TouchFixture.Delivery>>()
         private var navigationSequence = 0
         private val navigationEpochs = mutableMapOf<String, Int>()
-        val tray = instrumentation.onUi {
-            activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
-        }
+        val tray = instrumentation.onUi { activity.tray }
         init {
             automation.serviceInfo = automation.serviceInfo.apply {
                 flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or

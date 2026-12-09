@@ -77,6 +77,8 @@ import org.lemma.browser.core.StrictPrivateLifecycleFixture;
 import org.lemma.browser.core.StrictPrivateRequest;
 import org.lemma.browser.core.StrictPrivateResult;
 import org.lemma.browser.core.WatchRuntimeFixture;
+import org.lemma.browser.shell.ManualTabView;
+import org.lemma.browser.shell.companion.CompanionBrowser;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
@@ -156,7 +158,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB3OwnerProbeOnLoopback() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
-            // The probe adds its own footer and measures the full scroll panel.
+            B3OwnerTest.mountProbeShell(activity, getInstrumentation());
             B3OwnerProbe.verifyFixture(activity, getInstrumentation());
         });
     }
@@ -387,6 +389,72 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             withFreshPersonalTabs((activity, context, snapshot) ->
                     B30MenuFixture.accessibility(activity, getInstrumentation()));
         }
+    }
+
+    public void testB34OsL46Contracts() throws Exception {
+        B34ContractFixture.run(getInstrumentation());
+        B34ContractFixture.transport();
+    }
+
+    public void testB34GeckoJpegRedaction() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseRedaction(activity, getInstrumentation()));
+    }
+
+    public void testB34CompanionModes() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseModes(activity, getInstrumentation()));
+    }
+
+    public void testB34NeverAskRefusesCapture() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseNeverAsk(activity, getInstrumentation()));
+    }
+
+    public void testB34PickingDrawingAndAnotherTabStayLocal() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseStaging(activity, getInstrumentation()));
+    }
+
+    public void testB34LateHandOffPinsToTheOriginalPage() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseLateHandOff(activity, getInstrumentation()));
+    }
+
+    public void testB34HandOffPinsAfterActivityRecreation() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseRestoredHandOff(activity, getInstrumentation()));
+    }
+
+    public void testB34OnlyHttpsPageChipsReachTheFakeRelay() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseHttpsCapture(activity, getInstrumentation()));
+    }
+
+    public void testB34DefaultCompanionKeepsLateHostCallback() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseDefaultAskHost(activity, getInstrumentation()));
+    }
+
+    public void testB34SendUsesCurrentHttpsContextAfterChatOpenFails() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseSendWithContext(activity, getInstrumentation()));
+    }
+
+    public void testB34ExistingHostKeepsItsAskAboutCallback() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseExistingAskHost(activity, getInstrumentation()));
+    }
+
+    public void testB34TabGroupsKeepSeparateDrafts() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseTabGroups(activity, getInstrumentation()));
+    }
+
+    public void testB18ProviderDraftsWithoutCompanionTransport() throws Exception {
+        setActivityIntent(new Intent().putExtra(MainActivityKt.COMPANION_DRAFTS_FIXTURE, true));
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseProviderDrafts(activity, getInstrumentation()));
     }
 
     public void testGuestReachesReadyFixtureAndGeckoLoadsTitle() throws Exception {
@@ -856,46 +924,14 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         });
     }
 
-    public void testB18AskProvidersScreenshot() throws Exception {
+    public void testB18AddressQuestionsOpenCompanion() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             String question = "Orchids & café?";
             getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
-            assertTrue(tabControl("Ask Claude", false, 5_000));
-            assertTrue(tabControl("Ask ChatGPT", false, 5_000));
+            assertTrue(tabControl("Ask", false, 5_000));
             getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, false));
-
-            assertAskDraftIntent("Ask Claude", "claude.ai", "/new", "q", question);
-            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
-            assertAskDraftIntent("Ask ChatGPT", "chatgpt.com", "/", "prompt", question);
+            getInstrumentation().runOnMainSync(() -> B34CompanionFixture.openSuggestion(activity, question));
         });
-    }
-
-    private void assertAskDraftIntent(String label, String host, String path, String param, String question) {
-        var launched = new AtomicReference<Intent>();
-        var monitor = new Instrumentation.ActivityMonitor() {
-            @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
-                if (!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
-                launched.set(intent);
-                return new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
-            }
-        };
-        getInstrumentation().addMonitor(monitor);
-        try {
-            clickTabControl(label);
-            getInstrumentation().waitForIdleSync();
-            Intent intent = launched.get();
-            assertNotNull("The provider did not receive the draft", intent);
-            assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE));
-            var address = intent.getData();
-            assertNotNull(address);
-            assertEquals("https", address.getScheme());
-            assertEquals(host, address.getHost());
-            assertEquals(path, address.getPath());
-            assertEquals(java.util.Set.of(param), address.getQueryParameterNames());
-            assertEquals(question, address.getQueryParameter(param));
-        } finally {
-            getInstrumentation().removeMonitor(monitor);
-        }
     }
 
     public void testB18AttachedAnswerScreenshotPinCopyAndDetach() throws Exception {
@@ -1134,8 +1170,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private void enterAddress(MainActivity activity, String location) {
         getInstrumentation().runOnMainSync(() -> {
-            ViewGroup content = activity.findViewById(android.R.id.content);
-            ((org.lemma.browser.shell.ManualTabView) content.getChildAt(0)).openOmnibox();
+            personalBrowser(activity).openOmnibox();
             EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
             field.setText(location);
             field.onEditorAction(EditorInfo.IME_ACTION_GO);
@@ -1147,8 +1182,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         long deadline = SystemClock.elapsedRealtime() + 10_000;
         do {
             getInstrumentation().runOnMainSync(() -> {
-                ViewGroup content = activity.findViewById(android.R.id.content);
-                var shell = (org.lemma.browser.shell.ManualTabView) content.getChildAt(0);
+                var shell = personalBrowser(activity);
                 shell.openOmnibox();
                 EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
                 actual.set(field.getText().toString());
@@ -1158,6 +1192,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
         assertEquals(expected, actual.get());
+    }
+
+    private ManualTabView personalBrowser(MainActivity activity) {
+        ViewGroup content = activity.findViewById(android.R.id.content);
+        return ((CompanionBrowser) content.getChildAt(0)).getBrowser();
     }
 
     private void clickPageMenu(String item) {

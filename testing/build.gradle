@@ -235,6 +235,13 @@ def watchAccessTest = tasks.register('watchAccessTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def companionPageMapTest = tasks.register('companionPageMapTest', Exec) {
+    group = 'verification'
+    description = 'Exercises the Companion picker, outline and pixel redaction plan on synthetic pages.'
+    commandLine 'node', '--test', 'companion/page-map.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
 def collectionSignals = layout.buildDirectory.file('collect/signals.tsv')
 def collectionFixtureTest = tasks.register('collectionFixtureTest', Exec) {
     group = 'verification'
@@ -277,7 +284,7 @@ tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
-    dependsOn(watchViewTest, watchAccessTest, collectorCheck)
+    dependsOn(watchViewTest, watchAccessTest, collectorCheck, companionPageMapTest)
     dependsOn(b40Checks)
 }
 

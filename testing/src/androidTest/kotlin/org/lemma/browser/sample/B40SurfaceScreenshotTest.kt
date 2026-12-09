@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import org.lemma.browser.core.B40SurfaceScreenshotFixture
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R as BrowserR
+import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.features.B40BrowserFixtureActivity
 import org.lemma.browser.shell.features.B40MediaSurfaceFixture
 import org.lemma.browser.shell.features.BrowserHandoffDevice
@@ -82,7 +83,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
     fun testMemoryBackLeavesTheWebTabAtItsCurrentPage() = withBrowserFixture { activity ->
         val nextAddress = "http://127.0.0.1:8765/b9-links.html"
         val tabs = onMain {
-            val browser = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView
+            val browser = browser(activity)
             browser.openOmnibox()
             activity.findViewById<EditText>(BrowserR.id.browser_address).apply {
                 setText(nextAddress)
@@ -146,7 +147,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         val cancelled = BrowserHandoffDevice("fixture-cancelled", "First fixture device")
         val destination = BrowserHandoffDevice("fixture-destination", "Second fixture device")
         val handoff = onMain {
-            val tabs = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView
+            val tabs = browser(activity)
             SendToDevices(activity, tabs, sendToPhone = { device, address ->
                 deliveries.add(Triple(device, address, SystemClock.uptimeMillis()))
                 CompletableFuture.completedFuture(true)
@@ -169,6 +170,11 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         } finally {
             onMain(handoff::close)
         }
+    }
+
+    private fun browser(activity: B40BrowserFixtureActivity): ManualTabView {
+        val root = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0)
+        return if (root is CompanionBrowser) root.browser else root as ManualTabView
     }
 
     private fun withBrowserFixture(run: (B40BrowserFixtureActivity) -> Unit) {

@@ -1,0 +1,160 @@
+{
+  "valid": [
+    {
+      "code": "QX7-K2P",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "open",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "P2X-7KQ",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+        "4bff1a91-90ac-4f7e-bd45-b5351f705c38"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "claimed",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "PX7-2KQ",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "answered",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "K7Q-2PX",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "expired",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "X2T-3HK",
+      "question": "How do I factor this expression?",
+      "capture_ids": [],
+      "url": "",
+      "title": "",
+      "state": "open",
+      "expires_at": "2026-12-08T10:15:00Z"
+    }
+  ],
+  "invalid": [
+    {
+      "code": "QX7K2P",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "open",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "qx7-K2P",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "open",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "QX7-K2P\n",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "open",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "QX7-K2P",
+      "question": "",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "open",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "QX7-K2P",
+      "question": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "open",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "QX7-K2P",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "pm:selection"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "open",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "QX7-K2P",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "pending",
+      "expires_at": "2026-12-08T10:15:00Z"
+    },
+    {
+      "code": "QX7-K2P",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "open",
+      "expires_at": "2026-12-08"
+    },
+    {
+      "code": "QX7-K2P",
+      "question": "Which plan costs less over two years?",
+      "capture_ids": [
+        "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+      ],
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "state": "open",
+      "expires_at": "2026-12-08T10:15:00Z",
+      "code_hash": "fixture-digest"
+    }
+  ]
+}

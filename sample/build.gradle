@@ -25,6 +25,7 @@ android {
     testOptions { animationsDisabled = true }
     sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b1/androidTest'))
     sourceSets.androidTest.assets.srcDir(rootProject.file('spikes/b1/fixtures'))
+    sourceSets.androidTest.assets.srcDir(rootProject.file('testing/companion/fixtures'))
     sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b3/androidTest'))
     sourceSets.androidTest.java.srcDir('src/sharedTest/java')
     sourceSets.test.java.srcDir('src/sharedTest/java')

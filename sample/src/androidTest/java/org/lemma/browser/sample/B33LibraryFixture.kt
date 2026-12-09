@@ -18,7 +18,6 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.TextView
 import androidx.room.Room
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R as ShellR
 import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.HistoryDatabase
@@ -48,9 +47,7 @@ object B33LibraryFixture {
         val older = HistoryEntry("older-$suffix", "$address/older", "B33 earlier visit", now - 61 * 60_000L)
         val recent = HistoryEntry("recent-$suffix", "$address/recent", "B33 recent visit", now - 20 * 60_000L)
         val original = onMain(instrumentation) { Configuration(activity.resources.configuration) }
-        val browser = onMain(instrumentation) {
-            activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
-        }
+        val browser = onMain(instrumentation) { activity.tray }
         val controls = Controls(instrumentation, activity)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

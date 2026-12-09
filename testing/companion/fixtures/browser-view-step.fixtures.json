@@ -1,0 +1,461 @@
+{
+  "valid": [
+    {
+      "kind": "say",
+      "text": "The annual plan costs less over two years.",
+      "refs": [
+        {
+          "n": 1,
+          "element_id": "pm:lesson-table",
+          "quote": "Annual plan"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "Annual plan"
+        },
+        {
+          "type": "underline",
+          "target": {
+            "element_id": "pm:amount"
+          }
+        },
+        {
+          "type": "arrow",
+          "target": {
+            "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+            "rect": {
+              "x": 10,
+              "y": 24,
+              "w": 190,
+              "h": 85
+            }
+          }
+        },
+        {
+          "type": "pin",
+          "target": {
+            "element_id": "pm:second-row"
+          },
+          "n": 1
+        },
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:note"
+          },
+          "label": "Read this condition"
+        }
+      ]
+    },
+    {
+      "kind": "clear_marks"
+    },
+    {
+      "kind": "highlight",
+      "element_ids": [
+        "pm:lesson-table",
+        "pm:second-row"
+      ],
+      "reason": "The options to compare"
+    },
+    {
+      "kind": "dim",
+      "element_ids": [
+        "pm:sidebar"
+      ]
+    },
+    {
+      "kind": "hide",
+      "element_ids": [
+        "pm:banner"
+      ]
+    },
+    {
+      "kind": "scroll_to",
+      "element_id": "pm:lesson-table"
+    }
+  ],
+  "invalid": [
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "123456789012345678901234567890123456789012345678901234567890123456789012345678901"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-1"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-2"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-3"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-4"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-5"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-6"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-7"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-8"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-9"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-10"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-11"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-12"
+          }
+        },
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:row-13"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "Open https://courses.example.invalid"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "Open http:localhost"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "Visit //[::1]/terms"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "Mail to MAILTO:course@example.invalid"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "Visit courses.example.invalid"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "<a>Read this</a>"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "[Read more](#row-2)"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "&lt;strong&gt;Read me&lt;/strong&gt;"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          },
+          "label": "**Important**"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": []
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "box",
+          "target": {
+            "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+            "rect": {
+              "x": 10,
+              "y": 24,
+              "w": -1,
+              "h": 85
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "scroll_to",
+      "element_id": "css:.login"
+    },
+    {
+      "kind": "clear_marks",
+      "script": "globalThis"
+    },
+    {
+      "kind": "say",
+      "text": "See the first row.",
+      "refs": [
+        {
+          "n": 0,
+          "element_id": "pm:lesson-table"
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "pin",
+          "target": {
+            "element_id": "pm:lesson-table"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "label",
+          "target": {
+            "element_id": "pm:lesson-table"
+          }
+        }
+      ]
+    }
+  ],
+  "invalidSemantic": [
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "box",
+          "target": {}
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "box",
+          "target": {
+            "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "box",
+          "target": {
+            "rect": {
+              "x": 10,
+              "y": 24,
+              "w": 190,
+              "h": 85
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:lesson-table",
+            "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "annotate",
+      "marks": [
+        {
+          "type": "box",
+          "target": {
+            "element_id": "pm:lesson-table",
+            "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+            "rect": {
+              "x": 10,
+              "y": 24,
+              "w": 190,
+              "h": 85
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "invalidContext": [
+    {
+      "session_mode": "lookup",
+      "step": {
+        "kind": "annotate",
+        "marks": [
+          {
+            "type": "box",
+            "target": {
+              "element_id": "pm:lesson-table"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "outcome": "refused",
+        "code": "denied"
+      }
+    },
+    {
+      "session_mode": "watch",
+      "secure_field_element_ids": [
+        "pm:checkout-field-3"
+      ],
+      "step": {
+        "kind": "annotate",
+        "marks": [
+          {
+            "type": "box",
+            "target": {
+              "element_id": "pm:checkout-field-3"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "outcome": "refused",
+        "code": "secure_field"
+      }
+    }
+  ]
+}
