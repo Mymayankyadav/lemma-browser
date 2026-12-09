@@ -27,6 +27,10 @@ public interface HistoryDao {
     @Query("SELECT * FROM history_visits WHERE visitedAt >= :since ORDER BY visitedAt DESC, rowid DESC LIMIT :limit")
     List<HistoryEntry> recent(long since, int limit);
 
+    @Query("SELECT address, COUNT(*) AS visits, MAX(visitedAt) AS latestVisit "
+            + "FROM history_visits GROUP BY address")
+    List<HistoryAddressVisits> shortcutVisits();
+
     @Query("SELECT visit.* FROM history_visits AS visit WHERE visit.rowid = ("
             + "SELECT newest.rowid FROM history_visits AS newest WHERE newest.address = visit.address "
             + "AND (instr(lower(newest.address), lower(:text)) > 0 OR instr(lower(newest.title), lower(:text)) > 0) "

@@ -1,0 +1,55 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="omnibox_address_hint">Search or type an address</string>
+    <string name="omnibox_pane_title">Address bar</string>
+    <string name="omnibox_close">Close address bar</string>
+    <string name="omnibox_paste_and_go">Paste and go</string>
+    <string name="omnibox_copy_link">Copy link</string>
+    <string name="omnibox_link_copied">Link copied</string>
+    <string name="omnibox_copy_failed">Could not copy the link.</string>
+    <string name="omnibox_share">Share</string>
+    <string name="omnibox_edit_url">Edit URL</string>
+    <string name="omnibox_voice">Voice search</string>
+    <string name="omnibox_search_image">Search image</string>
+    <string name="omnibox_all">All</string>
+    <string name="omnibox_tabs">Tabs</string>
+    <string name="omnibox_bookmarks">Bookmarks</string>
+    <string name="omnibox_history">History</string>
+    <string name="omnibox_lemma">Lemma</string>
+    <string name="omnibox_money">Money</string>
+    <string name="omnibox_ask">Ask</string>
+    <string name="omnibox_scope_selected">Selected</string>
+    <string name="omnibox_commands">Commands</string>
+    <string name="omnibox_run_command">Run command</string>
+    <string name="omnibox_clipboard">Clipboard</string>
+    <string name="omnibox_clipboard_link">Link you copied</string>
+    <string name="omnibox_clipboard_text">Text you copied</string>
+    <string name="omnibox_clipboard_image">Image you copied: search</string>
+    <string name="omnibox_switch_to_tab">Switch to tab</string>
+    <string name="omnibox_bookmarks_and_history">Bookmarks and history</string>
+    <string name="omnibox_web_suggestions">Search suggestions</string>
+    <string name="omnibox_answers">Answers</string>
+    <string name="omnibox_offline">Offline</string>
+    <string name="omnibox_search_engine_unavailable">Choose a search engine in Browser settings.</string>
+    <item name="omnibox_overlay" type="id" />
+    <item name="omnibox_sheet" type="id" />
+    <item name="omnibox_close" type="id" />
+    <item name="omnibox_suggestions" type="id" />
+    <item name="omnibox_suggestion_rows" type="id" />
+    <item name="omnibox_scopes" type="id" />
+    <item name="omnibox_edit_actions" type="id" />
+    <item name="omnibox_ask_status" type="id" />
+    <item name="omnibox_paste_and_go" type="id" />
+    <item name="omnibox_copy_link" type="id" />
+    <item name="omnibox_share" type="id" />
+    <item name="omnibox_edit_url" type="id" />
+    <item name="omnibox_voice" type="id" />
+    <item name="omnibox_search_image" type="id" />
+    <item name="omnibox_scope_all" type="id" />
+    <item name="omnibox_scope_tabs" type="id" />
+    <item name="omnibox_scope_bookmarks" type="id" />
+    <item name="omnibox_scope_history" type="id" />
+    <item name="omnibox_scope_lemma" type="id" />
+    <item name="omnibox_scope_money" type="id" />
+    <item name="omnibox_scope_ask" type="id" />
+</resources>

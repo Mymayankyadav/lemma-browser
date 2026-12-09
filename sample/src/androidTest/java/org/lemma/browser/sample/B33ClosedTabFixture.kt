@@ -24,8 +24,9 @@ object B33ClosedTabFixture {
             browser = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
             browser.openTabSwitcher()
             assertTrue(browser.findViewById<View>(R.id.tab_switcher_add).performClick())
+            assertTrue(browser.onBackPressed())
         }
-        B33DownloadFixture.control(activity, instrumentation, "Read the sample book record")
+        B33DownloadFixture.control(activity, instrumentation, activity.getString(R.string.new_tab_search_hint))
         val second = snapshot.readLines()[2].substringBefore('\t')
         instrumentation.runOnMainSync { browser.openTabSwitcher() }
         val times = activity.getSharedPreferences("lemma-personal-tab-times", Context.MODE_PRIVATE)
@@ -45,5 +46,14 @@ object B33ClosedTabFixture {
         }
         assertEquals(1, removed.poll(10, TimeUnit.SECONDS))
         assertFalse(snapshot.readLines().drop(1).any { it.substringBefore('\t') == first })
+
+        val cacheCleared = LinkedBlockingQueue<Boolean>()
+        instrumentation.runOnMainSync {
+            browser.clearData(ClearDataRange.ALL_TIME, setOf(ClearDataType.CACHE)) {
+                cacheCleared.add(ClearDataType.CACHE in it.getOrThrow().cleared)
+            }
+        }
+        assertEquals("The native New Tab replacement supports Gecko storage deletion", true,
+            cacheCleared.poll(20, TimeUnit.SECONDS))
     }
 }

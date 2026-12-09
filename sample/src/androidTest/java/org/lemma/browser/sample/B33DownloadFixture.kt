@@ -67,11 +67,7 @@ object B33DownloadFixture {
         ThrottledResponse(failFirstRequest = !blob, inlineDownload = inline, redirectRetry = redirect).use { server ->
             fun row() = downloads.records().firstOrNull { it.id !in existing }
             try {
-                instrumentation.runOnMainSync {
-                    val address = activity.findViewById<EditText>(R.id.browser_address)
-                    address.setText(server.address)
-                    address.onEditorAction(EditorInfo.IME_ACTION_GO)
-                }
+                navigate(activity, instrumentation, server.address)
                 control(activity, instrumentation, if (blob) "Download blob fixture" else "Download throttled fixture")
                 if (blob) instrumentation.runOnMainSync {
                     val browser = checkNotNull(findGecko(activity.window.decorView)?.session)
@@ -173,12 +169,7 @@ object B33DownloadFixture {
                 return checkNotNull(result.poll(10, TimeUnit.SECONDS))
             }
             try {
-                instrumentation.runOnMainSync {
-                    activity.findViewById<EditText>(R.id.browser_address).apply {
-                        setText(address)
-                        onEditorAction(EditorInfo.IME_ACTION_GO)
-                    }
-                }
+                navigate(activity, instrumentation, address)
                 control(activity, instrumentation, "Download throttled fixture")
                 assertTrue("The page starts outside Reading list", entries().isEmpty())
                 instrumentation.runOnMainSync { B33DownloadTestHooks.enqueueFailedPdf(downloads, address, title) }
@@ -240,11 +231,7 @@ object B33DownloadFixture {
             fun row() = downloads.records().firstOrNull { it.name == server.filename }
             var finished: DownloadRecord? = null
             try {
-                instrumentation.runOnMainSync {
-                    val address = activity.findViewById<EditText>(R.id.browser_address)
-                    address.setText(server.address)
-                    address.onEditorAction(EditorInfo.IME_ACTION_GO)
-                }
+                navigate(activity, instrumentation, server.address)
                 control(activity, instrumentation, "Download throttled fixture", click = true)
                 control(activity, instrumentation, "Download file?")
                 control(activity, instrumentation, "Save", click = true)
@@ -363,12 +350,7 @@ object B33DownloadFixture {
                     }
                 }
                 try {
-                    instrumentation.runOnMainSync {
-                        activity.findViewById<EditText>(R.id.browser_address).apply {
-                            setText(server.address)
-                            onEditorAction(EditorInfo.IME_ACTION_GO)
-                        }
-                    }
+                    navigate(activity, instrumentation, server.address)
                     control(activity, instrumentation, "Download throttled fixture", click = true)
                     control(activity, instrumentation, "Download file?")
                     control(activity, instrumentation, "Save", click = true)
@@ -429,12 +411,7 @@ object B33DownloadFixture {
         ThrottledResponse(postOnly = true).use { server ->
             fun row() = downloads.records().firstOrNull { it.name == server.filename }
             try {
-                instrumentation.runOnMainSync {
-                    activity.findViewById<EditText>(R.id.browser_address).apply {
-                        setText(server.address)
-                        onEditorAction(EditorInfo.IME_ACTION_GO)
-                    }
-                }
+                navigate(activity, instrumentation, server.address)
                 control(activity, instrumentation, "Download POST fixture", click = true)
                 control(activity, instrumentation, "Download file?")
                 control(activity, instrumentation, "Save", click = true)
@@ -522,6 +499,17 @@ object B33DownloadFixture {
                 }
             }
             false
+        }
+    }
+
+    private fun navigate(activity: MainActivity, instrumentation: Instrumentation, address: String) {
+        instrumentation.runOnMainSync {
+            val content = activity.findViewById<ViewGroup>(android.R.id.content)
+            (content.getChildAt(0) as ManualTabView).openOmnibox()
+            activity.findViewById<EditText>(R.id.browser_address).apply {
+                setText(address)
+                onEditorAction(EditorInfo.IME_ACTION_GO)
+            }
         }
     }
 

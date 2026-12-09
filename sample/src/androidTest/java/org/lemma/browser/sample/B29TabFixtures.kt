@@ -54,6 +54,7 @@ object B29TabFixtures {
 
         showSwitcher(activity, instrumentation)
         onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_add).performClick() }
+        navigate(activity, instrumentation, CATALOGUE)
         awaitTitle(activity, instrumentation, "Lemma browser fixture")
         assertTrue("An open background tab lost its B9 media controls", hasMediaControls())
         showSwitcher(activity, instrumentation)
@@ -88,15 +89,14 @@ object B29TabFixtures {
                     // already be available during this same UI turn.
                     assertTrue("Tab presentation held the foreground session at startup",
                         gecko(activity).session?.isOpen == true)
+                    view.openOmnibox()
                     activity.findViewById<EditText>(R.id.browser_address).apply {
                         setText(pages.origin + "/second?queued=synthetic")
                         onEditorAction(EditorInfo.IME_ACTION_GO)
                     }
                 }
                 awaitTitle(activity, instrumentation, "B29 second page")
-                assertEquals(pages.origin + "/second?queued=synthetic", onUi(instrumentation) {
-                    activity.findViewById<EditText>(R.id.browser_address).text.toString()
-                })
+                assertEquals(pages.origin + "/second?queued=synthetic", editingAddress(activity, instrumentation))
             } finally { onUi(instrumentation) { replacement?.close() } }
         }
     }
@@ -198,7 +198,7 @@ object B29TabFixtures {
             onUi(instrumentation) { tabCards(activity).single().performClick() }
             awaitTitle(activity, instrumentation, "B29 second page")
             assertEquals("Same-process Recent discarded the query or fragment", address,
-                onUi(instrumentation) { activity.findViewById<EditText>(R.id.browser_address).text.toString() })
+                editingAddress(activity, instrumentation))
         }
     }
 
@@ -301,6 +301,7 @@ object B29TabFixtures {
     private fun createGroup(activity: MainActivity, instrumentation: Instrumentation, pinTabs: Boolean): List<Any> {
         showSwitcher(activity, instrumentation)
         onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_add).performClick() }
+        navigate(activity, instrumentation, CATALOGUE)
         awaitTitle(activity, instrumentation, "Lemma browser fixture")
         showSwitcher(activity, instrumentation)
         val ids = onUi(instrumentation) { tabCards(activity).map { checkNotNull(it.tag) } }
@@ -381,7 +382,7 @@ object B29TabFixtures {
     private fun showSwitcher(activity: MainActivity, instrumentation: Instrumentation) {
         onUi(instrumentation) {
             if (activity.findViewById<View>(R.id.tab_switcher)?.isShown != true) {
-                activity.findViewById<View>(R.id.tab_switcher_toggle).performClick()
+                activity.findViewById<View>(R.id.browser_tabs).performClick()
             }
         }
         awaitView(activity, instrumentation, R.id.tab_switcher)
@@ -410,11 +411,20 @@ object B29TabFixtures {
 
     private fun navigate(activity: MainActivity, instrumentation: Instrumentation, address: String) {
         onUi(instrumentation) {
+            views(activity.window.decorView).filterIsInstance<ManualTabView>().single().openOmnibox()
             activity.findViewById<EditText>(R.id.browser_address).apply {
                 setText(address)
                 onEditorAction(EditorInfo.IME_ACTION_GO)
             }
         }
+    }
+
+    private fun editingAddress(activity: MainActivity, instrumentation: Instrumentation): String = onUi(instrumentation) {
+        val shell = views(activity.window.decorView).filterIsInstance<ManualTabView>().single()
+        shell.openOmnibox()
+        val address = activity.findViewById<EditText>(R.id.browser_address).text.toString()
+        shell.handleBack()
+        address
     }
 
     private fun gecko(activity: MainActivity): GeckoView =

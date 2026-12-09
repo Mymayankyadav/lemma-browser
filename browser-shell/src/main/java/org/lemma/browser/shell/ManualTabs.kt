@@ -7,6 +7,14 @@ internal const val MAX_TABS = 24
 internal const val MAX_RECENTLY_CLOSED = 25
 internal const val DAY_MILLIS = 24 * 60 * 60 * 1000L
 
+// A reserved .invalid address persists native homes in both the legacy mirror and Room.
+// Existing empty addresses keep their original meaning: restore the host's start page.
+internal const val NATIVE_NEW_TAB_ADDRESS = "https://new-tab.lemma.invalid/"
+
+internal fun manualTabStartAddress(tab: ManualTab, startPage: String): String? =
+    if (tab.address == NATIVE_NEW_TAB_ADDRESS) null
+    else (tab.address ?: startPage).takeUnless { it == "about:blank" }
+
 internal data class ManualTab(
     val id: String,
     val address: String? = null,
@@ -15,7 +23,7 @@ internal data class ManualTab(
     val pinned: Boolean = false,
     val groupId: String? = null,
 ) {
-    val host: String? get() = address?.let(::webAddress)?.host
+    val host: String? get() = address?.takeUnless { it == NATIVE_NEW_TAB_ADDRESS }?.let(::webAddress)?.host
 }
 
 internal data class TabSnapshot(
@@ -60,8 +68,8 @@ internal class ManualTabs(
         if (snapshot.revision == 0L) commit(snapshot)
     }
 
-    fun open() {
-        insert(listOf(null))
+    fun open(nativeHome: Boolean = false) {
+        insert(listOf(NATIVE_NEW_TAB_ADDRESS.takeIf { nativeHome }))
     }
 
     /** Returns accepted input indices so the sending Personal tray can remove exactly those tabs. */
@@ -83,6 +91,13 @@ internal class ManualTabs(
         unusedReplacements.remove(id)
         val tabs = snapshot.tabs.map { if (it.id == id) it.copy(lastTouchedAt = now()) else it }
         commit(snapshot.copy(tabs = tabs, selected = id))
+    }
+
+    fun selectAdjacent(direction: Int) {
+        if (direction != -1 && direction != 1) return
+        val index = snapshot.tabs.indexOfFirst { it.id == snapshot.selected }
+        if (index < 0) return
+        snapshot.tabs.getOrNull(index + direction)?.let { select(it.id) }
     }
 
     fun touch(id: String) {

@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <color name="new_tab_page">#262624</color>
+    <color name="new_tab_card">#343432</color>
+    <color name="new_tab_sunk">#2E2E2C</color>
+    <color name="new_tab_border">#50504D</color>
+    <color name="new_tab_ink">#F9F9F5</color>
+    <color name="new_tab_secondary">#CAC9C1</color>
+    <color name="new_tab_rose">#E993B2</color>
+    <color name="new_tab_on_rose">#3A1424</color>
+    <color name="new_tab_private_page">#24212C</color>
+    <color name="new_tab_private_surface">#3A3348</color>
+    <color name="new_tab_private_ink">#C6AEF2</color>
+</resources>
