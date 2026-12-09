@@ -731,16 +731,21 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             AddressBarPosition.TOP -> "Top"
             AddressBarPosition.BOTTOM -> "Bottom"
         }, scroll = true)
-        onMain {
-            val settings = checkNotNull(activeWindow()?.descendants()?.filterIsInstance<BrowserSettingsView>()?.firstOrNull())
-            assertLabelsFit(settings)
+        assertDialogLabelsFit("Browser settings") { root ->
+            root.descendants().filterIsInstance<BrowserSettingsView>().firstOrNull { it.context === activity }
         }
         click("Back")
 
         openSiteInformation()
         assertControl("Camera", "Ask", checkable = true, scroll = true)
         assertControl("Clear data for this site", scroll = true)
-        onMain { assertLabelsFit(checkNotNull(activeWindow())) }
+        val siteTitle = activity.getString(R.string.b32_siteinfo_title)
+        assertDialogLabelsFit(siteTitle) { root ->
+            root.takeIf { it.descendants().filterIsInstance<TextView>().any { label ->
+                label.context === activity && label.text == siteTitle &&
+                    (Build.VERSION.SDK_INT < 28 || label.isAccessibilityHeading)
+            } }
+        }
         dismissDialog()
     }
 
@@ -748,6 +753,22 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         WindowInspector.getGlobalWindowViews().lastOrNull { it.hasWindowFocus() }
     } else {
         activity.window.decorView
+    }
+
+    private fun assertDialogLabelsFit(name: String, content: (View) -> View?) {
+        await("The $name dialog was not laid out", 8_000) {
+            onMain {
+                val windows = if (Build.VERSION.SDK_INT >= 29) WindowInspector.getGlobalWindowViews()
+                    else listOf(activity.window.decorView)
+                val panel = windows.asReversed().asSequence()
+                    .filter { it.isAttachedToWindow && it.windowVisibility == View.VISIBLE }
+                    .mapNotNull(content)
+                    .firstOrNull { it.isShown && it.isLaidOut && !it.isLayoutRequested }
+                    ?: return@onMain false
+                assertLabelsFit(panel)
+                true
+            }
+        }
     }
 
     private fun assertLabelsFit(root: View) {
