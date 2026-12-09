@@ -364,6 +364,35 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 }));
     }
 
+    public void testB32DefaultBrowserOpensWebIntentInANewPersonalTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var supportsBrowserActions = new AtomicBoolean();
+            getInstrumentation().runOnMainSync(() -> {
+                ViewGroup content = activity.findViewById(android.R.id.content);
+                supportsBrowserActions.set(
+                        content.getChildAt(0) instanceof org.lemma.browser.shell.settings.BrowserActivityActions);
+            });
+            assertTrue("The active Personal view must supply B32 activity callbacks", supportsBrowserActions.get());
+            var before = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
+            Intent http = new Intent(Intent.ACTION_VIEW, Uri.parse(CATALOGUE + "book.html"))
+                    .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(activity.getPackageName());
+            Intent https = new Intent(http).setData(Uri.parse("https://fixture.invalid/"));
+            for (Intent web : List.of(http, https)) {
+                var handler = web.resolveActivity(activity.getPackageManager());
+                assertNotNull("The sample must qualify to handle both web schemes", handler);
+                assertEquals(MainActivity.class.getName(), handler.getClassName());
+            }
+
+            getInstrumentation().runOnMainSync(() -> activity.startActivity(http));
+            awaitManualTitle(activity, "Sample book record");
+            awaitAddress(activity, CATALOGUE + "book.html");
+            var after = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
+            assertEquals(before.size() + 1, after.size());
+            assertTrue("The previous tab's address must be preserved", after.contains(before.get(1)));
+            assertEquals(selectedTab(after) + "\t" + CATALOGUE + "book.html", after.get(after.size() - 1));
+        });
+    }
+
     public void testB30GeckoContextMenusAndOwnerActions() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B30MenuFixture.contextMenus(activity, getInstrumentation()));
@@ -1120,13 +1149,25 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             clickPageMenu("Desktop site");
             awaitManualTitle(activity, "Desktop fixture load 3");
 
-            Instrumentation.ActivityMonitor chooser = getInstrumentation().addMonitor(
-                    new IntentFilter(Intent.ACTION_CHOOSER),
-                    new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null),
-                    true);
+            var shared = new LinkedBlockingQueue<Intent>();
+            var chooser = new Instrumentation.ActivityMonitor() {
+                @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                    if (!Intent.ACTION_CHOOSER.equals(intent.getAction())) return null;
+                    shared.add(intent);
+                    return new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
+                }
+            };
+            getInstrumentation().addMonitor(chooser);
             try {
                 clickPageMenu("Share…");
-                assertEquals("Share did not launch the Android chooser", 1, chooser.getHits());
+                Intent chosen = shared.poll(5, TimeUnit.SECONDS);
+                assertNotNull("Share did not launch the Android chooser", chosen);
+                Intent send = chosen.getParcelableExtra(Intent.EXTRA_INTENT);
+                assertNotNull("Share did not supply a target intent", send);
+                assertEquals(Intent.ACTION_SEND, send.getAction());
+                assertEquals("text/plain", send.getType());
+                assertEquals(tools, send.getStringExtra(Intent.EXTRA_TEXT));
+                assertTrue("Share launched more than one Android chooser", shared.isEmpty());
             } finally {
                 getInstrumentation().removeMonitor(chooser);
             }
