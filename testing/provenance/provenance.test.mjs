@@ -182,7 +182,7 @@ test('the native bridge delivers operations only to the matching non-private fra
   const native = port({});
   const onConnect = list();
   const browser = { lemmaOwnerMenu: { initialize() {} }, runtime: {
-    onConnect, connectNative: app => { assert.equal(app, 'lemma.provenance'); connections++; return native; },
+    onMessage: list(), onConnect, connectNative: app => { assert.equal(app, 'lemma.provenance'); connections++; return native; },
   }};
   vm.runInNewContext(background, { browser });
   const token = '{01234567-89ab-cdef-0123-456789abcde0}';

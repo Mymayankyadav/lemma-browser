@@ -540,10 +540,16 @@ test('only the reporting media frame and its own top document participate', asyn
       tabManager: { get: id => { assert.equal(id, 7); return { browser: { browsingContext: tab } }; } } };
     const { lemmaOwnerMenu } = experiment.getAPI();
     let handle;
-    const runtime = { id: experiment.extension.id, onMessage: { addListener: listener => { handle = listener; } } };
+    let connect;
+    const runtime = {
+      id: experiment.extension.id,
+      onMessage: { addListener(listener) { handle = listener; } },
+      onConnect: { addListener(listener) { connect = listener; } },
+    };
     vm.runInNewContext(readFileSync(new URL('menu_background.js', menuAssets), 'utf8'), {
       browser: { lemmaOwnerMenu, runtime },
     });
+    assert.equal(typeof connect, 'function');
     const sender = { id: runtime.id, tab: { id: 7 }, frameId: 31 };
     const message = { type: 'lemma-bind-owner-media' };
     assert.equal(await handle(message, { ...sender, frameId: 32 }), false);
