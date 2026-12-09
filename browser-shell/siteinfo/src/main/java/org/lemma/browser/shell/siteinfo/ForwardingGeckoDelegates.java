@@ -72,9 +72,11 @@ public final class ForwardingGeckoDelegates {
     }
 
     public static class Prompts implements PromptDelegate {
-        private final PromptDelegate delegate;
+        private PromptDelegate delegate;
 
         public Prompts(PromptDelegate delegate) { this.delegate = delegate; }
+
+        void setDelegate(PromptDelegate delegate) { this.delegate = delegate; }
 
         @Override public GeckoResult<PromptDelegate.PromptResponse> onAlertPrompt(GeckoSession argument0, PromptDelegate.AlertPrompt argument1) {
             return delegate == null ? null : delegate.onAlertPrompt(argument0, argument1);

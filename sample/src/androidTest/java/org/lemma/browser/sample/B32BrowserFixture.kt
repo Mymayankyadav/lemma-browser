@@ -122,7 +122,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 B39TransferredTab(activity, instrumentation, session).use {
                     click("Request fixture $route")
                     requireNode("B32 $route request 2 NotAllowedError")
-                    onMain { preferences.set(exceptions, previous) }
+                    onMain { preferences.update(exceptions) { it.set(origin, PermissionState.ASK) } }
                     click("Request fixture $route")
                     requireNode("Site permission")
                     // Returning the session must dismiss the pending Ask and reject this request.

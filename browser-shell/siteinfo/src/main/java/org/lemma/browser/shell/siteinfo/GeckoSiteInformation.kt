@@ -31,13 +31,15 @@ import org.mozilla.geckoview.GeckoSession.SelectionActionDelegate
 import org.mozilla.geckoview.LemmaSessionRuntime
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.StorageController
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 
 /** UI-thread adapter for one manual Gecko session. Private overrides live only in its process. */
 internal class GeckoSiteInformation(
     private val fullActivity: Activity,
     private val session: GeckoSession,
     private val preferences: BrowserPreferences,
-    private val cancelFullInteraction: () -> Unit = {},
+    private val cancelFullInteraction: () -> Unit,
     private val fullForeground: () -> Boolean,
 ) : SiteSettingsBinding, AutoCloseable {
     private var mini: MiniSurface? = null
@@ -124,9 +126,8 @@ internal class GeckoSiteInformation(
     }
 
     private val previousPermissions = session.permissionDelegate
-    private val permissions = object : SitePermissions {
-        override val policy get() = this@GeckoSiteInformation
-
+    private val surfacePermissions get() = mini?.permissions ?: previousPermissions
+    private val permissions = object : PermissionDelegate {
         override fun onAndroidPermissionsRequest(
             session: GeckoSession,
             permissions: Array<out String>?,
@@ -142,7 +143,7 @@ internal class GeckoSiteInformation(
                 }
                 kind != null && configuredState(currentOrigin, kind) == PermissionState.OFF
             }
-            val fallback = mini?.permissions ?: previousPermissions
+            val fallback = surfacePermissions
             if (blocked || !isForeground() || fallback == null) callback.reject()
             else fallback.onAndroidPermissionsRequest(session, permissions, callback)
         }
@@ -151,7 +152,7 @@ internal class GeckoSiteInformation(
             if (permission.permission == PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION) {
                 return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
             }
-            val fallback = mini?.permissions ?: previousPermissions
+            val fallback = surfacePermissions
             val kind = StoredSitePermission.ofType(permission.permission)
                 ?: return fallback?.onContentPermissionRequest(session, permission)
             val origin = BrowserOrigin.parse(permission.uri)
@@ -206,7 +207,7 @@ internal class GeckoSiteInformation(
                 video?.let { configuredState(currentOrigin, SitePermission.CAMERA) },
                 audio?.let { configuredState(currentOrigin, SitePermission.MICROPHONE) },
             )
-            val fallback = mini?.permissions ?: previousPermissions
+            val fallback = surfacePermissions
             if (PermissionState.OFF in states || states.isEmpty() || (video != null && camera == null) ||
                 (audio != null && microphone == null) || origin == null || !isForeground()
             ) {
@@ -229,8 +230,7 @@ internal class GeckoSiteInformation(
     }
 
     private val previousPrompts = session.promptDelegate
-    private val prompts = sitePrompts(previousPrompts)
-    private fun sitePrompts(fallback: PromptDelegate?) = object : ForwardingGeckoDelegates.Prompts(fallback) {
+    private val prompts = object : ForwardingGeckoDelegates.Prompts(previousPrompts) {
         override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptDelegate.PromptResponse> =
             popupOrRedirect(prompt, prompt::confirm)
 
@@ -291,6 +291,7 @@ internal class GeckoSiteInformation(
         session.selectionActionDelegate = selection
         session.mediaSessionDelegate = media
         session.mediaDelegate = recording
+        sessions[session] = WeakReference(this)
     }
 
     private fun watchPlayback() {
@@ -343,9 +344,9 @@ internal class GeckoSiteInformation(
         mini?.close()
         cancelFullInteraction()
         dismissInteractions()
-        return MiniSurface(activity, isForeground, permissions, prompts).also {
+        return MiniSurface(activity, isForeground, permissions).also {
             mini = it
-            session.promptDelegate = it.prompts
+            this.prompts.setDelegate(prompts)
         }
     }
 
@@ -353,10 +354,7 @@ internal class GeckoSiteInformation(
         val activity: Activity,
         val isForeground: () -> Boolean,
         val permissions: PermissionDelegate,
-        fallbackPrompts: PromptDelegate,
     ) : AutoCloseable {
-        val prompts: PromptDelegate = sitePrompts(fallbackPrompts)
-
         fun cancelInteraction() {
             if (mini === this) dismissInteractions()
         }
@@ -365,7 +363,7 @@ internal class GeckoSiteInformation(
             if (mini !== this) return
             dismissInteractions()
             mini = null
-            if (session.promptDelegate === prompts) session.promptDelegate = this@GeckoSiteInformation.prompts
+            prompts.setDelegate(previousPrompts)
         }
     }
 
@@ -779,6 +777,7 @@ internal class GeckoSiteInformation(
     override fun close() {
         if (closed) return
         closed = true
+        if (forSession(session) === this) sessions.remove(session)
         mini?.close()
         unselect()
         playbackSubscription?.close()
@@ -793,13 +792,10 @@ internal class GeckoSiteInformation(
         if (privateMode && --openPrivateSessions == 0) privatePermissions.clear()
     }
 
-    private interface SitePermissions : PermissionDelegate {
-        val policy: GeckoSiteInformation
-    }
-
     companion object {
-        fun forSession(session: GeckoSession): GeckoSiteInformation? =
-            (session.permissionDelegate as? SitePermissions)?.policy
+        // Other features may wrap the session's delegates after the policy is installed.
+        private val sessions = WeakHashMap<GeckoSession, WeakReference<GeckoSiteInformation>>()
+        fun forSession(session: GeckoSession): GeckoSiteInformation? = sessions[session]?.get()
 
         // The Strict host runs in its own PID, and Gecko expires Private permissions with the session.
         private val privatePermissions = mutableMapOf<Pair<BrowserOrigin, SitePermission>, PermissionState>()

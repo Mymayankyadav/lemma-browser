@@ -619,9 +619,10 @@ class ManualTabView private constructor(
 
     private fun configurePage(page: Page, browser: BrowserPage) {
         configureAutofill(browser)
-        val session = (browser.view as GeckoView).session ?: return
+        val view = browser.view as GeckoView
+        val session = view.session ?: return
         page.siteInformation = GeckoSiteInformation(activity, session, browserPreferences, page.features::unselect) {
-            (browser.view as GeckoView).session === session && isAttachedToWindow && isShown &&
+            view.session === session && isAttachedToWindow && isShown &&
                 windowVisibility == VISIBLE && !closed && attached === page &&
                 !activity.isFinishing && !activity.isDestroyed
         }
