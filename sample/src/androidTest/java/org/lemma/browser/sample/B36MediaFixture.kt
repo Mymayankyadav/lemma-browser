@@ -16,6 +16,9 @@ import org.json.JSONObject
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuContext
 import org.lemma.browser.shell.MenuTarget
+import org.lemma.browser.shell.features.DownloadController
+import org.lemma.browser.shell.features.DownloadFileAction
+import org.lemma.browser.shell.features.DownloadState
 import org.lemma.browser.shell.media.MediaTranscript
 import org.lemma.browser.shell.R as ShellR
 import org.mozilla.geckoview.GeckoView
@@ -119,10 +122,14 @@ object B36MediaFixture {
         check(has(instrumentation, "$warning\nSynthetic lecture\n$origin\n$licence"))
         val directory = File(activity.noBackupFilesDir, "media-downloads")
         val existing = directory.listFiles().orEmpty().toSet()
+        val downloads = DownloadController.forContext(activity)
+        val previousIds = downloads.records().map { it.id }.toSet()
         B30MenuFixture.clickDialogButton(instrumentation, save)
         var entry: File? = null
         var saved: Uri? = null
+        var savedName: String? = null
         try {
+            B33DownloadFixture.allowNotificationsIfRequested(activity, instrumentation)
             await("the published file and its provenance") {
                 val file = directory.listFiles { it.extension == "json" }.orEmpty().singleOrNull { it !in existing }
                     ?: return@await false
@@ -138,6 +145,7 @@ object B36MediaFixture {
                     if (!it.moveToFirst() || it.getInt(0) != 0) false
                     else {
                         check(it.getString(1) == "video/mp4" && it.getString(2).endsWith(".mp4"))
+                        savedName = it.getString(2)
                         true
                     }
                 } == true
@@ -145,9 +153,37 @@ object B36MediaFixture {
             val payload = checkNotNull(activity.contentResolver.openInputStream(checkNotNull(saved))).use { it.readBytes() }
             val digest = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
             check(digest == "3ff0b4c303378650e45f514dba2e9db9545731cbd9f06698577134970e320eac")
+            val uri = checkNotNull(saved)
+            val name = checkNotNull(savedName)
+            await("the same published file in the Downloads index") {
+                downloads.records().any { row ->
+                    row.id !in previousIds && row.state == DownloadState.COMPLETE && row.name == name &&
+                        downloads.fileUri(row) == uri
+                }
+            }
+            openMenuItem(instrumentation, activity.getString(ShellR.string.library_downloads))
+            val complete = activity.getString(ShellR.string.library_complete)
+            await("the completed $name row in Library Downloads") {
+                instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(name).orEmpty().any { node ->
+                    val lines = node.contentDescription?.toString()?.lines().orEmpty()
+                    node.isVisibleToUser && lines.firstOrNull() == name && lines.lastOrNull() == complete
+                }
+            }
+            click(instrumentation, activity.getString(ShellR.string.library_back))
         } finally {
-            saved?.let { activity.contentResolver.delete(it, null, null) }
-            entry?.delete()
+            try {
+                saved?.let { uri ->
+                    val row = downloads.records().firstOrNull { it.id !in previousIds && downloads.fileUri(it) == uri }
+                    if (row == null) activity.contentResolver.delete(uri, null, null)
+                    else {
+                        val deleted = CompletableFuture<Boolean>()
+                        downloads.perform(activity, row.id, DownloadFileAction.DELETE) { deleted.complete(it) }
+                        check(deleted.get(10, TimeUnit.SECONDS)) { "Could not remove the fixture download" }
+                    }
+                }
+            } finally {
+                entry?.delete()
+            }
         }
     }
 

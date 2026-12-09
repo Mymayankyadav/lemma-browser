@@ -39,7 +39,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
 
     private val controller = MediaSaveController(activity, hooks)
     private val disk = Executors.newSingleThreadExecutor()
-    private val downloads = MediaOwnerDownloads(activity, disk, ::canPresent)
+    private val downloads = MediaOwnerDownloads(activity, ::canPresent)
     private val handler = Handler(Looper.getMainLooper())
     private val connections = mutableMapOf<GeckoSession, MediaDocumentConnection>()
     private var extension: WebExtension? = null

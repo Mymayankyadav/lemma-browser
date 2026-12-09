@@ -17,7 +17,9 @@ import java.net.URI
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal class VerifiedMediaDownload(val address: String, val filename: String, val mime: String, val body: InputStream)
+internal class VerifiedMediaDownload(
+    val address: String, val filename: String, val mime: String, val size: Long, val body: InputStream,
+)
 
 internal class MediaDownloadTransfer(
     private val activity: Activity,
@@ -120,7 +122,7 @@ internal class MediaDownloadTransfer(
                 val input = object : FileInputStream(file) {
                     override fun close() { try { super.close() } finally { file.delete() } }
                 }
-                VerifiedMediaDownload(address.toASCIIString(), "$filename.$extension", mediaDownloadMime(extension, details.video), input)
+                VerifiedMediaDownload(address.toASCIIString(), "$filename.$extension", mediaDownloadMime(extension, details.video), bytes, input)
             }.getOrNull()
             if (response == null) file?.delete()
             activity.runOnUiThread { complete(response) }
