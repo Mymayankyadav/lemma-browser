@@ -78,6 +78,7 @@ import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.features.MediaPlaybackService
 import org.lemma.browser.shell.features.downloadOrigin
 import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.HistoryControls
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.HistoryVisits

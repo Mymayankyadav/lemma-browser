@@ -21,6 +21,7 @@ The branch starts at main `84d19858`. Seven non-fast-forward merges preserve the
 
 ## Fixes and verification
 
+- BB43 · The combined Kotlin build exposed a missing import for the bookmark snapshot used by the snackbar and Edit handler. Restore the BB43 model import for both debug and release shell compilation.
 - B37 · The previous unit-lint run reported two WrongThread errors. Dispatch extension binding and upload preparation to Android's main looper and recheck operation lifetime there. The regression check is `:browser-core:lintDebug`.
 - The B30 and provenance background fixtures now supply both WebExtension event surfaces used by the combined script. Their assertions exercise frame targeting and non-private image routing.
 - B31/B39 · The embedded shell resolves its pinned B31 dependencies without relying on the embedding build's version catalog. The B39 external consumer's `verifyPinnedMiniSources` passed.
