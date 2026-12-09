@@ -100,6 +100,25 @@ test('selection requires top-document range provenance and text refs can be reve
   assert.equal(result.nestedRef.rect.length, 4);
 });
 
+test('generic payment controls cannot echo values through accessible labels or receipt text', async t => {
+  const payment = '<section aria-label="Checkout summary"><input name="payment" value="M6PXNQ" ' +
+    'aria-label="Payment M6PXNQ"><p>Receipt M6PXNQ</p></section>';
+  const browser = await fixtureBrowser(t, { '/': payment }, [isolatedAPI, ...scripts, secureClassifier]);
+  await browser.load('/');
+  const result = await browser.evaluate(`(async () => {
+    lemmaFillFields.enableDetection();
+    const target = lemmaPageMap.companionPicker('element').entries.find(entry => entry.name === 'Checkout summary');
+    return {
+      map: await lemmaPageMap.companionMap(false),
+      detail: lemmaPageMap.companionDetails(target.id),
+      plan: lemmaPageMap.companionPlan({})
+    };
+  })()`, true);
+  assert.doesNotMatch(JSON.stringify(result), /M6PXNQ/);
+  assert.ok(result.map.entries.some(entry => entry.role === 'field-label'));
+  assert.ok(result.plan.reasons.includes('payment'));
+});
+
 test('a focused editable masks the dropdown region and an animated layout is refused', async t => {
   const browser = await fixtureBrowser(t, { '/': page }, [isolatedAPI, ...scripts, secureClassifier]);
   await browser.load('/');

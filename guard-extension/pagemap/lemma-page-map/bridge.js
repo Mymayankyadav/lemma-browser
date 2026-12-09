@@ -272,7 +272,7 @@ function stopCompanionCapture() {
   companionCapture = null;
   capture?.listeners.abort();
   capture?.mutations.disconnect();
-  capture?.unpaint?.('release');
+  try { capture?.unpaint?.('release'); } catch { /* A departed document already removed the cover. */ }
   if (capture) {
     cancelAnimationFrame(capture.sample);
     clearTimeout(capture.timeout);
@@ -390,7 +390,7 @@ function connectCompanion(retries = 8) {
       let data;
       switch (operation) {
         case 'label': {
-          const secrets = lemmaPageMap.redactionSecrets('map');
+          const secrets = lemmaPageMap.companionSecrets('map');
           data = secrets && lemmaPageMap.companionLabels(secrets);
           break;
         }

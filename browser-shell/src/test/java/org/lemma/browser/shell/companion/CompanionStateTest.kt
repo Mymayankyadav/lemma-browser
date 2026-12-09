@@ -91,7 +91,7 @@ class CompanionStateTest {
     @Test fun handOffAnswersRetainTheirPageAcrossTopicsAndAreConsumedOnce() {
         val thread = CompanionThread()
         val answer = CompanionSay("The annual plan is cheaper.", emptyList())
-        thread.rememberHandOff("QX7-K2P", thread.topic, page)
+        thread.rememberHandOff("QX7-K2P", CompanionAnswerRoute(thread.topic, page, emptyMap()))
         thread.newTopic()
         thread.draft = "A different question"
         assertEquals(page, thread.receiveHandOff("QX7-K2P", answer) { true })
@@ -100,10 +100,10 @@ class CompanionStateTest {
         assertNull(thread.receiveHandOff("QX7-K2P", answer) { true })
 
         val otherPage = page.copy(id = "another-tab")
-        thread.rememberHandOff("QX8-K2P", thread.topic, otherPage)
+        thread.rememberHandOff("QX8-K2P", CompanionAnswerRoute(thread.topic, otherPage, emptyMap()))
         assertEquals(otherPage, thread.receiveHandOff("QX8-K2P", answer) { true })
         assertEquals(CompanionMessage(answer = answer, page = otherPage), thread.messages.single())
-        thread.rememberHandOff("QX9-K2P", thread.topic, page)
+        thread.rememberHandOff("QX9-K2P", CompanionAnswerRoute(thread.topic, page, emptyMap()))
         assertNull(thread.receiveHandOff("QX9-K2P", answer) { false })
         assertEquals(1, thread.messages.size)
     }
@@ -116,6 +116,19 @@ class CompanionStateTest {
         thread.newTopic()
         assertEquals("", thread.draft)
         assertTrue(thread.draftRevision > sent)
+    }
+
+    @Test fun citationSourcesFollowTheCapturedTabAcrossBothReplyModes() {
+        val other = page.copy(id = "other-tab", address = "https://general.fixture.invalid/other")
+        val draft = CaptureDraft(other, CaptureKind.PAGE, safeUrl = other.address, elementIds = listOf("pm:other:heading"))
+        val route = CompanionAnswerRoute(0, page, emptyMap()).from(listOf(draft))
+        val thread = CompanionThread()
+        thread.liveReply = route
+        thread.rememberHandOff("QX7-K2P", route)
+        val answer = CompanionSay("Other tab [1]", listOf(CompanionReference(1, "pm:other:heading", "")))
+        thread.receive(answer, requireNotNull(thread.liveReply))
+        assertEquals(page, thread.receiveHandOff("QX7-K2P", answer) { true })
+        assertTrue(thread.messages.all { it.page == page && it.referenceSources["pm:other:heading"] == other })
     }
 
     @Test fun unicodeSelectionQuestionAndOutlineLimitsPreserveWholeCharacters() {

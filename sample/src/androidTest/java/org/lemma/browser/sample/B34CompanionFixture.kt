@@ -200,12 +200,17 @@ object B34CompanionFixture {
         await(test) { described(activity.companion, "Remove Area") != null }
         assertLocal()
 
+        onUi(test) { main.confirm() }
+        await(test) { header(activity).contains("listening") }
         addContext(activity, test, "Another tab")
         clickWindowText(test, other)
         await(test, 16_000) { described(activity.companion, "Remove Another tab") != null &&
-            activity.tray.selectedPersonalTab()?.address == address }
+            activity.tray.selectedPersonalTab()?.address == address && header(activity).contains("listening") &&
+            main.stopped.isEmpty() && main.ownerVisible }
         assertLocal()
-        onUi(test) { check(activity.companion.hide()) }
+        onUi(test) { check(checkNotNull(described(activity.companion, "More Companion options")).performClick()) }
+        clickWindowText(test, "Hide Companion")
+        await(test) { activity.findViewById<View>(R.id.companion_panel).visibility == View.GONE }
         test.waitForIdleSync()
         assertLocal()
     }

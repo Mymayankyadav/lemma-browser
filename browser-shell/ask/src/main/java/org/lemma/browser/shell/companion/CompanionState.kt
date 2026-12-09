@@ -137,11 +137,21 @@ internal data class CompanionMessage(
     val answer: CompanionSay? = null,
     val page: CompanionTab? = null,
     val chips: List<CompanionChip> = emptyList(),
+    val referenceSources: Map<String, CompanionTab> = emptyMap(),
 )
 
-internal class CompanionThread {
-    private data class HandOff(val topic: Long, val page: CompanionTab)
+internal data class CompanionAnswerRoute(
+    val topic: Long,
+    val page: CompanionTab,
+    val sources: Map<String, CompanionTab>,
+) {
+    fun from(drafts: List<CaptureDraft>): CompanionAnswerRoute {
+        val additions = drafts.flatMap { draft -> draft.elementIds.map { it to draft.page } }
+        return copy(sources = sources + additions)
+    }
+}
 
+internal class CompanionThread {
     val messages = mutableListOf<CompanionMessage>()
     val presence = CompanionPresenceState()
     var topic = 0L
@@ -153,33 +163,32 @@ internal class CompanionThread {
         }
     var draftRevision = 0L
         private set
-    var liveTopic: Long? = null
-    private val turns = mutableMapOf<String, HandOff>()
+    var liveReply: CompanionAnswerRoute? = null
+    private val turns = mutableMapOf<String, CompanionAnswerRoute>()
     val pendingLaunches = mutableMapOf<CompanionTab, CompanionWire.Turn>()
-    var lastLivePage: CompanionTab? = null
     var attachOffer: CompanionAttachOffer? = null
     var pendingAttachment: CompanionAttachment? = null
 
     fun newTopic() {
         messages.clear()
         pendingLaunches.clear()
-        lastLivePage = null
+        liveReply = null
         draft = ""
         topic++
     }
 
-    fun receive(answer: CompanionSay, page: CompanionTab) {
-        messages.add(CompanionMessage(answer = answer, page = page))
+    fun receive(answer: CompanionSay, route: CompanionAnswerRoute) {
+        messages.add(CompanionMessage(answer = answer, page = route.page, referenceSources = route.sources))
     }
 
-    fun rememberHandOff(code: String, topic: Long, page: CompanionTab) {
-        turns[code] = HandOff(topic, page)
+    fun rememberHandOff(code: String, route: CompanionAnswerRoute) {
+        turns[code] = route
     }
 
     fun receiveHandOff(code: String, answer: CompanionSay, allowed: (CompanionTab) -> Boolean): CompanionTab? {
         val turn = turns.remove(code) ?: return null
         if (!allowed(turn.page)) return null
-        if (turn.topic == topic) receive(answer, turn.page)
+        if (turn.topic == topic) receive(answer, turn)
         return turn.page
     }
 }

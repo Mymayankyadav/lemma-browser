@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.companion
 
+import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
@@ -9,15 +10,19 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Bundle
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -77,6 +82,7 @@ class CompanionBrowser private constructor(
     private var selection: Pair<CompanionTab, CaptureDraft>? = null
     private var overlay: View? = null
     private var chooser: AlertDialog? = null
+    private var backRegistration: AutoCloseable? = null
     private var picking = false
     private val expanded get() = localDrafts.open
     private var ownerVisible = true
@@ -99,7 +105,10 @@ class CompanionBrowser private constructor(
     private val omnibox = browser.findViewById<View>(R.id.omnibox_overlay)
         ?.getTag(R.id.companion_omnibox) as? OmniboxOverlay
     private val toolbarAsk = browser.findViewById<View>(R.id.browser_ask)
-    private val askEntry = CompanionEntry(host.transport != null, ::open)
+    private val askEntry = CompanionEntry(host.transport != null, ::open) {
+        syncPage()
+        access.refusal(tab) != CaptureRefusal.NEVER_ASK
+    }
     private val entry = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
         id = R.id.companion_action
         setText(R.string.companion_ask)
@@ -172,7 +181,7 @@ class CompanionBrowser private constructor(
         isSaveFromParentEnabled = false
         addView(browser, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
                 insetTop = bars.top
@@ -197,11 +206,13 @@ class CompanionBrowser private constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (expanded && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerBack()
         handler.post(poll)
     }
 
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(poll)
+        unregisterBack()
         deactivateAll()
         super.onDetachedFromWindow()
     }
@@ -249,6 +260,7 @@ class CompanionBrowser private constructor(
         }
         localDrafts.openSheet()
         if (newlyOpened) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isAttachedToWindow) registerBack()
             sheetHeight = SheetHeight.HALF
             dismissKeyboard()
             requestFocus()
@@ -262,6 +274,7 @@ class CompanionBrowser private constructor(
         if (!expanded) return false
         finishAlternate()
         localDrafts.closeSheet()
+        unregisterBack()
         generation++
         sending = false
         preparing = false
@@ -281,6 +294,27 @@ class CompanionBrowser private constructor(
             return true
         }
         return hide()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (expanded && event.keyCode == KeyEvent.KEYCODE_BACK && !event.isCanceled) {
+            if (event.action == KeyEvent.ACTION_UP) back()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
+    private fun registerBack() {
+        val dispatcher = findOnBackInvokedDispatcher() ?: return
+        val callback = OnBackInvokedCallback { back() }
+        dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
+        backRegistration = AutoCloseable { dispatcher.unregisterOnBackInvokedCallback(callback) }
+    }
+
+    private fun unregisterBack() {
+        backRegistration?.close()
+        backRegistration = null
     }
 
     private fun syncPage() {
@@ -456,6 +490,7 @@ class CompanionBrowser private constructor(
         val selected = browser.selectedPersonalTab()?.id
         if (selected == null || selected == read.target) selectTab(read.origin.id)
         syncPage()
+        enforceVisibility()
     }
 
     private fun chooseFile(page: CompanionTab) {
@@ -603,6 +638,7 @@ class CompanionBrowser private constructor(
         val attached = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
         val stamp = generation
         val topic = thread.topic
+        val route = CompanionAnswerRoute(topic, page, emptyMap()).from(drafts)
         fun stillAllowed(): Boolean {
             syncPage()
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
@@ -613,8 +649,8 @@ class CompanionBrowser private constructor(
         }
         sending = true
         if (attached != null) {
-            thread.liveTopic = topic
-            thread.lastLivePage = page
+            val previous = thread.liveReply?.takeIf { it.topic == topic }?.sources.orEmpty()
+            thread.liveReply = route.copy(sources = previous + route.sources)
         }
         panelDraft()
         status(R.string.companion_sending)
@@ -626,7 +662,7 @@ class CompanionBrowser private constructor(
             localDrafts.send(page, question, attached, source, ::stillAllowed)
         }, main).whenCompleteAsync({ sent, failure ->
             if (closed) return@whenCompleteAsync
-            if (sent is SendResult.HandOff) thread.rememberHandOff(sent.turn.code, topic, page)
+            if (sent is SendResult.HandOff) thread.rememberHandOff(sent.turn.code, route)
             if (topic != thread.topic) return@whenCompleteAsync
             if (failure == null) {
                 thread.messages.add(CompanionMessage(question = question, page = page, chips = labels))
@@ -704,6 +740,7 @@ class CompanionBrowser private constructor(
             runCatching { host.transport?.ownerVisibility(visible) }
         }
         if (!visible) {
+            if (alternate != null && ownerInForeground()) return
             val cancelOffer = bubble || activity.isInPictureInPictureMode || activity.isFinishing || deviceLocked()
             threads.keys.toList().forEach { stopGroup(it, cancelOffer) }
         } else if (access.refusal(tab) != null) tab?.group?.let(::stopGroup)
@@ -711,7 +748,10 @@ class CompanionBrowser private constructor(
     }
 
     private fun ownerCanListen(): Boolean =
-        ownerVisible && alternate == null && !bubble && !activity.isInPictureInPictureMode && isShown &&
+        alternate == null && ownerInForeground()
+
+    private fun ownerInForeground(): Boolean =
+        ownerVisible && !bubble && !activity.isInPictureInPictureMode && isShown &&
             windowVisibility == VISIBLE && !activity.isFinishing && !deviceLocked()
 
     private fun deviceLocked(): Boolean =
@@ -768,7 +808,7 @@ class CompanionBrowser private constructor(
                 }
                 if (event.state == null) thread.pendingAttachment = null
                 thread.presence.confirmed(event.state, Instant.now())
-                if (!ownerCanListen() || !eligible) stopGroup(event.group)
+                if (!ownerInForeground() || !eligible) stopGroup(event.group)
                 else if (event.state != null && thread.presence.current(Instant.now()) is CompanionPresence.Listening) {
                     thread.attachOffer = null
                     status(null)
@@ -790,11 +830,11 @@ class CompanionBrowser private constructor(
                     return
                 }
                 val active = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
-                val page = thread.lastLivePage?.takeIf { active != null && active.sessionId == event.sessionId &&
-                    ownerCanListen() && thread.liveTopic == thread.topic } ?: return
-                if (access.refusal(page) != null) return
-                thread.receive(answer, page)
-                if (page.group == tab?.group) refreshMessages()
+                val route = thread.liveReply?.takeIf { active != null && active.sessionId == event.sessionId &&
+                    ownerCanListen() && it.topic == thread.topic } ?: return
+                if (access.refusal(route.page) != null) return
+                thread.receive(answer, route)
+                if (route.page.group == tab?.group) refreshMessages()
             }
         }
     }
@@ -822,7 +862,27 @@ class CompanionBrowser private constructor(
     }
 
     private fun showReference(page: CompanionTab, reference: CompanionReference) {
-        if (closed || page != tab || access.refusal(page) != null) return status(R.string.companion_reference_missing)
+        if (closed || access.refusal(page) != null) return status(R.string.companion_reference_missing)
+        if (page == tab) return revealCurrent(page, reference)
+        val departing = tab?.id
+        if (!selectTab(page.id)) return status(R.string.companion_reference_missing)
+        val deadline = android.os.SystemClock.elapsedRealtime() + 3_000
+        fun revealWhenSelected() {
+            syncPage()
+            if (!expanded || closed) return
+            val selected = browser.selectedPersonalTab()
+            if (page == tab && bridge(page)?.isReady == true) revealCurrent(page, reference)
+            else if (selected != null && selected.id != departing && selected.id != page.id ||
+                android.os.SystemClock.elapsedRealtime() >= deadline
+            ) {
+                status(R.string.companion_reference_missing)
+            }
+            else handler.postDelayed(::revealWhenSelected, 120)
+        }
+        revealWhenSelected()
+    }
+
+    private fun revealCurrent(page: CompanionTab, reference: CompanionReference) {
         if (host.showOnPage?.invoke(page, reference) == true) return
         val view = gecko ?: return status(R.string.companion_reference_missing)
         val bridge = bridge(page) ?: return status(R.string.companion_reference_missing)

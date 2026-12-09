@@ -14,7 +14,7 @@ import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.companion.CompanionBrowser
 
-internal data class CompanionEntry(val canSend: Boolean, val open: (String) -> Unit)
+internal data class CompanionEntry(val canSend: Boolean, val open: (String) -> Unit, val canOpenDraft: () -> Boolean)
 
 internal var View.companionEntry: CompanionEntry?
     get() = getTag(R.id.companion_entry) as? CompanionEntry
@@ -97,6 +97,10 @@ internal class AskControls(
 
     private fun launch(provider: AskProvider) {
         val text = input?.takeUnless(AddressBarInput.Ask::companion)?.question ?: return
+        if (actions.companionEntry?.canOpenDraft?.invoke() == false) {
+            Toast.makeText(activity, R.string.companion_never, Toast.LENGTH_SHORT).show()
+            return
+        }
         try {
             openDraft(provider.draft(text))
             draftOpened(text)

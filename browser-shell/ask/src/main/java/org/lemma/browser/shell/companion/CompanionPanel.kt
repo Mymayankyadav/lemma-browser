@@ -245,13 +245,13 @@ internal class CompanionPanel(
                     text = message.chips.joinToString(" · ") { context.getString(it.label()) }
                 })
             }
-            message.answer?.let { answer -> answer(page, answer) }
+            message.answer?.let { answer -> answer(page, answer, message.referenceSources) }
         }
         scroll.post { scroll.fullScroll(FOCUS_DOWN) }
         reflectVisibility()
     }
 
-    private fun answer(page: CompanionTab, answer: CompanionSay) {
+    private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>) {
         messages.addView(text(15f).apply {
             setPadding(0, context.dp(10), 0, 0)
             text = answer.text
@@ -262,7 +262,7 @@ internal class CompanionPanel(
                 text = if (ref.quote.isNullOrEmpty()) context.getString(R.string.companion_reference_number, ref.number)
                 else context.getString(R.string.companion_reference, ref.number, ref.quote)
             })
-            messages.addView(action(R.string.companion_show) { actions.reveal(page, ref) })
+            messages.addView(action(R.string.companion_show) { actions.reveal(sources[ref.elementId] ?: page, ref) })
         }
         val row = LinearLayout(context)
         row.addView(action(R.string.ask_copy) { actions.copy(answer) })
