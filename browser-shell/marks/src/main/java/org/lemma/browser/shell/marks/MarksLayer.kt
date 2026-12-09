@@ -22,8 +22,11 @@ internal class MarksLayer(
     private val activate: (PageMark) -> Unit,
     private val focusChanged: () -> Unit,
 ) : View(context) {
+    private data class HitRegion(val mark: PageMark, val area: PageBox)
+
     private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    private var tapped: PageMark? = null
+    private var painted = emptyList<HitRegion>()
+    private var tapped: HitRegion? = null
 
     init {
         id = R.id.b35_marks_layer
@@ -35,16 +38,36 @@ internal class MarksLayer(
         focusChanged()
     }
 
+    fun updateVisibility(hasMarks: Boolean) {
+        alpha = if (hasMarks) 1f else 0f
+        // An alpha-zero layer can skip onDraw. Retire the old shield after that frame,
+        // so an erased mark does not keep intercepting the owner's taps.
+        if (!hasMarks && painted.isNotEmpty()) postOnAnimation {
+            if (alpha == 0f) painted = emptyList()
+        }
+        invalidate()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val visible = presentation()
-        val viewport = visible.viewport ?: return
-        val area = surface() ?: return
+        val viewport = visible.viewport
+        val area = surface()
+        if (viewport == null || area == null) {
+            painted = emptyList()
+            return
+        }
+        val regions = (visible.visible + listOfNotNull(visible.outline)).map {
+            HitRegion(it.mark, viewport.project(it.bounds, area))
+        }
         val save = canvas.save()
         canvas.clipRect(area.rect())
-        for ((mark, bounds) in visible.visible + listOfNotNull(visible.outline)) {
-            paintMark(canvas, mark, viewport.project(bounds, area).rect())
+        for ((mark, bounds) in regions) {
+            paintMark(canvas, mark, bounds.rect())
         }
         canvas.restoreToCount(save)
+        painted = regions.mapNotNull { region ->
+            region.area.intersect(area)?.let { region.copy(area = it) }
+        }
     }
 
     private fun paintMark(canvas: Canvas, mark: PageMark, box: RectF) {
@@ -95,16 +118,17 @@ internal class MarksLayer(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                tapped = hit(event.x, event.y)
-                if (tapped == null) return false
+                // Even a stale mark still on the display must shield the corresponding page tap.
+                val shown = painted.asReversed().firstOrNull { it.area.hit(event.x, event.y) } ?: return false
+                tapped = shown.takeIf { currentHit(event.x, event.y) == it }
                 parent.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_UP -> {
-                val mark = tapped
+                val shown = tapped
                 tapped = null
-                if (mark != null && mark == hit(event.x, event.y)) {
+                if (shown != null && shown in painted && shown == currentHit(event.x, event.y)) {
                     performClick()
-                    activate(mark)
+                    activate(shown.mark)
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> tapped = null
@@ -117,14 +141,17 @@ internal class MarksLayer(
         return true
     }
 
-    private fun hit(x: Float, y: Float): PageMark? {
+    private fun currentHit(x: Float, y: Float): HitRegion? {
         val state = presentation()
         val viewport = state.viewport ?: return null
         val area = surface() ?: return null
-        if (x.toDouble() !in area.left..area.right || y.toDouble() !in area.top..area.bottom) return null
-        return (state.visible + listOfNotNull(state.outline)).asReversed().firstOrNull { item ->
-            val target = viewport.project(item.bounds, area)
-            x.toDouble() in target.left..target.right && y.toDouble() in target.top..target.bottom
-        }?.mark
+        if (!area.hit(x, y)) return null
+        return (state.visible + listOfNotNull(state.outline)).asReversed().firstNotNullOfOrNull { item ->
+            val target = viewport.project(item.bounds, area).intersect(area)
+            target?.takeIf { it.hit(x, y) }?.let { HitRegion(item.mark, it) }
+        }
     }
+
+    private fun PageBox.hit(x: Float, y: Float): Boolean =
+        x.toDouble() in left..right && y.toDouble() in top..bottom
 }

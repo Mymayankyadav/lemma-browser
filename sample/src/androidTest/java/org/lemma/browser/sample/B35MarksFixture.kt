@@ -165,6 +165,26 @@ internal object B35MarksFixture {
         }
         page.await("the initial box is visible") { boxVisible(checkNotNull(geometry).elements.getValue("pm:answer").bounds) }
         page.onUi {
+            val firstLayout = checkNotNull(geometry)
+            val old = firstLayout.elements.getValue("pm:answer").bounds
+            val moved = PageBox(old.left + 150, old.top, old.right + 150, old.bottom)
+            var geckoTouches = 0
+            gecko.setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) geckoTouches++
+                false
+            }
+            try {
+                // Publish geometry while the previous Canvas frame is still painted.
+                geometry = firstLayout.copy(elements = firstLayout.elements + ("pm:answer" to ViewPageElement(moved)))
+                val (x, y) = coordinate(firstLayout.viewport, old.centerX, old.centerY)
+                tap(viewport, x, y)
+                check(geckoTouches == 0) { "A tap on the last painted mark reached Gecko" }
+            } finally {
+                gecko.setOnTouchListener(null)
+                geometry = firstLayout
+            }
+        }
+        page.onUi {
             hideForSheet = true
             check(tools.applyViewStep(annotation("pm:answer")).join().wireResult == "refused:region")
             check(clearChip().visibility == View.VISIBLE)
