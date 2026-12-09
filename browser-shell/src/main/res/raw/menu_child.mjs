@@ -276,9 +276,6 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         case 'provenance-context':
           reply({ ok: true, image: state.source.slice(0, 2048), map: imagePageMap(node, document) });
           return;
-        case 'provenance-image-proof':
-          await this.probePublicImage(command, reply);
-          return;
         case 'provenance-pixels':
           this.rasterImage(command, reply);
           return;

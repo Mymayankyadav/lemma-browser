@@ -1,0 +1,8 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma provenance peer check",
+  "version": "1.0",
+  "browser_specific_settings": { "gecko": { "id": "provenance-peer@lemma.invalid" } },
+  "background": { "scripts": ["peer.js"] },
+  "permissions": ["webRequest", "webRequestBlocking", "nativeMessaging", "geckoViewAddons", "https://*/*"]
+}

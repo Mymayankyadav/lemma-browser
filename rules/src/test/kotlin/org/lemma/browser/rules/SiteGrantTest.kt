@@ -77,6 +77,10 @@ internal object SiteGrantTest {
             )
             val wire = decode(vectors.getProperty("${name}_statement_base64"))
             check(claims.signingBytes().contentEquals(wire)) { "$name rules statement bytes" }
+            check(SiteGrant.fromSigningBytes(wire) == claims) { "$name canonical grant import" }
+            check(SiteGrant.fromSigningBytes(wire.copyOf(wire.size - 1)) == null)
+            check(SiteGrant.fromSigningBytes(wire.toString(US_ASCII).replaceFirst("\n${claims.issuedAtEpochSecond}\n",
+                "\n0${claims.issuedAtEpochSecond}\n").toByteArray(US_ASCII)) == null)
             check(claims.approvalSigningBytes(approvalId).contentEquals(approvalFrame(approvalId, wire))) {
                 "$name approval statement bytes"
             }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.lookups
 
+import java.net.InetAddress
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import org.lemma.browser.rules.ActionClass
@@ -13,11 +14,14 @@ import org.lemma.browser.rules.ScopedRule
 import org.lemma.browser.rules.SignedRelaxation
 import org.lemma.browser.rules.SignedSiteGrant
 
-/** The trusted host supplies current, thread-safe read rules for each publisher destination. */
+/** Trusted, live owner rules. The lookup and the one-use owner upload have distinct action classes. */
 class ProvenancePublisherPolicy(
     private val engine: RuleEngine,
-    private val currentRules: (Origin) -> Rules?,
+    private val currentRules: (Origin, ActionClass) -> Rules?,
 ) {
+    constructor(engine: RuleEngine, readRules: (Origin) -> Rules?) :
+        this(engine, { origin, action -> if (action == ActionClass.READ) readRules(origin) else null })
+
     data class Rules(
         val request: RuleRequest,
         val approvedInSession: Boolean = false,
@@ -28,38 +32,58 @@ class ProvenancePublisherPolicy(
         val revokedGrantIds: Set<String> = emptySet(),
     )
 
-    internal fun permits(origin: Origin): Boolean {
-        if (!engine.requestable(origin)) return false
-        val rules = currentRules(origin) ?: return false
-        val request = rules.request
-        if (request.origin != origin || request.action != ActionClass.READ || request.preset != Preset.READ_ONLY) {
-            return false
+    internal fun permits(origin: Origin, provider: Boolean = false): Boolean {
+        val rules = binding(origin, ActionClass.READ, Preset.READ_ONLY) ?: return false
+        val decision = if (provider) {
+            engine.evaluateImageProviderRead(rules.request, rules.siteRule, rules.sessionRule, rules.relaxation)
+        } else {
+            engine.evaluate(rules.request, rules.siteRule, rules.sessionRule, rules.relaxation, rules.grants,
+                rules.revokedGrantIds)
         }
-        return when (engine.evaluate(request, rules.siteRule, rules.sessionRule, rules.relaxation, rules.grants,
-            rules.revokedGrantIds)) {
-            Decision.ALLOW -> true
+        return decision == Decision.ALLOW || decision == Decision.SESSION_ONLY && rules.approvedInSession
+    }
+
+    internal fun permitsLensUploadAfterTap(): Boolean {
+        val lens = checkNotNull(Origin.parse("https://lens.google.com"))
+        if (!permits(lens, provider = true)) return false
+        val rules = binding(lens, ActionClass.UPLOAD, Preset.STANDARD)
+            ?: return false
+        return when (engine.evaluateLensUploadAfterTap(rules.request, rules.siteRule, rules.sessionRule)) {
+            Decision.ALLOW, Decision.ASK_EVERY_TIME -> true
             Decision.SESSION_ONLY -> rules.approvedInSession
             else -> false
         }
     }
+
+    private fun binding(origin: Origin, action: ActionClass, preset: Preset): Rules? {
+        if (!engine.requestable(origin)) return null
+        val rules = currentRules(origin, action) ?: return null
+        return rules.takeIf { it.request.origin == origin && it.request.action == action && it.request.preset == preset }
+    }
 }
 
-/** The rules are consulted before DNS and again before releasing an exact document to BF3. */
-internal class ProvenancePublisherGate(
+/** A fixed provider is the only kind of read that can use D31's installed provider permission. */
+internal class ProvenanceReadGate(
     private val policy: ProvenancePublisherPolicy?,
-    private val supportedDestination: (URI) -> Boolean,
-    private val publicDns: (String) -> CompletableFuture<Boolean>,
+    private val publicDns: (String) -> CompletableFuture<List<InetAddress>>,
+    private val publisherSafe: (URI) -> Boolean,
 ) {
-    fun allows(address: URI): Boolean {
-        val effectivePolicy = policy ?: return false
-        if (ProvenanceAddresses.publisher(address.toASCIIString()) != address ||
-            !supportedDestination(address)) return false
+    fun allowsPublisher(address: URI) = ProvenanceAddresses.publisher(address.toASCIIString()) == address &&
+        publisherSafe(address) && permits(address, false)
+
+    fun allowsImage(address: URI) = ProvenanceAddresses.image(address.toASCIIString()) == address && permits(address, false)
+
+    fun allowsEngine(engine: ImageSearchEngine, address: URI) = engine.owns(address) && permits(address, true)
+
+    private fun permits(address: URI, provider: Boolean): Boolean {
         val origin = Origin.parse("https://${address.host}") ?: return false
-        return runCatching { effectivePolicy.permits(origin) }.getOrDefault(false)
+        return runCatching { policy?.permits(origin, provider) == true }.getOrDefault(false)
     }
 
-    fun <T> read(address: URI, guardedRead: () -> CompletableFuture<T?>): CompletableFuture<T?> {
-        if (!allows(address)) return CompletableFuture.completedFuture(null)
+    /** Recheck after DNS, at the point that dispatches the exact request to BF3. */
+    fun <T> read(address: URI, allows: () -> Boolean, guardedRead: (List<InetAddress>) -> CompletableFuture<T?>):
+        CompletableFuture<T?> {
+        if (!allows()) return CompletableFuture.completedFuture(null)
         val admission = Any()
         var cancelled = false
         val result = object : CompletableFuture<T?>() {
@@ -70,15 +94,14 @@ internal class ProvenancePublisherGate(
         }
         val dns = publicDns(address.host)
         result.whenComplete { _, _ -> if (result.isCancelled) dns.cancel(false) }
-        dns.whenComplete { public, failure ->
+        dns.whenComplete { peers, failure ->
             if (result.isDone) return@whenComplete
-            if (failure != null || public != true || !allows(address)) {
+            if (failure != null || peers.isNullOrEmpty() || !peers.all { isPublicPeer(it.address) } || !allows()) {
                 result.complete(null)
             } else {
                 try {
-                    // Cancellation and handing the document to the guard share one admission point.
                     val request = synchronized(admission) {
-                        if (cancelled || result.isDone) null else guardedRead()
+                        if (cancelled || result.isDone) null else guardedRead(peers)
                     } ?: return@whenComplete
                     result.whenComplete { _, _ -> if (result.isCancelled) request.cancel(false) }
                     request.whenComplete { value, readFailure ->

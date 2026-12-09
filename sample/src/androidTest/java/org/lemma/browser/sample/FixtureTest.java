@@ -261,8 +261,20 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B30MenuFixture.imageProvenance(activity, getInstrumentation()));
     }
 
+    public void testB37PublicReadServiceRejectsPrivatePeersAndRevokedRules() {
+        org.lemma.browser.core.ProvenanceReadFixture.verify(getInstrumentation().getTargetContext());
+    }
+
+    public void testB37LensPostRequiresLiveOwnerVote() {
+        org.lemma.browser.core.ProvenanceUploadFixture.verify(getInstrumentation().getTargetContext());
+    }
+
     public void testB37ChatImageIsReencodedWithoutExif() {
         B37ImageFixture.reencode(getInstrumentation());
+    }
+
+    public void testB37CanaryLoadsLiveOwnerRuleInputs() {
+        B37CanaryRulesFixture.verify(getActivity());
     }
 
     public void testB30MenuAndSelectionAccessibilityAt200Percent() throws Exception {

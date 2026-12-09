@@ -1,0 +1,14 @@
+{
+  "manifest_version": 2,
+  "name": "Lemma owner-approved Lens upload",
+  "version": "1.0",
+  "browser_specific_settings": { "gecko": { "id": "provenance-lens-upload@lemma.invalid" } },
+  "background": { "scripts": ["background.js"], "persistent": true },
+  "permissions": ["geckoViewAddons", "nativeMessaging", "webRequest", "webRequestBlocking", "<all_urls>"],
+  "experiment_apis": {
+    "lemmaLensUpload": {
+      "schema": "upload-api.json",
+      "parent": { "scopes": ["addon_parent"], "paths": [["lemmaLensUpload"]], "script": "upload-api.js" }
+    }
+  }
+}

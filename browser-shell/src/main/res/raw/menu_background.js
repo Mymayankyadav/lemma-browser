@@ -2,7 +2,7 @@
 browser.lemmaOwnerMenu.initialize();
 
 const imageRoutes = new Map();
-const imageOperations = new Set(['provenance-context', 'provenance-image-proof', 'provenance-pixels',
+const imageOperations = new Set(['provenance-context', 'provenance-pixels',
   'resource-ack', 'resource-cancel']);
 let imageConnection;
 

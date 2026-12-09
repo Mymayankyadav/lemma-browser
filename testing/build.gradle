@@ -27,6 +27,7 @@ sourceSets {
         kotlin.srcDir('guard/kotlin')
     }
     recipeTest {
+        kotlin.srcDir(rootProject.file('sample/src/main/kotlin'))
         kotlin.srcDir(rootProject.file('guard-extension/guard/src/policy/kotlin'))
         kotlin.srcDir(rootProject.file('lookups/src/recipes/kotlin'))
         kotlin.srcDir('src/test/recipe/kotlin')
@@ -186,7 +187,8 @@ def provenanceJvmTest = tasks.register('provenanceJvmTest', JavaExec) {
 def provenanceFixtureTest = tasks.register('provenanceFixtureTest', Exec) {
     group = 'verification'
     description = 'Checks the shipped provenance reader and the owner image bridge.'
-    commandLine 'node', '--test', 'provenance/provenance.test.mjs'
+    commandLine 'node', '--test', 'provenance/provenance.test.mjs', 'provenance/lens-upload.test.mjs',
+        'provenance/peer.test.mjs'
     timeout.set(browserFixtureTimeout)
 }
 

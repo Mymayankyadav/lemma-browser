@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { browserAvailable, evaluateFixture } from '../chromium-fixture.mjs';
+import { bridge } from '../guard/test-bridge.mjs';
 import { pages } from '../traps/pages.mjs';
 
 const reader = await readFile(new URL('../../lookups/src/document-reader/assets/lemma-guard/document-reader.js', import.meta.url), 'utf8');
@@ -11,6 +12,28 @@ const actor = await readFile(new URL('../../browser-shell/src/main/res/raw/menu_
 const background = await readFile(new URL('../../browser-shell/src/main/res/raw/menu_background.js', import.meta.url), 'utf8');
 const image = 'https://images.example.com/harbour.jpg';
 const publisher = 'https://publisher.example.com/article';
+
+async function guardedFixturePage(entry) {
+  const guard = bridge(message => {
+    assert.equal(message.action, 'lookup-redirect');
+    return { id: message.id, epoch: message.epoch, decision: 'allow' };
+  });
+  await guard.configure('read-document', { document: entry.url, redirectRoute: entry.redirectRoute });
+  let url = entry.url;
+  const request = () => guard.request({ method: 'GET', type: 'main_frame', requestId: 'fixture', tabId: 1, url });
+  assert.deepEqual(await request(), { cancel: false });
+  if (entry.redirect) {
+    const responseHeaders = [{ name: 'Location', value: entry.redirect }];
+    assert.equal(await guard.headers({ requestId: 'fixture', url, statusCode: 302, responseHeaders }), undefined);
+    url = new URL(responseHeaders[0].value, url).href;
+    assert.deepEqual(await request(), { cancel: false });
+  }
+  const response = await guard.headers({
+    requestId: 'fixture', url, statusCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+  });
+  const csp = response.responseHeaders.find(header => header.name === 'Content-Security-Policy').value;
+  return { url, csp, html: entry.html, config: entry.config };
+}
 
 test('read-only provider and publisher fixtures preserve exact evidence and drop unrelated captions',
   { skip: !browserAvailable && 'Chromium is unavailable' }, async () => {
@@ -26,8 +49,10 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
       html: '<main><a class="iusc" href="/images/detail" m=\'' +
         JSON.stringify({ purl: publisher, murl: image }) + '\'>Original photo</a></main>',
     }, {
-      url: 'https://www.google.com/search?udm=26',
-      config: { imageProvenance: 'matches', engine: 'GOOGLE_LENS' },
+      url: 'https://lens.google.com/uploadbyurl?url=' + encodeURIComponent(image),
+      redirectRoute: 'https://www.google.com/search',
+      redirect: 'https://www.google.com/search?udm=26&vsrid=fixture',
+      config: { imageProvenance: 'matches', engine: 'GOOGLE_LENS', image },
       html: '<main role="main"><section><h2>Exact matches</h2><a href="/url?q=' + encodeURIComponent(publisher) +
         '">Photo archive <img src="' + image + '"></a></section></main>',
     }, {
@@ -59,14 +84,15 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
         '<span itemprop="name">Riley Example</span></span></figcaption></figure></main>' +
         '<footer><a rel="license" href="https://example.com/text-license">Licence for site text</a></footer>',
     }];
+    const admitted = await Promise.all(cases.map(guardedFixturePage));
     const outputs = await evaluateFixture(`(async () => {
-      const cases = ${JSON.stringify(cases)};
+      const cases = ${JSON.stringify(admitted)};
       const results = [];
       for (const entry of cases) {
         results.push(await new Promise(resolve => {
           const location = new URL(entry.url);
           document.open();
-          document.write('<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;">' + entry.html);
+          document.write('<meta http-equiv="Content-Security-Policy" content="' + entry.csp + '">' + entry.html);
           document.close();
           const browser = { runtime: { async sendNativeMessage(app, message) {
             if (app !== 'lemma_reader') throw new Error('Unexpected native app');

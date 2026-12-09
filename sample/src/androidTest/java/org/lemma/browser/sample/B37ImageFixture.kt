@@ -1,31 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.app.Activity
+import android.app.AlertDialog
 import android.app.Instrumentation
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import java.net.URI
-import java.util.concurrent.CompletableFuture
-import org.lemma.browser.lookups.ImageMatch
-import org.lemma.browser.lookups.ImageSearchEngine
 import org.lemma.browser.lookups.ImageExifReader
-import org.lemma.browser.lookups.LensUpload
-import org.lemma.browser.lookups.ProvenanceDocuments
-import org.lemma.browser.lookups.ProvenanceInput
 import org.lemma.browser.lookups.ProvenanceRun
-import org.lemma.browser.lookups.PublisherEvidence
 import org.lemma.browser.shell.provenance.ProvenanceImages
 
 object B37ImageFixture {
-    internal fun promptRun(input: ProvenanceInput): ProvenanceRun = ProvenanceRun(input, object : ProvenanceDocuments {
-        override fun search(engine: ImageSearchEngine, address: URI): CompletableFuture<List<ImageMatch>> =
-            throw AssertionError("Declining the upload must not search")
-
-        override fun allowsPublisher(address: URI): Boolean = false
-
-        override fun readPublisher(address: URI, imageCandidates: Set<URI>): CompletableFuture<PublisherEvidence?> =
-            throw AssertionError("Declining the upload must not read a publisher")
-    }, LensUpload { throw AssertionError("Declining the upload must not send pixels") })
+    /** Two synthetic callers of the installed canary action, pending the B34 Companion join. */
+    internal fun showEntries(activity: Activity, find: () -> Unit) {
+        AlertDialog.Builder(activity).setTitle("Ask about this image")
+            .setItems(arrayOf("Where is this from", "Image")) { _, _ -> find() }.show()
+    }
 
     @JvmStatic
     fun reencode(instrumentation: Instrumentation) {

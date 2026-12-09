@@ -58,6 +58,83 @@ test('only HTML arrives at the reader, with scripts, form posts and page refresh
   assert.deepEqual(await guard.headers({ requestId: '1', statusCode: 200, responseHeaders: html }), { cancel: true });
 });
 
+const lensStart = 'https://lens.google.com/uploadbyurl?url=https%3A%2F%2Fimages.example.com%2Fharbour.jpg';
+const lensRoute = 'https://www.google.com/search';
+const lensResult = lensRoute + '?udm=26&request=fixture';
+function redirectResponse(url, location, statusCode = 302) {
+  return {
+    url, requestId: '1', statusCode,
+    responseHeaders: [{ name: 'Location', value: location }],
+  };
+}
+
+test('lookup follows only the returned GET on the configured origin and path, once in the same navigation', async () => {
+  const guard = bridge(message => {
+    assert.equal(message.action, 'lookup-redirect');
+    assert.equal(message.document, lensResult);
+    return { id: message.id, epoch: message.epoch, decision: 'allow' };
+  });
+  await guard.configure('read-document', { document: lensStart, redirectRoute: lensRoute });
+  assert.deepEqual(await guard.request(details(lensStart)), { cancel: false });
+  assert.deepEqual(await guard.request(details(lensResult)), { cancel: true });
+  assert.equal(await guard.headers(redirectResponse(lensStart, lensResult)), undefined);
+  for (const other of [
+    details(lensRoute + '?udm=26&request=different'),
+    details(lensResult, { id: '2' }), details(lensResult, { type: 'sub_frame' }),
+    details(lensResult, { method: 'POST' }), { ...details(lensResult), tabId: 2 },
+  ]) assert.deepEqual(await guard.request(other), { cancel: true });
+  assert.equal(guard.holds.length, 0);
+  assert.deepEqual(await guard.request(details(lensResult)), { cancel: false });
+  assert.equal(guard.holds.length, 1);
+  assert.deepEqual(guard.audits().filter(a => a.allow).map(a => [a.method, a.destination, a.reason]), [
+    ['GET', 'https://lens.google.com', 'lookup-document'], ['GET', 'https://www.google.com', 'lookup-redirect'],
+  ]);
+  assert.deepEqual(await guard.headers(redirectResponse(lensResult, lensRoute + '?again')), { cancel: true });
+  assert.deepEqual(await guard.request(details(lensResult)), { cancel: true });
+});
+
+test('lookup denies undeclared redirects and revocation before the redirected GET', async () => {
+  let permitted = true;
+  const guard = bridge(message => {
+    const allowed = permitted && new URL(message.document).searchParams.get('udm') === '26';
+    return { id: message.id, epoch: message.epoch, decision: allowed ? 'allow' : 'block' };
+  });
+  async function start() {
+    await guard.configure('read-document', { document: lensStart, redirectRoute: lensRoute });
+    assert.deepEqual(await guard.request(details(lensStart)), { cancel: false });
+  }
+  for (const target of [
+    'https://www.google.com/other', 'https://www.google.com/search/extra', 'https://other.example.com/search',
+    'https://www.google.com:444/search', 'http://www.google.com/search', 'https://user@www.google.com/search',
+    'https://www.google.com/search#section', '',
+  ]) {
+    await start();
+    assert.deepEqual(await guard.headers(redirectResponse(lensStart, target)), { cancel: true });
+    assert.deepEqual(await guard.request(details(lensResult)), { cancel: true });
+  }
+  await guard.configure('read-document', { document: lensStart });
+  assert.deepEqual(await guard.request(details(lensStart)), { cancel: false });
+  assert.deepEqual(await guard.headers(redirectResponse(lensStart, lensResult)), { cancel: true });
+  await start();
+  assert.deepEqual(await guard.headers(redirectResponse(lensStart, lensResult, 304)), { cancel: true });
+  await start();
+  const duplicate = redirectResponse(lensStart, lensResult);
+  duplicate.responseHeaders.push({ name: 'Location', value: 'https://other.example.com/search' });
+  assert.deepEqual(await guard.headers(duplicate), { cancel: true });
+  assert.equal(guard.holds.length, 0);
+  await start();
+  const wrongQuery = lensRoute + '?udm=2&request=fixture';
+  assert.equal(await guard.headers(redirectResponse(lensStart, wrongQuery)), undefined);
+  assert.deepEqual(await guard.request(details(wrongQuery)), { cancel: true });
+  assert.equal(guard.holds.at(-1).document, wrongQuery);
+  await start();
+  assert.equal(await guard.headers(redirectResponse(lensStart, lensResult)), undefined);
+  permitted = false;
+  assert.deepEqual(await guard.request(details(lensResult)), { cancel: true });
+  assert.equal(guard.audits().at(-1).reason, 'rule-block');
+  assert.equal(guard.audits().some(a => a.allow && a.destination === 'https://www.google.com'), false);
+});
+
 test('command schema closes the request shape around open and a returned-link token', async () => {
   const schema = JSON.parse(await readFile(new URL('../../lookups/lookup-command.schema.json', import.meta.url)));
   const variants = Object.fromEntries(schema.oneOf.map(variant => [variant.properties.action.const, variant]));

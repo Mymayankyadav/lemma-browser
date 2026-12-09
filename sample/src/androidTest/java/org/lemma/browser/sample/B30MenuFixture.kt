@@ -34,8 +34,6 @@ import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroupColour
 import org.lemma.browser.shell.R as ShellR
-import org.lemma.browser.shell.provenance.BrowserProvenance
-import org.lemma.browser.shell.provenance.ProvenanceActions
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference
@@ -213,14 +211,17 @@ object B30MenuFixture {
     @JvmStatic
     fun imageProvenance(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
-            val provenance = instrumentation.onUi {
-                BrowserProvenance(activity, run.tray, B37ImageFixture::promptRun,
-                    ProvenanceActions({}, { false }))
+            val previous = instrumentation.onUi {
+                val host = run.tray.menuHost
+                val find = checkNotNull(host.findImageSource) { "Canary did not install the B30 image hook" }
+                host.askAbout.also {
+                    host.askAbout = { request -> B37ImageFixture.showEntries(activity) { find(request.context) } }
+                }
             }
             try {
                 checkImageProvenancePrompts(run)
             } finally {
-                instrumentation.onUi { provenance.close() }
+                instrumentation.onUi { run.tray.menuHost.askAbout = previous }
             }
         }
 

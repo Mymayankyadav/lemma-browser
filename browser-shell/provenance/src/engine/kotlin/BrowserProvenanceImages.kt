@@ -12,14 +12,13 @@ import org.lemma.browser.lookups.ImagePageMap
 import org.lemma.browser.lookups.LocalProvenanceImage
 import org.lemma.browser.lookups.ProvenancePageReview
 import org.lemma.browser.lookups.ProvenanceRun
-import org.lemma.browser.lookups.PublicImageUrl
 import org.lemma.browser.lookups.allowsImageProvenancePage
 import org.lemma.browser.lookups.provenanceReviewElements
 import org.mozilla.geckoview.WebExtension
 
 data class SelectedProvenanceImage(
     val pageMap: ImagePageMap?,
-    val publicImage: PublicImageUrl?,
+    val imageAddress: String?,
     val localImage: LocalProvenanceImage,
 )
 
@@ -47,7 +46,7 @@ class BrowserProvenanceImages(context: Context) {
             val fields = value?.optJSONObject("map")
             val frame = fields?.string("page")?.takeIf(::allowsImageProvenancePage)?.let(URI::create)
             val currentSource = value?.string("image")
-            if (result.isDone || !isCurrent() || frame == null || fields == null ||
+            if (result.isDone || !isCurrent() || frame == null ||
                 image != null && image != currentSource) {
                 result.complete(null)
             } else {
@@ -56,16 +55,7 @@ class BrowserProvenanceImages(context: Context) {
                 val local = LocalProvenanceImage {
                     if (isCurrent()) ProvenanceImageInbox.raster(token) else CompletableFuture.completedFuture(null)
                 }
-                if (!PublicImageUrl.canVerify(currentSource)) result.complete(SelectedProvenanceImage(mapped, null, local))
-                else {
-                    val proof = ProvenanceImageInbox.message(token, "provenance-image-proof")
-                    result.whenComplete { _, _ -> if (result.isCancelled) proof.cancel(false) }
-                    proof.whenComplete { response, _ ->
-                        if (!isCurrent()) result.complete(null)
-                        else result.complete(SelectedProvenanceImage(mapped,
-                            PublicImageUrl.verify(currentSource) { response?.optBoolean("publicImage") == true }, local))
-                    }
-                }
+                result.complete(SelectedProvenanceImage(mapped, currentSource, local))
             }
         }
         return result

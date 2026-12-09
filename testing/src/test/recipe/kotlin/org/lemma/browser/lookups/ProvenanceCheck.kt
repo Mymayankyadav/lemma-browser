@@ -18,9 +18,12 @@ object ProvenanceCheck {
     @JvmStatic
     fun main(args: Array<String>) {
         imageUrlsArePublicAndEncoded()
+        verifiesBeforeDisclosingTheImageUrl()
         finishesSourcesAndQuotes()
         followsIndependentPublisherWhenAdmitted()
         ProvenancePublisherRuleCheck.run()
+        LensUploadPermitCheck.run()
+        CanaryProvenanceRuleCheck.run()
         requiresANewOwnerTap()
         localImageStaysLocalWithoutAnUploadGuard()
         cancellationRetiresReadsAndConsent()
@@ -57,6 +60,39 @@ object ProvenanceCheck {
             "https://images.example.com/%252fphoto.jpg")) {
             check(PublicImageUrl.verify(address) { error("Non-public URL was probed: $address") } == null)
         }
+    }
+
+    private fun verifiesBeforeDisclosingTheImageUrl() {
+        val rig = Rig(imageProof = CompletableFuture())
+        val start = rig.startPublic(null).start()
+        check(!start.isDone && rig.probes == listOf(URI(direct)) && rig.searches.isEmpty())
+        rig.imageProof.complete(true)
+        (start.join() as ProvenanceStart.Searching).result.join()
+        check(rig.searches.map { it.first } == ImageSearchEngine.entries)
+
+        val failed = Rig(imageProof = CompletableFuture())
+        val retained = LocalProvenanceImage { error("Pixels were read before consent") }
+        val input = ProvenanceInput(false, null, direct, retained)
+        val first = failed.create(input)
+        val state = first.start()
+        failed.imageProof.completeExceptionally(IllegalStateException("Image unavailable"))
+        val consent = state.join() as ProvenanceStart.AwaitingUpload
+        first.declineUpload(consent)!!.join()
+        check(failed.searches.isEmpty() && failed.uploads == 0)
+        check(failed.create(input).start().join() is ProvenanceStart.AwaitingUpload)
+        check(failed.probes.size == 2)
+
+        val stopped = Rig(imageProof = CompletableFuture())
+        val run = stopped.create(input)
+        val pending = run.start()
+        run.close()
+        check(stopped.imageProof.isCancelled && pending.join() == ProvenanceStart.Unavailable)
+        check(stopped.searches.isEmpty())
+        val ineligible = Rig()
+        check(ineligible.create(input.copy(imageAddress = "https://images.example.com/a?token=fixture")).start().join()
+            is ProvenanceStart.AwaitingUpload)
+        check(ineligible.create(input.copy(isPrivateTab = true)).start().join() == ProvenanceStart.Unavailable)
+        check(ineligible.probes.isEmpty() && ineligible.searches.isEmpty())
     }
 
     private fun finishesSourcesAndQuotes() {
@@ -132,10 +168,10 @@ object ProvenanceCheck {
     private fun requiresANewOwnerTap() {
         val rig = Rig(matches = listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE)))
         val first = rig.startLocal()
-        val request = first.start() as ProvenanceStart.AwaitingUpload
+        val request = first.start().join() as ProvenanceStart.AwaitingUpload
         check(rig.localReads == 0 && rig.uploads == 0 && rig.searches.isEmpty())
         val second = rig.startLocal()
-        val secondRequest = second.start() as ProvenanceStart.AwaitingUpload
+        val secondRequest = second.start().join() as ProvenanceStart.AwaitingUpload
         check(second.approveUpload(request) == null)
         check(rig.localReads == 0 && rig.uploads == 0)
         val card = checkNotNull(first.approveUpload(request)).join()
@@ -148,17 +184,17 @@ object ProvenanceCheck {
         check(second.approveUpload(secondRequest) == null)
         check(rig.localReads == 1 && rig.uploads == 1)
         val again = rig.startLocal()
-        val thirdRequest = again.start() as ProvenanceStart.AwaitingUpload
+        val thirdRequest = again.start().join() as ProvenanceStart.AwaitingUpload
         check(rig.uploads == 1)
         checkNotNull(again.approveUpload(thirdRequest)).join()
         check(rig.uploads == 2 && rig.localReads == 2)
-        check(rig.startLocal(true).start() == ProvenanceStart.Unavailable)
+        check(rig.startLocal(true).start().join() == ProvenanceStart.Unavailable)
         check(rig.uploads == 2)
         val exact = Rig(listOf(ImageMatch(original, ImageMatchKind.SAME_IMAGE, matchedImage = variant)),
             mapOf(original to PublisherEvidence(original, "Archive", listOf("The harbour opened in summer."),
                 creditsOriginal = true, showsSelectedImage = true, citedImage = variant)))
         val approved = exact.startLocal()
-        val explicitTap = approved.start() as ProvenanceStart.AwaitingUpload
+        val explicitTap = approved.start().join() as ProvenanceStart.AwaitingUpload
         val exactCard = checkNotNull(approved.approveUpload(explicitTap)).join()
         check(exact.requestedImages[original] == setOf(variant))
         check(exactCard.original?.source == original && exactCard.quotes.single().source == original)
@@ -168,17 +204,26 @@ object ProvenanceCheck {
         val pending = CompletableFuture<List<ImageMatch>>()
         val rig = Rig(pendingSearch = pending)
         val public = rig.startPublic(null)
-        val state = public.start() as ProvenanceStart.Searching
+        val state = public.start().join() as ProvenanceStart.Searching
         check(rig.searches.size == 1)
         public.close()
         check(state.result.isCancelled && pending.isCancelled && rig.searches.size == 1)
         val local = rig.startLocal()
-        val consent = local.start() as ProvenanceStart.AwaitingUpload
+        val consent = local.start().join() as ProvenanceStart.AwaitingUpload
         local.close()
         check(local.approveUpload(consent) == null && rig.uploads == 0)
+        val pixels = byteArrayOf(-1, -40, -1, -39)
+        val sending = CompletableFuture<URI?>()
+        val uploading = ProvenanceRun(ProvenanceInput(false, null, localImage = LocalProvenanceImage {
+            CompletableFuture.completedFuture(pixels)
+        }), rig, LensUpload { sending })
+        val tap = uploading.start().join() as ProvenanceStart.AwaitingUpload
+        val afterTap = checkNotNull(uploading.approveUpload(tap))
+        uploading.close()
+        check(sending.isCancelled && afterTap.isCancelled && pixels.all { it == 0.toByte() })
         val falseReceipt = Rig(lensReceipt = URI("https://facecheck.id/search?fixture=1"))
         val declined = falseReceipt.startLocal()
-        val token = declined.start() as ProvenanceStart.AwaitingUpload
+        val token = declined.start().join() as ProvenanceStart.AwaitingUpload
         val result = checkNotNull(declined.approveUpload(token)).join()
         check(result.unavailable == setOf(ImageSearchEngine.GOOGLE_LENS))
         check(falseReceipt.searches.isEmpty())
@@ -223,20 +268,27 @@ object ProvenanceCheck {
         check(ImageExifReader.read(jpeg.copyOf(32).inputStream()) == null)
     }
 
-    private fun searching(run: ProvenanceRun) = (run.start() as ProvenanceStart.Searching).result.join()
+    private fun searching(run: ProvenanceRun) = (run.start().join() as ProvenanceStart.Searching).result.join()
 
     private class Rig(
         val matches: List<ImageMatch> = emptyList(),
         val sources: Map<URI, PublisherEvidence> = emptyMap(),
         val pendingSearch: CompletableFuture<List<ImageMatch>>? = null,
+        val imageProof: CompletableFuture<Boolean> = CompletableFuture.completedFuture(true),
         val lensReceipt: URI = URI("https://lens.google.com/search?p=fixture"),
         val publisherAdmission: (URI) -> Boolean = { true },
     ) : ProvenanceDocuments {
+        val probes = mutableListOf<URI>()
         val searches = mutableListOf<Pair<ImageSearchEngine, URI>>()
         val reads = mutableListOf<URI>()
         val requestedImages = mutableMapOf<URI, Set<URI>>()
         var localReads = 0
         var uploads = 0
+
+        override fun verifyImage(address: URI): CompletableFuture<Boolean> {
+            probes += address
+            return imageProof
+        }
 
         override fun search(engine: ImageSearchEngine, address: URI): CompletableFuture<List<ImageMatch>> {
             searches += engine to address
@@ -255,7 +307,7 @@ object ProvenanceCheck {
         }
 
         fun startPublic(map: ImagePageMap?) = create(
-            ProvenanceInput(false, map, checkNotNull(PublicImageUrl.verify(direct) { true })),
+            ProvenanceInput(false, map, direct),
         )
 
         fun startLocal(privateTab: Boolean = false) = create(ProvenanceInput(privateTab, null,
@@ -264,7 +316,7 @@ object ProvenanceCheck {
                 CompletableFuture.completedFuture(byteArrayOf(-1, -40, -1, -39))
             }))
 
-        private fun create(input: ProvenanceInput) = ProvenanceRun(input, this, LensUpload {
+        fun create(input: ProvenanceInput) = ProvenanceRun(input, this, LensUpload {
             check(it.contentEquals(byteArrayOf(-1, -40, -1, -39)))
             uploads++
             CompletableFuture.completedFuture(lensReceipt)

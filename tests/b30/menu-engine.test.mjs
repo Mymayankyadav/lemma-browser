@@ -436,6 +436,20 @@ test('replacing a transfer settles it and its old timeout cannot cancel the newe
   assert.equal(current.cancelled, -1);
 });
 
+test('the provenance menu returns local context without opening a Personal image channel', async () => {
+  const address = 'https://images.example.com/swatch.png';
+  const e = engine('img', { currentSrc: address });
+  Object.assign(e.document, { documentURI: 'https://publisher.example.com/article', title: 'Swatch', querySelector: () => null });
+  await e.press();
+  const [selection] = await e.command('provenance-context');
+  assert.equal(selection.image, address);
+  assert.equal(selection.map.title, 'Swatch');
+  const [proof] = await e.command('provenance-image-proof');
+  assert.equal(proof?.ok, false);
+  assert.equal(e.dnsQueries.length, 0);
+  assert.equal(e.channels.length, 0);
+});
+
 test('reverse search keeps profile protection, omits credentials and proves the public DNS and connection peer', async () => {
   const e = engine('img', { currentSrc: 'https://images.fixture.test/swatch.png' });
   e.document.nodePrincipal.originAttributes.privateBrowsingId = 1;

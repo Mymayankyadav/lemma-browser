@@ -5,6 +5,8 @@ import java.net.URI
 import java.util.concurrent.CompletableFuture
 
 interface ProvenanceDocuments {
+    /** Checks an image anonymously in the same guarded public lookup as the provider reads. */
+    fun verifyImage(address: URI): CompletableFuture<Boolean>
     fun search(engine: ImageSearchEngine, address: URI): CompletableFuture<List<ImageMatch>>
     /** The guarded transport declares admitted publishers before they spend the run's read budget. */
     fun allowsPublisher(address: URI): Boolean
@@ -27,7 +29,7 @@ fun interface LensUpload {
 data class ProvenanceInput(
     val isPrivateTab: Boolean,
     val context: ImagePageMap?,
-    val publicImage: PublicImageUrl? = null,
+    val imageAddress: String? = null,
     val localImage: LocalProvenanceImage? = null,
     val exif: ImageExif? = null,
 )
@@ -51,15 +53,32 @@ class ProvenanceRun(
     private val context by lazy { ProvenanceEvidence.map(input.context) }
 
     @Synchronized
-    fun start(): ProvenanceStart {
-        if (started || result.isDone || input.isPrivateTab) return ProvenanceStart.Unavailable
-        started = true
-        val image = input.publicImage
-        if (image != null) {
-            val queries = ImageSearchEngine.entries.map { it to it.search(image) }
-            lookUp(queries, image, mutableListOf(), linkedSetOf())
-            return ProvenanceStart.Searching(result)
+    fun start(): CompletableFuture<ProvenanceStart> {
+        if (started || result.isDone || input.isPrivateTab) {
+            return CompletableFuture.completedFuture(ProvenanceStart.Unavailable)
         }
+        started = true
+        val candidate = ProvenanceAddresses.image(input.imageAddress)
+            ?: return CompletableFuture.completedFuture(startLocal())
+        val proof = try {
+            documents.verifyImage(candidate)
+        } catch (_: RuntimeException) {
+            return CompletableFuture.completedFuture(startLocal())
+        }
+        pending.add(proof)
+        return proof.handle { reachable, _ ->
+            synchronized(this) {
+                pending.remove(proof)
+                if (result.isDone) return@synchronized ProvenanceStart.Unavailable
+                val image = PublicImageUrl.verify(input.imageAddress) { reachable == true }
+                    ?: return@synchronized startLocal()
+                lookUp(ImageSearchEngine.entries.map { it to it.search(image) }, image, mutableListOf(), linkedSetOf())
+                ProvenanceStart.Searching(result)
+            }
+        }
+    }
+
+    private fun startLocal(): ProvenanceStart {
         if (input.localImage == null || lens == null) {
             val unavailable = if (input.localImage != null) setOf(ImageSearchEngine.GOOGLE_LENS) else emptySet()
             report(emptyList(), emptyList(), unavailable)
@@ -77,8 +96,14 @@ class ProvenanceRun(
             if (image == null || image.size !in 4..MAX_JPEG_BYTES) {
                 report(emptyList(), emptyList(), setOf(ImageSearchEngine.GOOGLE_LENS))
             } else {
-                observe({ upload.send(image) }, null) { receipt ->
-                    image.fill(0)
+                observe({
+                    try {
+                        upload.send(image).also { sending -> sending.whenComplete { _, _ -> image.fill(0) } }
+                    } catch (error: RuntimeException) {
+                        image.fill(0)
+                        throw error
+                    }
+                }, null) { receipt ->
                     if (receipt == null || !ImageSearchEngine.GOOGLE_LENS.owns(receipt) || receipt.path != "/search") {
                         report(emptyList(), emptyList(), setOf(ImageSearchEngine.GOOGLE_LENS))
                     } else {

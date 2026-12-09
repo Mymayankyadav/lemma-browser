@@ -2,9 +2,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
     <string name="provenance_title">Where is this image from?</string>
-    <string name="provenance_ask_image">Ask about this image</string>
-    <string name="provenance_suggestion">Where is this from</string>
-    <string name="provenance_image_chip">Image</string>
+    <string name="provenance_menu_action">Find where this image comes from</string>
     <string name="provenance_reading">Reading image context…</string>
     <string name="provenance_searching">Looking for image sources…</string>
     <string name="provenance_unavailable">Image provenance is unavailable here.</string>

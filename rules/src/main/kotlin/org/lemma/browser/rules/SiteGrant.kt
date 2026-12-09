@@ -61,6 +61,25 @@ data class SiteGrant(
         /** 9999-12-31T23:59:59Z. */
         const val UNTIL_REVOKED_EXPIRES_AT_EPOCH_SECOND = 253_402_300_799L
         private const val MAX_SESSION_LIFETIME_SECONDS = 86_400L
+
+        /** Exact B27 signed frame transported by the phone. Signature verification stays in PhoneAuthority. */
+        fun fromSigningBytes(bytes: ByteArray): SiteGrant? {
+            if (bytes.size !in 1..1024) return null
+            val fields = bytes.toString(US_ASCII).split('\n')
+            if (fields.size != 12 || fields.first() != "org.lemma.browser.rules/site-grant/v1" ||
+                fields.last().isNotEmpty()
+            ) return null
+            val origin = Origin.parse(fields[4]) ?: return null
+            val group = SiteGroup.entries.firstOrNull { it.wireName == fields[5] } ?: return null
+            val duration = when (fields[6]) {
+                "session" -> SiteGrantDuration.Session(fields[7])
+                "until-revoked" -> SiteGrantDuration.UntilRevoked
+                else -> return null
+            }
+            val grant = SiteGrant(fields[1], fields[2], fields[3], origin, group, duration,
+                fields[8].toLongOrNull() ?: return null, fields[9].toLongOrNull() ?: return null, fields[10])
+            return grant.takeIf { it.isValid() && it.signingBytes().contentEquals(bytes) }
+        }
     }
 }
 

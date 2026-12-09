@@ -62,7 +62,10 @@ class GuardedDocumentService : Service() {
             require(extraction.length in 2..4096)
             val config = JSONObject(extraction).put("type", "read")
             val sink = AuditChannel(checkNotNull(data.getBundle("audit")))
-            owned = DocumentLoad(client, profile.id, uri, config, sink).also { load ->
+            val redirect = data.getString("redirectRoute")?.let { route ->
+                DocumentRedirect(route, checkNotNull(data.getBinder("redirectRule")))
+            }
+            owned = DocumentLoad(client, profile.id, uri, config, sink, redirect).also { load ->
                 DocumentProcess.active = load
                 load.start(applicationContext)
             }
@@ -141,6 +144,7 @@ private class DocumentLoad(
     private val uri: String,
     private val config: JSONObject,
     private val auditSink: AuditChannel,
+    private val redirect: DocumentRedirect?,
 ) : WebExtension.MessageDelegate {
     private val handler = Handler(Looper.getMainLooper())
     private val deadline = Runnable(::failed)
@@ -177,7 +181,7 @@ private class DocumentLoad(
             audited = true
             deliver()
         }, { failed() })
-        installed.document(uri, audit, auditSink).accept({
+        installed.document(uri, audit, auditSink, redirect).accept({
             if (active) {
                 try {
                     open(installed, engine)
@@ -197,8 +201,11 @@ private class DocumentLoad(
         tab.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                 GeckoResult<AllowOrDeny> =
-                if (active && !request.isRedirect && request.isDirectNavigation && request.uri == uri) GeckoResult.allow()
-                else installed.denyNavigation(auditSink, "lookup-navigation")
+                when {
+                    active && request.isRedirect && redirect?.matches(request.uri) == true -> GeckoResult.allow()
+                    active && !request.isRedirect && request.isDirectNavigation && request.uri == uri -> GeckoResult.allow()
+                    else -> installed.denyNavigation(auditSink, "lookup-navigation")
+                }
 
             override fun onSubframeLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                 GeckoResult<AllowOrDeny> = installed.denyNavigation(auditSink, "lookup-subframe")
@@ -220,7 +227,8 @@ private class DocumentLoad(
     override fun onMessage(nativeApp: String, raw: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
         if (!active || nativeApp != READER_APP || raw !is JSONObject ||
             sender.webExtension.id != guard?.extension?.id || sender.session !== session ||
-            !sender.isTopLevel || sender.url != uri || sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT
+            !sender.isTopLevel || sender.url != (redirect?.releasedDocument ?: uri) ||
+            sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT
         ) return null
         when (raw.opt("type")) {
             "ready" -> if (!ready) {

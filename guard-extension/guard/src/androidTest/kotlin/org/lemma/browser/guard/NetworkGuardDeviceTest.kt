@@ -11,6 +11,7 @@ import android.test.InstrumentationTestCase
 import android.view.InputDevice
 import android.view.MotionEvent
 import java.io.File
+import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -23,7 +24,9 @@ import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.guard.fixture.LoopbackFixture
+import org.lemma.browser.lookups.ImageSearchEngine
 import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
@@ -182,6 +185,50 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
             assertEquals(8, result.length())
             for (field in 0 until 8) assertEquals(uri, result.getString("link_$field"))
         }
+    }
+
+    fun testLookupRedirectRequiresALiveRuleAndItsOwnAuditBeforeExtraction() {
+        val route = "https://www.google.com/search"
+        val document = "$route?vsrid=fixture&udm=26"
+        val allowed = AtomicBoolean(true)
+        val checked = ConcurrentLinkedQueue<String>()
+        val rule = GuardChannel { code, request ->
+            if (code == GuardChannel.EVALUATE) Bundle().apply {
+                val target = checkNotNull(request.getString("document"))
+                checked.add(target)
+                putBoolean("allow", allowed.get() && ImageSearchEngine.GOOGLE_LENS.owns(URI(target)))
+            } else null
+        }
+        fun evaluate(redirect: DocumentRedirect, id: String, target: String): Decision {
+            val result = CompletableFuture<Decision>()
+            instrumentation.runOnMainSync {
+                redirect.evaluate(id, target).accept({ result.complete(checkNotNull(it)) },
+                    { result.completeExceptionally(checkNotNull(it)) })
+            }
+            return result.get(10, TimeUnit.SECONDS)
+        }
+        val revoked = DocumentRedirect(route, rule)
+        allowed.set(false)
+        assertEquals(Decision.BLOCKED, evaluate(revoked, "1", document))
+        assertFalse(revoked.release("1"))
+        assertNull(revoked.releasedDocument)
+
+        val redirect = DocumentRedirect(route, rule)
+        allowed.set(true)
+        val wrongQuery = "$route?vsrid=fixture&udm=2"
+        val unrelated = DocumentRedirect(route, rule)
+        assertEquals(Decision.BLOCKED, evaluate(unrelated, "6", wrongQuery))
+        assertFalse(unrelated.release("6"))
+        assertEquals(Decision.BLOCKED, evaluate(redirect, "2", "https://other.test/results"))
+        assertEquals(Decision.BLOCKED, evaluate(redirect, "3", "$route/other"))
+        assertEquals(Decision.ALLOW, evaluate(redirect, "4", document))
+        assertNull(redirect.releasedDocument)
+        assertFalse(redirect.release("other-audit"))
+        assertTrue(redirect.release("4"))
+        assertEquals(document, redirect.releasedDocument)
+        assertFalse(redirect.release("4"))
+        assertEquals(Decision.BLOCKED, evaluate(redirect, "5", "$route?again"))
+        assertEquals(listOf(document, wrongQuery, document), checked.toList())
     }
 
     fun testGuardOnlyTrapPagesAndNativeLatency() {

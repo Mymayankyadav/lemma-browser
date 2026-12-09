@@ -11,8 +11,6 @@ import org.lemma.browser.rules.RuleEngine
 /** Public reverse-image search accepts only an anonymously verified, unparameterized HTTPS image. */
 class PublicImageUrl private constructor(val uri: URI) {
     companion object {
-        fun canVerify(address: String?): Boolean = ProvenanceAddresses.image(address) != null
-
         fun verify(address: String?, anonymouslyReachable: (URI) -> Boolean): PublicImageUrl? {
             val uri = ProvenanceAddresses.image(address) ?: return null
             return uri.takeIf(anonymouslyReachable)?.let(::PublicImageUrl)

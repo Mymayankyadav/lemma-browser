@@ -21,6 +21,7 @@ import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.provenance.BrowserProvenance
 import org.lemma.browser.shell.provenance.ProvenanceActions
+import org.lemma.browser.shell.provenance.ProvenanceSelection
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 
@@ -29,7 +30,7 @@ class MainActivity : ComponentActivity() {
     private var aiFixture: AiFixturePanel? = null
     private var provenance: BrowserProvenance? = null
     private val chooseImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { provenance?.fromLocalImageChip(it) }
+        uri?.let { provenance?.findSource(ProvenanceSelection.File(it)) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,7 +58,7 @@ class MainActivity : ComponentActivity() {
                 } catch (_: ActivityNotFoundException) {
                     android.widget.Toast.makeText(this, R.string.provenance_source_unavailable, android.widget.Toast.LENGTH_SHORT).show()
                 }
-            }, saveToNotes = store::save))
+            }, saveToNotes = store::save), ownerRules = store::ownerRules)
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {

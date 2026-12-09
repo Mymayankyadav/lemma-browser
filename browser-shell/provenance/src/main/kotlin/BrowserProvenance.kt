@@ -4,8 +4,9 @@ package org.lemma.browser.shell.provenance
 import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
-import android.widget.Button
-import android.widget.LinearLayout
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import java.util.concurrent.CompletableFuture
 import org.lemma.browser.core.BrowserProvenanceImages
 import org.lemma.browser.guard.AuditDestination
@@ -23,7 +24,12 @@ import org.lemma.browser.shell.MenuGroup
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.R
 
-/** A canary host binds its existing menu and Companion actions to a single owner-scoped run. */
+sealed interface ProvenanceSelection {
+    data class Page(val context: MenuContext) : ProvenanceSelection
+    data class File(val uri: Uri) : ProvenanceSelection
+}
+
+/** All owner-visible entries use the same run and per-run consent sheet. */
 class BrowserProvenance(
     private val activity: Activity,
     private val browser: ManualTabView,
@@ -31,7 +37,7 @@ class BrowserProvenance(
     private val actions: ProvenanceActions,
 ) : AutoCloseable {
     private val images = BrowserProvenanceImages(activity)
-    private val findImage: (MenuContext) -> Unit = ::fromLongPress
+    private val findImage: (MenuContext) -> Unit = { findSource(ProvenanceSelection.Page(it)) }
     private var dialog: AlertDialog? = null
     private var run: ProvenanceRun? = null
     private var reading: CompletableFuture<*>? = null
@@ -41,41 +47,19 @@ class BrowserProvenance(
     init {
         browser.menuHost.findImageSource = findImage
         browser.menuRegistry.register(MenuTarget.IMAGE, MenuAction(
-            LOCAL_MENU_ID, MenuGroup.CONTEXT, activity.getString(R.string.provenance_title),
-            visible = { it.imageUrl == null && canAsk(it) }, handler = ::fromLongPress,
-        ))
-        browser.menuRegistry.register(MenuTarget.IMAGE, MenuAction(
-            COMPANION_MENU_ID, MenuGroup.CONTEXT, activity.getString(R.string.provenance_ask_image),
-            visible = { browser.menuHost.askAbout == null && canAsk(it) }, handler = ::showImageSuggestion,
+            LOCAL_MENU_ID, MenuGroup.CONTEXT, activity.getString(R.string.provenance_menu_action),
+            visible = { it.imageUrl == null && canAsk(it) }, handler = findImage,
         ))
     }
 
-    /** Companion Image suggestion and chip actions call these methods with their current selection. */
-    fun showImageSuggestion(context: MenuContext) {
-        if (!canAsk(context)) return
-        stop()
-        val row = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(Button(activity).apply {
-                setText(R.string.provenance_image_chip)
-                isAllCaps = false
-                setOnClickListener { fromImageChip(context) }
-            })
-            addView(Button(activity).apply {
-                setText(R.string.provenance_suggestion)
-                isAllCaps = false
-                setOnClickListener { fromImageSuggestion(context) }
-            })
+    fun findSource(selection: ProvenanceSelection) {
+        when (selection) {
+            is ProvenanceSelection.Page -> consult(selection.context)
+            is ProvenanceSelection.File -> consultFile(selection.uri)
         }
-        show(AlertDialog.Builder(activity).setTitle(R.string.provenance_ask_image).setView(row)
-            .setNegativeButton(R.string.provenance_close, null))
     }
 
-    fun fromImageSuggestion(context: MenuContext) = consult(context)
-    fun fromImageChip(context: MenuContext) = consult(context)
-
-    /** The Companion's gallery/screenshot picker supplies the local URI when its chip is invoked. */
-    fun fromLocalImageChip(uri: Uri) {
+    private fun consultFile(uri: Uri) {
         val tab = browser.selectedPersonalTab() ?: return
         if (closed || uri.scheme != "content") return
         stop()
@@ -91,17 +75,15 @@ class BrowserProvenance(
         } }
     }
 
-    private fun fromLongPress(context: MenuContext) {
-        if (canAsk(context)) consult(context)
-        else if (!context.isPrivate && browser.selectedPersonalTab() != null) unavailable()
-    }
-
     private fun canAsk(context: MenuContext): Boolean =
         !closed && !context.isPrivate && context.target == MenuTarget.IMAGE && context.targetToken != null &&
             allowsImageProvenancePage(context.url) && browser.selectedPersonalTab()?.address == context.url
 
     private fun consult(context: MenuContext) {
-        if (!canAsk(context)) return
+        if (!canAsk(context)) {
+            if (!closed && !context.isPrivate && browser.selectedPersonalTab() != null) unavailable()
+            return
+        }
         val tab = browser.selectedPersonalTab() ?: return
         stop()
         val current = generation
@@ -112,25 +94,38 @@ class BrowserProvenance(
             if (!current(current, tab)) return@runOnUiThread
             reading = null
             if (image == null) unavailable()
-            else begin(ProvenanceInput(false, image.pageMap, image.publicImage, image.localImage), current, tab)
+            else begin(ProvenanceInput(false, image.pageMap, image.imageAddress, image.localImage), current, tab)
         } }
     }
 
     private fun begin(input: ProvenanceInput, generation: Int, tab: ManualTabView.SelectedTab) {
-        val lookup = newRun(input)
-        run = lookup
-        when (val start = lookup.start()) {
-            ProvenanceStart.Unavailable -> unavailable()
-            is ProvenanceStart.Searching -> searching(start.result, generation, tab)
-            is ProvenanceStart.AwaitingUpload -> show(AlertDialog.Builder(activity)
-                .setMessage(R.string.provenance_upload_message)
-                .setPositiveButton(R.string.provenance_upload) { _, _ ->
-                    if (current(generation, tab)) lookup.approveUpload(start)?.let { searching(it, generation, tab) }
-                }
-                .setNegativeButton(R.string.provenance_skip_upload) { _, _ ->
-                    if (current(generation, tab)) lookup.declineUpload(start)?.let { searching(it, generation, tab) }
-                })
+        val lookup = try {
+            newRun(input)
+        } catch (_: RuntimeException) {
+            unavailable()
+            return
         }
+        run = lookup
+        lookup.start().whenComplete { start, _ -> activity.runOnUiThread {
+            if (!current(generation, tab)) return@runOnUiThread
+            when (start) {
+                null, ProvenanceStart.Unavailable -> unavailable()
+                is ProvenanceStart.Searching -> searching(start.result, generation, tab)
+                is ProvenanceStart.AwaitingUpload -> {
+                    val sheet = show(AlertDialog.Builder(activity).setMessage(R.string.provenance_upload_message)
+                        .setPositiveButton(R.string.provenance_upload) { _, _ ->
+                            if (current(generation, tab)) lookup.approveUpload(start)?.let { searching(it, generation, tab) }
+                        }
+                        .setNegativeButton(R.string.provenance_skip_upload) { _, _ ->
+                            if (current(generation, tab)) lookup.declineUpload(start)?.let { searching(it, generation, tab) }
+                        })
+                    sheet.window?.apply {
+                        setGravity(Gravity.BOTTOM)
+                        setLayout(MATCH_PARENT, WRAP_CONTENT)
+                    }
+                }
+            }
+        } }
     }
 
     private fun searching(
@@ -158,9 +153,10 @@ class BrowserProvenance(
     private fun unavailable() = show(AlertDialog.Builder(activity).setTitle(R.string.provenance_title)
         .setMessage(R.string.provenance_unavailable).setNegativeButton(R.string.provenance_close, null))
 
-    private fun show(builder: AlertDialog.Builder) {
+    private fun show(builder: AlertDialog.Builder): AlertDialog {
         dialog?.dismiss()
-        dialog = builder.setOnCancelListener { stop() }.show().also {
+        return builder.setOnCancelListener { stop() }.show().also {
+            dialog = it
             it.getButton(AlertDialog.BUTTON_POSITIVE)?.isAllCaps = false
             it.getButton(AlertDialog.BUTTON_NEGATIVE)?.isAllCaps = false
         }
@@ -181,19 +177,21 @@ class BrowserProvenance(
         stop()
         if (browser.menuHost.findImageSource === findImage) browser.menuHost.findImageSource = null
         browser.menuRegistry.unregister(LOCAL_MENU_ID)
-        browser.menuRegistry.unregister(COMPANION_MENU_ID)
     }
 
     companion object {
         private const val LOCAL_MENU_ID = "image.provenance-local"
-        private const val COMPANION_MENU_ID = "image.provenance-companion"
 
         fun install(
             activity: Activity, browser: ManualTabView, audit: AuditDestination, actions: ProvenanceActions,
             publisherPolicy: ProvenancePublisherPolicy? = null,
-        ): BrowserProvenance {
-            val documents = GuardedProvenance(activity, audit, publisherPolicy)
-            return BrowserProvenance(activity, browser, documents::run, actions)
-        }
+        ): BrowserProvenance = install(activity, browser, audit, actions) { publisherPolicy }
+
+        fun install(
+            activity: Activity, browser: ManualTabView, audit: AuditDestination, actions: ProvenanceActions,
+            ownerRules: () -> ProvenancePublisherPolicy?,
+        ): BrowserProvenance = BrowserProvenance(activity, browser, { input ->
+            GuardedProvenance(activity, audit, ownerRules()).run(input)
+        }, actions)
     }
 }

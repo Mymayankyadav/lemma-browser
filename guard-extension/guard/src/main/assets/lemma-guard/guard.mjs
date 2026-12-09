@@ -15,6 +15,24 @@ const GATEWAYS = [
 const CHECKOUT_RESOURCES = new Set(['stylesheet', 'image', 'font', 'script']);
 const DOCUMENT_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+const DOCUMENT_REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+function documentRedirect(details, request) {
+  if (!request.scope.redirectRoute || request.followed || details.url !== request.url ||
+      !DOCUMENT_REDIRECTS.has(details.statusCode)) return null;
+  const locations = (details.responseHeaders ?? []).filter(header => header.name.toLowerCase() === 'location');
+  if (locations.length !== 1) return null;
+  const location = locations[0].value;
+  if (typeof location !== 'string' || !/^[!-~]{1,6144}$/.test(location) || /[\\#]/.test(location)) return null;
+  try {
+    const target = new URL(location, request.url);
+    if (target.protocol === 'https:' && !target.username && !target.password &&
+        target.origin + target.pathname === request.scope.redirectRoute && !gatewayHost(target, [])) return target.href;
+  } catch {
+    // A malformed Location cannot open another document.
+  }
+  return null;
+}
 
 function networkUrl(value) {
   try {
@@ -310,10 +328,23 @@ export function installGuard(api, {
     if (scope.mode === 'read-document') {
       if (details.method !== 'GET') return finish(false, 'lookup-method');
       if (gatewayHost(url, [])) return finish(false, 'payment-gateway');
-      if (scope.admitted || details.type !== 'main_frame' || typeof details.requestId !== 'string' ||
-          url.protocol !== 'https:' || url.href !== scope.document) return finish(false, 'lookup-destination');
+      if (details.type !== 'main_frame' || typeof details.requestId !== 'string' ||
+          url.protocol !== 'https:') return finish(false, 'lookup-destination');
+      if (scope.admitted) {
+        const request = documents.get(details.requestId);
+        if (request?.scope !== scope || request.tabId !== details.tabId || request.next !== url.href) {
+          return finish(false, 'lookup-destination');
+        }
+        request.followed = true;
+        request.next = null;
+        request.url = url.href;
+        request.finish = finish;
+        return hold(connection.port, scope, { ...event, document: url.href }, 'lookup-redirect', started)
+          .then(([allow, reason]) => finish(allow, allow ? 'lookup-redirect' : reason));
+      }
+      if (url.href !== scope.document) return finish(false, 'lookup-destination');
       scope.admitted = true;
-      documents.set(details.requestId, { scope, finish });
+      documents.set(details.requestId, { scope, finish, url: url.href, tabId: details.tabId });
       return finish(true, 'lookup-document');
     }
     const routes = scope.mode === 'drive' ? scope.guarded.filter(route => matchesGuardedRoute(route, url, event.method)) : [];
@@ -355,7 +386,10 @@ export function installGuard(api, {
   api.webRequest.onHeadersReceived.addListener(details => {
     const request = documents.get(details.requestId);
     if (!request) return undefined;
-    if (request.scope !== active?.scope || details.statusCode < 200 || details.statusCode >= 300) {
+    if (request.scope !== active?.scope) return request.finish(false, 'lookup-response');
+    if (details.statusCode < 200 || details.statusCode >= 300) {
+      request.next = documentRedirect(details, request);
+      if (request.next) return undefined;
       return request.finish(false, 'lookup-response');
     }
     const headers = details.responseHeaders ?? [];

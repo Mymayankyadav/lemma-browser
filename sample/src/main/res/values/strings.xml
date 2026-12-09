@@ -19,4 +19,20 @@
     <string name="provenance_notes">Notes</string>
     <string name="provenance_no_notes">No saved notes</string>
     <string name="provenance_source_unavailable">Source unavailable</string>
+    <string name="provenance_blocked_origins">Sites blocked for image search</string>
+    <string name="provenance_blocked_origins_description">Separate exact HTTPS origins with spaces. Image searches cannot read or upload to these sites.</string>
+    <string name="provenance_enrollment">Enrolled phone for image lookups</string>
+    <string name="provenance_owner_id">Owner ID</string>
+    <string name="provenance_phone_id">Phone ID</string>
+    <string name="provenance_session_id">Active phone session ID</string>
+    <string name="provenance_rules_key">Enrolled A5 rules key ID</string>
+    <string name="provenance_rules_spki">A5 public key, SPKI in Base64</string>
+    <string name="provenance_approval_key">Enrolled A18 approval key ID</string>
+    <string name="provenance_approval_spki">A18 public key, SPKI in Base64</string>
+    <string name="provenance_site_grants">Signed site grants</string>
+    <string name="provenance_site_grant">Site grant</string>
+    <string name="provenance_grant_frame">B27 canonical statement, Base64</string>
+    <string name="provenance_grant_signature">Rules signature, Base64</string>
+    <string name="provenance_approval_signature">Passkey approval signature, Base64</string>
+    <string name="provenance_revoked_ids">Revoked grant IDs, separated by spaces</string>
 </resources>

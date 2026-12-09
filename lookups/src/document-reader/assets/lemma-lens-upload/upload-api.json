@@ -1,0 +1,14 @@
+[
+  {
+    "namespace": "lemmaLensUpload",
+    "functions": [
+      { "name": "prepare", "type": "function", "async": true,
+        "parameters": [{ "name": "length", "type": "integer" }] },
+      { "name": "append", "type": "function", "async": true,
+        "parameters": [{ "name": "offset", "type": "integer" }, { "name": "data", "type": "string" }] },
+      { "name": "send", "type": "function", "async": true, "parameters": [] },
+      { "name": "grant", "type": "function", "async": true, "parameters": [] },
+      { "name": "stop", "type": "function", "async": true, "parameters": [] }
+    ]
+  }
+]
