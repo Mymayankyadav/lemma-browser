@@ -41,7 +41,7 @@ class B30MenuStateTest {
     @Test fun backgroundTabPersistsOneSnapshotWithOriginalSelection() {
         val before = TabSnapshot(4, listOf(ManualTab("a"), ManualTab("b")), "a")
         val writes = mutableListOf<Pair<TabSnapshot, TabSnapshot>>()
-        val after = menuPersistBackground(before, "new", "https://example.test/file") { old, next -> writes += old to next }
+        val after = menuPersistBackground(before, "new", "https://example.test/file", 100) { old, next -> writes += old to next }
         assertEquals(listOf("a", "new", "b"), after.tabs.map { it.id })
         assertEquals("a", after.selected)
         assertEquals(5L, after.revision)
@@ -49,9 +49,24 @@ class B30MenuStateTest {
         assertEquals(listOf("a", "b"), before.tabs.map { it.id })
         var live = before
         try {
-            live = menuPersistBackground(before, "failed", null) { _, _ -> throw IOException("Full disk") }
+            live = menuPersistBackground(before, "failed", null, 100) { _, _ -> throw IOException("Full disk") }
             fail("A failed write must not publish the next tab state")
         } catch (_: IOException) { assertSame(before, live) }
+    }
+
+    @Test fun backgroundInsertionIsActiveAndPreservesPinnedTabsGroupsAndUndoHistory() {
+        val now = 1_700_000_000_000L
+        val group = TabGroup("group", "Study", TabGroupColour.BLUE)
+        val closed = ClosedTabs("undo", listOf(ManualTab("closed")), emptyList(), listOf(1), "closed", null)
+        val before = TabSnapshot(4, listOf(ManualTab("a", pinned = true), ManualTab("b", pinned = true),
+            ManualTab("c", groupId = group.id)), "a", listOf(group), listOf(closed))
+        val after = menuBackgroundSnapshot(before, "new", "https://example.test/file", now)
+        assertEquals(listOf("a", "b", "new", "c"), after.tabs.map(ManualTab::id))
+        assertEquals(before.selected, after.selected)
+        assertEquals(before.groups, after.groups)
+        assertEquals(before.recentlyClosed, after.recentlyClosed)
+        assertEquals(now, after.tabs.first { it.id == "new" }.lastTouchedAt)
+        assertFalse(ManualTabs(after, retainLastTab = true, now = { now }).inactiveTabs(14).any { it.id == "new" })
     }
 
     @Test fun pictureInPictureRequiresBothFullscreenAcknowledgmentsForTheExactTarget() {
@@ -175,24 +190,44 @@ class B30MenuStateTest {
         assertFalse(menuDownloadAllowed(address, "image/png", "login page".toByteArray(), true))
     }
 
-    @Test fun navigationAttachmentsUseTheSameFenceAndReplayAcceptedBytesWithoutDiskStaging() {
+    @Test fun navigationAttachmentsRejectMediaAndReplayOrdinaryBytesWithoutDiskStaging() {
         val protected = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray() + ByteArray(1000)
         var closed = false
         val input = object : java.io.ByteArrayInputStream(protected) {
             override fun close() { closed = true; super.close() }
         }
-        try {
-            menuCheckedDownloadBody("https://fixture.test/attachment", "application/octet-stream", input)
-            fail("Opening an attachment in a new tab must not bypass the protected-media fence")
-        } catch (_: IOException) {
-            assertTrue(closed)
-            assertEquals(protected.size - 512, input.available())
+        assertThrows("A menu-opened media attachment must be rejected", IOException::class.java) {
+            menuCheckedDownloadBody("https://fixture.test/attachment", "application/octet-stream", input).close()
+        }
+        assertTrue(closed)
+        assertEquals(protected.size - 512, input.available())
+        // A leading ISO BMFF free box can move the type box beyond the inspected prefix.
+        val padded = byteArrayOf(0, 0, 2, 8) + "free".toByteArray() + ByteArray(512) + protected
+        assertThrows("An opaque menu attachment must be rejected", IOException::class.java) {
+            menuCheckedDownloadBody("https://fixture.test/attachment", "application/octet-stream", padded.inputStream()).close()
+        }
+        assertThrows("An HLS playlist must not reach the download prompt", IOException::class.java) {
+            val playlist = "#EXTM3U\nsegment.ts\n".byteInputStream()
+            menuCheckedDownloadBody("https://fixture.test/attachment", "text/plain", playlist).close()
         }
         // Preserve the existing B9 ordinary octet-stream text download, including every prefix byte.
         val text = "Synthetic fixture file\n".repeat(40).toByteArray()
         menuCheckedDownloadBody("https://fixture.test/attachment", "application/octet-stream", text.inputStream()).use {
             assertArrayEquals(text, it.readBytes())
         }
+    }
+
+    @Test fun checkedGzipAttachmentReplaysItsBytesIntact() {
+        val export = ByteArray(4096).also { java.util.Random(30).nextBytes(it) }
+        val output = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(output).use { it.write(export) }
+        val attachment = output.toByteArray()
+        for (mime in listOf("application/gzip", "application/octet-stream")) {
+            menuCheckedDownloadBody("https://fixture.test/export.gz", mime, attachment.inputStream()).use {
+                assertArrayEquals(attachment, it.readBytes())
+            }
+        }
+        assertFalse(menuDownloadAllowed("https://fixture.test/image", "image/png", attachment, true))
     }
 
     @Test fun quickResourceWaitsForDialogFocusAndCancelsOnNavigationOrExpiry() {

@@ -32,7 +32,7 @@
   (() => {
     const parameters = new URLSearchParams(location.search);
     const target = parameters.get('b30');
-    if (!['link', 'loading-link', 'rich-link', 'idn-link', 'auth-link', 'protected-link', 'attachment-link', 'image', 'auth-image', 'svg-image', 'avif-image', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
+    if (!['link', 'group-link', 'loading-link', 'rich-link', 'idn-link', 'auth-link', 'protected-link', 'attachment-link', 'gzip-link', 'image', 'auth-image', 'svg-image', 'avif-image', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
     const assetPort = Number(parameters.get('assets'));
     const assetOrigin = Number.isInteger(assetPort) && assetPort > 0 && assetPort <= 65535
       ? `http://127.0.0.1:${assetPort}` : null;
@@ -48,7 +48,7 @@
     const surface = document.createElement('main');
     surface.style.cssText = 'position:fixed;top:12px;left:16px;font:24px/48px monospace';
     const element = document.createElement({
-      link: 'a', 'loading-link': 'a', 'rich-link': 'a', 'idn-link': 'a', 'auth-link': 'a', 'protected-link': 'a', 'attachment-link': 'a', image: 'img', 'auth-image': 'img',
+      link: 'a', 'group-link': 'a', 'loading-link': 'a', 'rich-link': 'a', 'idn-link': 'a', 'auth-link': 'a', 'protected-link': 'a', 'attachment-link': 'a', 'gzip-link': 'a', image: 'img', 'auth-image': 'img',
       'svg-image': 'img', 'avif-image': 'img',
       audio: 'audio', stream: 'video', protected: 'video', selection: 'span',
     }[target]);
@@ -84,8 +84,9 @@
 
     switch (target) {
       case 'link':
+      case 'group-link':
       case 'loading-link':
-        element.href = '/book.html?from=b30';
+        element.href = target === 'group-link' ? '/book.html' : '/book.html?from=b30';
         element.textContent = '<b>Read</b> the book';
         if (target === 'loading-link' && assetOrigin) {
           const pending = document.createElement('img');
@@ -108,9 +109,14 @@
       case 'auth-link':
       case 'protected-link':
       case 'attachment-link':
-        element.href = `${assetOrigin}/${target === 'auth-link' ? 'b30-auth-download.txt' :
+        element.href = `${assetOrigin}/${target === 'auth-link' ? 'b30-auth/download.txt' :
           target === 'attachment-link' ? 'b30-attachment.bin' : 'b30-protected.mp4'}`;
         element.textContent = 'Synthetic fixture download';
+        ready();
+        break;
+      case 'gzip-link':
+        element.href = `${assetOrigin}/b30-export.gz`;
+        element.textContent = 'Download fixture gzip export';
         ready();
         break;
       case 'image':
@@ -121,7 +127,7 @@
         element.width = 192;
         element.height = 96;
         element.addEventListener('load', ready, { once: true });
-        element.src = assetOrigin ? `${assetOrigin}/${target === 'auth-image' ? 'b30-auth-swatch.png' :
+        element.src = assetOrigin ? `${assetOrigin}/${target === 'auth-image' ? 'b30-auth/swatch.png' :
           target === 'svg-image' ? 'b30-swatch.svg' : target === 'avif-image' ? 'b30-swatch.avif' : 'b30-swatch.png'}` : imageSrc;
         break;
       case 'audio':

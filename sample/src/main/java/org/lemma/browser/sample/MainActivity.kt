@@ -43,9 +43,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        val privateEntry: (() -> Unit)? = if (privateAvailable) {
-            { PrivateTabsActivity.open(this, CATALOGUE) }
-        } else null
+        val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
         val fixtureAvailable = privateAvailable && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
             setText(R.string.open_private_fixture)
@@ -77,7 +75,7 @@ class MainActivity : ComponentActivity() {
         setContentView(companion)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!companion.back()) {
+                if (!companion.back() && !tray.onBackPressed()) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
                     isEnabled = true

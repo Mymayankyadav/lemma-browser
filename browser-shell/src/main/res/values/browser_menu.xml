@@ -15,7 +15,6 @@
     <string name="browser_menu_lemma">Lemma</string>
     <string name="browser_menu_quick_delete">Quick delete</string>
     <string name="browser_site_information">Site information</string>
-    <string name="browser_connection_secure">Connection is secure</string>
     <string name="browser_connection_unverified">Connection is not secure</string>
     <string name="browser_certificate_issuer">Certificate issuer %1$s</string>
     <string name="browser_certificate_expiry">Certificate expires %1$s</string>
