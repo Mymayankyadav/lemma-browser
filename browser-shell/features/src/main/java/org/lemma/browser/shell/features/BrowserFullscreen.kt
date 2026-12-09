@@ -6,15 +6,16 @@ import android.app.PictureInPictureParams
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.text.TextUtils
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
 import org.lemma.browser.approvals.BrowserSurfaceOptions
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 
 internal class BrowserFullscreen(private val activity: Activity, private val privateMode: Boolean) {
@@ -91,10 +92,11 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
     private fun addRotationControl(options: BrowserSurfaceOptions) {
         val media = renderedBrowserPage(activity) ?: return
         val viewport = media.parent as? FrameLayout ?: return
-        val shell = viewport.parent as? ManualTabView ?: return
-        // ManualTabView's fullscreen row follows the viewport, alongside the existing exit and PiP actions.
-        val row = shell.getChildAt(shell.indexOfChild(viewport) + 1) as? LinearLayout ?: return
-        val exit = row.getChildAt(0) ?: return
+        val chromeLayout = viewport.parent as? LinearLayout ?: return
+        // The fullscreen row directly follows the viewport in the browser chrome.
+        val row = chromeLayout.getChildAt(chromeLayout.indexOfChild(viewport) + 1) as? LinearLayout ?: return
+        val exit = row.getChildAt(0) as? Button ?: return
+        if (!TextUtils.equals(exit.text, activity.getText(R.string.browser_exit_fullscreen))) return
         val chrome = BrowserFullscreenControls(activity, options.palette(activity), activity.title,
             onExit = { exit.performClick() },
             onPip = if (supportsPictureInPicture) ({ enterPictureInPicture() }) else null,

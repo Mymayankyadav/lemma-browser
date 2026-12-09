@@ -11,8 +11,10 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
 import org.lemma.browser.shell.R
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.MediaSession
+import java.util.IdentityHashMap
 import java.util.UUID
 
 /** Binds system PiP actions to the personal tab that provided the visible Gecko view. */
@@ -23,7 +25,12 @@ internal class BrowserPictureInPicture(
     private val onReturn: () -> Unit,
 ) : Application.ActivityLifecycleCallbacks {
     private val session = page?.session
-    private val media = session?.mediaSessionDelegate as? BrowserMedia
+    private val playback: PipPlayback<MediaSession>?
+        get() {
+            val tab = session ?: return null
+            if (page?.isAttachedToWindow != true || page.session !== tab || !tab.isOpen) return null
+            return playbacks[tab]
+        }
     private val entry = UUID.randomUUID().toString()
     private var revision = 0
     private var mediaAction: MediaControl? = null
@@ -38,7 +45,7 @@ internal class BrowserPictureInPicture(
             ), PendingIntent.FLAG_IMMUTABLE,
         ),
     )
-    private val onPlaybackChanged: () -> Unit = {
+    private fun refreshActions() {
         if (watching && !activity.isDestroyed && !activity.isFinishing) {
             try {
                 activity.setPictureInPictureParams(parameters())
@@ -55,7 +62,6 @@ internal class BrowserPictureInPicture(
             if (entered) {
                 watching = true
                 active[entry] = this
-                media?.onPipPlaybackChanged = onPlaybackChanged
                 activity.application.registerActivityLifecycleCallbacks(this)
             }
             return entered
@@ -65,7 +71,7 @@ internal class BrowserPictureInPicture(
     }
 
     private fun parameters(): PictureInPictureParams {
-        val target = media?.pipPlayback
+        val target = playback
         if (mediaAction?.target?.matches(target) != true) {
             mediaAction?.action?.actionIntent?.cancel()
             mediaAction = target?.let(::newMediaAction)
@@ -92,8 +98,7 @@ internal class BrowserPictureInPicture(
 
     private fun playOrPause(command: Uri) {
         val issued = mediaAction ?: return
-        if (!activity.isInPictureInPictureMode || page?.session !== session || issued.address != command ||
-            !issued.target.matches(media?.pipPlayback)
+        if (!activity.isInPictureInPictureMode || issued.address != command || !issued.target.matches(playback)
         ) return
         when (issued.target.action) {
             PipPlayback.Action.PLAY -> issued.target.engine.play()
@@ -125,7 +130,6 @@ internal class BrowserPictureInPicture(
             watching = false
             activity.application.unregisterActivityLifecycleCallbacks(this)
             active.remove(entry)
-            if (media != null && media.onPipPlaybackChanged === onPlaybackChanged) media.onPipPlaybackChanged = null
         }
         mediaAction?.action?.actionIntent?.cancel()
         mediaAction = null
@@ -140,7 +144,28 @@ internal class BrowserPictureInPicture(
     companion object {
         private const val PLAYBACK_ACTION = "org.lemma.browser.media.PIP_PLAYBACK"
         private val active = mutableMapOf<String, BrowserPictureInPicture>()
+        // Media callbacks carry the original Gecko tab even when the shell wraps the delegate.
+        private val playbacks = IdentityHashMap<GeckoSession, PipPlayback<MediaSession>>()
         private var lastBackRequest = 0
+
+        fun mediaActivated(tab: GeckoSession, media: MediaSession) {
+            if (playbacks[tab]?.engine !== media) updatePlayback(tab, PipPlayback(media, playing = false))
+        }
+
+        fun mediaPlaying(tab: GeckoSession, media: MediaSession, playing: Boolean) {
+            if (playing || playbacks[tab]?.engine === media) updatePlayback(tab, PipPlayback(media, playing))
+        }
+
+        fun mediaWithdrawn(media: MediaSession) {
+            val tab = playbacks.entries.firstOrNull { it.value.engine === media }?.key ?: return
+            updatePlayback(tab, null)
+        }
+
+        private fun updatePlayback(tab: GeckoSession, playback: PipPlayback<MediaSession>?) {
+            if (playback?.matches(playbacks[tab]) == true) return
+            if (playback == null) playbacks.remove(tab) else playbacks[tab] = playback
+            active.values.filter { it.session === tab }.forEach { it.refreshActions() }
+        }
 
         /** Called only by the existing, non-exported media service. */
         fun handlePlaybackCommand(intent: Intent?): Boolean {

@@ -147,6 +147,7 @@ class MediaPlaybackService : Service() {
         }
 
         internal fun clear(engine: MediaSession) {
+            BrowserPictureInPicture.mediaWithdrawn(engine)
             val previous = current
             sessions.remove(engine)
             if (previous == current) return
@@ -182,25 +183,23 @@ internal class BrowserMedia(private val context: Context) : MediaSession.Delegat
     private var active: MediaSession? = null
     private var title = ""
     private var playing = false
-    var onPipPlaybackChanged: (() -> Unit)? = null
-    val pipPlayback: PipPlayback<MediaSession>? get() = active?.let { PipPlayback(it, playing) }
 
     override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
         active = mediaSession
-        onPipPlaybackChanged?.invoke()
+        BrowserPictureInPicture.mediaActivated(session, mediaSession)
     }
 
     override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
         active = mediaSession
         playing = true
         MediaPlaybackService.publish(context, Playback(mediaSession, title, true))
-        onPipPlaybackChanged?.invoke()
+        BrowserPictureInPicture.mediaPlaying(session, mediaSession, playing = true)
     }
 
     override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
         playing = false
         MediaPlaybackService.update(Playback(mediaSession, title, false))
-        onPipPlaybackChanged?.invoke()
+        BrowserPictureInPicture.mediaPlaying(session, mediaSession, playing = false)
     }
 
     override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
@@ -217,6 +216,5 @@ internal class BrowserMedia(private val context: Context) : MediaSession.Delegat
         active = null
         title = ""
         playing = false
-        onPipPlaybackChanged?.invoke()
     }
 }

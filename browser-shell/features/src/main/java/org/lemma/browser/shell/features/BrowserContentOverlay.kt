@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -16,10 +17,16 @@ import org.mozilla.geckoview.GeckoView
 internal fun renderedBrowserPage(activity: Activity): GeckoView? {
     val address = activity.findViewById<View>(R.id.browser_address) ?: return null
     val shell = generateSequence(address.parent) { it.parent }.filterIsInstance<ManualTabView>().firstOrNull() ?: return null
-    return (0 until shell.childCount).asSequence()
-        .mapNotNull { shell.getChildAt(it) as? FrameLayout }
-        .mapNotNull { it.getChildAt(0) as? GeckoView }
-        .singleOrNull { it.isShown && it.isAttachedToWindow }
+    return visibleGeckoViews(shell).singleOrNull { it.parent is FrameLayout }
+}
+
+private fun visibleGeckoViews(view: View): Sequence<GeckoView> {
+    if (!view.isAttachedToWindow || !view.isShown) return emptySequence()
+    return when (view) {
+        is GeckoView -> sequenceOf(view)
+        is ViewGroup -> (0 until view.childCount).asSequence().flatMap { visibleGeckoViews(view.getChildAt(it)) }
+        else -> emptySequence()
+    }
 }
 
 /** A native content page that leaves the surrounding browser toolbar in its own layout. */

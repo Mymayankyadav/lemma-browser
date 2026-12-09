@@ -2,10 +2,13 @@
 package org.lemma.browser.sample
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import org.lemma.browser.core.B40SurfaceScreenshotFixture
 import org.lemma.browser.shell.R as BrowserR
@@ -47,6 +50,23 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
             await("The fixture browser did not load its media page") {
                 onMain { activity.hasWindowFocus() && activity.title.toString() == "Fixture browser media" }
             }
+            val previousOrientation = onMain { activity.requestedOrientation }
+            clickBrowserControl("Open fixture full screen")
+            await("The visible Gecko page did not get B40 fullscreen controls") {
+                onMain { activity.findViewById<View>(BrowserR.id.browser_fullscreen_rotate_lock)?.isShown == true }
+            }
+            clickBrowserControl(activity.getString(BrowserR.string.browser_lock_rotation))
+            assertEquals(ActivityInfo.SCREEN_ORIENTATION_LOCKED, onMain { activity.requestedOrientation })
+            clickBrowserControl(activity.getString(BrowserR.string.browser_exit_fullscreen))
+            await("Exiting fullscreen did not restore the browser orientation") {
+                onMain {
+                    activity.findViewById<View>(BrowserR.id.browser_fullscreen_rotate_lock) == null &&
+                        activity.requestedOrientation == previousOrientation
+                }
+            }
+
+            clickBrowserControl("Play fixture audio")
+            await("The fixture audio did not start") { onMain { activity.title.toString() == "Fixture audio playing" } }
             val fixture = onMain { B40MediaSurfaceFixture.MemoriesPipCheck(activity) }
             val menu = activity.getString(BrowserR.string.page_menu)
             clickBrowserControl(menu)
@@ -56,9 +76,28 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
             clickBrowserControl(activity.getString(BrowserR.string.browser_picture_in_picture))
             await("The fixture browser did not enter picture-in-picture") { onMain { activity.isInPictureInPictureMode } }
             onMain { fixture.verifyPinnedPage() }
+            if (Build.VERSION.SDK_INT >= 33) verifyPictureInPicturePlayback(activity)
         } finally {
             runner.runOnMainSync { activity.finish() }
             runner.waitForIdleSync()
+        }
+    }
+
+    private fun verifyPictureInPicturePlayback(activity: B40BrowserFixtureActivity) {
+        val back = activity.getString(BrowserR.string.browser_pip_back_to_tab)
+        val pause = activity.getString(BrowserR.string.browser_pause)
+        val play = activity.getString(BrowserR.string.browser_play)
+        fun labels() = activity.pictureInPictureActions.map { it.title.toString() }
+        await("PiP did not offer pause for the playing Gecko tab") {
+            onMain { labels() == listOf(pause, back) }
+        }
+        onMain { activity.pictureInPictureActions.first().actionIntent.send() }
+        await("PiP did not offer play after pausing the pinned tab") {
+            onMain { labels() == listOf(play, back) }
+        }
+        onMain { activity.pictureInPictureActions.first().actionIntent.send() }
+        await("PiP did not offer pause after resuming the pinned tab") {
+            onMain { labels() == listOf(pause, back) }
         }
     }
 
@@ -68,16 +107,23 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         await("Could not click the browser control '$label'") {
             val root = runner.uiAutomation.rootInActiveWindow ?: return@await false
             if (root.packageName?.toString() != packageName) return@await false
-            root.findAccessibilityNodeInfosByText(label)
-                .filter { it.text?.toString() == label || it.contentDescription?.toString() == label }
-                .any { match ->
-                    generateSequence(match) { it.parent }.take(4)
+            val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+            // Traverse Gecko's virtual accessibility children as well as the native browser menu.
+            repeat(192) {
+                val node = queue.removeFirstOrNull() ?: return@await false
+                if (node.text?.toString() == label || node.contentDescription?.toString() == label) {
+                    val control = generateSequence(node) { it.parent }.take(4)
                         .takeWhile { it.isVisibleToUser && it.packageName?.toString() == packageName }
                         .firstOrNull {
                             it.isClickable || AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK in it.actionList
                         }
-                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    if (control?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return@await true
                 }
+                repeat(minOf(node.childCount, 192 - queue.size)) { index ->
+                    node.getChild(index)?.let(queue::addLast)
+                }
+            }
+            false
         }
         runner.waitForIdleSync()
     }
