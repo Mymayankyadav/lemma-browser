@@ -42,8 +42,6 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
@@ -81,6 +79,7 @@ import org.lemma.browser.core.StrictPrivateResult;
 import org.lemma.browser.core.WatchRuntimeFixture;
 import org.lemma.browser.shell.ManualTabView;
 import org.lemma.browser.shell.companion.CompanionBrowser;
+import org.lemma.browser.shell.features.B40MediaSurfaceFixture;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
@@ -1104,13 +1103,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             assertTrue("The media page did not expose its fullscreen control before Ask opened",
                     tabControl("Open fixture full screen", false, 10_000));
             var chat = new Bf1AskFixtures.FakeChat();
+            var fullscreen = new AtomicReference<B40MediaSurfaceFixture.FullscreenCheck>();
             getInstrumentation().runOnMainSync(() -> {
+                fullscreen.set(new B40MediaSurfaceFixture.FullscreenCheck(activity));
                 Bf1AskFixtures.attach(activity, chat);
                 Bf1AskFixtures.edit(activity, "Which orchid is blue?");
             });
             clickTabControl("Ask attached chat");
             assertEquals("Which orchid is blue?", chat.takeMessage().getPayload().getText());
-            clickFullscreenPageControl(activity);
+            clickFullscreenPageControl(activity, fullscreen.get());
             assertTrue("The page did not enter full screen", tabControl("Exit full screen", false, 10_000));
 
             String title = "Fixture answer received in full screen";
@@ -1490,41 +1491,67 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
-    private void clickFullscreenPageControl(MainActivity activity) {
-        boolean clicked = actOnBrowserWindow(15_000, root -> {
-            var ready = new AtomicBoolean();
-            getInstrumentation().runOnMainSync(() -> {
-                View decor = activity.getWindow().getDecorView();
-                var insets = ViewCompat.getRootWindowInsets(decor);
-                if (!activity.hasWindowFocus() || activity.findViewById(org.lemma.browser.shell.R.id.omnibox_overlay).isShown()
-                        || insets == null || insets.isVisible(WindowInsetsCompat.Type.ime())) return;
-                var owner = decor.createAccessibilityNodeInfo();
-                try { ready.set(owner.getWindowId() == root.getWindowId()); }
-                finally { owner.recycle(); }
-            });
-            return ready.get() && clickPageButton(root, "Open fixture full screen", null);
-        });
-        assertTrue("Could not activate the fullscreen control in the owner window after Ask dismissed the omnibox and IME", clicked);
-        getInstrumentation().waitForIdleSync();
+    private void clickFullscreenPageControl(MainActivity activity, B40MediaSurfaceFixture.FullscreenCheck fullscreen) {
+        var runner = getInstrumentation();
+        var automation = runner.getUiAutomation();
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        Rect target = null;
+        String waitingFor = "active owner window";
+        do {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache();
+            var root = automation.getRootInActiveWindow();
+            if (root != null) {
+                try {
+                    if (isOwnedFixtureWindow(root, activity)) {
+                        int window = root.getWindowId();
+                        var page = new AtomicReference<Rect>();
+                        runner.runOnMainSync(() -> page.set(fullscreen.visiblePageBounds(window)));
+                        waitingFor = page.get() == null ? "mounted page, dismissed omnibox and hidden IME" : "rendered button";
+                        if (page.get() != null) target = pageButtonBounds(root, "Open fixture full screen", false, page.get());
+                    }
+                } finally {
+                    root.recycle();
+                }
+            }
+            if (target != null) break;
+            SystemClock.sleep(50);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        assertNotNull("Could not activate the fullscreen control in the owner window after Ask dismissed the omnibox and IME. Waiting for "
+                + waitingFor, target);
+        long down = SystemClock.uptimeMillis();
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            var event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, target.exactCenterX(), target.exactCenterY(), 0);
+            try {
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                runner.sendPointerSync(event);
+            } finally {
+                event.recycle();
+            }
+        }
+        runner.waitForIdleSync();
     }
 
-    private static boolean clickPageButton(AccessibilityNodeInfo node, String label, AccessibilityNodeInfo button) {
+    private static Rect pageButtonBounds(AccessibilityNodeInfo node, String label, boolean clickable, Rect page) {
         if (node.isVisibleToUser() && node.isEnabled() && (node.isClickable() ||
                 node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK))) {
-            button = node;
+            clickable = true;
         }
-        if (button != null && node.isVisibleToUser() && (label.equals(String.valueOf(node.getText()))
+        if (clickable && node.isVisibleToUser() && (label.equals(String.valueOf(node.getText()))
                 || label.equals(String.valueOf(node.getContentDescription())))) {
-            assertTrue("Gecko rejected the page button click", button.performAction(AccessibilityNodeInfo.ACTION_CLICK));
-            return true;
+            var bounds = new Rect();
+            node.getBoundsInScreen(bounds);
+            if (bounds.intersect(page)) return bounds;
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             var child = node.getChild(i);
             if (child == null) continue;
-            try { if (clickPageButton(child, label, button)) return true; }
+            try {
+                Rect bounds = pageButtonBounds(child, label, clickable, page);
+                if (bounds != null) return bounds;
+            }
             finally { child.recycle(); }
         }
-        return false;
+        return null;
     }
 
     private void clickDialogButton(String displayedLabel) {
