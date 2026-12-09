@@ -44,8 +44,9 @@ class B30MenuRegistryTest {
                 MenuIds.Forward, MenuIds.Bookmark, MenuIds.DownloadPage, MenuIds.SiteInformation, MenuIds.Reload,
                 MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.OpenPageInMiniBrowser,
                 MenuIds.Bookmarks, MenuIds.History, MenuIds.Downloads, MenuIds.ReadingList, MenuIds.RecentTabs,
-                MenuIds.SharePage, MenuIds.FindInPage, MenuIds.PageTranslate, MenuIds.PageListen, MenuIds.ReaderView,
-                MenuIds.Zoom, MenuIds.DesktopSite, MenuIds.Print, MenuIds.AddToHomeScreen, MenuIds.OpenInApp,
+                MenuIds.SharePage, MenuIds.FindInPage, MenuIds.PagePictureInPicture, MenuIds.PageTranslate,
+                MenuIds.PageListen, MenuIds.ReaderView, MenuIds.Zoom, MenuIds.DesktopSite, MenuIds.Print,
+                MenuIds.AddToHomeScreen, MenuIds.OpenInApp,
                 MenuIds.AskAboutPage, MenuIds.DrawToAsk, MenuIds.ResearchThis, MenuIds.WatchWithClaude,
                 MenuIds.LetClaudeDrive, MenuIds.PageSaveOptions, MenuIds.WhatClaudeSaw,
                 MenuIds.PinnedAnswers, MenuIds.BrowsingMemories, MenuIds.DriveTasks, MenuIds.Settings,
@@ -63,6 +64,17 @@ class B30MenuRegistryTest {
         assertFalse(registry.isAvailable(MenuIds.PageSaveOptions, page))
         assertFalse(registry.perform(MenuIds.PageSaveOptions, page))
         assertTrue(registry.isAvailable(MenuIds.MediaSaveOptions, media))
+    }
+
+    @Test fun pagePictureInPictureDispatchesWithoutAMediaElement() {
+        val pinned = mutableListOf<MenuContext>()
+        val registry = MenuRegistry().apply { register(MenuIds.PagePictureInPicture) { pinned += it } }
+        val row = registry.actions(page).single()
+        assertEquals("Picture-in-picture", row.label)
+        row.handler(page)
+        assertFalse(registry.perform(row.id, media))
+        assertFalse(registry.perform(row.id, page.copy(isPrivate = true)))
+        assertEquals(listOf(page), pinned)
     }
 
     @Test fun privateMenusExcludePersonalGroupsAndHooksEvenWhenRegistered() {
@@ -305,8 +317,8 @@ class B30MenuRegistryTest {
         listOf(
             MenuIds.Forward, MenuIds.Bookmark, MenuIds.DownloadPage, MenuIds.SiteInformation, MenuIds.Reload,
             MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.Bookmarks, MenuIds.History, MenuIds.Downloads,
-            MenuIds.ReadingList, MenuIds.RecentTabs, MenuIds.SharePage, MenuIds.FindInPage, MenuIds.PageTranslate,
-            MenuIds.PageListen, MenuIds.ReaderView, MenuIds.Zoom, MenuIds.DesktopSite, MenuIds.Print,
+            MenuIds.ReadingList, MenuIds.RecentTabs, MenuIds.SharePage, MenuIds.FindInPage, MenuIds.PagePictureInPicture,
+            MenuIds.PageTranslate, MenuIds.PageListen, MenuIds.ReaderView, MenuIds.Zoom, MenuIds.DesktopSite, MenuIds.Print,
             MenuIds.AddToHomeScreen, MenuIds.OpenInApp, MenuIds.DrawToAsk, MenuIds.PinnedAnswers,
             MenuIds.BrowsingMemories, MenuIds.DriveTasks, MenuIds.Settings, MenuIds.OpenLinkNewTab,
             MenuIds.OpenLinkInGroup, MenuIds.OpenLinkPrivateTab, MenuIds.CopyLink, MenuIds.CopyLinkText, MenuIds.ShareLink,

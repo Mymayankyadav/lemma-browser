@@ -1190,6 +1190,9 @@ class ManualTabView private constructor(
             context.url?.let(::share)
         }
         registerMenuAction(MenuIds.FindInPage, { page, _ -> page.hasWebDocument }) { page, _ -> page.browser?.let(::showFind) }
+        registerMenuAction(MenuIds.PagePictureInPicture, { page, _ ->
+            page.hasWebDocument && fullscreen.supportsPictureInPicture
+        }) { _, _ -> fullscreen.enterPictureInPicture() }
         registerMenuAction(MenuIds.DesktopSite, { page, _ -> page.hasWebDocument }) { page, _ ->
             page.invalidateMenuActions()
             hideFind()

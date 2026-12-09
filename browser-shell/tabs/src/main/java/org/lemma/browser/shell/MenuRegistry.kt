@@ -329,6 +329,7 @@ object MenuIds {
     const val RecentTabs = "browsing.recent-tabs"
     const val SharePage = "page.share"
     const val FindInPage = "page.find"
+    const val PagePictureInPicture = "page.picture-in-picture"
     const val PageTranslate = "page.translate"
     const val PageListen = "page.listen"
     const val ReaderView = "page.reader-view"
@@ -555,6 +556,7 @@ private val menuSlots = mapOf(
         } + menuGroup(MenuGroup.THIS_PAGE) {
             row(MenuIds.SharePage, "Share…")
             row(MenuIds.FindInPage, "Find in page")
+            row(MenuIds.PagePictureInPicture, "Picture-in-picture", privateAllowed = false)
             row(MenuIds.PageTranslate, "Translate…")
             row(MenuIds.PageListen, "Listen to this page")
             row(MenuIds.ReaderView, "Reader view")
