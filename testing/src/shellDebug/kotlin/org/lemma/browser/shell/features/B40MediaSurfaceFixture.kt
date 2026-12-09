@@ -3,6 +3,7 @@ package org.lemma.browser.shell.features
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.view.Gravity
@@ -13,6 +14,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.approvals.BrowserSurfaceOptions
+import org.lemma.browser.shell.R
 
 /** Exercises the exact native control surround installed by BrowserFullscreen. */
 object B40MediaSurfaceFixture {
@@ -90,6 +92,36 @@ object B40MediaSurfaceFixture {
         memory.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
         check(!memory.isShowing && memory.parent == null && dismissed == 1)
         check(page.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_AUTO)
+    }
+
+    class FullscreenCheck(private val activity: Activity) {
+        private val previousOrientation = activity.requestedOrientation
+
+        private fun controls(): BrowserFullscreenControls? {
+            val rotate = activity.findViewById<View>(R.id.browser_fullscreen_rotate_lock) ?: return null
+            return generateSequence(rotate) { it.parent as? View }
+                .filterIsInstance<BrowserFullscreenControls>().firstOrNull()
+        }
+
+        fun controlsAreVisible(): Boolean {
+            val controls = controls() ?: return false
+            return listOf(controls.rotate, controls.exit).all { it.isShown && it.getGlobalVisibleRect(Rect()) }
+        }
+
+        fun lockRotationAndExit() {
+            val controls = checkNotNull(controls())
+            val rotate = controls.rotate
+            check(rotate.isImportantForAccessibility &&
+                rotate.contentDescription == activity.getText(R.string.browser_lock_rotation))
+            // Android may put its own education window over the immersive activity.
+            check(rotate.performClick() && rotate.isSelected)
+            check(activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LOCKED)
+            check(rotate.contentDescription == activity.getText(R.string.browser_unlock_rotation))
+            check(controls.exit.performClick())
+        }
+
+        fun orientationWasRestored(): Boolean =
+            controls() == null && activity.requestedOrientation == previousOrientation
     }
 
     class MemoriesPipCheck(private val activity: Activity) {
