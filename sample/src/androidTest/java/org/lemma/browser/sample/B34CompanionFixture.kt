@@ -138,6 +138,7 @@ object B34CompanionFixture {
     @JvmStatic fun exerciseRestoredHandOff(activity: MainActivity, test: Instrumentation) =
         withHttpsPage(activity, test) { _, address ->
             val original = checkNotNull(activity.companionFixture)
+            val heading = B34GeckoFixture.headingReference(activity.companion, test)
             onUi(test) {
                 activity.companion.open("Will this answer survive recreation?")
                 check(activity.findViewById<View>(R.id.companion_send).performClick())
@@ -153,12 +154,18 @@ object B34CompanionFixture {
                     await(test) { recreated.tray.selectedPersonalTab() != null }
                     navigate(recreated, test, CATALOGUE + "book.html", "Sample book record")
                     val answer = "Recreated browser answer ${SystemClock.elapsedRealtime()} [1]."
-                    onUi(test) { checkNotNull(recreated.companionFixture).say(answer, turnCode = SampleCompanion.HANDOFF, reference = "pm:fixture") }
+                    onUi(test) { checkNotNull(recreated.companionFixture).say(answer, turnCode = SampleCompanion.HANDOFF, reference = heading) }
                     await(test) { pinned(recreated, answer, address) }
                     onUi(test) {
                         recreated.companion.open()
                         check(!textPresent(recreated.companion, answer))
+                        check(!textPresent(recreated.companion, "[1]"))
+                        recreated.companion.hide()
                     }
+                    navigate(recreated, test, address)
+                    onUi(test) { recreated.companion.open() }
+                    await(test) { textPresent(recreated.companion, answer) && textPresent(recreated.companion, "[1]") &&
+                        textPresent(recreated.companion, "Show on page") }
                 } finally {
                     onUi(test) { recreated.finish() }
                     test.waitForIdleSync()

@@ -125,6 +125,28 @@ class CompanionStateTest {
         assertEquals(1, thread.messages.size)
     }
 
+    @Test fun recreatedHandOffRestoresTheReplyAndReferenceOnTheOriginalPage() {
+        val thread = CompanionThread()
+        val saved = page.copy(title = "Compare plans")
+        val answer = CompanionSay("The annual plan costs less [1].", listOf(CompanionReference(1, "pm:plans")))
+        assertEquals(saved, thread.receiveHandOff("QX7-K2P", answer, saved) { true })
+        val otherPage = page.copy(address = "https://reference.fixture.invalid/book")
+        assertTrue(thread.messagesFor(otherPage).isEmpty())
+        assertTrue(thread.messagesFor(page.copy(group = "other-group")).isEmpty())
+
+        val returned = page.copy(id = "restored-tab", address = page.address + "#plans")
+        val message = thread.messagesFor(returned).single()
+        assertEquals(answer, message.answer)
+        assertEquals(returned, message.page)
+        assertEquals(saved, message.pinPage)
+        assertTrue(thread.messagesFor(otherPage).isEmpty())
+
+        thread.newTopic()
+        assertTrue(thread.messagesFor(returned).isEmpty())
+        thread.receiveHandOff("QX8-K2P", answer, saved) { true }
+        assertTrue(thread.messagesFor(returned).isEmpty())
+    }
+
     @Test fun aNewDraftHasADifferentRevisionFromTheQuestionInFlight() {
         val thread = CompanionThread().apply { draft = "Earlier question" }
         val sent = thread.draftRevision

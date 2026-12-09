@@ -1078,7 +1078,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun refreshMessages() {
-        val messages = tab?.let { thread(it).messages }.orEmpty()
+        val messages = tab?.let { thread(it).messagesFor(it) }.orEmpty()
         panel.messages(messages, host.makeCard != null || browser.menuHost.makeCard != null, host.saveToNotes != null)
     }
 

@@ -188,9 +188,27 @@ internal class CompanionThread {
     }
 
     fun receiveHandOff(code: String, answer: CompanionSay, pinPage: CompanionTab? = null, allowed: (CompanionTab) -> Boolean): CompanionTab? {
-        val turn = turns.remove(code) ?: return null
-        if (!allowed(turn.page)) return null
-        if (turn.topic == topic) receive(answer, turn, pinPage)
-        return turn.page
+        val turn = turns.remove(code)
+        val page = turn?.page ?: pinPage ?: return null
+        if (!allowed(page)) return null
+        if (turn != null) {
+            if (turn.topic == topic) receive(answer, turn, pinPage)
+        } else if (topic == 0L) {
+            // After recreation only the saved page is known. Bind its reference to the live tab on return.
+            messages.add(CompanionMessage(answer = answer, pinPage = page))
+        }
+        return page
+    }
+
+    fun messagesFor(page: CompanionTab): List<CompanionMessage> {
+        val address = webUri(page.address)?.let(::localPageAddress)
+        return messages.mapNotNull { message ->
+            val saved = message.pinPage
+            when {
+                message.page != null -> message
+                saved != null && saved.group == page.group && saved.address == address -> message.copy(page = page)
+                else -> null
+            }
+        }
     }
 }
