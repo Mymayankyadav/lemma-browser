@@ -17,8 +17,8 @@ object ManualTabIcons {
         val result = controller.ensureBuiltIn("resource://android/assets/lemma-tab-icons/", "tab-icons@lemma.invalid")
             .then { installed ->
                 val extension = checkNotNull(installed)
-                if (!privateMode || extension.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(extension)
-                else controller.setAllowedInPrivateBrowsing(extension, true)
+                if (extension.metaData.allowedInPrivateBrowsing == privateMode) GeckoResult.fromValue(extension)
+                else controller.setAllowedInPrivateBrowsing(extension, privateMode)
             }
         installation = result
         result.accept({}, { if (installation === result) installation = null })

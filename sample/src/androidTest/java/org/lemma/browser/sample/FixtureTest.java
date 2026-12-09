@@ -206,16 +206,10 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     private MainActivity awaitFocusedDriveHost() {
         MainActivity activity = getActivity();
-        AtomicBoolean focused = new AtomicBoolean();
-        long deadline = SystemClock.uptimeMillis() + 15_000L;
         // These fixtures construct Drive after onResume. Its lifecycle reads the owner's
         // current window focus at construction, which can arrive after getActivity returns.
-        do {
-            getInstrumentation().runOnMainSync(() -> focused.set(activity.hasWindowFocus()));
-            if (focused.get()) return activity;
-            SystemClock.sleep(50);
-        } while (SystemClock.uptimeMillis() < deadline);
-        throw new AssertionError("The owner window did not gain focus before Drive fixture setup");
+        awaitActivityFocus(activity, "Drive fixture setup");
+        return activity;
     }
 
     public void testBf2WarmPaperApprovalScreenshotAndTalkBack() {
@@ -509,15 +503,20 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
             clickTabControl("Request fixture location");
             assertTrue(tabControl("Site permission", false, 10_000));
-            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            dismissSitePermissionDialog(activity);
             awaitManualTitle(activity, "Fixture location denied");
 
             clickTabControl("Request fixture location");
             assertTrue("Dismissing the first request persisted a denied permission",
                     tabControl("Site permission", false, 10_000));
-            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-            awaitActivityFocus(activity, "dismiss the second location prompt");
+            dismissSitePermissionDialog(activity);
         });
+    }
+
+    private void dismissSitePermissionDialog(MainActivity activity) {
+        awaitActivityWindowFocus(activity, false, "The site permission dialog did not gain window focus", 10_000);
+        getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        awaitActivityFocus(activity, "dismiss the site permission dialog");
     }
 
     public void testB9DatePickerCommitsLeapDayInBuddhistLocale() throws Exception {
@@ -1636,12 +1635,16 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void awaitActivityFocus(MainActivity activity, String stage, long timeoutMs) {
+        awaitActivityWindowFocus(activity, true, stage + " did not reach the foreground catalogue window", timeoutMs);
+    }
+
+    private void awaitActivityWindowFocus(MainActivity activity, boolean expected, String failure, long timeoutMs) {
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
-            if (activityHasFocus(activity)) return;
+            if (activityHasFocus(activity) == expected) return;
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
-        fail(stage + " did not reach the foreground catalogue window");
+        fail(failure);
     }
 
     private void clickPrivateFixture(String label, String expected) {

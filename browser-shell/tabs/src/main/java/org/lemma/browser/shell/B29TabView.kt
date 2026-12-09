@@ -1002,7 +1002,7 @@ class ManualTabView private constructor(
             if (!success || released || privateLocked) return
             rememberTitle()
             loadFavicon()
-            handler.postDelayed({ capturePreview(this) }, 180L)
+            if (switcherOpen) handler.postDelayed({ capturePreview(this) }, 180L)
         }
 
         override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest) =
