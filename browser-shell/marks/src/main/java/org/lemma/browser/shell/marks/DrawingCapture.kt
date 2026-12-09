@@ -25,7 +25,7 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /** The classified rectangle supplied by the Companion capture path, in document CSS pixels. */
-data class DrawingMask(val region: PageBox, val reason: DrawingRedactionReason)
+data class DrawingMask(val region: PageBox, val reason: DrawingRedactionReason? = null)
 
 /** A redacted, unencoded Gecko frame. The original's ownership stays with the capture provider. */
 class RedactedDrawingFrame private constructor(
@@ -67,11 +67,14 @@ class RedactedDrawingFrame private constructor(
                 val canvas = Canvas(output)
                 canvas.drawColor(Color.WHITE)
                 canvas.drawBitmap(source, crop, Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
-                val redactions = paintMasks(canvas, pageCrop, PageBox(0.0, 0.0, width.toDouble(), height.toDouble()), masks)
+                val painted = paintMasks(canvas, pageCrop, PageBox(0.0, 0.0, width.toDouble(), height.toDouble()), masks)
+                val redactions = painted.mapNotNull { mask ->
+                    mask.reason?.let { DrawingRedaction(mask.rect, it) }
+                }
                 for (quality in listOf(88, 72, 55)) {
                     val stream = ByteArrayOutputStream()
                     if (output.compress(Bitmap.CompressFormat.JPEG, quality, stream) && stream.size() <= 1_048_576) {
-                        return DrawingImage(stream.toByteArray(), width, height, redactions, pageCrop)
+                        return DrawingImage(stream.toByteArray(), width, height, redactions, painted.map { it.rect }, pageCrop)
                     }
                 }
             } finally {
@@ -164,14 +167,16 @@ class RedactedDrawingFrame private constructor(
     }
 }
 
-private fun paintMasks(canvas: Canvas, source: PageBox, output: PageBox, masks: List<DrawingMask>): List<DrawingRedaction> {
+private data class PaintedMask(val rect: CaptureRect, val reason: DrawingRedactionReason?)
+
+private fun paintMasks(canvas: Canvas, source: PageBox, output: PageBox, masks: List<DrawingMask>): List<PaintedMask> {
     val opaque = Paint().apply { color = Color.BLACK }
     return masks.mapNotNull { mask ->
         val projected = source.project(mask.region, output)
         val rect = pixelRect(projected.inset(-4.0), output.right.toInt(), output.bottom.toInt())
         if (rect.isEmpty) return@mapNotNull null
         canvas.drawRect(rect, opaque)
-        DrawingRedaction(CaptureRect(rect.left, rect.top, rect.width(), rect.height()), mask.reason)
+        PaintedMask(CaptureRect(rect.left, rect.top, rect.width(), rect.height()), mask.reason)
     }
 }
 

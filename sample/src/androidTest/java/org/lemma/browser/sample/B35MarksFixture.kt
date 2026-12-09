@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal object B35MarksFixture {
     @JvmStatic fun contract(instrumentation: Instrumentation) {
-        instrumentation.context.assets.open("browser-view-step.fixtures.json").bufferedReader().use {
+        instrumentation.context.assets.open("b35/browser-view-step.fixtures.json").bufferedReader().use {
             ViewStepContractCheck.verify(it.readText())
         }
     }
@@ -91,7 +91,7 @@ internal object B35MarksFixture {
             val drawing = checkNotNull(drawingView())
             val window = checkNotNull(geometry).viewport
             val from = coordinate(window, 21.0, 132.0)
-            val to = coordinate(window, 200.0, 466.0)
+            val to = coordinate(window, 200.0, 494.0)
             checkNotNull(findButton(drawing, "Pen · Rose"))
             // A pen loop gives the attachment both an ink path and the enclosed page-map text.
             draw(drawing, listOf(from, to.first to from.second, to, from.first to to.second, from))
@@ -118,8 +118,8 @@ internal object B35MarksFixture {
             check(sentToComposer.markCount == 1)
             check(sentToComposer.elements.map { it.text } == listOf("Second row"))
             check(sentToComposer.cropped.width < sentToComposer.wholeScreen.width)
-            verifyOpaque(saved = sentToComposer.cropped)
-            verifyOpaque(saved = sentToComposer.wholeScreen)
+            verifyOpaque(sentToComposer.cropped, sentToComposer.anchor(false).redactedPixels)
+            verifyOpaque(sentToComposer.wholeScreen, sentToComposer.anchor(true).redactedPixels)
             val chip = DrawingChip(activity, sentToComposer) {}
             val expand = checkNotNull(findButton(chip, "Drawing · 1 mark"))
             check(!chip.expanded)
@@ -206,7 +206,7 @@ internal object B35MarksFixture {
         private var documentNumber = 0
         private val reasons = mapOf("password" to DrawingRedactionReason.PASSWORD, "otp" to DrawingRedactionReason.OTP,
             "pin" to DrawingRedactionReason.PIN, "card" to DrawingRedactionReason.CARD,
-            "payment" to DrawingRedactionReason.PAYMENT, "suggestion" to DrawingRedactionReason.CARD)
+            "payment" to DrawingRedactionReason.PAYMENT, "suggestion" to DrawingRedactionReason.CARD, "editor" to null)
 
         fun start() {
             activity.setContentView(LinearLayout(activity).apply {
@@ -340,16 +340,16 @@ internal object B35MarksFixture {
         }
     }
 
-    private fun verifyOpaque(saved: DrawingImage) {
+    private fun verifyOpaque(saved: DrawingImage, maskedPixels: List<PageBox>) {
         check(saved.width <= 1600 && saved.height <= 1600 && saved.jpeg.size <= 1_048_576)
         val bitmap = checkNotNull(BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.size))
         try {
             check(saved.redactions.size == 6)
             check(saved.redactions.map { it.reason }.toSet() == DrawingRedactionReason.entries.toSet())
-            for (mask in saved.redactions) {
-                val rect = mask.rect
+            check(maskedPixels.size == 7)
+            for (mask in maskedPixels) {
                 for (x in -3..3) for (y in -3..3) {
-                    val pixel = bitmap.getPixel(rect.x + rect.width / 2 + x, rect.y + rect.height / 2 + y)
+                    val pixel = bitmap.getPixel(mask.centerX.toInt() + x, mask.centerY.toInt() + y)
                     check(Color.red(pixel) < 16 && Color.green(pixel) < 16 && Color.blue(pixel) < 16) { mask }
                 }
             }

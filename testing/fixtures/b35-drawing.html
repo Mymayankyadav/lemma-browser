@@ -8,13 +8,14 @@
   #shift { position: fixed; top: 64px; left: 16px; }
   #answer { position: absolute; left: 28px; top: 140px; width: 100px; height: 35px; background: #ffd96a; }
   body.shifted #answer { left: 170px; top: 182px; }
-  input, #suggestion { position: absolute; left: 28px; width: 148px; height: 28px; background: #f32254; }
+  input, #suggestion { position: absolute; left: 28px; width: 148px; height: 24px; background: #f32254; }
   #password { top: 234px; }
   #otp { top: 274px; }
   #pin { top: 314px; }
   #card { top: 354px; }
   #payment { top: 394px; }
-  #suggestion { top: 429px; }
+  #suggestion { top: 426px; }
+  #editor { top: 458px; }
   #scroll-anchor { position: absolute; left: 220px; top: calc(50vh + 52px); width: 110px; height: 24px; }
 </style>
 <button id="shift">Move note</button>
@@ -25,6 +26,7 @@
 <input id="card" autocomplete="cc-number" value="4111111111111111" aria-label="Card">
 <input id="payment" autocomplete="transaction-amount" value="790" aria-label="Payment amount">
 <div id="suggestion">Synthetic card autofill</div>
+<input id="editor" value="Synthetic ordinary field" aria-label="Editor">
 <div id="scroll-anchor">Scroll target</div>
 <script>
   // The fixture publishes geometry for its own synthetic paint. No browser code injects this script.

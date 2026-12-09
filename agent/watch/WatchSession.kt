@@ -3,6 +3,8 @@ package org.lemma.browser.agent.watch
 
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.Window
 import org.json.JSONObject
 import org.lemma.browser.agent.decodeGeckoPortMessage
 import org.lemma.browser.agent.requestPeerClose
@@ -17,6 +19,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
+import java.util.WeakHashMap
 import java.util.concurrent.CompletableFuture
 
 enum class WatchAuditPhase { ATTEMPT, RESULT }
@@ -32,12 +35,13 @@ fun interface WatchAudit {
 
 /** Attach to the owner's selected GeckoView after mounting its session. UI thread only. */
 class WatchSession internal constructor(
-    private val view: WatchGeckoView,
+    private val view: GeckoView,
     private val extension: WebExtension,
     private val isWatching: () -> Boolean,
     private val audit: WatchAudit,
     private val policy: WatchPolicy,
     private val originOf: (URI) -> Origin?,
+    ownerWindow: Window? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     constructor(view: WatchGeckoView, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit, policy: WatchPolicy) :
         this(view, extension, isWatching, audit, policy, ::watchOrigin)
@@ -60,13 +64,28 @@ class WatchSession internal constructor(
     private var sequence = 0L
     private var started = false
     private var closed = false
+    private var liveInput: LiveWatchInput? = null
+    private val liveLifecycle = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewDetachedFromWindow(v: View) = close()
+    }
 
     init {
         checkMainThread()
         require(extension.id == EXTENSION_ID)
         session = requireNotNull(view.session) { "Mount the selected Gecko session before attaching Watch" }
         require(!session.settings.usePrivateMode) { "Private tabs cannot attach to Watch" }
-        view.bindWatch(this)
+        if (view is WatchGeckoView) view.bindWatch(this)
+        else {
+            val window = requireNotNull(ownerWindow) { "Mount Live Watch with the owner window" }
+            require(view.isAttachedToWindow && view.windowToken == window.decorView.windowToken) {
+                "The selected GeckoView must be in the Live owner window"
+            }
+            val delegate = requireNotNull(window.callback)
+            check(liveMounts.put(view, Unit) == null) { "This GeckoView already has a Live Watch session" }
+            view.addOnAttachStateChangeListener(liveLifecycle)
+            liveInput = LiveWatchInput(window, view, delegate, ::pauseFromView).also { window.callback = it }
+        }
         try {
             session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
         } catch (error: RuntimeException) {
@@ -209,7 +228,13 @@ class WatchSession internal constructor(
         if (closed) return
         closed = true
         started = false
-        view.unbindWatch(this)
+        if (view is WatchGeckoView) view.unbindWatch(this)
+        else {
+            liveMounts.remove(view)
+            view.removeOnAttachStateChangeListener(liveLifecycle)
+            liveInput?.close()
+            liveInput = null
+        }
         session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
         val old = port
         port = null
@@ -267,7 +292,8 @@ class WatchSession internal constructor(
         runCatching { current.postMessage(message) }.isSuccess
 
     private fun available(): Boolean = !closed && view.session === session && session.isOpen &&
-        view.isAttachedToWindow && view.isShown && view.isEnabled && view.hasWindowFocus() && isWatching()
+        view.isAttachedToWindow && view.isShown && view.isEnabled && view.hasWindowFocus() &&
+        (view is WatchGeckoView || liveInput?.isCurrent() == true) && isWatching()
 
     private fun permitted(action: WatchAction): Boolean = policy.permits(documentOrigin, session.settings.usePrivateMode, action)
 
@@ -275,6 +301,20 @@ class WatchSession internal constructor(
         private const val EXTENSION_ID = "watch-view@lemma.invalid"
         private const val NATIVE_APP = "lemma.watch_view"
         private const val SETTINGS_APP = "lemma.watch_settings"
+        private val liveMounts = WeakHashMap<GeckoView, Unit>()
+
+        /**
+         * Mount the existing guarded Watch overlay actor on the Companion's selected GeckoView.
+         * The authenticated Live host supplies current listening and site policy and closes on Stop.
+         */
+        fun attachLive(
+            view: GeckoView,
+            ownerWindow: Window,
+            extension: WebExtension,
+            isListening: () -> Boolean,
+            audit: WatchAudit,
+            policy: WatchPolicy,
+        ): WatchSession = WatchSession(view, extension, isListening, audit, policy, ::watchOrigin, ownerWindow)
 
         /** Installs runtime-wide saved filters. Ordinary tabs can read them without attaching Watch. */
         fun install(

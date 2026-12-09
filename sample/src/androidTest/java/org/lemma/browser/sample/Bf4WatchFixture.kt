@@ -14,6 +14,7 @@ import org.lemma.browser.agent.watch.ViewPageState
 import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.agent.watch.ViewStep
 import org.lemma.browser.agent.watch.ViewStepExecutor
+import org.lemma.browser.agent.watch.WatchAudit
 import org.lemma.browser.agent.watch.WatchAuditEvent
 import org.lemma.browser.agent.watch.WatchAuditPhase
 import org.lemma.browser.agent.watch.WatchCommand
@@ -29,6 +30,7 @@ import org.lemma.browser.guard.NetworkDecision
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
 import java.net.HttpURLConnection
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -81,9 +83,9 @@ internal object Bf4WatchFixture {
         var selected: WatchGeckoView? = null
         try {
             val watch = instrumentation.onUi {
-                val view = WatchGeckoView(activity)
+                val view = if (live) GeckoView(activity) else WatchGeckoView(activity)
                 val session = GeckoSession()
-                selected = view
+                selected = view as? WatchGeckoView
                 session.contentDelegate = object : GeckoSession.ContentDelegate {
                     override fun onTitleChange(session: GeckoSession, title: String?) {
                         if (title != null) titles.add(title)
@@ -93,10 +95,13 @@ internal object Bf4WatchFixture {
                 activity.setContentView(view)
                 session.open(runtime)
                 view.setSession(session)
-                val watch = WatchRuntimeFixture.attach(view, extension, view::hasWindowFocus, policy) { event ->
+                val audit = WatchAudit { event ->
                     audits.add(event)
                     if (holdLiveDispatch && event.phase == WatchAuditPhase.ATTEMPT) approvalWaiting = true
                 }
+                val watch = if (view is WatchGeckoView) WatchRuntimeFixture.attach(view, extension, view::hasWindowFocus, policy, audit)
+                else WatchRuntimeFixture.attachLive(view, activity.window, extension, view::hasWindowFocus, policy, audit)
+                check(watch.isMountedOn(view))
                 closeTab = {
                     watch.close()
                     view.releaseSession()
@@ -143,6 +148,22 @@ internal object Bf4WatchFixture {
                 check(readAndHide().refusal == null)
                 val remaining = instrumentation.onUi(watch::read).get(5, TimeUnit.SECONDS)
                 check(remaining.items().single().getString("name") == "Fixture link")
+                instrumentation.onUi {
+                    val root = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
+                    val browserView = root.getChildAt(0) as GeckoView
+                    val location = IntArray(2).also(browserView::getLocationInWindow)
+                    val now = SystemClock.uptimeMillis()
+                    val input = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN,
+                        location[0] + 10f, location[1] + 10f, 0)
+                    try {
+                        activity.window.callback.dispatchTouchEvent(input)
+                        check(watch.read().isCompletedExceptionally) { "Live Watch did not pause before native page input" }
+                        input.action = MotionEvent.ACTION_CANCEL
+                        activity.window.callback.dispatchTouchEvent(input)
+                    } finally {
+                        input.recycle()
+                    }
+                }
                 return
             }
 

@@ -33,8 +33,7 @@ class DrawingAttachment internal constructor(
 
     /** Register with the ID assigned on Send, using the same image the owner chose to share. */
     fun anchor(expanded: Boolean): FrozenCapture = image(expanded).let { image ->
-        FrozenCapture(documentId, image.pageBounds, image.width, image.height, image.redactions.map {
-            val rect = it.rect
+        FrozenCapture(documentId, image.pageBounds, image.width, image.height, image.maskedPixels.map { rect ->
             PageBox(rect.x.toDouble(), rect.y.toDouble(), rect.x.toDouble() + rect.width, rect.y.toDouble() + rect.height)
         }, layoutId)
     }
@@ -53,5 +52,6 @@ class DrawingImage internal constructor(
     val width: Int,
     val height: Int,
     val redactions: List<DrawingRedaction>,
+    internal val maskedPixels: List<CaptureRect>,
     internal val pageBounds: PageBox,
 )
