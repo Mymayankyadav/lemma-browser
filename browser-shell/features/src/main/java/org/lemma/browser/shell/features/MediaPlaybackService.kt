@@ -38,6 +38,10 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (BrowserPictureInPicture.handlePlaybackCommand(intent)) {
+            if (instance !== this) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         instance = this
         refresh()
         when (intent?.action) {
@@ -143,6 +147,7 @@ class MediaPlaybackService : Service() {
         }
 
         internal fun clear(engine: MediaSession) {
+            BrowserPictureInPicture.mediaWithdrawn(engine)
             val previous = current
             sessions.remove(engine)
             if (previous == current) return
@@ -181,17 +186,20 @@ internal class BrowserMedia(private val context: Context) : MediaSession.Delegat
 
     override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
         active = mediaSession
+        BrowserPictureInPicture.mediaActivated(session, mediaSession)
     }
 
     override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
         active = mediaSession
         playing = true
         MediaPlaybackService.publish(context, Playback(mediaSession, title, true))
+        BrowserPictureInPicture.mediaPlaying(session, mediaSession, playing = true)
     }
 
     override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
         playing = false
         MediaPlaybackService.update(Playback(mediaSession, title, false))
+        BrowserPictureInPicture.mediaPlaying(session, mediaSession, playing = false)
     }
 
     override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {

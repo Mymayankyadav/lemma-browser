@@ -8,18 +8,34 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.Toast
+import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.shell.R
 
 internal class MemoryInboxControls(private val activity: Activity) {
     var keptSink: KeptMemorySink? = null
     private val inbox = BrowserMemoryRuntime.inbox(activity)
+    private var memoryPages: MemoryPages? = null
     private var dialog: AlertDialog? = null
     private var closed = false
 
     init { MemorySignalJob.schedule(activity.applicationContext) }
 
-    fun open() = load { state ->
-        val drafts = state.pending
+    fun open() {
+        if (closed || activity.isFinishing) return
+        val options = BrowserSurfaceOptions.from(activity)
+        if (options.enabled) {
+            dialog?.dismiss()
+            dialog = null
+            val pages = memoryPages ?: MemoryPages(activity, inbox) { keptSink }.also { memoryPages = it }
+            pages.open(options.palette(activity))
+        } else {
+            memoryPages?.dismiss()
+            openLegacy()
+        }
+    }
+
+    private fun openLegacy() = load { state ->
+        val drafts = state.visibleDrafts
         val labels = drafts.map { activity.getString(R.string.memory_list_label, label(it.category), it.text) }
         show(AlertDialog.Builder(activity)
             .setTitle(R.string.memory_browsing)
@@ -40,11 +56,11 @@ internal class MemoryInboxControls(private val activity: Activity) {
             .setMultiChoiceItems(values.map(::label).toTypedArray(), values.map { it in selected }.toBooleanArray()) { _, i, on ->
                 if (on) selected.add(values[i]) else selected.remove(values[i])
             }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> open() }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> openLegacy() }
             .setPositiveButton(R.string.memory_save) { _, _ ->
                 BrowserMemoryRuntime.run({ inbox.choose(selected) }) { saved ->
                     if (saved.isFailure) showError()
-                    else open()
+                    else openLegacy()
                 }
             }.create())
     }
@@ -59,10 +75,10 @@ internal class MemoryInboxControls(private val activity: Activity) {
         val review = AlertDialog.Builder(activity)
             .setTitle(label(draft.category))
             .setView(text)
-            .setNegativeButton(android.R.string.cancel) { _, _ -> open() }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> openLegacy() }
             .setNeutralButton(R.string.memory_reject) { _, _ ->
                 BrowserMemoryRuntime.run({ inbox.reject(draft.id) }) { saved ->
-                    if (saved.isFailure) showError() else open()
+                    if (saved.isFailure) showError() else openLegacy()
                 }
             }
             .setPositiveButton(R.string.memory_keep, null)
@@ -85,7 +101,7 @@ internal class MemoryInboxControls(private val activity: Activity) {
             if (kept.getOrDefault(false)) {
                 review.dismiss()
                 Toast.makeText(activity, R.string.memory_saved, Toast.LENGTH_SHORT).show()
-                open()
+                openLegacy()
             } else {
                 button.isEnabled = true
                 showError()
@@ -93,14 +109,7 @@ internal class MemoryInboxControls(private val activity: Activity) {
         }
     }
 
-    private fun label(category: MemoryCategory): String = activity.getString(when (category) {
-        MemoryCategory.MUSIC -> R.string.memory_music
-        MemoryCategory.FOOD -> R.string.memory_food
-        MemoryCategory.LEARNING -> R.string.memory_learning
-        MemoryCategory.SHOPPING -> R.string.memory_shopping
-        MemoryCategory.NEWS -> R.string.memory_news
-        MemoryCategory.HOBBIES -> R.string.memory_hobbies
-    })
+    private fun label(category: MemoryCategory): String = activity.getString(category.labelResource)
 
     private fun load(ready: (MemoryInboxState) -> Unit) {
         BrowserMemoryRuntime.run(inbox::state) { state ->
@@ -123,6 +132,17 @@ internal class MemoryInboxControls(private val activity: Activity) {
         closed = true
         dialog?.dismiss()
         dialog = null
+        memoryPages?.dismiss()
+        memoryPages = null
         keptSink = null
     }
+}
+
+internal val MemoryCategory.labelResource: Int get() = when (this) {
+    MemoryCategory.MUSIC -> R.string.memory_music
+    MemoryCategory.FOOD -> R.string.memory_food
+    MemoryCategory.LEARNING -> R.string.memory_learning
+    MemoryCategory.SHOPPING -> R.string.memory_shopping
+    MemoryCategory.NEWS -> R.string.memory_news
+    MemoryCategory.HOBBIES -> R.string.memory_hobbies
 }
