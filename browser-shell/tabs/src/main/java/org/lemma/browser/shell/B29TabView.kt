@@ -1414,7 +1414,8 @@ class ManualTabView private constructor(
             if (privateMode) onSystemOwnerInvalidated(features)
         }
 
-        private fun ownsVisiblePage(): Boolean = !closed && !privateLocked && !switcherOpen &&
+        private fun ownsVisiblePage(): Boolean = isAttachedToWindow && isShown && windowVisibility == VISIBLE &&
+            !closed && !privateLocked && !switcherOpen &&
             !released && !retainedForUndo && !pictureInPicture && !omnibox.isShowing && attached === this &&
             !navigation.atNativeHome && failure == null && !activity.isFinishing && !activity.isDestroyed
 

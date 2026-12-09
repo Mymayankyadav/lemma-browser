@@ -21,6 +21,7 @@ import android.widget.EditText
 import android.widget.TextView
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
+import org.json.JSONObject
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.settings.AddressBarPosition
@@ -98,6 +99,40 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_PERMISSION) }
             } finally {
                 geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_DEVICES) }
+            }
+        }
+    }
+
+    fun verifyDetachedShellDoesNotApproveLocation() = B32SiteFixture().use { fixture ->
+        val url = "${fixture.origin}/b32/languages"
+        val origin = checkNotNull(BrowserOrigin.parse(url))
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.permissionExceptions(SitePermission.LOCATION)
+        val previous = preferences[key]
+        val shell = onMain { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView }
+        try {
+            onMain { preferences.set(key, previous.set(origin, PermissionState.ON)) }
+            navigate(url, "B32 language fixture")
+            val session = onMain { checkNotNull(shell.descendants().filterIsInstance<GeckoView>().single().session) }
+            val request = checkNotNull(ContentPermission.fromJson(JSONObject()
+                .put("uri", url)
+                .put("perm", "geolocation")
+                .put("privateMode", false)
+                .put("value", ContentPermission.VALUE_PROMPT)))
+            fun decision() = checkNotNull(geckoResult {
+                checkNotNull(session.permissionDelegate?.onContentPermissionRequest(session, request))
+            })
+
+            assertEquals(ContentPermission.VALUE_ALLOW, decision())
+            onMain { activity.setContentView(View(activity)) }
+            await("The replacement screen did not take over the live Activity", 8_000) {
+                onMain { !shell.isAttachedToWindow && session.isOpen && activity.hasWindowFocus() }
+            }
+            assertEquals(ContentPermission.VALUE_PROMPT, decision())
+        } finally {
+            onMain {
+                if (!shell.isAttachedToWindow) activity.setContentView(shell)
+                preferences.set(key, previous)
             }
         }
     }
@@ -908,10 +943,10 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         return completion.get(10, TimeUnit.SECONDS)
     }
 
-    private fun geckoResult(call: () -> GeckoResult<Void>) {
-        val completion = CompletableFuture<Void>()
-        onMain { call().accept({ completion.complete(null) }, { completion.completeExceptionally(checkNotNull(it)) }) }
-        completion.get(10, TimeUnit.SECONDS)
+    private fun <T> geckoResult(call: () -> GeckoResult<T>): T? {
+        val completion = CompletableFuture<T?>()
+        onMain { call().accept({ completion.complete(it) }, { completion.completeExceptionally(checkNotNull(it)) }) }
+        return completion.get(10, TimeUnit.SECONDS)
     }
 
     private fun <T> onMain(action: () -> T): T {

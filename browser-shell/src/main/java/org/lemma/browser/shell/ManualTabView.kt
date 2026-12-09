@@ -621,11 +621,19 @@ class ManualTabView private constructor(
         configureAutofill(browser)
         val session = (browser.view as GeckoView).session ?: return
         page.siteInformation = GeckoSiteInformation(activity, session, browserPreferences) {
-            !closed && attached === page && !activity.isFinishing && !activity.isDestroyed
+            isAttachedToWindow && isShown && windowVisibility == VISIBLE && !closed && attached === page &&
+                !activity.isFinishing && !activity.isDestroyed
         }
         page.browserSettings = GeckoBrowserSettings(session, browserPreferences) {
             if (!closed) showNotice(R.string.b32_runtime_setting_failed)
         }
+    }
+
+    override fun onDetachedFromWindow() {
+        browserSettingsDialog?.dismiss()
+        attached?.siteInformation?.unselect()
+        downloadSettings?.cancelDownload()
+        super.onDetachedFromWindow()
     }
 
     private fun leaveFullscreen() {

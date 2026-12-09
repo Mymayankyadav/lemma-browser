@@ -16,6 +16,10 @@ public final class B32FixtureTest extends ActivityInstrumentationTestCase2<MainA
         withFreshTabs(B32BrowserFixture::verifyCamera);
     }
 
+    public void testB32DetachedShellDoesNotApproveLocation() throws Exception {
+        withFreshTabs(B32BrowserFixture::verifyDetachedShellDoesNotApproveLocation);
+    }
+
     public void testB32MicrophoneOffStopsExistingCapture() throws Exception {
         withFreshTabs(B32BrowserFixture::verifyMicrophone);
     }
