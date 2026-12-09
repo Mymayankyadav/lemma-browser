@@ -91,6 +91,22 @@ internal class TranslationDispatch(
     }
 }
 
+internal inline fun <reified T : Any> readBrowserPreference(values: Map<String, *>, key: String, default: T): T =
+    values[key] as? T ?: values[key.removePrefix("browser.preference.")] as? T ?: default
+
+internal fun mergeDownloadedModels(
+    recorded: Set<String>,
+    installedLanguages: Set<String>?,
+    pair: LanguagePair? = null,
+    pairBytes: Long? = null,
+): Set<String> {
+    val retained = if (installedLanguages == null) recorded else {
+        recorded.filterTo(mutableSetOf()) { ':' in it.substringBefore('=') } + installedLanguages
+    }
+    if (pair == null || pairBytes == null || pairBytes <= 0) return retained
+    return retained.filterNot { it.substringBefore('=') == pair.key }.toSet() + "${pair.key}=$pairBytes"
+}
+
 internal class SiteZoom(
     private val read: (String) -> Int?,
     private val write: (String, Int) -> Unit,

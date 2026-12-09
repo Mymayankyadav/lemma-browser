@@ -67,3 +67,37 @@ test('the isolated reader renders and highlights the pinned component’s cleane
   receive({ type: 'highlight', start: 0, end: endOfSentence });
   assert.equal(nodes.article.children[1].textContent, article.text.slice(0, endOfSentence));
 });
+
+test('an early cache miss cannot delete a source document that has just arrived', async () => {
+  const id = '6160d2cb-6939-4d50-8cfe-127f9f041a84';
+  const entries = new Map();
+  let handle;
+  let resumeFirstRead;
+  let delay = true;
+  const environment = vm.createContext({
+    browser: {
+      runtime: { onMessage: { addListener(listener) { handle = listener; } } },
+      storage: {
+        session: {
+          async get(key) {
+            const snapshot = entries.has(key) ? { [key]: entries.get(key) } : {};
+            if (delay) await new Promise(resolve => { resumeFirstRead = resolve; });
+            return snapshot;
+          },
+          async set(values) { for (const [key, value] of Object.entries(values)) entries.set(key, value); },
+          async remove(key) { entries.delete(key); },
+        },
+      },
+    },
+  });
+  const source = 'browser-shell/pagetools/reader/reader-cache.js';
+  vm.runInContext(readFileSync(source, 'utf8'), environment, { filename: source });
+
+  const miss = handle({ action: 'getSerializedDoc', id });
+  await handle({ action: 'addSerializedDoc', id, doc: 'current page' });
+  delay = false;
+  resumeFirstRead();
+  assert.equal(await miss, undefined);
+  assert.equal(await handle({ action: 'getSerializedDoc', id }), 'current page');
+  assert.equal(await handle({ action: 'getSerializedDoc', id }), undefined);
+});

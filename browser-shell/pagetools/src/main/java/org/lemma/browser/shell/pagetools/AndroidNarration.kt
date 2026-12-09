@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.io.File
@@ -45,6 +46,8 @@ internal class AndroidNarration(
     private val sentences = speechSentences(text, locale)
     private val cursor = ListenCursor(sentences.size)
     private val audio = context.getSystemService(AudioManager::class.java)
+    private val wakeLock = context.getSystemService(PowerManager::class.java)
+        ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lemma:ReaderAudio")?.apply { setReferenceCounted(false) }
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -82,6 +85,7 @@ internal class AndroidNarration(
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) = Unit
             override fun onDone(id: String?) { ui.post { completeSynthesis(id, success = true) } }
+            @Suppress("OVERRIDE_DEPRECATION")
             override fun onError(id: String?) { ui.post { completeSynthesis(id, success = false) } }
         })
         state = State.READY
@@ -107,6 +111,7 @@ internal class AndroidNarration(
         cursor.pause()
         releasePlayer()
         releaseFocus()
+        releaseWakeLock()
         notification.paused(this, title)
         changed(this)
     }
@@ -132,7 +137,10 @@ internal class AndroidNarration(
         cursor.rate(speed)
         val playingNow = player
         if (playing && playerReady && playingNow != null) {
-            runCatching { playingNow.playbackParams = playbackParams() }.onFailure { fail() }
+            runCatching {
+                playingNow.playbackParams = playbackParams()
+                keepAwake()
+            }.onFailure { fail() }
         }
         changed(this)
     }
@@ -143,6 +151,7 @@ internal class AndroidNarration(
             finish()
             return
         }
+        if (playing) keepAwake()
         if (player == null) {
             highlight(point?.let { sentences[it.sentence] })
             if (playing && point != null) clips[point.sentence]?.let { startPlayer(point, it) }
@@ -161,7 +170,8 @@ internal class AndroidNarration(
     private fun renderSentence(index: Int) {
         val sentence = sentences[index]
         val id = (++nextId).toString()
-        val params = Bundle().apply { putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false") }
+        @Suppress("DEPRECATION")
+        val params = Bundle().apply { putBoolean(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, false) }
         val result = runCatching {
             val file = File.createTempFile("reader-audio-", ".wav", cacheDir)
             try {
@@ -182,6 +192,7 @@ internal class AndroidNarration(
             }
         }.getOrDefault(TextToSpeech.ERROR)
         if (result != TextToSpeech.SUCCESS) fail()
+        else ui.postDelayed({ if (rendering?.id == id) fail() }, SYNTHESIS_TIMEOUT_MILLIS)
     }
 
     private fun completeSynthesis(id: String?, success: Boolean) {
@@ -241,6 +252,7 @@ internal class AndroidNarration(
             playerReady = true
             next.playbackParams = playbackParams()
             next.start()
+            keepAwake()
             changed(this)
         }.onFailure { fail() }
     }
@@ -266,8 +278,18 @@ internal class AndroidNarration(
         ownsFocus = false
     }
 
+    private fun keepAwake() {
+        val remaining = if (playerReady) player?.let { it.duration - it.currentPosition } ?: 0 else 0
+        wakeLock?.acquire(SYNTHESIS_TIMEOUT_MILLIS + (remaining.coerceAtLeast(0) / speed).toLong())
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.takeIf { it.isHeld }?.release()
+    }
+
     private fun fail() {
         state = State.UNAVAILABLE
+        tts.stop()
         rendering?.close()
         rendering = null
         finish()
@@ -278,6 +300,7 @@ internal class AndroidNarration(
         cursor.pause()
         releasePlayer()
         releaseFocus()
+        releaseWakeLock()
         notification.clear(this)
         highlight(null)
         if (!closed) changed(this)
@@ -300,6 +323,7 @@ internal class AndroidNarration(
     }
 
     private companion object {
+        const val SYNTHESIS_TIMEOUT_MILLIS = 90_000L
         const val PREFETCH_MILLIS = 32_000L
         const val MAX_CLIPS = 18
 

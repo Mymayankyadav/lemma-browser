@@ -4,6 +4,8 @@ package org.lemma.browser.shell.pagetools
 import android.app.Activity
 import android.app.Dialog
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -35,7 +37,13 @@ internal class PageTools(
     private val notice: (Int) -> Unit,
 ) : AutoCloseable {
     private val settings = PageToolSettings(activity, privateMode)
-    private val preferences = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refresh() }
+    private val main = Handler(Looper.getMainLooper())
+    private val preferenceRefresh = Runnable { if (!closed) refresh() }
+    private val preferences = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        // Settings also applies runtime defaults synchronously. The selected site's override wins.
+        main.removeCallbacks(preferenceRefresh)
+        main.post(preferenceRefresh)
+    }
     private val style = ReaderStyle()
     private val shortcuts = PageShortcuts(activity)
     private var selected: Document? = null
@@ -211,10 +219,10 @@ internal class PageTools(
         val runtimeSettings = runtime.settings
         // Keep the Android user's font scale while the runtime is taking per-site font factors.
         val factor = settings.zoom.at(page.url) / 100f * activity.resources.configuration.fontScale
-        if (runtimeSettings.automaticFontSizeAdjustment) runtimeSettings.automaticFontSizeAdjustment = false
-        if (runtimeSettings.fontSizeFactor != factor) runtimeSettings.fontSizeFactor = factor
+        if (runtimeSettings.automaticFontSizeAdjustment) runtimeSettings.setAutomaticFontSizeAdjustment(false)
+        if (runtimeSettings.fontSizeFactor != factor) runtimeSettings.setFontSizeFactor(factor)
         if (runtimeSettings.forceUserScalableEnabled != settings.forceZoom) {
-            runtimeSettings.forceUserScalableEnabled = settings.forceZoom
+            runtimeSettings.setForceUserScalableEnabled(settings.forceZoom)
         }
     }
 
@@ -362,6 +370,7 @@ internal class PageTools(
         dismissDocumentTools()
         selected = null
         settings.shareablePreferences.unregisterOnSharedPreferenceChangeListener(preferences)
+        main.removeCallbacks(preferenceRefresh)
     }
 
     inner class Document(

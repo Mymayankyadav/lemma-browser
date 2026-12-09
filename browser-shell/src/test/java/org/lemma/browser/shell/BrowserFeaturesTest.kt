@@ -53,6 +53,7 @@ class BrowserFeaturesTest {
         val names = (0 until permissions.length).map { (permissions.item(it) as Element).getAttributeNS(android, "name") }
         assertTrue("android.permission.FOREGROUND_SERVICE" in names)
         assertTrue("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" in names)
+        assertTrue("android.permission.WAKE_LOCK" in names)
     }
 
     @Test fun downloadsUseACleanSingleFileName() {

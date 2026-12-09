@@ -78,6 +78,22 @@ class B31PageToolsTest {
         assertEquals(CachedTranslation.STARTED, results.last())
     }
 
+    @Test fun aDownloadedDirectionSurvivesAnEmptyFullLanguageInventory() {
+        val models = mergeDownloadedModels(emptySet(), null, hindi, 24_100_000L)
+        assertEquals(setOf("hi:en=24100000"), models)
+        assertEquals(models, mergeDownloadedModels(models + "fr=40000000", emptySet()))
+        assertEquals(models + "es=38000000", mergeDownloadedModels(models, setOf("es=38000000")))
+        assertEquals(models, mergeDownloadedModels(models, null, hindi, 0L))
+    }
+
+    @Test fun pageToolsPreferTheCanonicalSettingsValueOverTheLegacyValue() {
+        val key = "browser.preference.textSizePercent"
+        val values = mapOf(key to 170, "textSizePercent" to 90, "forceEnableZoom" to true)
+        assertEquals(170, readBrowserPreference<Int>(values, key, 100))
+        assertTrue(readBrowserPreference(values, "browser.preference.forceEnableZoom", false))
+        assertEquals("OFFER", readBrowserPreference(values, "browser.preference.translatePages", "OFFER"))
+    }
+
     @Test fun zoomClampsAndRestoresBySiteAcrossTabsAndPaths() {
         val saved = mutableMapOf<String, Int>()
         val zoom = SiteZoom(saved::get, { host, percent -> saved[host] = percent }, { 100 })

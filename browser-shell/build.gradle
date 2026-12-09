@@ -64,13 +64,12 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
 
-// Keep the pinned component's detection, cache and Readability scripts. Lemma's static reader
-// document supplies accessible controls and the text-only bridge inside the extension origin.
+// Keep the pinned component's readerability, source serialization and Readability scripts.
+// The isolated document uses a one-use cache and exports only cleaned article text.
 def prepareReaderAssets = tasks.register('prepareReaderAssets', Sync) {
     into layout.buildDirectory.dir('generated/readerAssets/extensions/lemma-reader')
     from({ zipTree(configurations.readerComponentAssets.singleFile) }) {
         include 'assets/extensions/readerview/readability/**',
-            'assets/extensions/readerview/readerview-background.js',
             'assets/extensions/readerview/readerview-content.js'
         eachFile { entry ->
             entry.relativePath = new RelativePath(true, entry.relativePath.segments.drop(3) as String[])

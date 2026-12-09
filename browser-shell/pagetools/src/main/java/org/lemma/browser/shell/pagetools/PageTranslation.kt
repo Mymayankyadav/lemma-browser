@@ -25,7 +25,8 @@ internal class PageTranslation(
     private var autoCheck: LanguagePair? = null
     private var originalUrl: String? = null
     private var attempt = 0L
-    private var requestedByOwner = false
+    private var ownerPair: LanguagePair? = null
+    private var ownerDownloadBytes: Long? = null
     private var closed = false
     var pair: LanguagePair? = null
         private set
@@ -48,7 +49,7 @@ internal class PageTranslation(
     val offer: TranslationOffer
         get() = translationOffer(
             supported(), pair, siteKey(url()), settings.offerTranslation,
-            settings.values(PageToolPreferences.ALWAYS_TRANSLATE),
+            settings.autoLanguages(pair),
             settings.values(PageToolPreferences.NEVER_TRANSLATE_LANGUAGES),
             settings.values(PageToolPreferences.NEVER_TRANSLATE_SITES),
             settings.values(PageToolPreferences.ALLOWED_PAIRS), privateMode,
@@ -71,18 +72,7 @@ internal class PageTranslation(
             busy = false
             failed = !translated
         }
-        if (translated && requestedByOwner && !privateMode) {
-            requestedByOwner = false
-            val document = generation
-            RuntimeTranslation.listModelDownloadStates().accept({ models ->
-                if (document == generation && !closed && models != null) {
-                    settings.store(PageToolPreferences.DOWNLOADED_MODELS, models.mapNotNull {
-                        val code = it.language?.code
-                        if (code != null && it.isDownloaded && it.size >= 0) "$code=${it.size}" else null
-                    }.toSet())
-                }
-            }, {})
-        }
+        if (translated && ownerPair != null && !privateMode) recordDownloadedModels()
         changed()
         maybeTranslateAutomatically()
     }
@@ -96,7 +86,8 @@ internal class PageTranslation(
         failed = false
         autoAttempt = null
         autoCheck = null
-        requestedByOwner = false
+        ownerPair = null
+        ownerDownloadBytes = null
         handler.removeCallbacksAndMessages(null)
     }
 
@@ -127,7 +118,6 @@ internal class PageTranslation(
     fun request() {
         val pair = pair ?: return
         if (!selected() || !offer.showRow || busy || translated) return
-        requestedByOwner = true
         originalUrl = null
         dispatch.tapped(offer, pair)
         settings.add(PageToolPreferences.ALLOWED_PAIRS, pair.key)
@@ -187,14 +177,47 @@ internal class PageTranslation(
                 changed()
             }
         }, TIMEOUT_MILLIS)
-        translator.translate(pair.from, pair.to, TranslationOptions.Builder().downloadModel(allowDownload).build())
-            .accept({}, {
-                if (!closed && document == generation && token == attempt) {
-                    busy = false
-                    failed = true
-                    changed()
-                }
-            })
+        fun begin(bytes: Long?) {
+            if (closed || document != generation || token != attempt || !busy) return
+            if (!selected() || pair != this.pair) {
+                busy = false
+                changed()
+                return
+            }
+            if (allowDownload) {
+                ownerPair = pair
+                ownerDownloadBytes = bytes
+            }
+            translator.translate(pair.from, pair.to, TranslationOptions.Builder().downloadModel(allowDownload).build())
+                .accept({}, {
+                    if (!closed && document == generation && token == attempt) {
+                        ownerPair = null
+                        ownerDownloadBytes = null
+                        busy = false
+                        failed = true
+                        changed()
+                    }
+                })
+        }
+        if (allowDownload) {
+            RuntimeTranslation.checkPairDownloadSize(pair.from, pair.to).accept({ begin(it) }, { begin(null) })
+        } else begin(null)
+    }
+
+    private fun recordDownloadedModels() {
+        val modelKey = PageToolPreferences.DOWNLOADED_MODELS
+        settings.store(modelKey, mergeDownloadedModels(settings.values(modelKey), null, ownerPair, ownerDownloadBytes))
+        ownerPair = null
+        ownerDownloadBytes = null
+        RuntimeTranslation.listModelDownloadStates().accept({ models ->
+            if (!closed && models != null) {
+                val installed = models.mapNotNull {
+                    val code = it.language?.code
+                    if (code != null && it.isDownloaded && it.size >= 0) "$code=${it.size}" else null
+                }.toSet()
+                settings.store(modelKey, mergeDownloadedModels(settings.values(modelKey), installed))
+            }
+        }, {})
     }
 
     override fun close() {

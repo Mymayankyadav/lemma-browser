@@ -3,19 +3,19 @@ package org.lemma.browser.shell.pagetools
 
 import android.content.Context
 
-/** SharedPreferences contract for Settings › Browser. Model values are "BCP-47 code=bytes". */
+/** SharedPreferences contract for Settings › Browser. Model entries are "language=bytes" or "source:target=bytes". */
 object PageToolPreferences {
-    const val FILE = "lemma_browser_page_tools"
-    const val OFFER_TRANSLATION = "translate_offer"
-    const val ALWAYS_TRANSLATE = "translate_always_languages"
-    const val NEVER_TRANSLATE_LANGUAGES = "translate_never_languages"
-    const val NEVER_TRANSLATE_SITES = "translate_never_sites"
-    const val DOWNLOADED_MODELS = "translate_downloaded_models"
-    const val DEFAULT_ZOOM = "accessibility_text_size_percent"
-    const val FORCE_ZOOM = "accessibility_force_zoom"
-    const val SUGGEST_READER_VIEW = "accessibility_suggest_reader"
-    internal const val ALLOWED_PAIRS = "translate_owner_requested_pairs"
-    internal const val SITE_ZOOM = "zoom_site:"
+    const val FILE = "browser_preferences"
+    const val TRANSLATE_PAGES = "browser.preference.translatePages"
+    const val ALWAYS_TRANSLATE = "translateAlwaysLanguages"
+    const val NEVER_TRANSLATE_LANGUAGES = "translateNeverLanguages"
+    const val NEVER_TRANSLATE_SITES = "translateNeverSites"
+    const val DOWNLOADED_MODELS = "translationDownloadedModels"
+    const val DEFAULT_ZOOM = "browser.preference.textSizePercent"
+    const val FORCE_ZOOM = "browser.preference.forceEnableZoom"
+    const val SUGGEST_READER_VIEW = "browser.preference.readerViewSuggestion"
+    internal const val ALLOWED_PAIRS = "translateOwnerRequestedPairs"
+    internal const val SITE_ZOOM = "zoomSite:"
 }
 
 internal class PageToolSettings(context: Context, private val privateMode: Boolean) {
@@ -23,9 +23,15 @@ internal class PageToolSettings(context: Context, private val privateMode: Boole
     private val sessionSets = mutableMapOf<String, Set<String>>()
     private val privateZoom = mutableMapOf<String, Int>()
     val shareablePreferences get() = prefs
-    val offerTranslation get() = prefs.getBoolean(PageToolPreferences.OFFER_TRANSLATION, true)
-    val forceZoom get() = prefs.getBoolean(PageToolPreferences.FORCE_ZOOM, false)
-    val suggestReader get() = prefs.getBoolean(PageToolPreferences.SUGGEST_READER_VIEW, true)
+    private val translationMode get() = readBrowserPreference(prefs.all, PageToolPreferences.TRANSLATE_PAGES, "OFFER")
+    val offerTranslation get() = translationMode != "NEVER"
+    fun autoLanguages(pair: LanguagePair?): Set<String> = when (translationMode) {
+        "NEVER" -> emptySet()
+        "ALWAYS" -> values(PageToolPreferences.ALWAYS_TRANSLATE) + listOfNotNull(pair?.from)
+        else -> values(PageToolPreferences.ALWAYS_TRANSLATE)
+    }
+    val forceZoom get() = readBrowserPreference(prefs.all, PageToolPreferences.FORCE_ZOOM, false)
+    val suggestReader get() = readBrowserPreference(prefs.all, PageToolPreferences.SUGGEST_READER_VIEW, true)
 
     val zoom = SiteZoom(
         read = { site ->
@@ -38,7 +44,7 @@ internal class PageToolSettings(context: Context, private val privateMode: Boole
             if (privateMode) privateZoom[site] = percent
             else prefs.edit().putInt(PageToolPreferences.SITE_ZOOM + site, percent).apply()
         },
-        default = { prefs.getInt(PageToolPreferences.DEFAULT_ZOOM, 100) },
+        default = { readBrowserPreference(prefs.all, PageToolPreferences.DEFAULT_ZOOM, 100) },
     )
 
     fun values(key: String): Set<String> =

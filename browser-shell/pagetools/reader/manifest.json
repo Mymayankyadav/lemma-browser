@@ -10,7 +10,7 @@
       "run_at": "document_idle"
     }
   ],
-  "background": { "scripts": ["readerview-background.js"], "persistent": false },
+  "background": { "scripts": ["reader-cache.js"], "persistent": false },
   "permissions": ["mozillaAddons", "geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "storage"],
   "content_security_policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
 }
