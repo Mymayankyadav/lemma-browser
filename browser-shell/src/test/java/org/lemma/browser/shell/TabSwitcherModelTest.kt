@@ -302,9 +302,8 @@ class TabSwitcherModelTest {
         val activeTab = ManualTab("active", groupId = mixed.id)
         val pins = listOf(ManualTab("pin-mixed", groupId = mixed.id, pinned = true),
             ManualTab("pin-1", groupId = pinned.id, pinned = true), ManualTab("pin-2", groupId = pinned.id, pinned = true))
-        val visible = pins + activeTab
-        val all = visible + listOf(ManualTab("old-1", groupId = old.id), ManualTab("old-2", groupId = mixed.id))
-        val projection = visibleTabGroups(listOf(old, mixed, empty, pinned), visible, all)
+        val all = pins + listOf(activeTab, ManualTab("old-1", groupId = old.id), ManualTab("old-2", groupId = mixed.id))
+        val projection = visibleTabGroups(listOf(old, mixed, empty, pinned), listOf(activeTab), all)
         assertEquals(setOf(mixed, empty, pinned), projection.keys)
         assertEquals(listOf(pins.first(), activeTab), projection[mixed])
         assertEquals(pins.drop(1), projection[pinned])

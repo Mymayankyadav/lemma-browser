@@ -225,7 +225,7 @@ internal class TabSwitcher(
         val items = if (!groupsEnabled || selecting || query.isNotBlank()) {
             active.map { tabCard(it, compact = listMode) }
         } else {
-            cardsWithGroups(active, visibleTabGroups(tabs.snapshot.groups, pinned + active, all))
+            cardsWithGroups(active, visibleTabGroups(tabs.snapshot.groups, active, all))
         }
         addCards(items, columns)
         if (visible.isEmpty() && items.isEmpty()) {

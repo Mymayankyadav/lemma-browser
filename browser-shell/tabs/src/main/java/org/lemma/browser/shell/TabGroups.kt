@@ -26,12 +26,15 @@ internal fun groupedTabOrder(tabs: List<ManualTab>, groupMembers: Set<String>? =
 /** Group cards include the visible members, including the tabs displayed in the pinned section. */
 internal fun visibleTabGroups(
     groups: List<TabGroup>,
-    visible: List<ManualTab>,
+    active: List<ManualTab>,
     all: List<ManualTab>,
-): Map<TabGroup, List<ManualTab>> = groups.mapNotNull { group ->
-    val members = visible.filter { it.groupId == group.id }
-    if (members.isNotEmpty() || all.none { it.groupId == group.id }) group to members else null
-}.toMap()
+): Map<TabGroup, List<ManualTab>> {
+    val visible = all.filter(ManualTab::pinned) + active
+    return groups.mapNotNull { group ->
+        val members = visible.filter { it.groupId == group.id }
+        if (members.isNotEmpty() || all.none { it.groupId == group.id }) group to members else null
+    }.toMap()
+}
 
 /** The foreground personal tab host exposes this API on the UI thread. */
 class TabGroups internal constructor(private val createGroup: (String, TabGroupColour, String?) -> TabGroup) {
