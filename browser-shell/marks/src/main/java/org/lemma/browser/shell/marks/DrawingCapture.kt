@@ -103,20 +103,14 @@ class RedactedDrawingFrame private constructor(
         private fun redact(
             raw: Bitmap, page: ViewPageGeometry, masks: List<DrawingMask>, pageLabel: PageLabel,
         ): RedactedDrawingFrame? {
-            if (raw.isRecycled || !page.viewport.valid || masks.any { !it.region.valid } ||
-                raw.width.toLong() * raw.height > 16_000_000L) return null
-            val protected = page.secureRegions + page.elements.values.filter { it.secure }.map { it.bounds } +
-                page.protectedRegions
-            if (protected.any { region ->
-                    val visible = page.viewport.intersect(region)
-                    !region.valid || visible != null && masks.none { it.region.contains(visible) }
-                }) return null
+            if (raw.isRecycled || raw.width.toLong() * raw.height > 16_000_000L) return null
+            val nativeMasks = page.nativeDrawingMasks(masks.map(DrawingMask::region)) ?: return null
+            val allMasks = masks + nativeMasks.map { DrawingMask(it) }
             val copy = raw.copy(Bitmap.Config.ARGB_8888, true) ?: return null
             val size = PageBox(0.0, 0.0, copy.width.toDouble(), copy.height.toDouble())
-            paintMasks(Canvas(copy), page.viewport, size, masks)
-            // Treat coverage classified by B34 as secure even if the page map omitted it.
-            val covered = page.copy(secureRegions = page.secureRegions + masks.map(DrawingMask::region))
-            return RedactedDrawingFrame(copy, covered, masks.toList(), pageLabel)
+            paintMasks(Canvas(copy), page.viewport, size, allMasks)
+            val covered = page.copy(secureRegions = page.secureRegions + allMasks.map(DrawingMask::region))
+            return RedactedDrawingFrame(copy, covered, allMasks, pageLabel)
         }
     }
 }

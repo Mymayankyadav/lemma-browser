@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.marks
 
 import org.lemma.browser.agent.watch.PageBox
+import org.lemma.browser.agent.watch.ViewPageElement
 import org.lemma.browser.agent.watch.ViewPageGeometry
 import kotlin.math.hypot
 import kotlin.math.max
@@ -107,6 +108,18 @@ internal class DrawingHistory {
 }
 
 internal data class DrawingSelection(val strokes: List<DrawingStroke>, val bounds: PageBox, val elementIds: List<String>)
+
+/** Web fields need B34's compositor proof. Gecko pixels behind native chrome need an additional local mask. */
+internal fun ViewPageGeometry.nativeDrawingMasks(classified: List<PageBox>): List<PageBox>? {
+    if (!viewport.valid || classified.any { !it.valid }) return null
+    val sensitive = secureRegions + elements.values.filter(ViewPageElement::secure).map(ViewPageElement::bounds)
+    if (sensitive.any { region ->
+            val visible = viewport.intersect(region)
+            !region.valid || visible != null && classified.none { it.contains(visible) }
+        }) return null
+    if (protectedRegions.any { !it.valid || it.contains(viewport) }) return null
+    return protectedRegions.mapNotNull(viewport::intersect)
+}
 
 internal fun selectDrawing(page: ViewPageGeometry, drawing: List<DrawingStroke>): DrawingSelection? {
     val strokes = drawing.filter { it.bounds.intersects(page.viewport) }

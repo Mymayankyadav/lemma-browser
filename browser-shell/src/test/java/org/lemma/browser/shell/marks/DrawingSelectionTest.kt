@@ -11,6 +11,17 @@ import org.lemma.browser.agent.watch.ViewPageElement
 import org.lemma.browser.agent.watch.ViewPageGeometry
 
 class DrawingSelectionTest {
+    @Test fun nativeChromeIsMaskedLocallyAndCannotSubstituteForAWebFieldProof() {
+        val viewport = PageBox(0.0, 100.0, 200.0, 250.0)
+        val strip = PageBox(-8.0, 226.0, 206.0, 256.0)
+        val field = PageBox(30.0, 230.0, 60.0, 242.0)
+        val page = ViewPageGeometry("page", viewport, mapOf("pm:field" to ViewPageElement(field, secure = true)),
+            protectedRegions = listOf(strip))
+        assertNull(page.nativeDrawingMasks(emptyList()))
+        assertEquals(listOf(PageBox(0.0, 226.0, 200.0, 250.0)), page.nativeDrawingMasks(listOf(field)))
+        assertNull(page.copy(protectedRegions = listOf(viewport)).nativeDrawingMasks(listOf(field)))
+    }
+
     @Test fun cropPadsBothAxesAndListsOnlyTouchedOrEnclosedVisibleText() {
         val viewport = PageBox(0.0, 0.0, 200.0, 150.0)
         val contained = ViewPageElement(PageBox(33.0, 40.0, 42.0, 50.0), "Second row")

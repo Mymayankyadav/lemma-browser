@@ -125,6 +125,7 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             }
             await("Stop retires the Live attachment and its marks") { liveAttach in relay.stopped && !clearShown() }
             check(step(liveAttach, liveMark) == "refused:denied")
+            drawAfterToolbarCollapses(tls)
             B35LiveRouteFixture.run(activity, test, tls)
         }
     }
@@ -140,11 +141,7 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
             ask.isEnabled
         }
         if (!expanded) {
-            onUi {
-                val overlay = checkNotNull(drawing())
-                pinch(overlay)
-                check(!button(overlay, "Ask").isEnabled) { "The two-finger gesture retained the old frame" }
-            }
+            twoFingerGesture(onUi { checkNotNull(drawing()) }, panUp = false)
             await("the ink survives a two-finger refreeze") { drawing()?.let { button(it, "Ask").isEnabled } == true }
         }
 
@@ -223,6 +220,65 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
         view<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
     }
 
+    private fun drawAfterToolbarCollapses(tls: Bf4PasskeyTlsFixture) {
+        val url = tls.registerPage(URI(CATALOGUE + "b35-drawing.html"))
+        onUi { activity.companion.hide(); navigate(url) }
+        await("the scrollable drawing page") {
+            activity.tray.selectedPersonalTab()?.address == url.toString() && activity.title.startsWith("B35:")
+        }
+        onUi { check(view<View>(R.id.browser_ask).performLongClick()) }
+        await("the initial frame before scrolling") {
+            val overlay = drawing() ?: return@await false
+            if (!button(overlay, "Ask").isEnabled) loop(overlay)
+            button(overlay, "Ask").isEnabled
+        }
+        twoFingerGesture(onUi { checkNotNull(drawing()) }, panUp = true)
+
+        // Measure the real native strip relative to Gecko. Its underlying page pixels are still
+        // present in GeckoView.capturePixels(), but the owner cannot see them through the chrome.
+        val unit = PageBox(0.0, 0.0, 1.0, 1.0)
+        var strip: PageBox? = null
+        await("a usable frozen frame behind the toolbar reveal control") {
+            val overlay = drawing() ?: return@await false
+            val reveal = activity.tray.descendants().firstOrNull { it.isShown &&
+                it.contentDescription == activity.getString(R.string.browser_show_toolbar) } ?: return@await false
+            val surface = Rect()
+            val covered = Rect()
+            if (!gecko().getGlobalVisibleRect(surface) || !reveal.getGlobalVisibleRect(covered) ||
+                !covered.intersect(surface)) return@await false
+            strip = PageBox((covered.left - surface.left).toDouble() / surface.width(),
+                (covered.top - surface.top).toDouble() / surface.height(),
+                (covered.right - surface.left).toDouble() / surface.width(),
+                (covered.bottom - surface.top).toDouble() / surface.height())
+            loop(overlay, bottom = checkNotNull(strip).top.toFloat() - .01f)
+            button(overlay, "Ask").isEnabled
+        }
+        val raw = rawFrame()
+        try {
+            onUi { check(button(checkNotNull(drawing()), "Ask").performClick()) }
+            await("the drawing chip after the two-finger scroll") { chip()?.isShown == true }
+            val attachment = onUi { checkNotNull(chip()).attachment }
+            val viewport = attachment.anchor(true).pageBounds
+            check(viewport.top > 0) { "The two-finger pan did not scroll Gecko" }
+            val nativeBounds = unit.project(checkNotNull(strip), viewport)
+            for (whole in listOf(false, true)) {
+                val saved = attachment.image(whole)
+                val anchor = attachment.anchor(whole)
+                val part = checkNotNull(anchor.pageBounds.intersect(nativeBounds))
+                val pixels = anchor.pageBounds.project(part, bounds(saved)).inset(4.0)
+                check(pixels.valid && anchor.redactedPixels.any { it.contains(pixels) })
+                val source = viewport.project(part, PageBox(0.0, 0.0, raw.width.toDouble(), raw.height.toDouble()))
+                check(!dark(raw.getPixel(source.centerX.toInt(), source.centerY.toInt())))
+                val image = checkNotNull(BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.size))
+                try {
+                    check(dark(image.getPixel(pixels.centerX.toInt(), pixels.centerY.toInt()))) {
+                        "Native toolbar exclusion missing from the JPEG, whole=$whole"
+                    }
+                } finally { image.recycle() }
+            }
+        } finally { raw.recycle() }
+    }
+
     private fun step(attach: CompanionAttachment, step: JSONObject): String =
         onUi { relay.viewStep(step, attach, tabId()) }.get(8, TimeUnit.SECONDS)
 
@@ -235,11 +291,7 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
     private fun readBaseline(count: Int): Pair<Bitmap, List<PageBox>> {
         val deadline = SystemClock.elapsedRealtime() + 6_000
         do {
-            val raw = onUi {
-                val pixels = CompletableFuture<Bitmap>()
-                gecko().capturePixels().accept(pixels::complete, pixels::completeExceptionally)
-                pixels
-            }.get(5, TimeUnit.SECONDS)
+            val raw = rawFrame()
             val fields = try { templates(raw) } catch (failure: Throwable) {
                 raw.recycle()
                 throw failure
@@ -355,9 +407,15 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
         } finally { bitmap.recycle() }
     }
 
-    private fun loop(view: View) {
+    private fun rawFrame(): Bitmap = onUi {
+        val pixels = CompletableFuture<Bitmap>()
+        gecko().capturePixels().accept(pixels::complete, pixels::completeExceptionally)
+        pixels
+    }.get(5, TimeUnit.SECONDS)
+
+    private fun loop(view: View, bottom: Float = .88f) {
         val now = SystemClock.uptimeMillis()
-        val corners = listOf(.2f to .88f, .77f to .88f, .77f to .16f, .2f to .16f, .2f to .88f)
+        val corners = listOf(.2f to bottom, .77f to bottom, .77f to .16f, .2f to .16f, .2f to bottom)
         for ((i, point) in corners.withIndex()) {
             val action = when (i) {
                 0 -> MotionEvent.ACTION_DOWN
@@ -370,21 +428,28 @@ internal class B35DrawingFixture(private val activity: MainActivity, private val
         }
     }
 
-    private fun pinch(view: View) {
+    private fun twoFingerGesture(view: View, panUp: Boolean) {
         val now = SystemClock.uptimeMillis()
+        val (width, height) = onUi { view.width to view.height }
         val fingers = Array(2) { MotionEvent.PointerProperties().apply { id = it; toolType = MotionEvent.TOOL_TYPE_FINGER } }
         val positions = Array(2) { index -> MotionEvent.PointerCoords().apply {
-            x = view.width * if (index == 0) .3f else .7f
-            y = view.height * .6f
+            x = width * if (index == 0) .3f else .7f
+            y = height * .78f
             pressure = 1f
         } }
-        fun event(action: Int, count: Int) {
+        fun event(action: Int, count: Int) = onUi {
             val input = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, count, fingers, positions,
                 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
             try { view.dispatchTouchEvent(input) } finally { input.recycle() }
         }
         event(MotionEvent.ACTION_DOWN, 1)
         event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2)
+        check(onUi { !button(view, "Ask").isEnabled }) { "The two-finger gesture retained the old frame" }
+        if (panUp) for (move in 1..10) {
+            SystemClock.sleep(20)
+            positions.forEach { it.y = height * (.78f - .05f * move) }
+            event(MotionEvent.ACTION_MOVE, 2)
+        }
         event(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2)
         event(MotionEvent.ACTION_UP, 1)
     }
