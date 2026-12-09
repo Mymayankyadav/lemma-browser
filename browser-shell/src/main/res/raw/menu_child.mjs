@@ -21,6 +21,33 @@ function mediaSelection(node) {
     .map(source => source.getAttribute('src'))]);
 }
 
+function pageMedia(document) {
+  const matches = [];
+  const roots = [document];
+  let inspected = 0;
+  for (const root of roots) {
+    for (const node of root.querySelectorAll('*')) {
+      if (node.shadowRoot) roots.push(node.shadowRoot);
+      if (['audio', 'video'].includes(node.localName)) matches.push(node);
+      if (++inspected >= 12_000 || matches.length === 64) return matches;
+    }
+  }
+  return matches;
+}
+
+function momentSource(node) {
+  const address = node.currentSrc || node.src || '';
+  const embedded = node.ownerDocument.defaultView;
+  const identity = /^blob:/i.test(address) ? JSON.stringify([
+    node.ownerDocument.URL, embedded.navigator.mediaSession?.metadata?.title ?? '', node.title, node.duration,
+  ]) : address.split('#', 1)[0];
+  const bytes = new TextEncoder().encode(identity);
+  const hash = Cc['@mozilla.org/security/hash;1'].createInstance(Ci.nsICryptoHash);
+  hash.init(Ci.nsICryptoHash.SHA256);
+  hash.update(bytes, bytes.length);
+  return hash.finish(true);
+}
+
 function safeMediaDownload(uri, document) {
   return new Promise(resolve => {
     const timer = setTimeout(() => resolve(false), 1_800);
@@ -318,7 +345,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       const target = command.token ? this.target : null;
       if (command.token && (this.state(target)?.token !== command.token ||
           !['video', 'audio'].includes(target.node.localName))) { reply({ ok: false }); return; }
-      const nodes = target ? [target.node] : [...document.querySelectorAll('video,audio')].slice(0, 16);
+      const nodes = target ? [target.node] : pageMedia(document).slice(0, 16);
       const entries = new Map();
       this.mediaEntries = entries;
       for (const node of nodes) {
@@ -365,9 +392,22 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         entry.links.some(item => item.link === previousLink.link && item.address === previousLink.address) &&
         await safeMediaDownload(Services.io.newURI(previousLink.address), entry.document) && this.liveMedia(entry) &&
         previousLink.link.isConnected && downloadAddress(previousLink.link) === previousLink.address) {
+      const link = previousLink.link;
+      let browserDefault = false;
+      const retainDownload = event => {
+        if (event.cancelable && !event.defaultPrevented && downloadAddress(link) === previousLink.address) {
+          event.preventDefault();
+          browserDefault = true;
+        }
+      };
+      // Deliver the owner's click, then route its verified default GET through the same
+      // classified transfer as Save video file. A custom handler can consume its own click.
+      const options = { mozSystemGroup: true };
+      link.addEventListener('click', retainDownload, options);
       const input = entry.document.defaultView.windowUtils.setHandlingUserInput(true);
-      try { previousLink.link.click(); } finally { input.destruct(); }
-      reply({ ok: true });
+      try { link.click(); } finally { input.destruct(); link.removeEventListener('click', retainDownload, options); }
+      if (browserDefault && this.liveMedia(entry)) this.fetchResource(command, reply, entry, previousLink.address);
+      else reply({ ok: false });
       return;
     }
     reply({ ok: false });
@@ -375,7 +415,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
 
   captureMoment(entry) {
     const { node, document } = entry;
-    const ordinal = [...document.querySelectorAll(node.localName)].indexOf(node);
+    const ordinal = pageMedia(document).filter(player => player.localName === node.localName).indexOf(node);
     const position = node.currentTime;
     if (ordinal < 0 || !Number.isFinite(position) || position < 0 || !this.liveMedia(entry)) return null;
     let thumbnail = '';
@@ -390,14 +430,16 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         thumbnail = canvas.toDataURL('image/jpeg', 0.7).split(',')[1] || '';
       } catch { /* The capture inbox uses its media icon when pixels are unavailable. */ }
     }
-    return this.liveMedia(entry) ? { position, ordinal, domId: node.id.slice(0, 256),
+    return this.liveMedia(entry) ? { position, ordinal, domId: node.id.slice(0, 256), sourceId: momentSource(node),
       kind: node.localName, frame: entry.frame, thumbnail: thumbnail.length <= 80_000 ? thumbnail : '' } : null;
   }
 
-  async resumeMoment(document, { kind, ordinal, domId, seconds, frame }) {
+  async resumeMoment(document, { kind, ordinal, domId, seconds, frame, sourceId }) {
     if (!['video', 'audio'].includes(kind) || !Number.isInteger(ordinal) || ordinal < 0 ||
-        typeof domId !== 'string' || domId.length > 256 || !Number.isFinite(seconds) || seconds < 0 || frame !== document.URL) return false;
-    const node = domId ? document.getElementById(domId) : document.querySelectorAll(kind)[ordinal];
+        typeof domId !== 'string' || domId.length > 256 || !Number.isFinite(seconds) || seconds < 0 ||
+        frame !== document.URL || typeof sourceId !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(sourceId)) return false;
+    const media = pageMedia(document).filter(player => player.localName === kind);
+    const node = domId ? media.find(player => player.id === domId) : media[ordinal];
     if (!node || node.localName !== kind) return false;
     if (node.readyState < 1) {
       let timer;
@@ -407,7 +449,8 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         timer = setTimeout(settle, 8_000);
       });
     }
-    if (this.contentWindow.document !== document || document.URL !== frame || !node.isConnected || node.readyState < 1) return false;
+    if (this.contentWindow.document !== document || document.URL !== frame || !node.isConnected ||
+        node.readyState < 1 || momentSource(node) !== sourceId) return false;
     if (node.seekable.length) {
       const first = node.seekable.start(0);
       const last = node.seekable.end(node.seekable.length - 1);
@@ -642,12 +685,12 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     next();
   }
 
-  fetchResource(command, reply, mediaEntry = null) {
+  fetchResource(command, reply, mediaEntry = null, offeredAddress = null) {
     this.cancelResource();
     const target = this.target;
     const state = this.state(target);
     const document = mediaEntry?.document || target?.document;
-    const url = mediaEntry?.source || (command.image === true && state?.type === 'image' ? state.source :
+    const url = offeredAddress || mediaEntry?.source || (command.image === true && state?.type === 'image' ? state.source :
       command.image === false && state?.type === 'link' ? state.link : null);
     if (!document || !url || !web(url) || stream(url)) { reply({ ok: false }); return; }
     const privateMode = document.nodePrincipal.originAttributes.privateBrowsingId !== 0;
@@ -672,7 +715,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       asyncOnChannelRedirect: (_old, next, _flags, callback) => {
         const allowed = valid() && ++redirects <= 6 && web(next.URI.spec) &&
           (!privateMode || next.URI.scheme === 'https') &&
-          (!mediaEntry || mediaFile(next.URI.spec) && next.URI.scheme === 'https');
+          (!mediaEntry || (offeredAddress || mediaFile(next.URI.spec)) && next.URI.scheme === 'https');
         function settle(ok) {
           if (ok) resource.channel = next;
           callback.onRedirectVerifyCallback(ok ? Cr.NS_OK : Cr.NS_ERROR_ABORT);
@@ -699,7 +742,9 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         try {
           const http = request.QueryInterface(Ci.nsIHttpChannel);
           if (!valid() || !http.requestSucceeded || stream(http.URI.spec)) throw new Error('Unavailable');
-          if (mediaEntry && (http.responseStatus !== 200 || !mediaFile(http.URI.spec))) throw new Error('Not a direct file');
+          if (mediaEntry && (http.responseStatus !== 200 || !offeredAddress && !mediaFile(http.URI.spec))) {
+            throw new Error('Not a direct file');
+          }
           const header = name => { try { return http.getResponseHeader(name).slice(0, 8192); } catch { return ''; } };
           if (http.contentLength > limit) throw new Error('Too large');
           if (mediaEntry) refreshDeadline();

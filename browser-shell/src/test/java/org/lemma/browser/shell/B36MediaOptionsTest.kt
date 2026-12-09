@@ -8,6 +8,7 @@ import org.junit.Test
 import org.lemma.browser.agent.media.MediaSource
 import org.lemma.browser.agent.media.screenMediaDownload
 import org.lemma.browser.agent.media.verifyDirectMediaFile
+import org.lemma.browser.agent.media.verifiedMediaSuffix
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.shell.media.MediaOption
 import org.lemma.browser.shell.media.mediaLookupTitle
@@ -15,6 +16,9 @@ import org.lemma.browser.shell.media.mediaOptions
 import java.io.File
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.net.URI
 
 class B36MediaOptionsTest {
@@ -68,6 +72,10 @@ class B36MediaOptionsTest {
         assertFalse(verifyDirectMediaFile(File(data, "protected.mp4"), path, "video/mp4"))
         assertFalse(verifyDirectMediaFile(File(data, "playlist.m3u8"), path, "video/mp4"))
         assertFalse(verifyDirectMediaFile(File(data, "manifest.mpd"), path, "application/octet-stream"))
+        val site = URI("$address/download?id=17")
+        assertEquals("mp4", verifiedMediaSuffix(File(data, "direct.mp4"), site, "video/mp4", siteOffered = true))
+        assertEquals(null, verifiedMediaSuffix(File(data, "protected.mp4"), site, "video/mp4", siteOffered = true))
+        assertEquals(null, verifiedMediaSuffix(File(data, "direct.mp4"), site, "video/mp4"))
     }
 
     @Test fun mediaBehindAnOpaqueLeadingBoxCannotUseTheOrdinaryDriveDownloadPath() {
@@ -94,5 +102,32 @@ class B36MediaOptionsTest {
     @Test fun companionTitleOmitsPossibleMediaAddresses() {
         assertEquals("Lecture", mediaLookupTitle("Lecture /media/course.mp4?token=synthetic#t=1"))
         assertEquals("Lecture", mediaLookupTitle("Lecture https://archive.invalid/course.mp4#t=15"))
+    }
+
+    @Test fun ordinaryDownloadsRejectDelayedDashMarkupAndKeepTypedZipAndOfficeFiles() {
+        val cache = kotlin.io.path.createTempDirectory("lemma-b36").toFile()
+        try {
+            val delayedManifest = "<?xml version=\"1.0\"?><!--${" ".repeat(1_024)}--><dash:MPD xmlns:dash=\"urn:mpeg:dash:schema:mpd:2011\"/>"
+            val uri = URI("$address/attachment")
+            assertEquals(null, screenMediaDownload(
+                ByteArrayInputStream(delayedManifest.toByteArray()), uri, "application/xml", false, cache,
+            ))
+            val xml = "<?xml version=\"1.0\"?><fixture><title>Lecture notes</title></fixture>"
+            val checked = screenMediaDownload(ByteArrayInputStream(xml.toByteArray()), uri, "application/xml", false, cache)
+            assertEquals(xml, checkNotNull(checked).bufferedReader().use { it.readText() })
+            val zipped = ByteArrayOutputStream().apply {
+                ZipOutputStream(this).use { archive ->
+                    archive.putNextEntry(ZipEntry("lecture.txt"))
+                    archive.write("Synthetic text".toByteArray())
+                    archive.closeEntry()
+                }
+            }.toByteArray()
+            for (mime in listOf("application/zip", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) {
+                val ordinary = screenMediaDownload(ByteArrayInputStream(zipped), uri, mime, false, cache)
+                assertTrue(checkNotNull(ordinary).use { it.readBytes().contentEquals(zipped) })
+            }
+        } finally {
+            cache.deleteRecursively()
+        }
     }
 }

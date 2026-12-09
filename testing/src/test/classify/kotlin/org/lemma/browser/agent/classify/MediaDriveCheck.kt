@@ -2,11 +2,20 @@
 package org.lemma.browser.agent.classify
 
 import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DrivePolicy
+import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.MediaDownloadEvidence
+import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.rules.ActionClass
@@ -28,6 +37,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
 
 internal object MediaDriveCheck {
     fun run() {
@@ -69,7 +79,62 @@ internal object MediaDriveCheck {
         check(engine.evaluate(request.copy(origin = neverAsk, action = ActionClass.DOWNLOAD)) == Decision.ALLOW)
         check(policy.evaluate(context.copy(destination = foreign, target = context.target?.copy(destination = foreign))) ==
             StepPermission.Block) { "An installed never-ask download destination must remain blocked for media" }
+        verifyTransferDeadline(context, completes = true)
+        verifyTransferDeadline(context, completes = false)
         println("B36 Drive save requires a direct decoder proof and a locked Allow rule")
+    }
+
+    private fun verifyTransferDeadline(context: StepContext, completes: Boolean) {
+        var deadline: (() -> Unit)? = null
+        var progressing = true
+        var cancelled = false
+        lateinit var authorized: () -> Boolean
+        val transfer = CompletableFuture<Boolean>()
+        val events = mutableListOf<DriveAuditEvent>()
+        val clock = object : DriveScheduler {
+            override fun nowMillis() = 0L
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                if (delayMillis == 15_000L) deadline = action
+                return AutoCloseable { if (deadline === action) deadline = null }
+            }
+            override fun dispatch(action: () -> Unit) = action()
+        }
+        val browser = object : DriveBrowser {
+            override fun isAvailable() = true
+            override fun tabs(): List<DriveTab> = emptyList()
+            override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> =
+                CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                    override val context = context
+                })
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                authorized = stillAuthorized
+                return transfer
+            }
+            override fun hasMediaDownloadProgress() = progressing
+            override fun cancelInput() { cancelled = true }
+        }
+        val runner = StepRunner(browser, DrivePolicy { StepPermission.Allow }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }, { events.add(it) }, clock)
+        check(runner.giveBack())
+        val expected = if (completes) StepOutcome.APPLIED else StepOutcome.FAILED
+        val result = runner.run(listOf(context.step)).thenApply { outcomes ->
+            check(events.single().action == "media.save")
+            check(events.single().outcome == expected)
+            outcomes.single().outcome
+        }
+        checkNotNull(deadline).invoke()
+        check(!result.isDone && authorized() && !cancelled)
+        if (completes) transfer.complete(true)
+        else {
+            progressing = false
+            checkNotNull(deadline).invoke()
+            check(cancelled && !authorized())
+        }
+        check(result.join() == expected)
     }
 
     private fun key() = KeyPairGenerator.getInstance("EC").apply {

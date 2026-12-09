@@ -198,6 +198,11 @@ class RuleEngine(
             return RuleEvaluation(Decision.BLOCKED)
         }
         val now = lazy(LazyThreadSafetyMode.NONE) { clock.instant().epochSecond }
+        val candidates by lazy(LazyThreadSafetyMode.NONE) { grants.filter { it.statement.origin == request.origin } }
+        fun verifiedGrant() = candidates.firstOrNull {
+            it.statement.grantId !in revokedGrantIds &&
+                phoneAuthority?.verifies(it, request, defaults.revision, now.value) == true
+        }
         // Installed policy is independent of grant requestability. Never use the
         // never-ask list as a navigation filter, including for installed transaction
         // sites. B24's owner-only handover is outside this AI policy API.
@@ -212,7 +217,11 @@ class RuleEngine(
             } else Decision.BLOCKED
             // The owner can save a licensed file from an ordinary, unlisted site. This action
             // does not grant that site to Drive or change any other action's origin policy.
-            return RuleEvaluation(decide(request, installedGroup ?: SiteGroup.GENERAL,
+            val group = installedGroup ?: if (candidates.isEmpty()) SiteGroup.GENERAL else {
+                verifiedGrant()?.statement?.group
+                    ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
+            }
+            return RuleEvaluation(decide(request, group,
                 siteRule, sessionRule, relaxation, now, baseline))
         }
         if (installedGroup != null) {
@@ -223,14 +232,10 @@ class RuleEngine(
         if (!requestable(request.origin)) {
             return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NEVER_ASK)
         }
-        val candidates = grants.filter { it.statement.origin == request.origin }
         if (candidates.isEmpty()) {
             return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NOT_LISTED)
         }
-        val grant = candidates.firstOrNull {
-            it.statement.grantId !in revokedGrantIds &&
-                phoneAuthority?.verifies(it, request, defaults.revision, now.value) == true
-        } ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
+        val grant = verifiedGrant() ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
         return evaluateGroup(request, canonicalStepSummary, grant.statement.group, siteRule, sessionRule, relaxation, now)
     }
 

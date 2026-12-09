@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import vm from 'node:vm';
 
@@ -18,7 +19,8 @@ function engine(type = 'video', fields = {}) {
     currentSrc: type === 'a' ? '' : 'https://fixture.invalid/clear.mp4', src: '',
     href: type === 'a' ? 'https://fixture.invalid/file.txt' : '',
     srcObject: null, isEncrypted: false, readyState: 2, duration: 60, currentTime: 12, textContent: 'Complete link text',
-    paused: true, ended: false, seekable: { length: 1 },
+    paused: true, ended: false, seekable: { length: 1, start: () => 0, end: () => 60 },
+    id: 'fixture-media',
     getAttribute: name => name === 'src' ? node.src || null : null,
     querySelectorAll: () => [],
     mozRequestDebugInfo: async () => ({ decoder: { containerType: type === 'audio' ? 'audio/wave' : 'video/mp4' } }),
@@ -30,7 +32,7 @@ function engine(type = 'video', fields = {}) {
     requestFullscreen: async () => { calls.push('fullscreen'); document.fullscreenElement = node; },
     ...fields,
   };
-  document.querySelectorAll = selector => selector === 'video,audio' ? [node] : [];
+  document.querySelectorAll = selector => selector === '*' ? [node] : [];
   const channels = [];
   const dnsQueries = [];
   const dnsState = { addresses: ['8.8.8.8'], status: 0 };
@@ -75,7 +77,10 @@ function engine(type = 'video', fields = {}) {
       return { cancel() {} };
     } } },
     Cu: { waiveXrays: value => value, exportFunction: (fn, global, { defineAs }) => { global[defineAs] = fn; } },
-    Cc: { '@mozilla.org/url-classifier/dbservice;1': { getService: () => ({
+    Cc: { '@mozilla.org/security/hash;1': { createInstance: () => {
+      const hash = createHash('sha256');
+      return { init() {}, update(bytes) { hash.update(bytes); }, finish() { return hash.digest('base64'); } };
+    } }, '@mozilla.org/url-classifier/dbservice;1': { getService: () => ({
       classify(uri, complete) {
         safeBrowsing.checked.push(uri.spec);
         complete(safeBrowsing.status);
@@ -83,15 +88,16 @@ function engine(type = 'video', fields = {}) {
       },
     }) } },
     Ci: { nsILoadInfo: { SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1, SEC_COOKIES_INCLUDE: 2, SEC_COOKIES_OMIT: 4 },
+      nsICryptoHash: { SHA256: 4 },
       nsIContentPolicy: { TYPE_SAVEAS_DOWNLOAD: 99, TYPE_IMAGE: 3 }, nsIHttpChannel: {}, nsIHttpChannelInternal: {},
       nsIDNSService: { RESOLVE_TYPE_DEFAULT: 0, RESOLVE_DEFAULT_FLAGS: 0 }, nsIDNSAddrRecord: {},
       nsIRequest: { LOAD_ANONYMOUS: 8, LOAD_BYPASS_CACHE: 16, INHIBIT_CACHING: 32 },
       nsIChannel: { LOAD_BYPASS_SERVICE_WORKER: 64 }, nsILoadContext: { equals(other) { return other === this; } } },
-    Cr: { NS_OK: 0, NS_ERROR_ABORT: -1 }, Components: { isSuccessCode: status => status === 0 }, btoa,
+    Cr: { NS_OK: 0, NS_ERROR_ABORT: -1 }, Components: { isSuccessCode: status => status === 0 }, btoa, TextEncoder,
   };
   vm.runInNewContext(source.replace('export class LemmaOwnerMenuChild', 'globalThis.Actor = class LemmaOwnerMenuChild'), context);
   const actor = new context.Actor();
-  actor.contentWindow = { document, getComputedStyle: () => ({ visibility: 'visible' }),
+  actor.contentWindow = { document, navigator: {}, getComputedStyle: () => ({ visibility: 'visible' }),
     windowUtils: { setHandlingUserInput: () => ({ destruct() {} }) } };
   document.defaultView = actor.contentWindow;
   actor.docShell = { QueryInterface: () => loadContext };
@@ -150,13 +156,20 @@ test('B36 refuses forged identities, a changed declared source and a Safe Browsi
 
 test('B36 screens a visible site control against its bound GET destination', async () => {
   const e = engine();
-  const site = 'https://fixture.invalid/official.mp4';
+  const site = 'https://fixture.invalid/download?id=17';
+  const formSite = 'https://fixture.invalid/download';
   const clicked = [];
+  let listener;
   const button = { localName: 'button', textContent: 'Download', type: 'submit', name: '',
-    disabled: false, isConnected: true, form: { action: site, method: 'post', elements: [true] },
+    disabled: false, isConnected: true, form: { action: formSite, method: 'post', elements: [true] },
     getAttribute: () => null, hasAttribute: () => false, getClientRects: () => [true], closest: () => null,
-    click: () => clicked.push(true) };
-  e.document.querySelectorAll = selector => selector === 'video,audio' ? [e.node] :
+    addEventListener: (_, handler) => { listener = handler; },
+    removeEventListener: () => { listener = null; },
+    click: () => {
+      clicked.push(true);
+      listener({ cancelable: true, defaultPrevented: false, preventDefault() {} });
+    } };
+  e.document.querySelectorAll = selector => selector === '*' ? [e.node] :
     selector === 'a[href],button' ? [button] : [];
   let [result] = await e.media('b36-list');
   let [entry] = result.media;
@@ -167,11 +180,50 @@ test('B36 screens a visible site control against its bound GET destination', asy
   button.form.method = 'get';
   [result] = await e.media('b36-list');
   [entry] = result.media;
-  assert.deepEqual(Array.from(entry.links), [site]);
-  const [applied] = await e.media('b36-site-download', { ...entry, address: site, index: 0 });
-  assert.equal(applied.ok, true);
-  assert.deepEqual(e.safeBrowsing.checked, [site]);
+  assert.deepEqual(Array.from(entry.links), [formSite]);
+  await e.media('b36-site-download', { ...entry, address: formSite, index: 0 });
+  assert.deepEqual(e.safeBrowsing.checked, [formSite]);
   assert.equal(clicked.length, 1);
+  assert.equal(e.channels[0].options.uri, formSite);
+  await e.media('b36-release');
+  const anchor = { ...button, localName: 'a', href: site, form: null };
+  e.document.querySelectorAll = selector => selector === '*' ? [e.node] :
+    selector === 'a[href],button' ? [anchor] : [];
+  [result] = await e.media('b36-list');
+  [entry] = result.media;
+  assert.deepEqual(Array.from(entry.links), [site]);
+  const replies = await e.media('b36-site-download', { ...entry, address: site, index: 0 });
+  const channel = e.channels[1];
+  assert.equal(channel.options.uri, site);
+  const destination = { URI: { spec: 'https://cdn.fixture.invalid/assets/asset-17', scheme: 'https' } };
+  const status = [];
+  channel.notificationCallbacks.asyncOnChannelRedirect(channel, destination, 0, {
+    onRedirectVerifyCallback: value => status.push(value),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(replies[0].url, destination.URI.spec);
+  await e.media('b36-resource-redirect', { approved: true });
+  assert.deepEqual(status, [0]);
+});
+
+test('B36 uses a shadow player identity to refuse reopening a replaced playlist item', async () => {
+  const e = engine();
+  e.document.querySelectorAll = selector => selector === '*' ? [
+    { localName: 'fixture-player', shadowRoot: { querySelectorAll: () => [e.node] } },
+  ] : [];
+  const [list] = await e.media('b36-list');
+  assert.equal(list.media.length, 1);
+  const [capture] = await e.media('b36-moment', { id: list.media[0].id });
+  assert.equal(capture.ok, true);
+  e.node.currentTime = 0;
+  const [restored] = await e.media('b36-resume', { ...capture.moment, seconds: capture.moment.position });
+  assert.equal(restored.ok, true);
+  assert.equal(e.node.currentTime, 12);
+  e.node.currentSrc = 'https://fixture.invalid/replacement.mp4';
+  e.node.currentTime = 0;
+  const [different] = await e.media('b36-resume', { ...capture.moment, seconds: capture.moment.position });
+  assert.equal(different.ok, false);
+  assert.equal(e.node.currentTime, 0);
 });
 
 test('B36 can begin a screened direct transfer above the ordinary menu resource limit', async () => {

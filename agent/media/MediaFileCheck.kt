@@ -2,6 +2,8 @@
 package org.lemma.browser.agent.media
 
 import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -13,10 +15,22 @@ const val MAX_STAGED_MEDIA_BYTES = 1024L * 1024 * 1024
 
 /** A fresh HTTP response can differ from the source the decoder inspected. Fail closed before publication. */
 fun verifyDirectMediaFile(file: File, address: URI, mime: String?): Boolean {
+    return verifiedMediaSuffix(file, address, mime) != null
+}
+
+/** A site download may use an opaque URL. Its response must still be a complete clear file. */
+fun verifiedMediaSuffix(file: File, address: URI, mime: String?, siteOffered: Boolean = false): String? {
     val type = mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
-    if (!MediaSource.isDirectPath(address) || file.length() !in 1..MAX_STAGED_MEDIA_BYTES) return false
-    val extension = address.path.substringAfterLast('.').lowercase(Locale.ROOT)
-    return runCatching {
+    if (file.length() !in 1..MAX_STAGED_MEDIA_BYTES) return null
+    val extension = if (MediaSource.isDirectPath(address)) address.path.substringAfterLast('.').lowercase(Locale.ROOT)
+    else if (siteOffered) when (type) {
+        "video/mp4" -> "mp4"
+        "audio/mp4", "audio/x-m4a" -> "m4a"
+        "audio/webm", "video/webm" -> "webm"
+        "audio/mpeg", "audio/mp3" -> "mp3"
+        else -> return null
+    } else return null
+    val verified = runCatching {
         RandomAccessFile(file, "r").use { input ->
             when (extension) {
                 "mp4", "m4a" -> type in setOf("video/mp4", "audio/mp4", "audio/x-m4a", "application/octet-stream") &&
@@ -27,6 +41,7 @@ fun verifyDirectMediaFile(file: File, address: URI, mime: String?): Boolean {
             }
         }
     }.getOrDefault(false)
+    return extension.takeIf { verified }
 }
 
 private data class Mp4Box(val type: String, val data: Long, val end: Long)
@@ -194,7 +209,6 @@ fun screenMediaDownload(
                 used += count
             }
             val text = String(prefix, 0, used, Charsets.ISO_8859_1)
-            val leading = text.trimStart('\u00ef', '\u00bb', '\u00bf', ' ', '\r', '\n', '\t')
             val type = mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
             val recognizedFile = when {
                 text.startsWith("%PDF-") -> type in setOf("application/pdf", "application/octet-stream")
@@ -204,15 +218,17 @@ fun screenMediaDownload(
                 text.startsWith("RIFF") && text.drop(8).startsWith("WEBP") -> type in setOf("image/webp", "application/octet-stream")
                 text.length >= 12 && text.substring(4, 8) == "ftyp" -> type in setOf("image/avif", "image/heic") &&
                     text.substring(8, 12) in setOf("avif", "avis", "heic", "heix")
+                text.startsWith("PK\u0003\u0004") || text.startsWith("PK\u0005\u0006") -> type == "application/zip" ||
+                    type?.startsWith("application/vnd.openxmlformats-officedocument.") == true ||
+                    type?.startsWith("application/vnd.oasis.opendocument.") == true
                 else -> false
             }
-            val recognizedText = (type?.startsWith("text/") == true || type in setOf("application/json", "application/xml")) &&
-                used > 0 && text.none { it.code < 32 && it !in listOf('\t', '\r', '\n') } &&
-                !leading.startsWith("#EXTM3U", true) && !Regex("<(?:[\\w-]+:)?MPD(?:\\s|>)").containsMatchIn(leading)
             // Opaque binary requires positive non-media identification. Container headers can follow a free/skip box.
-            check(recognizedFile || recognizedText)
             input.reset()
-            input
+            if (recognizedFile) input else {
+                check(type?.startsWith("text/") == true || type in setOf("application/json", "application/xml"))
+                ordinaryTextDownload(input, progress)
+            }
         }
     }.getOrNull()
     if (screened == null) {
@@ -220,4 +236,24 @@ fun screenMediaDownload(
         runCatching { body.close() }
     }
     return screened
+}
+
+/** XML permits an arbitrarily long prologue before MPD. Screen the complete bounded text before replaying it. */
+private fun ordinaryTextDownload(input: InputStream, progress: () -> Boolean): ByteArrayInputStream {
+    val bytes = input.use {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            check(progress())
+            val n = it.read(buffer)
+            if (n < 0) break
+            check(output.size() + n <= 16 * 1024 * 1024)
+            output.write(buffer, 0, n)
+        }
+        output.toByteArray()
+    }
+    check(bytes.isNotEmpty() && bytes.none { it.toInt() in 0..31 && it != 9.toByte() && it != 10.toByte() && it != 13.toByte() })
+    val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes))
+    check(!Regex("#EXTM3U|<(?:[\\w-]+:)?MPD(?:[\\s>/])", RegexOption.IGNORE_CASE).containsMatchIn(text))
+    return ByteArrayInputStream(bytes)
 }

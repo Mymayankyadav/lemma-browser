@@ -17,9 +17,10 @@ data class MediaMoment internal constructor(
     internal val kind: String,
     internal val ordinal: Int,
     internal val domId: String,
+    internal val sourceId: String,
 ) {
     internal fun seekRequest() = JSONObject().put("frame", frameUrl).put("seconds", seconds)
-        .put("kind", kind).put("ordinal", ordinal).put("domId", domId)
+        .put("kind", kind).put("ordinal", ordinal).put("domId", domId).put("sourceId", sourceId)
 }
 
 /** Owner-only records are stored atomically and retained locally across browser restarts. */
@@ -49,7 +50,7 @@ internal class MediaCaptureInbox(context: Context) {
                 val values = JSONObject(AtomicFile(entry).readFully().toString(Charsets.UTF_8))
                 MediaMoment(values.getString("title"), values.getString("page"), values.getString("frame"),
                     values.getDouble("seconds"), values.getString("thumbnail"), values.getString("kind"),
-                    values.getInt("ordinal"), values.getString("domId"))
+                    values.getInt("ordinal"), values.getString("domId"), values.getString("sourceId"))
             }.getOrNull()
         }
 }

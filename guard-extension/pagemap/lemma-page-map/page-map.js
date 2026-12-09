@@ -1852,14 +1852,16 @@ const lemmaPageMap = (() => {
   function mediaNodes() {
     const media = [];
     const roots = [document];
+    let inspected = 0;
     for (const root of roots) {
-      for (const node of root.querySelectorAll('video,audio,iframe')) {
+      for (const node of root.querySelectorAll('*')) {
+        if (node.shadowRoot) roots.push(node.shadowRoot);
         if (node.localName === 'iframe') {
-          if (node.contentDocument && roots.length < 32) roots.push(node.contentDocument);
-        } else {
+          if (node.contentDocument) roots.push(node.contentDocument);
+        } else if (['video', 'audio'].includes(node.localName)) {
           media.push(node);
-          if (media.length === 64) return media;
         }
+        if (++inspected >= MAX_INSPECTED || media.length === 64) return media;
       }
     }
     return media;
@@ -1981,7 +1983,9 @@ const lemmaPageMap = (() => {
       if (!node.isConnected || (node.currentSrc || node.src || '') !== selected || mediaSelection(node) !== declaration) continue;
       const doc = node.ownerDocument;
       const licence = mediaLicence(doc, secrets, selected);
-      const links = source === 'direct' ? [...doc.querySelectorAll('a[href],button')].filter(siteMediaDownload)
+      const mediaRoot = node.getRootNode();
+      const linkRoots = mediaRoot === doc ? [doc] : [mediaRoot, doc];
+      const links = source === 'direct' ? linkRoots.flatMap(root => [...root.querySelectorAll('a[href],button')]).filter(siteMediaDownload)
         .slice(0, 8).map(link => ({ element_id: mediaElementId(link), text: 'Download' })) : [];
       const captions = [...node.querySelectorAll('track[src]')].filter(track =>
         ['captions', 'subtitles'].includes(track.kind) && mediaAddress(track.src)

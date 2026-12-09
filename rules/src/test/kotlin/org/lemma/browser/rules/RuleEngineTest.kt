@@ -274,6 +274,17 @@ object RuleEngineTest {
         for (legacy in listOf(v1, v2, v3)) {
             check(RuleEngine(RuleDefaults.parse(legacy)).evaluate(archive, hasMediaLicenceHint = true) == Decision.BLOCKED)
         }
+        val restricted = RuleDefaults.parse(bundledYaml.replaceFirst("    media.save: allow", "    media.save: blocked"))
+        val unlisted = request.copy(origin = origin("https://unlisted.fixture.invalid"))
+        val grant = SiteGrant("media-grant", unlisted.ownerId, unlisted.phoneId, unlisted.origin, SiteGroup.REFERENCE,
+            SiteGrantDuration.Session(unlisted.sessionId), NOW - 1, NOW + 15, restricted.revision)
+        val signedGrant = SignedSiteGrant(grant, signature(phone, grant.signingBytes()),
+            signature(approvalKey, grant.approvalSigningBytes(APPROVAL_KEY_ID)))
+        val granting = RuleEngine(restricted, unlocked, clock)
+        check(granting.evaluate(unlisted, hasMediaLicenceHint = true) == Decision.ASK_EVERY_TIME)
+        check(granting.evaluate(unlisted, grants = listOf(signedGrant), hasMediaLicenceHint = true) == Decision.BLOCKED)
+        check(granting.evaluateStep(unlisted, null, grants = listOf(signedGrant), revokedGrantIds = setOf(grant.grantId),
+            hasMediaLicenceHint = true).blockedReason == UnlistedOriginBlockReason.GRANT_INVALID)
         for (invalid in listOf(
             bundledYaml.replaceFirst("media.save: ask-every-time", "media.save: session-only"),
             bundledYaml.replaceFirst("  media.save: ask-every-time\n", ""),

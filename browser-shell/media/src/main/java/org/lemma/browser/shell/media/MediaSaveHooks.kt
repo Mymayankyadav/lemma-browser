@@ -6,6 +6,7 @@ import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
 import org.lemma.browser.rules.ScopedRule
 import org.lemma.browser.rules.SignedRelaxation
+import org.lemma.browser.rules.SignedSiteGrant
 
 /** Inputs come from the host's enrolled phone and owner session. The engine verifies any loosening. */
 data class MediaRuleContext(
@@ -14,6 +15,8 @@ data class MediaRuleContext(
     val site: ScopedRule? = null,
     val session: ScopedRule? = null,
     val relaxation: SignedRelaxation? = null,
+    val grants: List<SignedSiteGrant> = emptyList(),
+    val revokedGrantIds: Set<String> = emptySet(),
 )
 
 data class MediaTranscript(val title: String, val pageUrl: String, val language: String, val text: String)

@@ -6,7 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import org.json.JSONObject
-import org.lemma.browser.agent.media.verifyDirectMediaFile
+import org.lemma.browser.agent.media.verifiedMediaSuffix
 import org.lemma.browser.agent.media.webMediaAddress
 import org.lemma.browser.agent.media.MAX_STAGED_MEDIA_BYTES
 import org.mozilla.geckoview.WebResponse
@@ -21,6 +21,7 @@ internal class MediaDownloadTransfer(
     private val activity: Activity,
     private val disk: Executor,
     private val title: String,
+    private val siteOffered: Boolean,
     private val current: () -> Boolean,
     private val permittedDestination: (URI) -> Boolean,
     private val send: (JSONObject) -> Unit,
@@ -105,10 +106,10 @@ internal class MediaDownloadTransfer(
             val response = runCatching {
                 output?.close()
                 val address = checkNotNull(source)
-                check(success && file != null && file.length() == bytes && verifyDirectMediaFile(file, address, mime))
+                check(success && file != null && file.length() == bytes)
+                val extension = checkNotNull(verifiedMediaSuffix(file, address, mime, siteOffered))
                 val filename = safeMediaLabel(title).replace(Regex("[^A-Za-z0-9 ._-]"), "_")
                     .trim('.', ' ').take(60).ifBlank { "media" }
-                val extension = address.path.substringAfterLast('.')
                 val input = object : FileInputStream(file) {
                     override fun close() { try { super.close() } finally { file.delete() } }
                 }

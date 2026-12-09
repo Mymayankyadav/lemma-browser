@@ -37,7 +37,6 @@ internal class MediaSavePage(
     val eme: () -> Boolean,
     val request: (String, JSONObject, (JSONObject?) -> Unit) -> Unit,
     val download: (JSONObject, MediaDownloadDetails, () -> Boolean, (URI) -> Boolean) -> Unit,
-    val siteDownload: (JSONObject, String, MediaDownloadDetails, () -> Boolean) -> Unit,
 )
 
 private class OwnerMedia(
@@ -190,10 +189,9 @@ internal class MediaSaveController(private val activity: Activity, private val h
                     if (!authorized()) return@recordSave
                     val origin = webMediaAddress(page.address)?.let(::ruleOrigin)?.value ?: return@recordSave
                     val metadata = MediaDownloadDetails(title(page, live), origin, licenceLabel(page, live))
-                    if (siteIndex != null && expected != null) {
-                        page.siteDownload(live.request().put("index", siteIndex).put("address", expected),
-                            expected, metadata, authorized)
-                    } else page.download(live.request(), metadata, authorized) { address ->
+                    val request = live.request()
+                    if (siteIndex != null && expected != null) request.put("index", siteIndex).put("address", expected)
+                    page.download(request, metadata, authorized) { address ->
                         permittedDestination(page, address)
                     }
                 }
@@ -219,7 +217,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
         if (supplied != null) {
             if (supplied.request.origin != origin || supplied.request.action != ActionClass.MEDIA_SAVE) return Decision.BLOCKED
             return supplied.engine.evaluate(supplied.request, supplied.site, supplied.session, supplied.relaxation,
-                hasMediaLicenceHint = hint)
+                supplied.grants, supplied.revokedGrantIds, hasMediaLicenceHint = hint)
         }
         val request = RuleRequest("local-owner", "browser-phone", "owner-browse", defaults.revision, origin,
             ActionClass.MEDIA_SAVE, Preset.STANDARD)
@@ -264,13 +262,14 @@ internal class MediaSaveController(private val activity: Activity, private val h
             val frame = data?.optString("frame")
             val seconds = data?.optDouble("position", -1.0) ?: -1.0
             val ordinal = data?.optInt("ordinal", -1) ?: -1
-            if (frame == null || frame != media.frame || !seconds.isFinite() || seconds < 0 || ordinal < 0) {
+            val identity = data?.optString("sourceId").orEmpty()
+            if (frame == null || frame != media.frame || !seconds.isFinite() || seconds < 0 || ordinal < 0 || identity.length != 44) {
                 notice(R.string.browser_media_unavailable)
                 return@request
             }
             val record = MediaMoment(title(page, media), page.address, frame, seconds,
                 checkNotNull(data).optString("thumbnail").take(80_000), if (media.video) "video" else "audio",
-                ordinal, data.optString("domId").take(256))
+                ordinal, data.optString("domId").take(256), identity)
             disk.execute {
                 val saved = inbox.store(record)
                 activity.runOnUiThread {

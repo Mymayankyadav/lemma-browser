@@ -8,4 +8,12 @@
   <track src="captions.vtt" kind="captions" srclang="en" label="English">
 </video>
 <a download href="direct.mp4">Download the lecture</a>
+<button type="button" id="fixture-seek">Seek to two seconds</button>
+<script>
+  const player = document.getElementById("fixture-media");
+  document.getElementById("fixture-seek").addEventListener("click", () => { player.currentTime = 2; });
+  player.addEventListener("seeked", () => {
+    if (Math.abs(player.currentTime - 2) < 0.1) document.title = "B36 direct Ask at two seconds";
+  });
+</script>
 </html>

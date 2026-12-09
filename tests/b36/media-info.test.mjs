@@ -92,3 +92,21 @@ test('Drive proof only acknowledges an exact live clear file and surfaces licenc
   })()`, true);
   assert.deepEqual(proof, { proven: { direct: true, licenceHint: true }, other: null, protectedProof: null });
 });
+
+test('media_info includes media and download controls inside an open shadow root', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, { '/': `<!doctype html><section id="player"></section>
+    <script>
+      document.getElementById('player').attachShadow({ mode: 'open' }).innerHTML =
+        '<video src="/direct.mp4" title="Nested lecture"></video><a download href="/official">Download</a>';
+    </script>` }, [
+    'const browser = { dom: { openOrClosedShadowRoot() { return null; } } };',
+    'globalThis.lemmaNativeMediaEvidence = (_, __, reply) => reply("direct");',
+    ...scripts,
+  ]);
+  await browser.load('/');
+  const result = await browser.evaluate('lemmaPageMap.mediaInfo()', true);
+  assert.equal(result.media.length, 1);
+  assert.equal(result.media[0].source, 'direct');
+  assert.equal(result.media[0].title, 'Nested lecture');
+  assert.equal(result.media[0].site_download_links.length, 1);
+});
