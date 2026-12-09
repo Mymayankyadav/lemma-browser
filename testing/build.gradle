@@ -27,13 +27,14 @@ sourceSets {
         kotlin.srcDir('guard/kotlin')
     }
     recipeTest {
+        kotlin.srcDir(rootProject.file('sample/src/main/kotlin'))
         kotlin.srcDir(rootProject.file('guard-extension/guard/src/policy/kotlin'))
         kotlin.srcDir(rootProject.file('lookups/src/recipes/kotlin'))
         kotlin.srcDir('src/test/recipe/kotlin')
     }
     agentTest {
         kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
-            rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('approvals-ui'),
+            rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('approvals-ui'), rootProject.file('lookups/src/main/kotlin'),
             rootProject.file('browser-shell/features/src/main/java'), rootProject.file('memory-signals/src/main/java'),
             'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin', 'src/test/presentation/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
@@ -49,7 +50,8 @@ sourceSets {
             'org/lemma/browser/shell/features/SendToDevicesState.kt', 'org/lemma/browser/shell/features/BrowserMediaSurfaceState.kt',
             'org/lemma/browser/shell/features/B40SendToDevicesCheck.kt', 'org/lemma/browser/shell/features/B40MediaSurfaceCheck.kt',
             'org/lemma/browser/shell/memory/BrowsingMemory.kt', 'org/lemma/browser/shell/memory/MemoryInbox.kt',
-            'org/lemma/browser/shell/memory/B40MemoryUndoCheck.kt'
+            'org/lemma/browser/shell/memory/B40MemoryUndoCheck.kt',
+            'org/lemma/browser/lookups/ProvenancePageReview.kt'
     }
     paymentTest {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
@@ -180,6 +182,28 @@ def recipeRuntimeTest = tasks.register('recipeRuntimeTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def provenanceJvmTest = tasks.register('provenanceJvmTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks image provenance, evidence, consent and EXIF boundaries.'
+    classpath = sourceSets.recipeTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.lookups.ProvenanceCheck')
+    args file('provenance/fixtures/synthetic-gps.jpg').absolutePath, file('traps/pages.mjs').absolutePath
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def provenanceFixtureTest = tasks.register('provenanceFixtureTest', Exec) {
+    group = 'verification'
+    description = 'Checks the shipped provenance reader and the owner image bridge.'
+    dependsOn sourceSets.recipeTest.runtimeClasspath
+    doFirst {
+        environment 'PROVENANCE_REPORT_CLASSPATH', sourceSets.recipeTest.runtimeClasspath.asPath
+        environment 'PROVENANCE_REPORT_JAVA', javaToolchains.launcherFor(java.toolchain).get().executablePath.asFile
+    }
+    commandLine 'node', '--test', 'provenance/provenance.test.mjs', 'provenance/lens-upload.test.mjs',
+        'provenance/peer.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
 def guardRuleTest = tasks.register('guardRuleTest', JavaExec) {
     group = 'verification'
     description = 'Checks the Kotlin network host against the real rule engine and the hold budget.'
@@ -288,6 +312,12 @@ tasks.named('check') {
         classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck, mediaInfoTest)
     dependsOn(b40Checks)
+    dependsOn(provenanceJvmTest, provenanceFixtureTest)
+}
+
+// full-e2e builds the fixture server JAR before it runs the Android fixture APK.
+tasks.named('jar') {
+    dependsOn(provenanceJvmTest, provenanceFixtureTest)
 }
 
 def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')
@@ -324,6 +354,7 @@ def watchFixtureAssets = tasks.register('watchFixtureAssets', Sync) {
 project(':browser-core').plugins.withId('com.android.library') {
     project(':browser-core').android.sourceSets.main {
         java.srcDirs(rootProject.file('agent'), rootProject.file('sanitiser'), rootProject.file('approvals-ui'))
+        java.srcDir(rootProject.file('browser-shell/provenance/src/engine/kotlin'))
         res.srcDir(rootProject.file('approvals-ui/res'))
         assets.srcDir(rootProject.file('approvals-ui/assets'))
         assets.srcDir(rootProject.file('guard-extension/pagemap'))
@@ -335,6 +366,11 @@ project(':browser-core').plugins.withId('com.android.library') {
         assets.srcDir(watchFixtureAssetsDirectory)
     }
     project(':browser-core').tasks.matching { it.name == 'preDebugBuild' }.configureEach { dependsOn(watchFixtureAssets) }
+}
+
+project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.main.java.srcDir(
+        rootProject.file('browser-shell/provenance/src/main/kotlin'))
 }
 
 project(':browser-core').dependencies {

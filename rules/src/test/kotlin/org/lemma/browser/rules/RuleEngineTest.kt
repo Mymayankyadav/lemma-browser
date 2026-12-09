@@ -36,6 +36,7 @@ object RuleEngineTest {
         PolicyMatrixTest.run()
         stepBoundPasskey()
         scopeAndRequestRefusals()
+        imageProvenancePermissions()
         malformedConfiguration()
         bundledDefaultsAcceptAppendedSites()
         configurationBounds()
@@ -46,6 +47,33 @@ object RuleEngineTest {
         SiteGrantTest.run()
         mediaSave()
         println("Policy matrix, tightening, step binding, defaults and dual-signature tests passed")
+    }
+
+    private fun imageProvenancePermissions() {
+        val lookup = fixture.copy(action = ActionClass.READ, preset = Preset.READ_ONLY)
+        for (host in listOf("lens.google.com", "www.google.com", "www.bing.com", "tineye.com", "yandex.com")) {
+            val read = lookup.copy(origin = origin("https://$host"))
+            check(engine.evaluate(read) == Decision.BLOCKED)
+            check(engine.evaluateImageProviderRead(read) == Decision.SESSION_ONLY)
+            check(engine.evaluateImageProviderRead(read, override(read, RuleScope.SITE, Decision.BLOCKED)) == Decision.BLOCKED)
+            check(engine.evaluateImageProviderRead(read, sessionRule = override(read, RuleScope.SESSION, Decision.BLOCKED)) == Decision.BLOCKED)
+            check(engine.evaluateImageProviderRead(read.copy(preset = Preset.STANDARD)) == Decision.BLOCKED)
+            check(engine.evaluateImageProviderRead(read.copy(action = ActionClass.UPLOAD)) == Decision.BLOCKED)
+        }
+        for (host in listOf("other.example.com", "lens.google.com.example.com", "facecheck.id")) {
+            check(engine.evaluateImageProviderRead(lookup.copy(origin = origin("https://$host"))) == Decision.BLOCKED)
+        }
+        val tap = fixture.copy(action = ActionClass.UPLOAD, origin = origin("https://lens.google.com"))
+        check(engine.evaluate(tap) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap) == Decision.ASK_EVERY_TIME)
+        check(engine.evaluateLensUploadAfterTap(tap, override(tap, RuleScope.SITE, Decision.BLOCKED)) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap, sessionRule = override(tap, RuleScope.SESSION, Decision.BLOCKED)) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap.copy(preset = Preset.READ_ONLY)) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap.copy(origin = origin("https://www.google.com"))) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap.copy(action = ActionClass.READ)) == Decision.BLOCKED)
+        val denied = RuleEngine(RuleDefaults.parse(bundledYaml.replace("neverAsk:\n", "neverAsk:\n  - google.com\n")))
+        check(denied.evaluateImageProviderRead(tap.copy(action = ActionClass.READ, preset = Preset.READ_ONLY)) == Decision.BLOCKED)
+        check(denied.evaluateLensUploadAfterTap(tap) == Decision.BLOCKED)
     }
 
     private fun stepBoundPasskey() {

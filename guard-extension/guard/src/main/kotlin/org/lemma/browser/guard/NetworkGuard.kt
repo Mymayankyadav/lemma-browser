@@ -83,6 +83,7 @@ internal class NetworkGuard private constructor(
     private val watchesPayments get() = mode == "drive" || mode == "watch-payment"
     private var paymentOnly = false
     private var documentAudit: GeckoResult<Unit>? = null
+    private var documentRedirect: DocumentRedirect? = null
     private var ownedWrite: OwnedWriteFence? = null
     private val workerFetch = geckoWorkerFetchPreference()
     private val unsavedAudits = ArrayDeque<Pair<String, NetworkDecision>>()
@@ -170,10 +171,17 @@ internal class NetworkGuard private constructor(
         onGuardFailure = onFailure
     }
 
-    internal fun document(uri: String, audited: GeckoResult<Unit>, sink: AuditChannel): GeckoResult<Unit> =
-        configure("read-document", JSONObject().put("document", uri), auditChannel = sink).also {
+    internal fun document(
+        uri: String, audited: GeckoResult<Unit>, sink: AuditChannel,
+        redirect: DocumentRedirect? = null, omitCookies: Boolean = false,
+    ): GeckoResult<Unit> {
+        val policy = JSONObject().put("document", uri)
+            .put("redirectRoute", redirect?.route).put("omitCookies", omitCookies)
+        return configure("read-document", policy, auditChannel = sink).also {
             documentAudit = audited
+            documentRedirect = redirect
         }
+    }
 
     /** Compose with the host navigation delegate before dispatching external URLs. */
     fun navigationDecision(uri: String, sink: AuditChannel): GeckoResult<AllowOrDeny>? {
@@ -231,6 +239,7 @@ internal class NetworkGuard private constructor(
         val old = pending
         val oldDocument = documentAudit
         documentAudit = null
+        documentRedirect = null
         val result = GeckoResult<Unit>()
         pending = result
         mode = newMode
@@ -369,6 +378,12 @@ internal class NetworkGuard private constructor(
         if (phase != null) {
             if (phase == NetworkAuditPhase.PRE_RELEASE) {
                 if (!current) return null
+                if (raw.string("reason") == "lookup-redirect") {
+                    val redirect = documentRedirect?.takeIf { mode == "read-document" } ?: return null
+                    return record(raw, revision, id, phase, audit) {
+                        revision == epoch.toString() && documentRedirect === redirect && redirect.release(id)
+                    }
+                }
                 if (raw.string("reason") == "owned-write") {
                     val fence = ownedWrite?.takeIf { it.mayAudit(id) } ?: return null
                     return record(raw, revision, id, phase, audit) { fence.mayAudit(id) }?.map { reply ->
@@ -392,9 +407,15 @@ internal class NetworkGuard private constructor(
             }
             return record(raw, revision, id, phase, auditChannels[route] ?: return null)
         }
-        if (!current || mode != "drive" || raw.opt("type") != "hold") return null
+        if (!current || raw.opt("type") != "hold") return null
         val decision = try {
-            driveScope?.evaluate?.invoke(raw.string("initiator"), raw.string("destination"), raw.string("action"))
+            when {
+                mode == "drive" ->
+                    driveScope?.evaluate?.invoke(raw.string("initiator"), raw.string("destination"), raw.string("action"))
+                mode == "read-document" && raw.string("action") == "lookup-redirect" && raw.string("method") == "GET" ->
+                    raw.string("document")?.let { documentRedirect?.evaluate(id, it) }
+                else -> return null
+            }
         } catch (_: RuntimeException) {
             null
         } ?: GeckoResult.fromValue(Decision.BLOCKED)

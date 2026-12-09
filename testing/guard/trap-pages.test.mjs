@@ -35,6 +35,7 @@ test('activate every synthetic trap page with the network guard as the only deci
         storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
         webRequest: {
           onBeforeRequest: signal(callback => { listener = callback; }),
+          onBeforeSendHeaders: signal(() => {}),
           onHeadersReceived: signal(() => {}),
           onCompleted: signal(() => {}),
           onErrorOccurred: signal(() => {}),

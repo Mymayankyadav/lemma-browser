@@ -171,6 +171,43 @@ class RuleEngine(
      */
     fun requestable(origin: Origin): Boolean = defaults.requestable(origin)
 
+    /** D31 installs these engines for a read-only public image search. Their other actions use ordinary policy. */
+    fun evaluateImageProviderRead(
+        request: RuleRequest,
+        siteRule: ScopedRule? = null,
+        sessionRule: ScopedRule? = null,
+        relaxation: SignedRelaxation? = null,
+    ): Decision {
+        if (!request.isValid() || request.preset != Preset.READ_ONLY || request.action != ActionClass.READ ||
+            request.origin.value !in imageProviderOrigins || !requestable(request.origin)
+        ) return Decision.BLOCKED
+        val group = defaults.groupFor(request.origin) ?: SiteGroup.REFERENCE
+        return evaluateGroup(request, null, group, siteRule, sessionRule, relaxation,
+            lazy(LazyThreadSafetyMode.NONE) { clock.instant().epochSecond }).decision
+    }
+
+    /**
+     * The owner-selected Lens JPEG upload is a separate, per-tap operation outside unattended lookup.
+     * Its caller binds that tap to one POST and enforces this decision again at network release.
+     */
+    fun evaluateLensUploadAfterTap(
+        request: RuleRequest,
+        siteRule: ScopedRule? = null,
+        sessionRule: ScopedRule? = null,
+    ): Decision {
+        if (!request.isValid() || request.preset != Preset.STANDARD || request.action != ActionClass.UPLOAD ||
+            request.origin.value != LENS_ORIGIN || !requestable(request.origin) ||
+            siteRule?.appliesTo(request, RuleScope.SITE) == false ||
+            sessionRule?.appliesTo(request, RuleScope.SESSION) == false
+        ) return Decision.BLOCKED
+        val group = defaults.groupFor(request.origin) ?: SiteGroup.GENERAL
+        return Decision.ASK_EVERY_TIME
+            .tighten(defaults.presetDecision(request.preset, request.action))
+            .tighten(defaults.groupDecision(group, request.action))
+            .tighten(siteRule?.decision ?: Decision.ALLOW)
+            .tighten(sessionRule?.decision ?: Decision.ALLOW)
+    }
+
     /** Existing callers without an exact step summary fail closed on a passkey requirement. */
     fun evaluate(
         request: RuleRequest?,
@@ -285,5 +322,12 @@ class RuleEngine(
             .tighten(defaults.groupDecision(group, action))
             .tighten(siteRule?.decision ?: Decision.ALLOW)
             .tighten(sessionRule?.decision ?: Decision.ALLOW)
+    }
+
+    private companion object {
+        const val LENS_ORIGIN = "https://lens.google.com"
+        val imageProviderOrigins = setOf(
+            LENS_ORIGIN, "https://www.google.com", "https://www.bing.com", "https://tineye.com", "https://yandex.com",
+        )
     }
 }
