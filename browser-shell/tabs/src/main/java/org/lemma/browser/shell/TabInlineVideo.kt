@@ -7,17 +7,16 @@ import org.lemma.browser.shell.tabs.geckoTabSessionKind
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 
-/** Video state comes from the packaged observer in the owned Personal document. */
+/** Video state comes from the packaged observer in the owned Personal tab's documents. */
 internal class TabInlineVideo private constructor(
     private val session: GeckoSession,
     private val extension: WebExtension,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
-    private var currentPort: WebExtension.Port? = null
-    private var state = State.NONE
+    private val frames = mutableMapOf<WebExtension.Port, State>()
     private var closed = false
 
-    val playing get() = state == State.PLAYING
-    val canControl get() = state != State.NONE
+    val playing get() = frames.containsValue(State.PLAYING)
+    val canControl get() = frames.values.any { it != State.NONE }
 
     init { session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP) }
 
@@ -25,20 +24,19 @@ internal class TabInlineVideo private constructor(
         val sender = port.sender
         if (closed || sender.session !== session || sender.webExtension.id != extension.id ||
             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT ||
-            !sender.isTopLevel || webAddress(sender.url) == null
+            webAddress(sender.url) == null || (!sender.isTopLevel && frames.size >= MAX_FRAME_PORTS)
         ) {
             send(port, "detach")
             return
         }
-        resetDocument()
-        currentPort = port
+        frames[port] = State.NONE
         port.setDelegate(this)
         send(port, "observe")
     }
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
-        if (currentPort !== port) return
-        state = when (message) {
+        if (port !in frames) return
+        frames[port] = when (message) {
             "playing" -> State.PLAYING
             "paused" -> State.PAUSED
             "none" -> State.NONE
@@ -47,21 +45,19 @@ internal class TabInlineVideo private constructor(
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
-        if (currentPort !== port) return
-        currentPort = null
-        state = State.NONE
+        frames.remove(port)
     }
 
-    fun togglePlayback() {
-        if (!canControl) return
-        currentPort?.let { send(it, if (playing) "pause" else "play") }
+    fun setPlaying(value: Boolean) {
+        val target = if (value) State.PAUSED else State.PLAYING
+        val port = frames.entries.firstOrNull { it.value == target }?.key ?: return
+        send(port, if (value) "play" else "pause")
     }
 
     fun resetDocument() {
-        val previous = currentPort
-        currentPort = null
-        state = State.NONE
-        previous?.let { send(it, "detach") }
+        val previous = frames.keys.toList()
+        frames.clear()
+        previous.forEach { send(it, "detach") }
     }
 
     override fun close() {
@@ -79,6 +75,7 @@ internal class TabInlineVideo private constructor(
 
     companion object {
         private const val NATIVE_APP = "lemma.tab_media"
+        private const val MAX_FRAME_PORTS = 64
 
         fun bind(session: GeckoSession, extension: WebExtension): TabInlineVideo? {
             if (geckoTabSessionKind(session) != TabSessionKind.PERSONAL) return null

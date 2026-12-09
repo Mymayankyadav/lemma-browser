@@ -31,6 +31,8 @@ internal class B39FaviconFixture(page: ByteArray) : Closeable {
     }.toByteArray()
     private val requests = AtomicInteger()
     val iconRequests: Int get() = requests.get()
+    private val documentLoads = AtomicInteger()
+    val documentRequests: Int get() = documentLoads.get()
     private val listener = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     val url = "http://127.0.0.1:${listener.localPort}/b39.html"
     @Volatile private var connected: Socket? = null
@@ -53,7 +55,10 @@ internal class B39FaviconFixture(page: ByteArray) : Closeable {
         client.soTimeout = 1_000
         val path = requestPath(client.getInputStream().buffered())
         val (status, type, body) = when (path) {
-            "/b39.html" -> Triple("200 OK", "text/html; charset=utf-8", page)
+            "/b39.html" -> {
+                documentLoads.incrementAndGet()
+                Triple("200 OK", "text/html; charset=utf-8", page)
+            }
             "/assets/icon.png" -> {
                 requests.incrementAndGet()
                 Triple("200 OK", "image/png", icon)
@@ -62,7 +67,7 @@ internal class B39FaviconFixture(page: ByteArray) : Closeable {
         }
         val headers = "HTTP/1.1 $status\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\n" +
             "Connection: close\r\nCache-Control: no-store\r\n" +
-            "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; img-src 'self'\r\n\r\n"
+            "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; img-src 'self'; connect-src 'self'\r\n\r\n"
         client.getOutputStream().buffered().use { output ->
             output.write(headers.toByteArray(Charsets.US_ASCII))
             output.write(body)

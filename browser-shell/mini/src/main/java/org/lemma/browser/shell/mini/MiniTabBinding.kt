@@ -4,6 +4,8 @@ package org.lemma.browser.shell.mini
 import android.app.Activity
 import org.json.JSONObject
 import org.lemma.browser.core.ManualTabIcons
+import org.lemma.browser.shell.TabFaviconCache
+import org.lemma.browser.shell.TabIconConnection
 import org.lemma.browser.shell.TabInlineVideo
 import org.lemma.browser.shell.TabMediaDelegate
 import org.lemma.browser.shell.features.AppLinks
@@ -28,7 +30,7 @@ internal class MiniTabBinding(
     val session: GeckoSession,
     initial: MiniTabPresentation,
     initialPlayback: MiniTabPlayback,
-    private val faviconLoader: MiniFaviconLoader,
+    private val faviconCache: TabFaviconCache,
     private val hasMiniSurface: () -> Boolean,
     private val canInteract: () -> Boolean,
     onDownloaded: (MiniDownloads.SavedDownload) -> Unit,
@@ -61,7 +63,8 @@ internal class MiniTabBinding(
     private var surface: SurfaceDelegates? = null
     private var hasHostFavicon = initial.favicon != null
     private var requestedFavicon: Pair<String, String?>? = null
-    private var iconRequest: AutoCloseable? = null
+    private var manifestFavicon: String? = null
+    private var iconReader: TabIconConnection.Reader? = null
     private val suspendMedia = session.settings.suspendMediaWhenInactive
 
     private inner class SurfaceDelegates {
@@ -80,7 +83,8 @@ internal class MiniTabBinding(
 
             override fun onWebAppManifest(session: GeckoSession, manifest: JSONObject) {
                 originalContent?.onWebAppManifest(session, manifest)
-                faviconLoader.manifestIcon(page.address, manifest)?.let(::requestFavicon)
+                manifestFavicon = manifestIcon(manifest)
+                requestFavicon()
             }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
@@ -113,10 +117,11 @@ internal class MiniTabBinding(
                 val address = checkedAddress(url.orEmpty())
                 if (address != page.address) {
                     owner.cancel()
+                    manifestFavicon = null
+                    cancelFavicon()
                     val sameOrigin = browserOrigin(address) == browserOrigin(page.address)
                     if (!sameOrigin) {
                         hasHostFavicon = false
-                        cancelFavicon()
                     }
                     publishPage(page.copy(address = address, favicon = page.favicon.takeIf { sameOrigin }))
                     requestFavicon()
@@ -145,7 +150,7 @@ internal class MiniTabBinding(
             (originalProgress ?: object : GeckoSession.ProgressDelegate {}) {
             override fun onPageStart(session: GeckoSession, url: String) {
                 originalProgress?.onPageStart(session, url)
-                if (fullMedia?.inlineVideo !== inlineVideo) inlineVideo?.resetDocument()
+                inlineVideo?.resetDocument()
                 enginePlayback = enginePlayback.copy(video = null)
                 publishPage(page.copy(loading = true, progress = 0))
             }
@@ -228,16 +233,21 @@ internal class MiniTabBinding(
     init {
         session.settings.suspendMediaWhenInactive = false
         session.mediaSessionDelegate = playback
-        if (inlineVideo == null) {
-            startIconReader({
-                ManualTabIcons.install(activity, privateMode = false).accept({ extension ->
-                    if (!closed && extension != null) {
-                        fullMedia?.bindInlineVideo(session, extension)
-                        inlineVideo = fullMedia?.inlineVideo ?: TabInlineVideo.bind(session, extension)
-                    }
-                }, {})
+        startIconReader({
+            ManualTabIcons.install(activity, privateMode = false).accept({ extension ->
+                if (!closed && extension != null) {
+                    fullMedia?.bindInlineVideo(session, extension)
+                    inlineVideo = fullMedia?.inlineVideo ?: TabInlineVideo.bind(session, extension)
+                    iconReader = TabIconConnection.bind(session, extension).observe(
+                        faviconCache,
+                        allowed = { shouldReadFavicon() },
+                        canRead = { document -> checkedAddress(document).substringBefore('#') == iconDocument() },
+                        ready = { bitmap -> publishPage(page.copy(favicon = bitmap)) },
+                    )
+                    requestFavicon()
+                }
             }, {})
-        }
+        }, {})
     }
 
     fun syncSurface(latestPresentation: () -> MiniTabPresentation) {
@@ -259,6 +269,7 @@ internal class MiniTabBinding(
     fun update(presentation: MiniTabPresentation) {
         val checked = presentation.copy(address = checkedAddress(presentation.address))
         val sameOrigin = browserOrigin(checked.address) == browserOrigin(page.address)
+        if (checked.address != page.address) manifestFavicon = null
         if (!sameOrigin || checked.favicon != null) {
             hasHostFavicon = checked.favicon != null
             cancelFavicon()
@@ -273,25 +284,40 @@ internal class MiniTabBinding(
         onChanged()
     }
 
-    private fun requestFavicon(preferredIcon: String? = null) {
-        if (surface == null || !hasMiniSurface() || hasHostFavicon) return
-        val document = MiniFaviconPolicy.documentForHead(page.address)?.toASCIIString() ?: return
-        val candidate = preferredIcon ?: requestedFavicon?.takeIf { it.first == document }?.second
-        val request = document to candidate
+    private fun shouldReadFavicon() = surface != null && hasMiniSurface() && !hasHostFavicon && iconDocument().isNotEmpty()
+
+    private fun iconDocument() = page.address.substringBefore('#')
+
+    private fun requestFavicon() {
+        val reader = iconReader ?: return
+        if (!shouldReadFavicon()) return
+        val document = iconDocument()
+        val request = document to manifestFavicon
         if (request == requestedFavicon) return
-        cancelFavicon()
         requestedFavicon = request
-        iconRequest = faviconLoader.load(page.address, candidate) { bitmap ->
-            if (bitmap != null && request == requestedFavicon && hasMiniSurface() && !hasHostFavicon) {
+        if (manifestFavicon == null) {
+            faviconCache.get(document)?.let { bitmap ->
                 publishPage(page.copy(favicon = bitmap))
+                return
             }
         }
+        reader.read(manifestFavicon, document)
+    }
+
+    private fun manifestIcon(manifest: JSONObject): String? {
+        val icons = manifest.optJSONArray("icons") ?: return null
+        for (index in 0 until minOf(icons.length(), 16)) {
+            val icon = icons.optJSONObject(index) ?: continue
+            val source = geckoWebAddress(icon.optString("src")) ?: continue
+            val address = source.toASCIIString()
+            if (address.length <= 2048 && browserOrigin(address) == browserOrigin(page.address)) return address
+        }
+        return null
     }
 
     private fun cancelFavicon() {
         requestedFavicon = null
-        iconRequest?.close()
-        iconRequest = null
+        iconReader?.suspend()
     }
 
     fun updateInlinePlayback(mediaSession: MediaSession?, state: MiniPlaybackState) {
@@ -300,10 +326,10 @@ internal class MiniTabBinding(
         onChanged()
     }
 
-    fun togglePlayback() {
+    fun setPlaying(playing: Boolean) {
         val video = inlineVideo
-        if (video?.playing == true || media == null) video?.togglePlayback()
-        else if (enginePlayback.playing) media?.pause() else media?.play()
+        if (video?.canControl == true && (video.playing || !enginePlayback.playing || media == null)) video.setPlaying(playing)
+        else if (playing) media?.play() else media?.pause()
     }
 
     fun cancelInteraction() = owner.cancel()
@@ -311,6 +337,8 @@ internal class MiniTabBinding(
     override fun close() {
         closed = true
         releaseSurface()
+        iconReader?.close()
+        iconReader = null
         prompts.clearCaptures()
         // A previously delegate-less tab can keep using the B9 notification after transfer.
         if (session.mediaSessionDelegate === playback) session.mediaSessionDelegate = sharedMedia

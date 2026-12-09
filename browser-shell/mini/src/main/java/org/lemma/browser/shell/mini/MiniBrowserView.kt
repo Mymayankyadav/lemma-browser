@@ -29,6 +29,7 @@ import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.TabBadge
 import org.lemma.browser.shell.TabBadgeProvider
+import org.lemma.browser.shell.TabFaviconCache
 import org.lemma.browser.shell.features.BrowserFullscreen
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.omnibox.AddressBarPosition
@@ -69,7 +70,7 @@ class MiniBrowserView(
     private val colors = MiniColors(activity)
     private val menus = MiniMenus(activity, colors)
     private val fullscreen = BrowserFullscreen(activity, privateMode = false)
-    private val favicons = MiniFaviconLoader()
+    private val favicons = TabFaviconCache()
     private val bindings = linkedMapOf<String, MiniTabBinding>()
     private val chromePreferences = BrowserChromePreferences(activity)
     private val windowBadge = TabBadgeProvider { id ->
@@ -264,12 +265,12 @@ class MiniBrowserView(
         controller.show(mode)?.let(host::openInFull)
     }
 
-    /** Updates the ordinary Personal cards while this window owns mini members. */
+    /** Connects the card badges and returns sessions when the full tab owner needs them. */
     fun bindTabSwitcher(tabs: ManualTabView?) {
         if (closed || tabSwitcher === tabs) return
-        tabSwitcher?.clearTabBadgeProvider(windowBadge)
+        tabSwitcher?.unbindMiniTabs(windowBadge)
         tabSwitcher = tabs
-        tabs?.setTabBadgeProvider(windowBadge)
+        tabs?.bindMiniTabs(windowBadge) { controller.returnTabToFull(it) }
     }
 
     fun setObscured(obscured: Boolean) = controller.setObscured(obscured)
@@ -995,8 +996,9 @@ class MiniBrowserView(
         showItems(bubble, buildList {
             add(item(R.string.mini_restore) { perform(MiniAction.RESTORE) })
             if (tab.canControlPlayback) {
-                val label = if (tab.playbackState.playing) R.string.browser_pause else R.string.browser_play
-                add(item(label, run = tab::togglePlayback))
+                val play = !tab.playbackState.playing
+                val label = if (play) R.string.browser_play else R.string.browser_pause
+                add(item(label) { tab.setPlaying(play) })
             }
             addAll(moveMenuItems())
             add(item(R.string.mini_close) { perform(MiniAction.CLOSE) })

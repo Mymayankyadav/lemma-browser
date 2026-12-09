@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-package org.lemma.browser.shell.mini
+package org.lemma.browser.shell
 
 internal enum class MiniFaviconEncoding { BITMAP, ICO }
 

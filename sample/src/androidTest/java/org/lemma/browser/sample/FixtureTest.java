@@ -234,8 +234,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B25ApprovalFixture.runtimeFocusAndHandoff(getActivity(), getInstrumentation());
     }
 
-    public void testB39MiniBrowserTransfersLivePersonalTab() {
-        B39MiniBrowserFixture.transfer(getActivity(), getInstrumentation());
+    public void testB39MiniBrowserTransfersLivePersonalTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            B39MiniBrowserFixture.transfer(activity, getInstrumentation());
+            B39MiniBrowserFixture.deniedNavigationDoesNotFetchIcons(activity, getInstrumentation());
+        });
     }
 
     public void testB39MiniBrowserRequestsNoOverlayPermission() {

@@ -35,11 +35,18 @@ test('all shipped browser and sample manifests exclude SYSTEM_ALERT_WINDOW', asy
   for (const path of [
     'browser-core/src/main/AndroidManifest.xml',
     'browser-shell/src/main/AndroidManifest.xml',
+    'browser-shell/tabs/src/main/AndroidManifest.xml',
     'sample/src/main/AndroidManifest.xml',
     'sample/src/androidTest/AndroidManifest.xml',
   ]) {
     const source = await read(path);
     assert.doesNotMatch(source, /android\.permission\.SYSTEM_ALERT_WINDOW/, path);
+  }
+});
+
+test('mini page presentation has no independent HTTP client', async () => {
+  for (const { path, source } of await kotlinSources('browser-shell/mini/src/main/java')) {
+    assert.doesNotMatch(source, /HttpURLConnection|\.openConnection\s*\(/, path);
   }
 });
 

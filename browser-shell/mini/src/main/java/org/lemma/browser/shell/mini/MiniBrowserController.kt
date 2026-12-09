@@ -101,6 +101,30 @@ class MiniBrowserController<S : Any>(private val tabs: MiniPersonalTabs<S>) : Ta
 
     override fun hasWindowBadge(tabId: String): Boolean = tabs.hasWindowBadge(tabId)
 
+    /** The ordinary tab owner needs this session to display it or finish closing it. */
+    fun returnTabToFull(id: String): MiniPersonalTab<S>? {
+        if (!tabs.hasWindowBadge(id)) return null
+        val wasSelected = tabs.selected?.id == id
+        val wasOpen = localOpen
+        try {
+            if (wasSelected) detachWatchBinding()
+            val tab = tabs.moveToFull(id)
+            if (wasSelected) {
+                resetInteraction()
+                val next = tabs.tabs.lastOrNull()
+                if (wasOpen && next != null) {
+                    tabs.select(next.id)
+                } else {
+                    state = MiniState.BUBBLE
+                    closed = true
+                }
+            }
+            return tab
+        } finally {
+            publish()
+        }
+    }
+
     /** The returned tab is already attached to its original full view. The host displays it. */
     fun show(mode: MiniState): MiniPersonalTab<S>? {
         if (mode != MiniState.FULL) {

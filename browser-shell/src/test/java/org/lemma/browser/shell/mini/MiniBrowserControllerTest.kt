@@ -121,6 +121,32 @@ class MiniBrowserControllerTest {
         assertSame(expanded.session, expanded.fullView.session)
     }
 
+    @Test fun ordinaryTabOwnerCanTakeBackAnActiveOrParkedMember() {
+        val fixture = Fixture()
+        val controller = fixture.controller
+        val parked = fixture.tab("parked")
+        val fallback = fixture.tab("fallback")
+        val active = fixture.tab("active")
+        listOf(parked, fallback, active).forEach { controller.openTab(it, MiniState.FLOAT) }
+
+        assertSame(parked, controller.returnTabToFull(parked.id))
+        assertSame(parked.session, parked.fullView.session)
+        assertSame(active.session, fixture.miniView.session)
+        assertFalse(controller.selectTab(parked.id))
+
+        assertSame(active, controller.returnTabToFull(active.id))
+        assertSame(active.session, active.fullView.session)
+        assertSame(fallback.session, fixture.miniView.session)
+        assertEquals(MiniState.FLOAT, controller.snapshot.state)
+        assertFalse(controller.hasWindowBadge(active.id))
+
+        assertSame(fallback, controller.returnTabToFull(fallback.id))
+        assertSame(fallback.session, fallback.fullView.session)
+        assertNull(fixture.miniView.session)
+        assertFalse(controller.snapshot.visible)
+        assertTrue(controller.snapshot.closed)
+    }
+
     @Test fun phoneDockPreviewsSnapsAndRestoresAfterWorkspaceKeyboard() {
         val fixture = Fixture()
         val controller = fixture.controller

@@ -28,7 +28,7 @@ import org.mozilla.geckoview.GeckoSession
 import java.util.function.Consumer
 
 internal object B39MiniMediaFixture {
-    private const val AUDIO_FIXTURE_URL = "http://127.0.0.1:8765/b9-media.html"
+    private const val MEDIA_FIXTURE_URL = "http://127.0.0.1:8765/b9-media.html"
 
     @JvmStatic
     fun inlineAudioLeavesWithoutPictureInPicture(
@@ -72,7 +72,7 @@ internal object B39MiniMediaFixture {
         activity: MainActivity, instrumentation: Instrumentation, playFixtureVideo: Runnable,
     ) {
         requirePictureInPicture(activity)
-        val fixture = instrumentation.onUi { MediaTab(activity) }
+        val fixture = instrumentation.onUi { MediaTab(activity, MEDIA_FIXTURE_URL + "?embed=1") }
         try {
             awaitVisible(activity, instrumentation, fixture)
             playFixtureVideo.run()
@@ -81,7 +81,7 @@ internal object B39MiniMediaFixture {
                 check(fixture.mini.controller.snapshot.pageVisible)
                 fixture.mini.onHostUserLeaveHint()
             }
-            await("Android picture-in-picture for an inline video that never entered fullscreen") {
+            await("Android picture-in-picture for an embedded inline video that never entered fullscreen") {
                 instrumentation.onUi {
                     fixture.pipRequested && activity.isInPictureInPictureMode &&
                         fixture.mini.geckoView.session === fixture.tab.session
@@ -160,10 +160,10 @@ internal object B39MiniMediaFixture {
         }
     }
 
-    private class MediaTab(private val activity: MainActivity) : AutoCloseable {
+    private class MediaTab(private val activity: MainActivity, url: String = MEDIA_FIXTURE_URL) : AutoCloseable {
         var title = ""
             private set
-        private val full = ProfileManager(activity).openPersonal(activity, AUDIO_FIXTURE_URL) { title = it }
+        private val full = ProfileManager(activity).openPersonal(activity, url) { title = it }
         val tab = geckoPersonalTab("b39-media", full)
         private val layer = FrameLayout(activity)
         var pipRequested = false
@@ -172,7 +172,7 @@ internal object B39MiniMediaFixture {
             override fun openInFull(tab: MiniPersonalTab<GeckoSession>) = error("Unexpected full-browser handoff")
             override fun openPrivateLink(address: String) = error("Unexpected Private link route")
             override fun presentationFor(tab: MiniPersonalTab<GeckoSession>) =
-                MiniTabPresentation(title, AUDIO_FIXTURE_URL)
+                MiniTabPresentation(title, url)
             override fun onMiniPictureInPictureChanged(inPictureInPicture: Boolean) {
                 if (inPictureInPicture) pipRequested = true
             }

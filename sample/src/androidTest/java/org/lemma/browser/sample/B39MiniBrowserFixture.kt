@@ -30,6 +30,7 @@ import org.lemma.browser.shell.tabs.MiniTabOpenResult
 import org.lemma.browser.shell.tabs.TabSessionKind
 import org.lemma.browser.shell.tabs.geckoPersonalTab
 import org.lemma.browser.shell.tabs.geckoTabSessionKind
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
@@ -38,6 +39,8 @@ import org.mozilla.geckoview.WebResponse
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
 import java.util.function.IntConsumer
 import kotlin.math.roundToInt
@@ -83,6 +86,7 @@ internal object B39MiniBrowserFixture {
                     check(fixture.events.title == title && fixture.events.pageStarts == originalLoads) {
                         "Moving to the mini view reloaded or replaced the document"
                     }
+                    check(server.documentRequests == 1) { "Favicon discovery replayed the page request" }
                     fixture.mini.show(MiniState.FULL)
                     check(fixture.returned === fixture.tab) { "The full host must receive the original tab" }
                     check(fixture.tab.fullView.session === fixture.tab.session && fixture.mini.geckoView.session == null)
@@ -296,22 +300,84 @@ internal object B39MiniBrowserFixture {
                 }
                 members += tab
             }
+            instrumentation.onUi {
+                val openedInFull = members.last()
+                val card = checkNotNull(findTabControl(shell, R.id.tab_switcher_tab, openedInFull.id))
+                check(card.performClick())
+                check(shell.selectedPersonalTab()?.id == openedInFull.id)
+                check(openedInFull.fullView.session === openedInFull.session)
+                check(!mini.controller.hasWindowBadge(openedInFull.id))
+
+                val closing = members[2]
+                shell.openTabSwitcher()
+                val close = checkNotNull(findTabControl(shell, R.id.tab_switcher_close_tab, closing.id))
+                check(close.performClick())
+                check(!mini.controller.hasWindowBadge(closing.id) && !mini.controller.selectTab(closing.id))
+                check(closing.fullView.session === closing.session) { "Undo should retain the returned session" }
+            }
         } finally {
             instrumentation.onUi(mini::close)
         }
     }
 
     private fun hasWindowBadge(view: View, tabId: String): Boolean {
-        val card = findTabCard(view, tabId) ?: error("Missing switcher card for $tabId")
+        val card = findTabControl(view, R.id.tab_switcher_tab, tabId) ?: error("Missing switcher card for $tabId")
         return card.contentDescription.toString().contains(view.context.getString(R.string.mini_window_badge))
     }
 
-    private fun findTabCard(view: View, tabId: String): View? {
-        if (view.id == R.id.tab_switcher_tab && view.tag == tabId) return view
+    private fun findTabControl(view: View, controlId: Int, tabId: String): View? {
+        if (view.id == controlId && view.tag == tabId) return view
         if (view is ViewGroup) {
-            for (index in 0 until view.childCount) findTabCard(view.getChildAt(index), tabId)?.let { return it }
+            for (index in 0 until view.childCount) {
+                findTabControl(view.getChildAt(index), controlId, tabId)?.let { return it }
+            }
         }
         return null
+    }
+
+    @JvmStatic
+    fun deniedNavigationDoesNotFetchIcons(activity: MainActivity, instrumentation: Instrumentation) {
+        val requests = AtomicInteger()
+        val denied = AtomicBoolean()
+        B1LoopbackPage(page.toByteArray(), onReadStarted = { requests.incrementAndGet() }).use { server ->
+            lateinit var browser: BrowserPage
+            val layer = instrumentation.onUi {
+                val layer = FrameLayout(activity)
+                val mini = MiniBrowserView(activity, object : MiniBrowserHost {
+                    override fun openInFull(tab: MiniPersonalTab<GeckoSession>) = Unit
+                    override fun openPrivateLink(address: String) = error("Unexpected Private link route")
+                    override fun createPersonalTab(address: String): MiniPersonalTab<GeckoSession> {
+                        browser = ProfileManager(activity).openPersonal(activity, address, object : BrowserPage.Events {
+                            override fun onTitle(title: String) = Unit
+                            override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
+                                if (request.uri != server.url) return null
+                                denied.set(true)
+                                return GeckoResult.fromValue(AllowOrDeny.DENY)
+                            }
+                        })
+                        return geckoPersonalTab("b39-denied", browser)
+                    }
+                })
+                layer.addView(mini, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                activity.addContentView(layer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                mini.openLink(server.url, MiniState.FLOAT)
+                layer
+            }
+            try {
+                await("the host to deny Gecko's navigation before it commits") { denied.get() }
+                SystemClock.sleep(1_000)
+                check(requests.get() == 0) { "A denied page received an HTTP request" }
+            } finally {
+                instrumentation.onUi {
+                    try {
+                        (layer.getChildAt(0) as MiniBrowserView).close()
+                        browser.close()
+                    } finally {
+                        (layer.parent as? ViewGroup)?.removeView(layer)
+                    }
+                }
+            }
+        }
     }
 
     @JvmStatic

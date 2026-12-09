@@ -151,6 +151,7 @@ class ManualTabView private constructor(
     private var privateLocked = privateMode && initiallyLocked
     private var switcherOpen = showSwitcherInitially
     private var badgeProvider: TabBadgeProvider? = null
+    private var miniTabs: MiniTabWindow? = null
     private var sendToWeb: ((List<SelectedTab>) -> Unit)? = null
     private var tabSettingsOpener: (() -> Unit)? = null
     private var pageMenu: PopupMenu? = null
@@ -420,7 +421,8 @@ class ManualTabView private constructor(
     private fun startFaviconReader() {
         if (iconInstallStarted) return
         iconInstallStarted = true
-        // Start the packaged observers on the foreground runtime without delaying page creation.
+        // BrowserPage has already opened its session on the normal foreground runtime.
+        // Presentation can bind to that runtime, but cannot postpone or restart page creation.
         startIconReader({
             ManualTabIcons.install(activity, privateMode).accept({ extension ->
                 handler.post {
@@ -445,12 +447,25 @@ class ManualTabView private constructor(
         switcher.refresh()
     }
 
-    internal fun clearTabBadgeProvider(provider: TabBadgeProvider) {
+    internal fun bindMiniTabs(provider: TabBadgeProvider, returnTab: (String) -> Unit) {
+        if (privateMode || closed) return
+        miniTabs = MiniTabWindow(provider, returnTab)
+        setTabBadgeProvider(provider)
+    }
+
+    internal fun unbindMiniTabs(provider: TabBadgeProvider) {
+        if (miniTabs?.provider === provider) miniTabs = null
         if (badgeProvider === provider) setTabBadgeProvider(null)
     }
 
     internal fun refreshTabBadges(provider: TabBadgeProvider) {
         if (!closed && badgeProvider === provider) switcher.refresh()
+    }
+
+    private data class MiniTabWindow(val provider: TabBadgeProvider, val returnTab: (String) -> Unit)
+
+    private fun returnMiniTab(id: String) {
+        miniTabs?.returnTab?.invoke(id)
     }
 
     fun setSendTabsToWeb(send: ((List<SelectedTab>) -> Unit)?) {
@@ -564,6 +579,7 @@ class ManualTabView private constructor(
     private fun prunePages() {
         val openId = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
         val retained = undo?.entry?.tabs?.map(ManualTab::id).orEmpty()
+        if (miniTabs != null) (pages.keys - openId).forEach(::returnMiniTab)
         if (attached?.tabId?.let { it !in openId } == true) detachPage()
         pages.forEach { (id, page) ->
             if (id in openId || id in retained) page.setRetainedForUndo(id !in openId)
@@ -700,7 +716,7 @@ class ManualTabView private constructor(
                 ?: if (tab.address == NATIVE_NEW_TAB_ADDRESS) resources.getString(R.string.new_tab)
                 else tab.title.ifBlank { tab.host ?: tabNumber(index) }
             wideTabs.addView(tabButton(label, tab.id == snapshot.selected) {
-                if (popups.isEmpty()) change { tabs.select(tab.id) }
+                if (popups.isEmpty()) selectFullTab(tab.id)
             }.apply {
                 maxWidth = dp(164)
                 maxLines = 2
@@ -751,7 +767,6 @@ class ManualTabView private constructor(
             )
             page.navigation.atNativeHome -> viewport.addView(homePage.value, FrameParams(MATCH_PARENT, MATCH_PARENT))
             else -> {
-                if (page.tabId != null) startFaviconReader()
                 val browser = page.browser ?: page.open()
                 if (page.failure != null || page.navigation.atNativeHome) {
                     // The initial Gecko load may deny synchronously and render native UI.
@@ -759,6 +774,7 @@ class ManualTabView private constructor(
                     renderPage(page)
                 } else if (browser != null) {
                     viewport.addView(browser.view, FrameParams(MATCH_PARENT, MATCH_PARENT))
+                    if (page.tabId != null) startFaviconReader()
                 } else {
                     page.title = resources.getString(R.string.tab_open_failed)
                     viewport.addView(button(R.string.tab_retry) { renderPage(page) },
@@ -789,7 +805,11 @@ class ManualTabView private constructor(
     }
 
     private fun swipeTab(direction: Int) {
-        if (popups.isEmpty() && !switcherOpen && !omnibox.isShowing) change { tabs.selectAdjacent(direction) }
+        if (popups.isEmpty() && !switcherOpen && !omnibox.isShowing) change {
+            val before = tabs.snapshot.selected
+            tabs.selectAdjacent(direction)
+            tabs.snapshot.selected?.takeIf { it != before }?.let(::returnMiniTab)
+        }
     }
 
     private fun toggleTrayOrClosePopup() {
@@ -840,7 +860,12 @@ class ManualTabView private constructor(
         if (closed || privateLocked || tabs.snapshot.tabs.none { it.id == id }) return
         omnibox.dismiss()
         popups.firstOrNull()?.let(::dismissPopup)
-        change { tabs.select(id) }
+        selectFullTab(id)
+    }
+
+    private fun selectFullTab(id: String, touchIfSelected: Boolean = false): Boolean = change {
+        if (touchIfSelected && tabs.snapshot.selected == id) tabs.touch(id) else tabs.select(id)
+        if (tabs.snapshot.selected == id) returnMiniTab(id)
     }
 
     private fun sendQuestion(question: String) {
@@ -1192,6 +1217,7 @@ class ManualTabView private constructor(
         popups.clear()
         pages.values.forEach(::closePage)
         pages.clear()
+        miniTabs = null
         store?.close()
     }
 
@@ -1258,7 +1284,7 @@ class ManualTabView private constructor(
         var painted = false
         var icon: Bitmap? = null
             private set
-        private var iconConnection: TabIconConnection? = null
+        private var iconConnection: TabIconConnection.Reader? = null
         private var retainedForUndo = false
         private var previousSuspendMedia: Boolean? = null
 
@@ -1319,7 +1345,7 @@ class ManualTabView private constructor(
             val session = (browser?.view as? GeckoView)?.session ?: return
             val extension = iconExtension ?: return
             media.bindInlineVideo(session, extension)
-            iconConnection = TabIconConnection(session, extension, faviconCache,
+            iconConnection = TabIconConnection.bind(session, extension).observe(faviconCache,
                 allowed = { switcherOpen && !closed && !released && !privateLocked && !retainedForUndo },
                 canRead = { document ->
                     !closed && !released && !privateLocked &&
@@ -1500,6 +1526,7 @@ class ManualTabView private constructor(
 
         fun closeBrowser() {
             finishLoad()
+            tabId?.let(::returnMiniTab)
             media.closeInlineVideo()
             iconConnection?.close()
             iconConnection = null
@@ -1682,10 +1709,7 @@ class ManualTabView private constructor(
 
         override fun open(id: String) {
             vacantPrivateId = null
-            val saved = this@ManualTabView.change {
-                if (tabs.snapshot.selected == id) tabs.touch(id) else tabs.select(id)
-            }
-            if (saved) closeSwitcher()
+            if (selectFullTab(id, touchIfSelected = true)) closeSwitcher()
         }
 
         override fun newTab() = openNewTab()

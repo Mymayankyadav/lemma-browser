@@ -37,9 +37,19 @@
     } catch (error) {
       document.title = 'Fixture video failed: ' + error.name;
     }
+    if (parent !== window) parent.postMessage(document.title, location.origin);
   };
   document.querySelector('#full').onclick = () => {
     void startVideo();
     video.requestFullscreen();
   };
+  if (new URLSearchParams(location.search).has('embed')) {
+    const frame = document.createElement('iframe');
+    frame.title = 'Embedded video fixture';
+    frame.src = '/b9-media.html';
+    addEventListener('message', event => {
+      if (event.origin === location.origin && event.source === frame.contentWindow) document.title = event.data;
+    });
+    document.body.replaceChildren(frame);
+  }
 </script>

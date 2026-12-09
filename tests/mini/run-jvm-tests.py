@@ -35,13 +35,14 @@ def main():
 
     repo = Path(__file__).resolve().parents[2]
     mini = "browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/"
-    tabs = "browser-shell/tabs/src/main/java/org/lemma/browser/shell/tabs/"
+    tab_feature = "browser-shell/tabs/src/main/java/org/lemma/browser/shell/"
     shell = "browser-shell/src/main/java/org/lemma/browser/shell/"
     tests = "browser-shell/src/test/java/org/lemma/browser/shell/"
     sources = [
         mini + "MiniBrowserController.kt", mini + "MiniBrowserLayout.kt", mini + "MiniMediaPolicy.kt",
-        mini + "MiniGestureSession.kt", mini + "MiniFaviconPolicy.kt", mini + "MiniFaviconImage.kt", mini + "MiniFaviconHead.kt",
-        tabs + "MiniPersonalTabs.kt", shell + "ManualTabs.kt", shell + "PersonalTabStore.kt", shell + "WebAddress.kt",
+        mini + "MiniGestureSession.kt",
+        tab_feature + "tabs/MiniPersonalTabs.kt", tab_feature + "TabGroups.kt", tab_feature + "TabFaviconImage.kt",
+        shell + "ManualTabs.kt", shell + "PersonalTabStore.kt", shell + "WebAddress.kt",
         tests + "mini/MiniBrowserControllerTest.kt", tests + "mini/MiniMediaPolicyTest.kt",
         tests + "mini/MiniGestureSessionTest.kt", tests + "mini/MiniFaviconTest.kt",
         tests + "tabs/MiniPersonalTabsTest.kt", tests + "ManualTabsTest.kt",
