@@ -126,8 +126,7 @@ class ManualTabView private constructor(
     private val expireUndo = Runnable { clearUndo() }
     private val faviconCache = TabFaviconCache()
     private var iconExtension: WebExtension? = null
-    private var iconsReady = false
-    private val iconInstallTimeout = Runnable { if (!iconsReady) finishIconInstall(null) }
+    private var iconInstallStarted = false
     private val pages = mutableMapOf<String, Page>()
     private val popups = mutableListOf<Page>()
     private val viewport = FrameLayout(activity)
@@ -276,32 +275,24 @@ class ManualTabView private constructor(
         }
         closePopup.visibility = GONE
         change { tabs.initialize() }
-        // Icons are optional presentation. A failed or stalled extension must never block browsing.
-        handler.postDelayed(iconInstallTimeout, 5_000L)
-        startIconReader({
-            ManualTabIcons.install(activity, privateMode).accept(
-                { extension -> handler.post { finishIconInstall(extension) } },
-                { _ -> handler.post { finishIconInstall(null) } },
-            )
-        }, {
-            finishIconInstall(null)
-        })
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
     }
 
-    private fun finishIconInstall(extension: WebExtension?) {
-        if (closed) return
-        handler.removeCallbacks(iconInstallTimeout)
-        iconExtension = extension
-        iconsReady = true
-        (pages.values + popups).forEach { it.bindFavicon() }
-        if (!privateLocked) {
-            attached?.takeIf { it.browser == null }?.let {
-                viewport.removeAllViews()
-                renderPage(it)
-            }
-            syncViews()
-        }
+    private fun startFaviconReader() {
+        if (iconInstallStarted) return
+        iconInstallStarted = true
+        // BrowserPage has already opened its session on the normal foreground runtime.
+        // Presentation can bind to that runtime, but cannot postpone or restart page creation.
+        startIconReader({
+            ManualTabIcons.install(activity, privateMode).accept({ extension ->
+                handler.post {
+                    if (!closed) {
+                        iconExtension = extension
+                        pages.values.forEach { it.bindFavicon() }
+                    }
+                }
+            }, {})
+        }, {})
     }
 
     /** The host can group Personal tabs from its UI thread. */
@@ -341,6 +332,7 @@ class ManualTabView private constructor(
         }
         switcherOpen = true
         syncViews()
+        pages.values.forEach { it.loadFavicon() }
     }
 
     fun onBackPressed(): Boolean {
@@ -365,6 +357,7 @@ class ManualTabView private constructor(
 
     private fun closeSwitcher() {
         switcherOpen = false
+        pages.values.forEach { it.cancelFavicon() }
         syncViews()
     }
 
@@ -561,13 +554,10 @@ class ManualTabView private constructor(
     }
 
     private fun renderPage(page: Page) {
-        if (!iconsReady) {
-            updateTitle(page)
-            return
-        }
         val browser = page.browser ?: page.open()
         if (browser != null) {
             viewport.addView(browser.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            if (page.tabId != null) startFaviconReader()
         } else {
             page.title = resources.getString(R.string.tab_open_failed)
             viewport.addView(button(R.string.tab_retry) {
@@ -621,7 +611,7 @@ class ManualTabView private constructor(
         attached?.let { page ->
             page.invalidatePreview()
             page.navigateTo(target)
-            if (iconsReady && page.browser == null) {
+            if (page.browser == null) {
                 viewport.removeAllViews()
                 renderPage(page)
             }
@@ -884,7 +874,7 @@ class ManualTabView private constructor(
             if (live != null) {
                 live.navigate(target)
             } else {
-                // Keep an address submitted during optional icon startup or before a Retry.
+                // Keep the submitted address when retrying after a runtime startup failure.
                 initialAddress = target
                 location = target
                 tabId?.let { rememberMetadata { tabs.remember(it, target) } }
@@ -913,11 +903,15 @@ class ManualTabView private constructor(
         }
 
         fun loadFavicon() {
-            iconConnection?.read()
+            if (icon == null) iconConnection?.read()
+        }
+
+        fun cancelFavicon() {
+            iconConnection?.suspend()
         }
 
         fun clearFavicon() {
-            iconConnection?.suspend()
+            cancelFavicon()
             icon = null
             tabId?.let { switcher.updateFavicon(it, null) }
         }
@@ -927,7 +921,7 @@ class ManualTabView private constructor(
             val session = (browser?.view as? GeckoView)?.session ?: return
             val extension = iconExtension ?: return
             iconConnection = TabIconConnection(session, extension, faviconCache,
-                allowed = { !closed && !released && !privateLocked },
+                allowed = { switcherOpen && !closed && !released && !privateLocked && !retainedForUndo },
                 canRead = { document ->
                     !closed && !released && !privateLocked &&
                         webAddress(document)?.toASCIIString()?.substringBefore('#') == location?.substringBefore('#')

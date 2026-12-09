@@ -310,12 +310,3 @@ project(':browser-core').plugins.withId('com.android.library') {
 project(':browser-core').dependencies {
     api project(':rules')
 }
-
-// Keep B29 available to the existing core/test assembly even when :sample is not selected.
-apply from: rootProject.file('browser-shell/tabs/sources.gradle')
-
-def tabIconsTest = tasks.register('tabIconsTest', Exec) {
-    workingDir rootProject.projectDir
-    commandLine 'node', '--test', 'tests/tabs/tab_icons.test.cjs'
-}
-tasks.named('check') { dependsOn tabIconsTest }

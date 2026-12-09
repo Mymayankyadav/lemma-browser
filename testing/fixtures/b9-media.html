@@ -10,7 +10,6 @@
 <canvas hidden width="320" height="180"></canvas>
 <script>
   const audio = document.querySelector('audio');
-  audio.addEventListener('pause', () => { document.title = 'Fixture audio paused'; });
   const video = document.querySelector('video');
   document.querySelector('#full-page').onclick = () => document.documentElement.requestFullscreen();
   document.querySelector('#play').onclick = async () => {

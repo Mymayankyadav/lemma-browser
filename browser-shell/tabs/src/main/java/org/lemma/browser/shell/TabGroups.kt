@@ -23,13 +23,13 @@ internal fun groupedTabOrder(tabs: List<ManualTab>, groupMembers: Set<String>? =
     }
 }
 
-/** Group cards must use the same visible projection as the regular grid. */
+/** Group cards include the visible members, including the tabs displayed in the pinned section. */
 internal fun visibleTabGroups(
     groups: List<TabGroup>,
-    active: List<ManualTab>,
+    visible: List<ManualTab>,
     all: List<ManualTab>,
 ): Map<TabGroup, List<ManualTab>> = groups.mapNotNull { group ->
-    val members = active.filter { it.groupId == group.id }
+    val members = visible.filter { it.groupId == group.id }
     if (members.isNotEmpty() || all.none { it.groupId == group.id }) group to members else null
 }.toMap()
 

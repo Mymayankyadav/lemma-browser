@@ -56,6 +56,11 @@ shellProject.plugins.withId('com.android.library') {
 
 project(':sample').plugins.withId('com.android.application') {
     project(':sample').android.sourceSets.androidTest.assets.srcDir(rootProject.file('browser-shell/schemas'))
+    def tabIconsTest = project(':sample').tasks.register('b29TabIconsTest', Exec) {
+        workingDir rootProject.projectDir
+        commandLine 'node', '--test', 'tests/tabs/tab_icons.test.cjs'
+    }
+    project(':sample').tasks.matching { it.name == 'testDebugUnitTest' }.configureEach { dependsOn tabIconsTest }
     // The existing PR and device gates invoke these sample tasks. Include the feature's actual JVM suite.
     project(':sample').tasks.matching {
         it.name in ['testDebugUnitTest', 'connectedDebugAndroidTest']

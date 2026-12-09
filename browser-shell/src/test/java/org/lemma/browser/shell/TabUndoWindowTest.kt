@@ -36,7 +36,7 @@ class TabUndoWindowTest {
         assertNull(undo.retained)
     }
 
-    @Test fun failedOptionalIconStartupUsesRetryInsteadOfEscapingViewConstruction() {
+    @Test fun failedOptionalIconStartupKeepsTheExistingPageAvailable() {
         var fallbacks = 0
         startIconReader({ throw IOException("synthetic startup storage failure") }, { fallbacks++ })
         startIconReader({ throw IllegalStateException("synthetic unavailable runtime") }, { fallbacks++ })

@@ -39,12 +39,12 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Real gestures and real Gecko documents. No page script is injected by the fixture. */
 object B29TabFixtures {
-    @JvmStatic fun closingBackgroundMediaStopsItDuringUndo(activity: MainActivity, instrumentation: Instrumentation) {
+    @JvmStatic fun closingBackgroundMediaStopsItDuringUndo(activity: MainActivity, instrumentation: Instrumentation) = FixturePages().use { pages ->
         val notifications = activity.getSystemService(NotificationManager::class.java)
         fun hasMediaControls() = notifications.activeNotifications.any {
             it.notification.channelId == "lemma_browser_media"
         }
-        navigate(activity, instrumentation, CATALOGUE + "b9-media.html")
+        navigate(activity, instrumentation, pages.origin + "/media")
         awaitTitle(activity, instrumentation, "Fixture browser media")
         clickLabel(instrumentation, "Play fixture audio")
         awaitTitle(activity, instrumentation, "Fixture audio playing")
@@ -75,7 +75,7 @@ object B29TabFixtures {
         awaitCondition(::hasMediaControls)
     }
 
-    @JvmStatic fun navigationBeforeIconReadyIsRetained(activity: MainActivity, instrumentation: Instrumentation) {
+    @JvmStatic fun navigationStartsBeforeOptionalIconSetupCompletes(activity: MainActivity, instrumentation: Instrumentation) {
         FixturePages().use { pages ->
             var replacement: ManualTabView? = null
             try {
@@ -84,8 +84,10 @@ object B29TabFixtures {
                     val view = ManualTabView.personal(activity, CATALOGUE)
                     replacement = view
                     activity.setContentView(view)
-                    // Icon completion is posted to the UI looper. Submit in this same turn,
-                    // before a Gecko page can be created by that optional presentation step.
+                    // Extension completion is posted to the looper, so the normal session must
+                    // already be available during this same UI turn.
+                    assertTrue("Tab presentation held the foreground session at startup",
+                        gecko(activity).session?.isOpen == true)
                     activity.findViewById<EditText>(R.id.browser_address).apply {
                         setText(pages.origin + "/second?queued=synthetic")
                         onEditorAction(EditorInfo.IME_ACTION_GO)
@@ -204,6 +206,7 @@ object B29TabFixtures {
         FixturePages().use { pages ->
             navigate(activity, instrumentation, pages.origin + "/first")
             awaitTitle(activity, instrumentation, "B29 first page")
+            assertEquals("The hidden tray requested a favicon", 0, pages.iconRequests.get())
             showSwitcher(activity, instrumentation)
             val original = onUi(instrumentation) { tabCards(activity).single().tag }
             closeFirstCard(activity, instrumentation)
@@ -275,16 +278,41 @@ object B29TabFixtures {
     }
 
     @JvmStatic fun createGroup(activity: MainActivity, instrumentation: Instrumentation) {
+        createGroup(activity, instrumentation, pinTabs = false)
+    }
+
+    @JvmStatic fun pinnedGroupAppearsInGridAndList(activity: MainActivity, instrumentation: Instrumentation) {
+        val pins = createGroup(activity, instrumentation, pinTabs = true)
+        fun verifyGroup() = onUi(instrumentation) {
+            val items = views(activity.window.decorView).filter { it.isShown &&
+                (it.id == R.id.tab_switcher_tab || it.id == R.id.tab_switcher_group) }
+            assertEquals(pins, items.take(2).map(View::getTag))
+            assertTrue(items.take(2).all { it.contentDescription?.contains("Pinned") == true })
+            assertEquals(3, items.size)
+            assertEquals(R.id.tab_switcher_group, items.last().id)
+            assertTrue(items.last().contentDescription.toString().contains("$GROUP_NAME, group actions, 2 tabs"))
+        }
+        verifyGroup()
+        onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_overflow).performClick() }
+        clickLabel(instrumentation, "Show as list")
+        verifyGroup()
+    }
+
+    private fun createGroup(activity: MainActivity, instrumentation: Instrumentation, pinTabs: Boolean): List<Any> {
         showSwitcher(activity, instrumentation)
         onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_add).performClick() }
         awaitTitle(activity, instrumentation, "Lemma browser fixture")
         showSwitcher(activity, instrumentation)
-        val cards = onUi(instrumentation) {
-            views(activity.window.decorView).filter { it.id == R.id.tab_switcher_tab && it.isShown }
+        val ids = onUi(instrumentation) { tabCards(activity).map { checkNotNull(it.tag) } }
+        assertEquals("The fixture needs two actual tabs", 2, ids.size)
+        fun menu(id: Any) = onUi(instrumentation) {
+            assertTrue(tabCards(activity).single { it.tag == id }.performLongClick())
         }
-        assertEquals("The fixture needs two actual tabs", 2, cards.size)
-        val secondId = onUi(instrumentation) { cards[1].tag }
-        onUi(instrumentation) { cards[0].performLongClick() }
+        if (pinTabs) ids.forEach { id ->
+            menu(id)
+            clickLabel(instrumentation, "Pin")
+        }
+        menu(ids.first())
         clickLabel(instrumentation, "Add to group")
         awaitView(activity, instrumentation, R.id.tab_switcher_group_name)
         onUi(instrumentation) { activity.findViewById<EditText>(R.id.tab_switcher_group_name)?.setText(GROUP_NAME) }
@@ -292,13 +320,11 @@ object B29TabFixtures {
         setText(instrumentation, "Group name", GROUP_NAME)
         clickLabel(instrumentation, "Create group")
         awaitGroup(activity, instrumentation)
-        val second = onUi(instrumentation) {
-            views(activity.window.decorView).first { it.id == R.id.tab_switcher_tab && it.tag == secondId }
-        }
-        onUi(instrumentation) { second.performLongClick() }
+        menu(ids.last())
         clickLabel(instrumentation, "Add to group")
         clickLabel(instrumentation, GROUP_NAME)
         assertStoredGroup(activity, instrumentation)
+        return ids
     }
 
     @JvmStatic fun assertRestoredGroup(activity: MainActivity, instrumentation: Instrumentation) {
@@ -506,10 +532,17 @@ object B29TabFixtures {
                     if (path == "/first") firstRequests.incrementAndGet()
                     val icon = path == "/icons/declared.png"
                     if (icon) iconRequests.incrementAndGet()
+                    val html = when (path) {
+                        "/first" -> FIRST
+                        "/second" -> SECOND
+                        "/media" -> MEDIA
+                        else -> null
+                    }
                     val body = if (icon) Base64.decode(ICON_PNG, Base64.DEFAULT)
-                        else (if (path == "/second") SECOND else FIRST).toByteArray(StandardCharsets.UTF_8)
+                        else html.orEmpty().toByteArray(StandardCharsets.UTF_8)
                     val type = if (icon) "image/png" else "text/html; charset=utf-8"
-                    val header = "HTTP/1.1 200 OK\r\nContent-Type: $type\r\n" +
+                    val status = if (icon || html != null) "200 OK" else "404 Not Found"
+                    val header = "HTTP/1.1 $status\r\nContent-Type: $type\r\n" +
                         "Cache-Control: no-store\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
                     socket.getOutputStream().apply { write(header.toByteArray()); write(body); flush() }
                 } } catch (_: java.io.IOException) { /* A canceled favicon request can close its socket. */ }
@@ -520,6 +553,18 @@ object B29TabFixtures {
     }
 
     private const val GROUP_NAME = "Fixture study"
+    private const val MEDIA = """<!doctype html><meta charset="utf-8">
+        <title>Fixture browser media</title><button>Play fixture audio</button>
+        <audio loop src="${CATALOGUE}b9/tone.wav"></audio>
+        <script>
+          const audio = document.querySelector('audio');
+          audio.addEventListener('pause', () => { document.title = 'Fixture audio paused'; });
+          document.querySelector('button').onclick = async () => {
+            navigator.mediaSession.metadata = new MediaMetadata({title: 'Lemma test tone'});
+            await audio.play();
+            document.title = 'Fixture audio playing';
+          };
+        </script>"""
     private const val FIRST = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>B29 first page</title><link rel="icon" href="/icons/declared.png">
         <h1>B29 first page</h1><a href="/second">Open second B29 page</a>"""

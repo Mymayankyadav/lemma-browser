@@ -294,17 +294,20 @@ class TabSwitcherModelTest {
         assertEquals(address, model.snapshot.tabs.single().address)
     }
 
-    @Test fun regularGroupProjectionExcludesInactiveAndPinnedMembersButKeepsEmptyHostGroups() {
+    @Test fun groupProjectionIncludesPinsAndEmptyHostGroupsAndExcludesInactiveMembers() {
         val old = TabGroup("old", "Old", TabGroupColour.GREY)
         val mixed = TabGroup("mixed", "Mixed", TabGroupColour.BLUE)
         val empty = TabGroup("empty", "Claude", TabGroupColour.PURPLE, "claude")
         val pinned = TabGroup("pinned", "Pinned", TabGroupColour.GREEN)
         val activeTab = ManualTab("active", groupId = mixed.id)
-        val all = listOf(activeTab, ManualTab("old-1", groupId = old.id),
-            ManualTab("old-2", groupId = mixed.id), ManualTab("pin", groupId = pinned.id, pinned = true))
-        val projection = visibleTabGroups(listOf(old, mixed, empty, pinned), listOf(activeTab), all)
-        assertEquals(setOf(mixed, empty), projection.keys)
-        assertEquals(listOf(activeTab), projection[mixed])
+        val pins = listOf(ManualTab("pin-mixed", groupId = mixed.id, pinned = true),
+            ManualTab("pin-1", groupId = pinned.id, pinned = true), ManualTab("pin-2", groupId = pinned.id, pinned = true))
+        val visible = pins + activeTab
+        val all = visible + listOf(ManualTab("old-1", groupId = old.id), ManualTab("old-2", groupId = mixed.id))
+        val projection = visibleTabGroups(listOf(old, mixed, empty, pinned), visible, all)
+        assertEquals(setOf(mixed, empty, pinned), projection.keys)
+        assertEquals(listOf(pins.first(), activeTab), projection[mixed])
+        assertEquals(pins.drop(1), projection[pinned])
         assertTrue(projection.getValue(empty).isEmpty())
     }
 

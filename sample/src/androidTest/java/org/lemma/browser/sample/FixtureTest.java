@@ -286,6 +286,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         B29RoomMigrationFixture.run(getInstrumentation());
     }
 
+    public void testB29PinnedGroupAppearsInGridAndList() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B29TabFixtures.pinnedGroupAppearsInGridAndList(activity, getInstrumentation()));
+    }
+
     public void testB29RecentQueryRestoresFromMemoryWithoutPersistingQuery() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B29TabFixtures.recentQueryRestoresWithoutPersistingQuery(activity, getInstrumentation()));
@@ -301,9 +306,9 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B29TabFixtures.declaredFaviconUsesLiveDocument(activity, getInstrumentation()));
     }
 
-    public void testB29AddressSubmittedBeforeIconStartupIsNotLost() throws Exception {
+    public void testB29NavigationStartsBeforeOptionalIconSetupCompletes() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
-                B29TabFixtures.navigationBeforeIconReadyIsRetained(activity, getInstrumentation()));
+                B29TabFixtures.navigationStartsBeforeOptionalIconSetupCompletes(activity, getInstrumentation()));
     }
 
     public void testB29EmptyGroupUndoAndLargeBadgeLayout() throws Exception {

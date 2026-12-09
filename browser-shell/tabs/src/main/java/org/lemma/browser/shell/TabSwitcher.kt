@@ -225,7 +225,7 @@ internal class TabSwitcher(
         val items = if (!groupsEnabled || selecting || query.isNotBlank()) {
             active.map { tabCard(it, compact = listMode) }
         } else {
-            cardsWithGroups(active, all)
+            cardsWithGroups(active, visibleTabGroups(tabs.snapshot.groups, pinned + active, all))
         }
         addCards(items, columns)
         if (visible.isEmpty() && items.isEmpty()) {
@@ -695,8 +695,7 @@ internal class TabSwitcher(
         }
     }
 
-    private fun cardsWithGroups(active: List<ManualTab>, all: List<ManualTab>): List<View> = buildList {
-        val visible = visibleTabGroups(tabs.snapshot.groups, active, all)
+    private fun cardsWithGroups(active: List<ManualTab>, visible: Map<TabGroup, List<ManualTab>>): List<View> = buildList {
         val groups = visible.keys.associateBy(TabGroup::id)
         val rendered = mutableSetOf<String>()
         for (tab in groupedTabOrder(active)) {
@@ -706,7 +705,7 @@ internal class TabSwitcher(
             } else if (rendered.add(group.id)) {
                 add(groupCard(group, visible.getValue(group)))
                 if (!group.collapsed) {
-                    visible.getValue(group).forEach {
+                    visible.getValue(group).filterNot(ManualTab::pinned).forEach {
                         add(tabCard(it, compact = listMode, groupColour = group.colour))
                     }
                 }
@@ -765,6 +764,7 @@ internal class TabSwitcher(
 
     private fun groupCard(group: TabGroup, members: List<ManualTab>): View {
         val colour = style.groupColour(group.colour)
+        val firstUnpinned = members.firstOrNull { !it.pinned }
         val expandLabel = context.getString(
             if (group.collapsed) R.string.switcher_expand_group else R.string.switcher_collapse_group, group.name,
         )
@@ -786,7 +786,7 @@ internal class TabSwitcher(
             if (members.isEmpty()) addView(decorativeIcon(DOCUMENT, colour), FrameLayout.LayoutParams(
                 style.dp(24), style.dp(24), Gravity.CENTER,
             ))
-            if (!listMode) {
+            if (!listMode && firstUnpinned != null) {
                 // The same action is exposed on the adjacent, labelled expand control.
                 setOnClickListener { toggle() }
                 isFocusable = false
@@ -841,9 +841,9 @@ internal class TabSwitcher(
                         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
                     }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
                 }
-                addView(expand, touch())
+                if (firstUnpinned != null) addView(expand, touch())
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            scroll.cards.add(TabSwitcherGestures.Card(this, "group:${group.id}", members.firstOrNull()?.id, group.id))
+            scroll.cards.add(TabSwitcherGestures.Card(this, "group:${group.id}", firstUnpinned?.id, group.id))
         }
     }
 
