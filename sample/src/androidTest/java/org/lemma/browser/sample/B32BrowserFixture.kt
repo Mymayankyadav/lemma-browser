@@ -483,8 +483,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val url = checkNotNull(Homepage.Url.parse("${fixture.origin}/b32/languages"))
         try {
             onMain { preferences.set(key, url) }
-            click("Menu")
-            click(activity.getString(R.string.new_tab))
+            clickPageMenu(activity.getString(R.string.new_tab))
             awaitTitle("B32 language fixture")
         } finally {
             onMain { preferences.set(key, previous) }
@@ -620,8 +619,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             }
             navigate("${fixture.origin}/b32/autoplay?background", "B32 autoplay background playing playing")
             val loads = fixture.autoplayLoads
-            click("Menu")
-            click(activity.getString(R.string.new_tab))
+            clickPageMenu(activity.getString(R.string.new_tab))
             onMain {
                 val content = activity.findViewById<ViewGroup>(android.R.id.content)
                 assertTrue((content.getChildAt(0) as ManualTabView).handleBack())
@@ -829,9 +827,14 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         }
     }
 
-    private fun openSettings() {
+    fun clickPageMenu(item: String) {
         click("Menu")
-        click("Browser settings", scroll = true)
+        // A native popup only exposes the menu rows that fit in its current viewport.
+        click(item, scroll = true)
+    }
+
+    private fun openSettings() {
+        clickPageMenu(activity.getString(R.string.b32_open_browser_settings))
         requireNode("Browser")
     }
 

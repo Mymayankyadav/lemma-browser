@@ -845,13 +845,25 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             clickPageMenu("Desktop site");
             awaitManualTitle(activity, "Desktop fixture load 3");
 
-            Instrumentation.ActivityMonitor chooser = getInstrumentation().addMonitor(
-                    new IntentFilter(Intent.ACTION_CHOOSER),
-                    new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null),
-                    true);
+            var shared = new LinkedBlockingQueue<Intent>();
+            var chooser = new Instrumentation.ActivityMonitor() {
+                @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                    if (!Intent.ACTION_CHOOSER.equals(intent.getAction())) return null;
+                    shared.add(intent);
+                    return new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
+                }
+            };
+            getInstrumentation().addMonitor(chooser);
             try {
                 clickPageMenu("Share");
-                assertEquals("Share did not launch the Android chooser", 1, chooser.getHits());
+                Intent chosen = shared.poll(5, TimeUnit.SECONDS);
+                assertNotNull("Share did not launch the Android chooser", chosen);
+                Intent send = chosen.getParcelableExtra(Intent.EXTRA_INTENT);
+                assertNotNull("Share did not supply a target intent", send);
+                assertEquals(Intent.ACTION_SEND, send.getAction());
+                assertEquals("text/plain", send.getType());
+                assertEquals(tools, send.getStringExtra(Intent.EXTRA_TEXT));
+                assertTrue("Share launched more than one Android chooser", shared.isEmpty());
             } finally {
                 getInstrumentation().removeMonitor(chooser);
             }
@@ -948,8 +960,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void clickPageMenu(String item) {
-        clickTabControl("Menu");
-        clickTabControl(item);
+        new B32BrowserFixture(getActivity(), getInstrumentation()).clickPageMenu(item);
     }
 
     private void setFindQuery(MainActivity activity, String query) {
