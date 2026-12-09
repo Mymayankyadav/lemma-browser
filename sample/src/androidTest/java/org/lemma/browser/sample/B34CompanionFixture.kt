@@ -15,10 +15,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuAskRequest
-import org.lemma.browser.shell.R
 import org.lemma.browser.shell.MenuContext
 import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuTarget
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.companion.CompanionBrowser
 import org.mozilla.geckoview.GeckoView
 import java.io.File
 import java.net.URI
@@ -47,7 +48,7 @@ object B34CompanionFixture {
         onUi(test) {
             check(fake.prompt == "Answer my Lemma browser question: QX7-K2P")
             check(fake.captureRequests.size == 1 && fake.uploads.isEmpty())
-            fake.say("Annual plan is cheaper [1].", handoff = true, reference = heading)
+            fake.say("Annual plan is cheaper [1].", turnCode = SampleCompanion.HANDOFF, reference = heading)
         }
         await(test) { textPresent(activity.companion, "Annual plan is cheaper [1].") &&
             textPresent(activity.companion, "[1]") && textPresent(activity.companion, "Show on page") }
@@ -124,7 +125,7 @@ object B34CompanionFixture {
         val lateAnswer = "The first topic returned at ${SystemClock.elapsedRealtime()} [1]."
         onUi(test) {
             activity.findViewById<EditText>(R.id.companion_compose).setText("A new topic")
-            fake.say(lateAnswer, handoff = true, reference = "pm:fixture")
+            fake.say(lateAnswer, turnCode = SampleCompanion.HANDOFF, reference = "pm:fixture")
         }
         await(test) { pinned(activity, lateAnswer, address) }
         onUi(test) {
@@ -148,8 +149,11 @@ object B34CompanionFixture {
                 val recreated = checkNotNull(test.waitForMonitorWithTimeout(monitor, 15_000) as? MainActivity)
                 check(recreated !== activity && recreated.companionFixture !== original)
                 try {
+                    // A fallback to the currently selected page must not satisfy this check.
+                    await(test) { recreated.tray.selectedPersonalTab() != null }
+                    navigate(recreated, test, CATALOGUE + "book.html", "Sample book record")
                     val answer = "Recreated browser answer ${SystemClock.elapsedRealtime()} [1]."
-                    onUi(test) { checkNotNull(recreated.companionFixture).say(answer, handoff = true, reference = "pm:fixture") }
+                    onUi(test) { checkNotNull(recreated.companionFixture).say(answer, turnCode = SampleCompanion.HANDOFF, reference = "pm:fixture") }
                     await(test) { pinned(recreated, answer, address) }
                     onUi(test) {
                         recreated.companion.open()
@@ -164,7 +168,7 @@ object B34CompanionFixture {
             }
         }
 
-    @JvmStatic fun exerciseSendWithContext(activity: MainActivity, test: Instrumentation) {
+    @JvmStatic fun exerciseHttpsCapture(activity: MainActivity, test: Instrumentation) {
         val fake = checkNotNull(activity.companionFixture)
         navigate(activity, test, CATALOGUE + "b34-companion.html")
         onUi(test) {
@@ -174,6 +178,33 @@ object B34CompanionFixture {
             check(fake.authorizations == 0 && fake.captureRequests.isEmpty())
             activity.companion.hide()
         }
+        withHttpsPage(activity, test) { _, address ->
+            onUi(test) {
+                activity.companion.open()
+                fake.confirm()
+            }
+            await(test) { header(activity).contains("listening") }
+            addContext(activity, test, "Whole page")
+            await(test) { described(activity.companion, "Remove Whole page") != null }
+            onUi(test) {
+                check(fake.authorizations == 0 && fake.captureRequests.isEmpty() && fake.uploads.isEmpty())
+                activity.findViewById<EditText>(R.id.companion_compose).setText("What does this table compare?")
+                check(activity.findViewById<View>(R.id.companion_send).performClick())
+            }
+            await(test) { fake.messages.size == 1 }
+            onUi(test) {
+                val capture = fake.uploads.values.single()
+                check(JSONObject(fake.captureRequests.single()).getString("kind") == "capture")
+                check(capture.getString("kind") == "page" && capture.getString("url") == address)
+                val ids = fake.messages.values.single().getJSONObject("payload").getJSONArray("capture_ids")
+                check(ids.length() == 1 && ids.getString(0) == capture.getString("capture_id"))
+                check(capture.getString("text").contains("Annual plan costs less"))
+            }
+        }
+    }
+
+    @JvmStatic fun exerciseSendWithContext(activity: MainActivity, test: Instrumentation) {
+        val fake = checkNotNull(activity.companionFixture)
         withHttpsPage(activity, test) { _, address ->
             B34GeckoFixture.headingReference(activity.companion, test)
             val question = "Which plan costs less?"
@@ -185,24 +216,41 @@ object B34CompanionFixture {
             await(test) { fake.prompt == "Answer my Lemma browser question: QX7-K2P" }
             addContext(activity, test, "Whole page")
             await(test) { described(activity.companion, "Remove Whole page") != null }
-            onUi(test) { check(fake.authorizations == 1 && fake.captureRequests.size == 1 && fake.uploads.isEmpty()) }
+            onUi(test) {
+                check(fake.authorizations == 1 && fake.captureRequests.size == 1 && fake.uploads.isEmpty())
+                activity.findViewById<EditText>(R.id.companion_compose).setText(question)
+            }
             clickText(activity, test, "Open chat app")
             onUi(test) {
                 check(fake.prompts.size == 2 && fake.prompts.distinct().single().endsWith("QX7-K2P"))
                 check(fake.authorizations == 1 && fake.captureRequests.size == 1 && fake.uploads.isEmpty())
-                activity.findViewById<EditText>(R.id.companion_compose).setText(question)
+                check(activity.findViewById<EditText>(R.id.companion_compose).text.toString() == question)
+                check(described(activity.companion, "Remove Whole page") != null)
+                fake.chatAvailable = true
                 check(activity.findViewById<View>(R.id.companion_send).performClick())
             }
             await(test) { fake.prompt == "Answer my Lemma browser question: QX7-K2Q" }
             onUi(test) {
                 check(fake.authorizations == 2 && fake.captureRequests.size == 3)
                 val (captureId, capture) = fake.uploads.entries.single()
-                val turn = JSONObject(fake.captureRequests.last()).getJSONObject("turn")
+                val requests = fake.captureRequests.map(::JSONObject)
+                check(requests.map { it.getString("kind") } == listOf("handoff_turn", "capture", "handoff_turn"))
+                val first = requests.first().getJSONObject("turn")
+                val turn = requests.last().getJSONObject("turn")
+                check(first.getJSONArray("capture_ids").length() == 0 && first.getString("turn_id") != turn.getString("turn_id"))
                 check(turn.getString("question") == question && turn.getJSONArray("capture_ids").getString(0) == captureId)
                 check(capture.getString("url") == address && capture.getString("kind") == "page")
                 val text = capture.getString("text")
                 check(text.contains("Annual plan costs less") && !text.contains("413907"))
             }
+            val stamp = SystemClock.elapsedRealtime()
+            val firstAnswer = "First turn answer $stamp [1]."
+            val secondAnswer = "Second turn answer $stamp [1]."
+            onUi(test) {
+                fake.say(secondAnswer, turnCode = "QX7-K2Q", reference = "pm:fixture")
+                fake.say(firstAnswer, turnCode = SampleCompanion.HANDOFF, reference = "pm:fixture")
+            }
+            await(test) { pinned(activity, firstAnswer, address) && pinned(activity, secondAnswer, address) }
         }
     }
 
@@ -232,6 +280,33 @@ object B34CompanionFixture {
             }
         } finally {
             onUi(test) { raw.close() }
+        }
+    }
+
+    @JvmStatic fun exerciseDefaultAskHost(activity: MainActivity, test: Instrumentation) {
+        val raw = onUi(test) {
+            activity.companion.close()
+            ManualTabView.personal(activity, CATALOGUE).also { activity.setContentView(it) }
+        }
+        try {
+            await(test, 15_000) { raw.parent is CompanionBrowser && raw.selectedPersonalTab()?.address == CATALOGUE }
+            onUi(test) {
+                val page = MenuContext(MenuTarget.PAGE, false, url = CATALOGUE)
+                val wrapper = raw.parent as CompanionBrowser
+                check(raw.menuRegistry.perform(MenuIds.AskAboutPage, page))
+                check(wrapper.findViewById<View>(R.id.companion_panel).isShown)
+                check(wrapper.hide())
+
+                val requests = mutableListOf<MenuAskRequest>()
+                val callback: (MenuAskRequest) -> Unit = { requests.add(it) }
+                raw.menuHost.askAbout = callback
+                check(raw.menuRegistry.perform(MenuIds.AskAboutPage, page))
+                check(requests.single().context == page)
+                wrapper.close()
+                check(raw.menuHost.askAbout === callback)
+            }
+        } finally {
+            onUi(test) { (raw.parent as? CompanionBrowser)?.close(); raw.close() }
         }
     }
 
@@ -344,9 +419,19 @@ object B34CompanionFixture {
                 if (view is ViewGroup) for (index in 0 until view.childCount) gecko(view.getChildAt(index))?.let { return it }
                 return null
             }
-            onUi(test) { tls.attachCertificate(checkNotNull(gecko(activity.tray)?.session), page, "B34 Companion fixture", ready) }
-            navigate(activity, test, page.toASCIIString())
-            ready.get(12, TimeUnit.SECONDS)
+            val session = onUi(test) { checkNotNull(gecko(activity.tray)?.session) }
+            val delegates = onUi(test) { Triple(session.navigationDelegate, session.progressDelegate, session.contentDelegate) }
+            try {
+                onUi(test) { tls.attachCertificate(session, page, "B34 Companion fixture", ready) }
+                navigate(activity, test, page.toASCIIString())
+                ready.get(12, TimeUnit.SECONDS)
+            } finally {
+                onUi(test) {
+                    session.navigationDelegate = delegates.first
+                    session.progressDelegate = delegates.second
+                    session.contentDelegate = delegates.third
+                }
+            }
             B34GeckoFixture.awaitLabel(activity.companion, test, page.toASCIIString())
             run(tls, page.toASCIIString())
         }
@@ -361,12 +446,12 @@ object B34CompanionFixture {
         }
     }.getOrDefault(false)
 
-    private fun navigate(activity: MainActivity, test: Instrumentation, url: String) {
+    private fun navigate(activity: MainActivity, test: Instrumentation, url: String, title: String = "B34 Companion fixture") {
         onUi(test) {
             Bf1AskFixtures.edit(activity, url)
             activity.findViewById<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
         }
-        await(test, 15_000) { activity.tray.selectedPersonalTab()?.address == url && activity.title.toString() == "B34 Companion fixture" }
+        await(test, 15_000) { activity.tray.selectedPersonalTab()?.address == url && activity.title.toString() == title }
     }
 
     private fun header(activity: MainActivity) = activity.findViewById<TextView>(R.id.companion_state).text.toString()

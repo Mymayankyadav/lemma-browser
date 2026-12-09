@@ -64,6 +64,7 @@ class CompanionBrowser private constructor(
     private val activity: Activity,
     val browser: ManualTabView,
     private val host: CompanionHost,
+    private val ownsBrowser: Boolean,
 ) : FrameLayout(activity), AutoCloseable {
     private data class Session(val bridge: CompanionGecko, var tab: CompanionTab? = null)
     private data class AlternateRead(val origin: CompanionTab, val target: String)
@@ -201,7 +202,7 @@ class CompanionBrowser private constructor(
         else (address?.parent as? LinearLayout)?.let { toolbar -> toolbar.addView(entry, toolbar.indexOfChild(address) + 1) }
         if (omnibox != null) omnibox.setCompanion(askEntry)
         else browser.findViewById<View>(R.id.ask_actions)?.companionEntry = askEntry
-        browser.menuHost.askAbout = menuHandler
+        if (browser.menuHost.askAbout == null) browser.menuHost.askAbout = menuHandler
         browser.menuRegistry.register(MenuIds.DrawToAsk, visible = { !it.isPrivate && access.captureRefusal(tab) == null }) { context ->
             if (openFrom(context, defaultContext = false)) chooseArea()
         }
@@ -1156,10 +1157,31 @@ class CompanionBrowser private constructor(
         sessions.clear()
         groupStore?.close()
         io.shutdown()
-        browser.close()
+        if (ownsBrowser) browser.close()
     }
 
     companion object {
+        /** A bare personal shell gets the default Companion unless its host already handles Ask. */
+        internal fun mountDefaultOnAttach(anchor: View, activity: Activity) {
+            anchor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewDetachedFromWindow(view: View) = Unit
+                override fun onViewAttachedToWindow(view: View) {
+                    val browser = generateSequence(view.parent) { it.parent }.filterIsInstance<ManualTabView>().firstOrNull() ?: return
+                    val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                    if (browser.parent !== content) return
+                    view.post {
+                        if (activity.isFinishing || activity.isDestroyed || !browser.isAttachedToWindow ||
+                            browser.parent !== content || browser.menuHost.askAbout != null
+                        ) return@post
+                        val position = content.indexOfChild(browser)
+                        val layout = browser.layoutParams
+                        content.removeViewAt(position)
+                        content.addView(CompanionBrowser(activity, browser, CompanionHost(), ownsBrowser = false), position, layout)
+                    }
+                }
+            })
+        }
+
         fun personal(
             activity: Activity,
             startPage: String,
@@ -1167,7 +1189,7 @@ class CompanionBrowser private constructor(
             openPrivate: (() -> Unit)? = null,
             extraControls: List<View> = emptyList(),
         ): CompanionBrowser = CompanionBrowser(
-            activity, ManualTabView.personal(activity, startPage, openPrivate, extraControls), host,
+            activity, ManualTabView.personal(activity, startPage, openPrivate, extraControls), host, ownsBrowser = true,
         )
     }
 }
