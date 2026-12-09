@@ -30,8 +30,9 @@ internal class CompanionDrawingPage(
     }
 
     /** Called by the selected host's existing page poll. Reads are coalesced with explicit owner/step reads. */
-    fun refresh(tab: CompanionTab, changed: () -> Unit) {
+    fun refresh(tab: CompanionTab, start: Boolean = true, changed: () -> Unit) {
         this.changed = changed
+        if (!start && bound != tab) return
         if (current(tab) == null || elapsedMillis() - lastReply >= 250) read(tab)
     }
 
@@ -100,6 +101,7 @@ internal class CompanionDrawingPage(
     fun retireDocument() {
         val wasAvailable = geometry != null
         documentVersion++
+        bound = null
         invalidate()
         if (!wasAvailable) changed?.invoke()
     }

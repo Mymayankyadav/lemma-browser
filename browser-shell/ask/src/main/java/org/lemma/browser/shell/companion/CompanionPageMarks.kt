@@ -111,13 +111,15 @@ internal class CompanionPageMarks(
         if (closed) return
         checkDocument()
         val state = authority()
-        if (drawing || state.attachmentId != null && state.viewAllowed) refreshGeometry()
+        // An idle attachment has no marks to position. Draw, Send and view steps request
+        // their first layout explicitly, leaving the page-map port free for the owner's read.
+        if (drawing || state.attachmentId != null && state.viewAllowed) refreshGeometry(start = drawing)
         live.sync()
         tools.onPageStateChanged()
     }
 
-    private fun refreshGeometry() {
-        projection.refresh(tab) {
+    private fun refreshGeometry(start: Boolean = true) {
+        projection.refresh(tab, start) {
             if (!closed) {
                 checkDocument()
                 tools.onPageStateChanged()

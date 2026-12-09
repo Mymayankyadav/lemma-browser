@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
 import android.widget.EditText
+import android.widget.ListView
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -196,7 +197,9 @@ object B34CompanionFixture {
             }
             await(test) { header(activity).contains("listening") }
             addContext(activity, test, "Whole page")
-            await(test) { described(activity.companion, "Remove Whole page") != null }
+            await(test, failureDetail = {
+                "Live whole-page chip: status=${activity.findViewById<TextView>(R.id.companion_status).text}, header=${header(activity)}"
+            }) { described(activity.companion, "Remove Whole page") != null }
             onUi(test) {
                 check(fake.authorizations == 0 && fake.captureRequests.isEmpty() && fake.uploads.isEmpty())
                 activity.findViewById<EditText>(R.id.companion_compose).setText("What does this table compare?")
@@ -528,32 +531,33 @@ object B34CompanionFixture {
     }
 
     internal fun clickWindowText(test: Instrumentation, label: String) {
-        fun target(view: View): Pair<Float, Float>? {
-            if (!view.isShown) return null
-            if (view is TextView && view.text.toString() == label) {
-                val visible = Rect()
-                if (view.getLocalVisibleRect(visible)) {
-                    val screen = IntArray(2).also(view::getLocationOnScreen)
-                    return screen[0] + visible.exactCenterX() to screen[1] + visible.exactCenterY()
+        fun labelled(view: View): Boolean {
+            if (!view.isShown) return false
+            if (view is TextView && view.text.toString() == label && view.getGlobalVisibleRect(Rect())) return true
+            return view is ViewGroup && (0 until view.childCount).any { labelled(view.getChildAt(it)) }
+        }
+        fun select(view: View): Boolean {
+            if (!view.isShown) return false
+            if (view is ListView) {
+                for (index in 0 until view.childCount) {
+                    val row = view.getChildAt(index)
+                    if (!labelled(row)) continue
+                    val position = view.firstVisiblePosition + index
+                    check(checkNotNull(view.adapter).isEnabled(position))
+                    check(view.performItemClick(row, position, view.getItemIdAtPosition(position))) { "Menu rejected $label" }
+                    return true
                 }
+                return false
             }
-            if (view is ViewGroup) for (index in 0 until view.childCount) {
-                target(view.getChildAt(index))?.let { return it }
-            }
-            return null
+            return view is ViewGroup && (0 until view.childCount).any { select(view.getChildAt(it)) }
         }
         val end = SystemClock.elapsedRealtime() + 8_000
         do {
-            // PopupMenu rows live in their own window. Their label need not own ACTION_CLICK.
-            val point = onUi(test) {
-                WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull(::target)
+            // Both PopupMenu and AlertDialog dispatch selection on their list, not the label.
+            val selected = onUi(test) {
+                WindowInspector.getGlobalWindowViews().any { it.hasWindowFocus() && select(it) }
             }
-            if (point != null) {
-                val down = SystemClock.uptimeMillis()
-                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.first, point.second, 0)
-                    try { test.sendPointerSync(event) } finally { event.recycle() }
-                }
+            if (selected) {
                 test.waitForIdleSync()
                 return
             }

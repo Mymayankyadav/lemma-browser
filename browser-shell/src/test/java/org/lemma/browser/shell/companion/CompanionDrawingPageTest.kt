@@ -69,6 +69,21 @@ class CompanionDrawingPageTest {
         }
     }
 
+    @Test fun idleLivePollsWaitForGeometryToBeRequestedOnThisDocument() {
+        page.refresh(tab, start = false) {}
+        assertTrue(requests.isEmpty())
+        val requested = page.read(tab)
+        page.refresh(tab, start = false) {}
+        requests.single().complete(geometry)
+        assertEquals(geometry, requested.join())
+        page.invalidate()
+        page.refresh(tab, start = false) {}
+        assertEquals(2, requests.size)
+        page.retireDocument()
+        page.refresh(tab, start = false) {}
+        assertEquals(2, requests.size)
+    }
+
     @Test fun invalidatedLayoutAndRetiredPortCannotPublishLateReplies() {
         val pending = page.read(tab)
         assertSame(pending, page.read(tab))
