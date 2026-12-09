@@ -173,7 +173,7 @@ internal class NetworkGuard private constructor(
 
     internal fun document(
         uri: String, audited: GeckoResult<Unit>, sink: AuditChannel,
-        redirect: DocumentRedirect?, omitCookies: Boolean = false,
+        redirect: DocumentRedirect? = null, omitCookies: Boolean = false,
     ): GeckoResult<Unit> {
         val policy = JSONObject().put("document", uri)
             .put("redirectRoute", redirect?.route).put("omitCookies", omitCookies)

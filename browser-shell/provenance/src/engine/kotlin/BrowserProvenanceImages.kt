@@ -27,7 +27,7 @@ class BrowserProvenanceImages(context: Context) {
     init {
         BrowserRuntime.requireUiThread()
         BrowserRuntime.engine(context, BrowserProfile.Personal).webExtensionController
-            .ensureBuiltIn("resource://android/res/raw/", ProvenanceImageInbox.EXTENSION)
+            .ensureBuiltIn("resource://android/assets/lemma-owner-menu/", ProvenanceImageInbox.EXTENSION)
             .accept({ it?.let(ProvenanceImageInbox::install) }, {})
     }
 

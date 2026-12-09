@@ -4,6 +4,7 @@ package org.lemma.browser.shell.features
 import android.Manifest.permission.ACCESS_COARSE_LOCATION
 import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.Manifest.permission.CAMERA
+import android.Manifest.permission.POST_NOTIFICATIONS
 import android.Manifest.permission.RECORD_AUDIO
 import android.Manifest.permission.WRITE_EXTERNAL_STORAGE
 import android.app.Activity
@@ -24,12 +25,17 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Keeps platform picker and permission results independent of the enclosing browser activity. */
 @Suppress("DEPRECATION")
 class BrowserSystemActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (DownloadNotifications.dispatch(this, intent)) {
+            finish()
+            return
+        }
         if (savedInstanceState != null) return
         val picker = intent.getParcelableExtra<Intent>(PICKER)
         val permissions = intent.getStringArrayExtra(PERMISSIONS)
@@ -54,6 +60,11 @@ class BrowserSystemActivity : Activity() {
             List(clip.itemCount) { clip.getItemAt(it).uri }.filterNotNull()
         } ?: listOfNotNull(data?.data)
         val action = intent.getParcelableExtra<Intent>(PICKER)?.action
+        if (intent.getBooleanExtra(DOCUMENT_PICKER, false)) {
+            val uri = selection.singleOrNull()?.takeIf { resultCode == RESULT_OK && it.scheme == "content" }
+            if (uri == null) deliver(false) else deliverDocument(uri)
+            return
+        }
         if (resultCode != RESULT_OK || selection.isEmpty() || action == MediaStore.ACTION_IMAGE_CAPTURE) {
             deliver(resultCode == RESULT_OK)
         } else {
@@ -99,6 +110,22 @@ class BrowserSystemActivity : Activity() {
         )
     }
 
+    private fun deliverDocument(uri: Uri) {
+        val recipient = intent.getParcelableExtra<ResultReceiver>(RECEIVER)
+        if (recipient == null) {
+            finish()
+            return
+        }
+        // The picker grants this activity access. Keep its URI grant alive during the caller's I/O.
+        val release = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) { finish() }
+        }
+        recipient.send(RESULT_OK, Bundle().apply {
+            putParcelable(DOCUMENT, uri)
+            putParcelable(RELEASE_DOCUMENT, release)
+        })
+    }
+
     companion object {
         private const val PICK = 1
         private const val PERMISSION = 2
@@ -106,6 +133,9 @@ class BrowserSystemActivity : Activity() {
         private const val PERMISSIONS = "permissions"
         private const val RECEIVER = "receiver"
         private const val FILES = "files"
+        private const val DOCUMENT = "document"
+        private const val DOCUMENT_PICKER = "document-picker"
+        private const val RELEASE_DOCUMENT = "release-document"
         private val uploads = Executors.newSingleThreadExecutor()
 
         internal fun removeUpload(uri: Uri) {
@@ -114,10 +144,52 @@ class BrowserSystemActivity : Activity() {
             if (directory.parentFile?.name == "lemma-uploads") directory.deleteRecursively()
         }
 
+        @JvmName("pick")
         internal fun pick(activity: Activity, picker: Intent, result: (Boolean, List<Uri>) -> Unit) =
-            start(activity, Intent(activity, BrowserSystemActivity::class.java).putExtra(PICKER, picker), result)
+            start(activity, Intent(activity, BrowserSystemActivity::class.java).putExtra(PICKER, picker), result = result)
 
-        internal fun permit(activity: Activity, permissions: Array<String>, result: (Boolean) -> Unit) {
+        /** The caller closes the selection when it has finished reading or writing its stream. */
+        @JvmName("pickDocument")
+        internal fun pickDocument(activity: Activity, picker: Intent, result: (DocumentSelection?) -> Unit) {
+            require(documentAction(picker.action))
+            val request = Intent(activity, BrowserSystemActivity::class.java)
+                .putExtra(PICKER, Intent(picker).addCategory(Intent.CATEGORY_OPENABLE))
+                .putExtra(DOCUMENT_PICKER, true)
+            val receiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+                override fun onReceiveResult(resultCode: Int, data: Bundle?) {
+                    val uri = data?.getParcelable<Uri>(DOCUMENT)
+                    val release = data?.getParcelable<ResultReceiver>(RELEASE_DOCUMENT)
+                    val selection = if (resultCode == RESULT_OK && uri != null && release != null) {
+                        DocumentSelection(uri, release)
+                    } else null
+                    if (activity.isFinishing || activity.isDestroyed) {
+                        selection?.close()
+                        result(null)
+                    } else {
+                        try {
+                            result(selection)
+                        } catch (error: Exception) {
+                            selection?.close()
+                            throw error
+                        }
+                    }
+                }
+            }
+            try {
+                activity.startActivity(request.putExtra(RECEIVER, receiver))
+            } catch (_: ActivityNotFoundException) {
+                result(null)
+            } catch (_: SecurityException) {
+                result(null)
+            }
+        }
+
+        internal fun permit(
+            activity: Activity,
+            permissions: Array<String>,
+            waitForFocus: Boolean = true,
+            result: (Boolean) -> Unit,
+        ) {
             if (permissions.isEmpty()) {
                 result(true)
                 return
@@ -131,14 +203,23 @@ class BrowserSystemActivity : Activity() {
                 return
             }
             val request = Intent(activity, BrowserSystemActivity::class.java).putExtra(PERMISSIONS, permissions)
-            start(activity, request) { accepted, _ -> result(accepted) }
+            start(activity, request, waitForFocus) { accepted, _ -> result(accepted) }
         }
 
-        private fun start(activity: Activity, request: Intent, result: (Boolean, List<Uri>) -> Unit) {
+        private fun start(
+            activity: Activity,
+            request: Intent,
+            waitForFocus: Boolean = true,
+            result: (Boolean, List<Uri>) -> Unit,
+        ) {
             val receiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
                 override fun onReceiveResult(resultCode: Int, data: Bundle?) {
                     val files = data?.getParcelableArrayList<Uri>(FILES).orEmpty()
-                    afterWindowFocus(activity) { ownerVisible -> result(ownerVisible && resultCode == RESULT_OK, files) }
+                    if (waitForFocus) {
+                        afterWindowFocus(activity) { ownerVisible -> result(ownerVisible && resultCode == RESULT_OK, files) }
+                    } else {
+                        result(!activity.isFinishing && !activity.isDestroyed && resultCode == RESULT_OK, files)
+                    }
                 }
             }
             try {
@@ -181,8 +262,20 @@ class BrowserSystemActivity : Activity() {
         private fun browserPermission(value: String): Boolean = when (value) {
             ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION, CAMERA, RECORD_AUDIO -> true
             WRITE_EXTERNAL_STORAGE -> Build.VERSION.SDK_INT <= Build.VERSION_CODES.P
+            POST_NOTIFICATIONS -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             else -> false
         }
+
+        private fun documentAction(action: String?): Boolean =
+            action == Intent.ACTION_OPEN_DOCUMENT || action == Intent.ACTION_CREATE_DOCUMENT
+    }
+}
+
+internal class DocumentSelection(val uri: Uri, private val release: ResultReceiver) : AutoCloseable {
+    private val closed = AtomicBoolean()
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) release.send(Activity.RESULT_OK, null)
     }
 }
 

@@ -9,8 +9,8 @@ import { bridge } from '../guard/test-bridge.mjs';
 import { pages } from '../traps/pages.mjs';
 
 const reader = await readFile(new URL('../../lookups/src/document-reader/assets/lemma-guard/document-reader.js', import.meta.url), 'utf8');
-const actor = await readFile(new URL('../../browser-shell/src/main/res/raw/menu_child.mjs', import.meta.url), 'utf8');
-const background = await readFile(new URL('../../browser-shell/src/main/res/raw/menu_background.js', import.meta.url), 'utf8');
+const actor = await readFile(new URL('../../browser-shell/menu/src/main/assets/lemma-owner-menu/menu_child.mjs', import.meta.url), 'utf8');
+const background = await readFile(new URL('../../browser-shell/menu/src/main/assets/lemma-owner-menu/menu_background.js', import.meta.url), 'utf8');
 const image = 'https://images.example.com/harbour.jpg';
 const publisher = 'https://publisher.example.com/article';
 
