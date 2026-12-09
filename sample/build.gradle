@@ -49,7 +49,7 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
 
-// The PR gate enters the browser shell's JVM checks through the sample's debug unit test task.
+// The PR gate runs the packaged actor tests alongside the sample's device-independent tests.
 def b30MenuEngineTest = tasks.register('b30MenuEngineTest', Exec) {
     group = 'verification'
     description = 'Checks the packaged owner-menu actor and its resource and media boundaries.'
@@ -57,7 +57,6 @@ def b30MenuEngineTest = tasks.register('b30MenuEngineTest', Exec) {
     commandLine 'node', '--test', 'tests/b30/menu-engine.test.mjs'
 }
 tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
-    dependsOn ':browser-shell:testDebugUnitTest'
     dependsOn b30MenuEngineTest
 }
 

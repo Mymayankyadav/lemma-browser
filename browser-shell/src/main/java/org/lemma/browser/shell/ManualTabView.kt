@@ -313,7 +313,10 @@ class ManualTabView private constructor(
         }
         renderTray(state)
         val selected = state.tabs.first { it.id == state.selected }
-        showPage(pages.getOrPut(selected.id) { Page(selected.id, selected.address ?: startPage) })
+        showPage(pages.getOrPut(selected.id) {
+            // A private launch can carry a URL from the context menu in the other process.
+            Page(selected.id, selected.address ?: startPage, checkInitialAttachment = privateMode && selected.address == null)
+        })
     }
 
     private fun renderTray(snapshot: TabSnapshot) {
@@ -481,7 +484,7 @@ class ManualTabView private constructor(
             if (privateMode) canOpenTab() else Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         }) { _, context ->
             context.linkUrl?.let { url ->
-                if (privateMode) openTab(url) else PrivateTabsActivity.open(activity, url)
+                if (privateMode) openTab(url, checkInitialAttachment = true) else PrivateTabsActivity.open(activity, url)
             }
         }
         registerMenuAction(MenuIds.CopyLink) { _, context -> context.linkUrl?.let(::copyText) }
@@ -495,7 +498,7 @@ class ManualTabView private constructor(
         }
 
         registerMenuAction(MenuIds.OpenImageNewTab, { _, _ -> canOpenTab() }) { _, context ->
-            context.imageUrl?.let(::openTab)
+            context.imageUrl?.let { openTab(it, checkInitialAttachment = true) }
         }
         registerMenuAction(MenuIds.DownloadImage, { page, context -> page.hasMenuTarget(context) && isDownloadable(context.imageUrl) }) { page, context ->
             context.imageUrl?.let { downloadResource(PageStamp(page), it, image = true) }
@@ -554,27 +557,34 @@ class ManualTabView private constructor(
 
     private fun canOpenTab() = tabs.snapshot.tabs.size + popups.size < MAX_TABS
 
-    private fun openTab(url: String? = null) {
+    private fun openTab(url: String? = null, checkInitialAttachment: Boolean = false) {
         if (!canOpenTab()) return
         update {
             val previous = tabs.snapshot.selected
             tabs.open()
             val next = tabs.snapshot.selected
-            if (url != null && next != null && next != previous) pages[next] = Page(next, url)
+            if (url != null && next != null && next != previous) {
+                pages[next] = Page(next, url, checkInitialAttachment)
+            }
         }
     }
 
     private fun openBackgroundTab(url: String) {
         if (!canOpenTab()) return
+        if (privateMode) {
+            // Private tabs live in the existing model and cannot be restored from a snapshot.
+            openTab(url, checkInitialAttachment = true)
+            return
+        }
         val before = tabs.snapshot
         val id = java.util.UUID.randomUUID().toString()
         try {
             // Persist the insertion and unchanged selection together; a failed write changes neither.
-            val next = menuPersistBackground(before, id, store?.addressFor(url) ?: if (privateMode) url else null) { previous, after ->
+            val next = menuPersistBackground(before, id, store?.addressFor(url)) { previous, after ->
                 store?.save(previous, after)
             }
-            tabs = ManualTabs(next, retainLastTab = !privateMode, save = { previous, after -> store?.save(previous, after) })
-            pages[id] = Page(id, url)
+            tabs = ManualTabs(next, retainLastTab = true, save = { previous, after -> store?.save(previous, after) })
+            pages[id] = Page(id, url, checkInitialAttachment = true)
             renderTray(next)
         } catch (_: IOException) {
             showNotice(R.string.tab_save_failed)
@@ -1239,8 +1249,11 @@ class ManualTabView private constructor(
         if (visibility != VISIBLE) attached?.invalidateMenuActions()
     }
 
-    private inner class Page(val tabId: String? = null, private val initialAddress: String = startPage) :
-        BrowserPage.Events {
+    private inner class Page(
+        val tabId: String? = null,
+        initialAddress: String = startPage,
+        private var checkInitialAttachment: Boolean = false,
+    ) : BrowserPage.Events {
         val features = ManualPageFeatures(activity, privateMode) { !closed && attached === this }
         override val promptDelegate get() = features.prompts
         override val permissionDelegate get() = features.permissions
@@ -1257,6 +1270,7 @@ class ManualTabView private constructor(
             private set
         var loading = false
             private set
+        private var loadingInitialDocument = false
         var canGoForward = false
             private set
         var security: SecurityInformation? = null
@@ -1876,6 +1890,7 @@ class ManualTabView private constructor(
         }
 
         override fun onPageStart(location: String) {
+            loadingInitialDocument = checkInitialAttachment && location != "about:blank"
             if (location != "about:blank") initialNavigation.observedNavigation()
             if (menuExtension == null && !menuInstalling) installMenuBridge()
             loading = true
@@ -1887,6 +1902,8 @@ class ManualTabView private constructor(
 
         override fun onPageStop(success: Boolean) {
             loading = false
+            if (success && loadingInitialDocument) checkInitialAttachment = false
+            loadingInitialDocument = false
             visits?.onPageStop(success)
         }
 
@@ -1894,8 +1911,12 @@ class ManualTabView private constructor(
             features.links.decide(request)
 
         override fun onExternalResponse(response: org.mozilla.geckoview.WebResponse): Boolean {
-            // A context-opened tab can receive an attachment rather than a document. Apply the same
-            // media fence before the shared download owner sees any bytes, including in Private.
+            if (!checkInitialAttachment) {
+                features.download(response)
+                return true
+            }
+            // The initial navigation from a context menu may redirect to a protected attachment.
+            // Classify it before offering the existing owner confirmation.
             val input = response.body ?: return true
             val stamp = PageStamp(this)
             if (!stamp.isCurrent()) { BrowserDownloads.discard(input); return true }
@@ -2473,8 +2494,9 @@ internal fun menuSameMediaElement(first: MenuContext, second: MenuContext): Bool
 internal fun menuBackgroundSnapshot(before: TabSnapshot, id: String, address: String?): TabSnapshot {
     require(before.tabs.none { it.id == id } && before.tabs.size < MAX_TABS)
     val items = before.tabs.toMutableList()
-    items.add(items.indexOfFirst { it.id == before.selected } + 1, ManualTab(id, address))
-    return TabSnapshot(Math.addExact(before.revision, 1), items, before.selected)
+    val selectedIndex = items.indexOfFirst { it.id == before.selected }
+    items.add(maxOf(selectedIndex + 1, items.count(ManualTab::pinned)), ManualTab(id, address))
+    return before.copy(revision = Math.addExact(before.revision, 1), tabs = items)
 }
 
 internal fun menuPersistBackground(
@@ -2556,7 +2578,9 @@ internal fun menuDownloadAllowed(url: String, mime: String, prefix: ByteArray, i
         text.startsWith("RIFF") && text.drop(8).startsWith("WEBP") || text.startsWith("BM")
     val svg = type == "image/svg+xml" && Regex("<svg(?:\\s|>)").containsMatchIn(start)
     if (image) return type.startsWith("image/") && (raster || avif || svg)
-    if (raster || avif || svg || text.startsWith("%PDF-") || text.startsWith("PK\u0003\u0004")) return true
+    // Recognize a gzip export by its DEFLATE header and reserved flags, even under a generic MIME type.
+    val gzip = prefix.size >= 18 && text.startsWith("\u001f\u008b\u0008") && (prefix[3].toInt() and 0xe0) == 0
+    if (raster || avif || svg || gzip || text.startsWith("%PDF-") || text.startsWith("PK\u0003\u0004")) return true
     // Unknown opaque binary is withheld, including mislabeled/protected containers.
     return (type.startsWith("text/") || type in setOf("application/json", "application/xml", "image/svg+xml", "application/octet-stream")) &&
         prefix.none { (it.toInt() and 255) < 32 && it.toInt() !in listOf(9, 10, 13) }
