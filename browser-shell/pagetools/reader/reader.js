@@ -14,7 +14,10 @@ const excluded = new Set([
   "form", "input", "button", "select", "option", "textarea", "output", "datalist",
   "iframe", "frame", "object", "embed", "template", "script", "style", "noscript",
 ]);
-const fieldRoles = new Set(["textbox", "searchbox", "combobox", "spinbutton", "slider"]);
+const fieldRoles = new Set([
+  "form", "textbox", "searchbox", "combobox", "spinbutton", "slider", "listbox", "option",
+  "checkbox", "radio", "radiogroup", "switch", "button", "scrollbar", "meter", "progressbar",
+]);
 const block = new Set([
   "article", "blockquote", "dd", "div", "dl", "dt", "h1", "h2", "h3", "h4", "h5", "h6",
   "li", "p", "pre", "section", "table", "tr",

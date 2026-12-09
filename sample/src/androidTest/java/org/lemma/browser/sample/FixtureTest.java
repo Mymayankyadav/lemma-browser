@@ -322,6 +322,25 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 awaitAddress(activity, zoomSite);
                 assertEquals("Tab focus should reapply the selected site's zoom without reloading",
                         larger, waitForLabelWidth("Zoom sample kept", independent));
+                var monitor = getInstrumentation().addMonitor(
+                        org.lemma.browser.shell.pagetools.PageShortcutActivity.class.getName(), null, false);
+                Activity shortcut = null;
+                try {
+                    var target = new org.lemma.browser.shell.pagetools.ShortcutTarget(
+                            "org.lemma.browser.shell.OPEN_SITE_SHORTCUT", "http://localhost:8765/b31-zoom.html");
+                    var intent = org.lemma.browser.shell.pagetools.PageShortcutsKt.shortcutIntent(context, target, null);
+                    getInstrumentation().runOnMainSync(() -> activity.startActivity(intent));
+                    shortcut = getInstrumentation().waitForMonitorWithTimeout(monitor, 10_000);
+                    assertNotNull("The shortcut must open its own browser window", shortcut);
+                    clickTabControl("Zoom sample");
+                    assertEquals(independent, waitForLabelWidth("Zoom sample kept", -1));
+                } finally {
+                    if (shortcut != null) getInstrumentation().runOnMainSync(shortcut::finish);
+                    getInstrumentation().removeMonitor(monitor);
+                }
+                awaitActivityFocus(activity, "return to the already loaded browser window");
+                assertEquals("Window focus should restore the foreground site's zoom",
+                        larger, waitForLabelWidth("Zoom sample kept", independent));
                 clickPageMenu("Zoom");
                 assertTrue(tabControl("130%", false, 2_000));
                 clickTabControl("Reset zoom");
@@ -381,11 +400,19 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             awaitAddress(activity, hindi);
             assertTrue("Opening the fixture should leave the original Hindi text visible",
                     tabControl("पुस्तकालय की यात्रा", false, 10_000));
-            if (tabControl("Translate from Hindi to English", false, 2_000)) {
+            if (engineSupportsHindiToEnglish()) {
+                assertTrue("Gecko advertised this pair, but the Hindi translation offer was missing",
+                        tabControl("Translate from Hindi to English", false, 10_000));
                 clickTabControl("Translation options");
                 assertTrue(tabControl("Always translate this language", false, 2_000));
                 assertTrue(tabControl("Never translate this site", false, 2_000));
                 getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            } else {
+                getInstrumentation().runOnMainSync(() -> {
+                    View strip = activity.findViewById(org.lemma.browser.shell.R.id.page_translation_bar);
+                    assertNotNull(strip);
+                    assertEquals("Unsupported translations should hide the offer strip", View.GONE, strip.getVisibility());
+                });
             }
 
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
@@ -419,6 +446,26 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             } while (SystemClock.elapsedRealtime() < deadline);
             fail("The owner-confirmed PDF was not published in Downloads");
         });
+    }
+
+    private boolean engineSupportsHindiToEnglish() throws InterruptedException {
+        var supported = new AtomicBoolean();
+        var checked = new CountDownLatch(1);
+        getInstrumentation().runOnMainSync(() -> org.mozilla.geckoview.TranslationsController.RuntimeTranslation
+                .isTranslationsEngineSupported().accept(capable -> {
+                    if (!Boolean.TRUE.equals(capable)) {
+                        checked.countDown();
+                        return;
+                    }
+                    org.mozilla.geckoview.TranslationsController.RuntimeTranslation.listSupportedLanguages().accept(languages -> {
+                        supported.set(languages != null && languages.fromLanguages != null && languages.toLanguages != null
+                                && languages.fromLanguages.stream().anyMatch(language -> "hi".equals(language.code))
+                                && languages.toLanguages.stream().anyMatch(language -> "en".equals(language.code)));
+                        checked.countDown();
+                    }, error -> checked.countDown());
+                }, error -> checked.countDown()));
+        assertTrue("The Gecko translation capability query did not complete", checked.await(20, TimeUnit.SECONDS));
+        return supported.get();
     }
 
     @android.annotation.TargetApi(Build.VERSION_CODES.Q)

@@ -116,6 +116,8 @@ internal class PageTools(
         refresh()
     }
 
+    fun onHostFocus() { refresh() }
+
     fun setChromeVisible(visible: Boolean) {
         chromeVisible = visible
         if (!visible) dismissDocumentTools()
@@ -214,7 +216,9 @@ internal class PageTools(
         next.show()
     }
 
-    private fun applyZoom(page: Document?) {
+    private fun applyZoom(page: Document?, fromZoomControls: Boolean = false) {
+        // Several owner windows can share the same Gecko runtime. Background windows never select its zoom.
+        if (!fromZoomControls && !activity.hasWindowFocus()) return
         val runtime = page?.runtime ?: return
         val runtimeSettings = runtime.settings
         // Keep the Android user's font scale while the runtime is taking per-site font factors.
@@ -243,7 +247,7 @@ internal class PageTools(
         fun set(value: Int) {
             if (isCurrent(page) && page.url == url) {
                 current = settings.zoom.change(url, value) ?: return
-                applyZoom(page)
+                applyZoom(page, fromZoomControls = true)
                 render()
             }
         }
