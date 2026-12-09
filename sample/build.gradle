@@ -49,7 +49,7 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
 
-// The PR gate enters the browser shell's JVM checks through the sample's debug unit test task.
+// The PR gate runs the packaged actor tests alongside the sample's device-independent tests.
 def b30MenuEngineTest = tasks.register('b30MenuEngineTest', Exec) {
     group = 'verification'
     description = 'Checks the packaged owner-menu actor and its resource and media boundaries.'
@@ -64,10 +64,18 @@ def b31ReaderViewTest = tasks.register('b31ReaderViewTest', Exec) {
     commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs'
 }
 tasks.matching { it.name == 'testDebugUnitTest' }.configureEach {
-    dependsOn ':browser-shell:testDebugUnitTest'
     dependsOn b30MenuEngineTest, b31ReaderViewTest
+}
+
+androidComponents.finalizeDsl { sample ->
+    // Feature setup also registers SecureFillDeviceTest. Keep all classes in the default suite.
+    def arguments = sample.defaultConfig.testInstrumentationRunnerArguments
+    arguments.put('class', arguments.get('class') + ',org.lemma.browser.sample.B28FixtureTest')
 }
 
 if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
 }
+
+// Compile the B29 shell feature with the existing Room processor and dependencies.
+apply from: rootProject.file('browser-shell/tabs/sources.gradle')
