@@ -254,6 +254,54 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 B30MenuFixture.menuOnNativeHome(activity, getInstrumentation()));
     }
 
+    public void testB30PersonalMenuAddsAndSelectsNewPrivateTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enableSwitcherViewIds();
+            try {
+                getInstrumentation().runOnMainSync(() ->
+                        org.lemma.browser.shell.PrivateTabsActivity.Companion.open(activity, CATALOGUE + "book.html"));
+                assertTrue(tabControl("Sample book record", false, 60_000));
+                openTabTray();
+                awaitPrivateCards(1);
+                clickTabControl("Personal tabs");
+                awaitActivityFocus(activity, "return to the Personal menu with one Private tab retained");
+
+                clickNewPrivateTabFromPersonalMenu();
+                assertPrivateNativeHome(activity);
+                openTabTray();
+                awaitPrivateCards(2);
+                List<AccessibilityNodeInfo> cards = activeSwitcherViews("tab_switcher_tab");
+                String newTab = activity.getString(org.lemma.browser.shell.R.string.browser_new_private_tab);
+                assertTrue("The new blank Private tab must be selected", cards.stream().anyMatch(card ->
+                        card.isSelected() && newTab.equals(String.valueOf(card.getContentDescription()))));
+                assertTrue("The original Private tab must remain in the background", cards.stream().anyMatch(card ->
+                        !card.isSelected() && String.valueOf(card.getContentDescription()).startsWith("Sample book record")));
+            } finally {
+                closePrivateFixtureTabs(activity);
+            }
+        });
+    }
+
+    public void testB30PersonalMenuCreatesOnePrivateTabOnFirstLaunch() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enableSwitcherViewIds();
+            try {
+                clickNewPrivateTabFromPersonalMenu();
+                assertPrivateNativeHome(activity);
+                openTabTray();
+                awaitPrivateCards(1);
+            } finally {
+                closePrivateFixtureTabs(activity);
+            }
+        });
+    }
+
+    private void clickNewPrivateTabFromPersonalMenu() {
+        clickTabControl("Menu");
+        clickTabControl("Expand menu");
+        clickTabControl("New private tab");
+    }
+
     public void testB30TabMenuActionsUseTheLiveSwitcher() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B30MenuFixture.tabMenuActions(activity, getInstrumentation()));

@@ -816,11 +816,19 @@ class ManualTabView private constructor(
         updateToolbar()
     }
 
-    private fun openNewTab(address: String? = null, checkInitialAttachment: Boolean = false) {
-        if (closed || privateLocked || tabs.snapshot.tabs.size + popups.size >= MAX_TABS) return
+    internal fun openNewTab(
+        address: String? = null,
+        checkInitialAttachment: Boolean = false,
+        reusePrivateSeed: Boolean = false,
+    ) {
+        if (closed || privateLocked || !canOpenTab()) return
         popups.firstOrNull()?.let(::dismissPopup)
-        val current = tabs.snapshot.selected
-        if (!change { tabs.open(nativeHome = true) } || current == tabs.snapshot.selected) return
+        // A newly created Private tray already has one selected tab. Claim it for this first launch.
+        val seed = if (reusePrivateSeed) vacantPrivateId else null
+        val opened = change {
+            if (seed == null) tabs.open(nativeHome = true) else tabs.remember(seed, NATIVE_NEW_TAB_ADDRESS)
+        }
+        if (!opened) return
         vacantPrivateId = null
         closeSwitcher()
         if (address == null) openOmnibox() else navigate(address, checkInitialAttachment)
@@ -1011,7 +1019,7 @@ class ManualTabView private constructor(
         registerMenuAction(MenuIds.NewTab, { _, _ -> canOpenTab() }) { _, _ -> openNewTab() }
         registerMenuAction(MenuIds.NewPrivateTab, { _, _ ->
             !privateMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        }) { _, _ -> openPrivate?.invoke() ?: PrivateTabsActivity.open(activity, "about:blank") }
+        }) { _, _ -> PrivateTabsActivity.openNewTab(activity) }
         historyControls?.let { controls ->
             registerMenuAction(MenuIds.Bookmarks) { _, _ -> controls.showBookmarks() }
             registerMenuAction(MenuIds.History) { _, _ -> controls.showHistory() }
