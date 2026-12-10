@@ -90,8 +90,11 @@ class B35PageTools(
         refresh()
         true
     }
+    private var drawRegistration: AutoCloseable? = null
     private val detach = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewAttachedToWindow(v: View) {
+            if (!closed && drawRegistration == null) drawRegistration = viewport.observePageDraws(preDraw)
+        }
         override fun onViewDetachedFromWindow(v: View) {
             main.post { close() }
         }
@@ -105,8 +108,8 @@ class B35PageTools(
         viewport.addView(marks, viewport.indexOfChild(gecko) + 1, pageOverlayLayout())
         chipRail.addView(clearChip)
         (chipRail as? MarksRail)?.bindChip?.invoke(clearChip, viewport.parent as? FrameLayout)
-        viewport.viewTreeObserver.addOnPreDrawListener(preDraw)
         gecko.addOnAttachStateChangeListener(detach)
+        if (gecko.isAttachedToWindow) detach.onViewAttachedToWindow(gecko)
     }
 
     fun beginDrawing(): ViewStepResult {
@@ -404,10 +407,17 @@ class B35PageTools(
         closed = true
         onNavigation()
         gecko.removeOnAttachStateChangeListener(detach)
-        val observer = viewport.viewTreeObserver
-        if (observer.isAlive) observer.removeOnPreDrawListener(preDraw)
+        drawRegistration?.close()
+        drawRegistration = null
         viewport.removeView(marks)
         (clearChip.parent as? ViewGroup)?.removeView(clearChip)
         (chipRail as? MarksRail)?.bindChip?.invoke(null, null)
     }
+}
+
+/** A detached viewport acquires a different observer while its old window can still draw. */
+internal fun View.observePageDraws(listener: ViewTreeObserver.OnPreDrawListener): AutoCloseable {
+    val window = viewTreeObserver
+    window.addOnPreDrawListener(listener)
+    return AutoCloseable { if (window.isAlive) window.removeOnPreDrawListener(listener) }
 }
