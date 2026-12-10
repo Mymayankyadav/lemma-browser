@@ -5,9 +5,13 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.TargetApi
 import android.app.Instrumentation
 import android.content.ClipboardManager
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -36,6 +40,7 @@ import org.lemma.browser.shell.MenuMediaSource
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroupColour
+import org.lemma.browser.shell.features.CameraCaptureProvider
 import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.HistoryDatabase
 import org.lemma.browser.shell.R as ShellR
@@ -264,6 +269,50 @@ object B30MenuFixture {
         run.click("Skip upload")
         run.click("Close")
     }
+
+    @JvmStatic
+    fun imageCopyShare(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            // PNG sharing must not change the camera provider's existing JPEG contract.
+            val provider = CameraCaptureProvider()
+            check(provider.getType(Uri.parse("content://fixture/capture-1.jpg")) == "image/jpeg")
+            check(provider.getType(Uri.parse("content://fixture/capture-1.png")) == "image/png")
+            check(provider.getType(Uri.parse("content://fixture/other.png")) == null)
+
+            run.openContext("transparent-image", ContextElement.TYPE_IMAGE)
+            val requests = run.assets.requests["b30-transparent.svg"]
+            run.click("Copy image", ShellR.id.browser_menu_sheet)
+            run.expectClipboardImage(fullSize = true)
+            check(run.assets.requests["b30-transparent.svg"] == requests) { "Copy refetched the image" }
+
+            val choosers = LinkedBlockingQueue<Intent>()
+            val observer = object : Instrumentation.ActivityMonitor() {
+                override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                    if (intent.action == Intent.ACTION_CHOOSER) choosers.add(intent)
+                    return null
+                }
+            }
+            instrumentation.addMonitor(observer)
+            val blocker = instrumentation.addMonitor(IntentFilter(Intent.ACTION_CHOOSER), null, true)
+            try {
+                run.openContext("transparent-image", ContextElement.TYPE_IMAGE, navigate = false)
+                run.click("Share image", ShellR.id.browser_menu_sheet)
+                val chooser = checkNotNull(choosers.poll(15, TimeUnit.SECONDS)) { "No image share chooser" }
+                @Suppress("DEPRECATION")
+                val send = checkNotNull(chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
+                check(send.action == Intent.ACTION_SEND && send.type == "image/png")
+                check(send.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+                @Suppress("DEPRECATION")
+                val uri = checkNotNull(send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+                check(send.clipData?.getItemAt(0)?.uri == uri)
+                check(send.clipData?.description?.hasMimeType("image/png") == true)
+                run.expectImage(uri, fullSize = true)
+                check(run.assets.requests["b30-transparent.svg"] == requests) { "Share refetched the image" }
+            } finally {
+                instrumentation.removeMonitor(blocker)
+                instrumentation.removeMonitor(observer)
+            }
+        }
 
     @JvmStatic
     fun repeatedImageContext(activity: MainActivity, instrumentation: Instrumentation) =
@@ -1283,17 +1332,37 @@ object B30MenuFixture {
             }
         }
 
-        fun expectClipboardImage() {
+        fun expectClipboardImage(fullSize: Boolean = false) {
             val clipboard = activity.getSystemService(ClipboardManager::class.java)
             try {
                 val uri = await("the authenticated image on Android's clipboard") {
                     instrumentation.onUi { clipboard?.primaryClip?.getItemAt(0)?.uri }
                 }
-                val bitmap = activity.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
-                check(bitmap != null && bitmap.width > 0 && bitmap.height > 0) { "The clipboard did not contain a decoded image" }
-                bitmap.recycle()
+                instrumentation.onUi {
+                    check(clipboard?.primaryClipDescription?.hasMimeType("image/png") == true)
+                }
+                expectImage(uri, fullSize)
             } finally {
                 instrumentation.onUi { clipboard?.clearPrimaryClip() }
+            }
+        }
+
+        fun expectImage(uri: Uri, fullSize: Boolean = false) {
+            check(activity.contentResolver.getType(uri) == "image/png")
+            check(uri.lastPathSegment?.endsWith(".png") == true)
+            val bitmap = checkNotNull(activity.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)) {
+                "The transfer did not contain a decoded image"
+            }
+            try {
+                check(bitmap.width > 0 && bitmap.height > 0)
+                if (fullSize) {
+                    check(bitmap.width == 4000 && bitmap.height == 2000) { "The image was downsampled" }
+                    check(bitmap.hasAlpha() && Color.alpha(bitmap.getPixel(3999, 1999)) == 0) { "Transparency was lost" }
+                    check(Color.alpha(bitmap.getPixel(2500, 1000)) in 127..128) { "Partial transparency was lost" }
+                    check(bitmap.getPixel(100, 100) == Color.rgb(213, 106, 50)) { "Opaque pixels changed" }
+                }
+            } finally {
+                bitmap.recycle()
             }
         }
     }
@@ -1301,7 +1370,8 @@ object B30MenuFixture {
     /** Serves the synthetic assets the shared fixture server's fixed route table does not include. */
     private class Assets(instrumentation: Instrumentation) : AutoCloseable {
         private val resources = listOf("b30-swatch.png" to "image/png", "b30-protected.mp4" to "video/mp4",
-            "b30-swatch.svg" to "image/svg+xml", "b30-swatch.avif" to "image/avif")
+            "b30-swatch.svg" to "image/svg+xml", "b30-swatch.avif" to "image/avif",
+            "b30-transparent.svg" to "image/svg+xml")
             .associate { (name, type) -> name to (type to instrumentation.context.assets.open(name).use { it.readBytes() }) }
         private val gzipExport = ByteArrayOutputStream().also { output ->
             GZIPOutputStream(output).use { it.write("Synthetic B30 export\n".toByteArray()) }

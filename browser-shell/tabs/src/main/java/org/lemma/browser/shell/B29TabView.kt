@@ -1931,7 +1931,7 @@ class ManualTabView private constructor(
                     val label = resources.getString(R.string.browser_image_menu)
                     val clip = ClipData.newUri(activity.contentResolver, label, uri)
                     if (share) {
-                        shareIntent(Intent(Intent.ACTION_SEND).setType("image/jpeg")
+                        shareIntent(Intent(Intent.ACTION_SEND).setType("image/png")
                             .putExtra(Intent.EXTRA_STREAM, uri)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             .apply { clipData = clip })

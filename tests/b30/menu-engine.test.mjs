@@ -460,6 +460,26 @@ test('B36 cancels a saved-moment seek still waiting for metadata when the owner 
   assert.equal(e.node.currentTime, 0);
 });
 
+test('B36 reopens the B30 plain WAV moment without page-fragment handling', async () => {
+  const page = 'http://127.0.0.1:8765/b9-media.html?b30=audio';
+  const audio = { currentSrc: 'http://127.0.0.1:8765/b9/tone.wav', src: '/b9/tone.wav', id: '' };
+  const original = engine('audio', { ...audio, currentTime: 2 });
+  original.document.URL = page;
+  const [list] = await original.media('b36-list');
+  const [saved] = await original.media('b36-moment', { id: list.media[0].id });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.moment.kind, 'audio');
+  assert.equal(saved.moment.position, 2);
+  assert.equal(saved.moment.frame, page);
+  const reopened = engine('audio', { ...audio, currentTime: 0 });
+  reopened.document.URL = page;
+  const [result] = await reopened.media('b36-resume', { ...saved.moment, seconds: saved.moment.position });
+  assert.equal(result.ok, true);
+  assert.equal(reopened.node.currentTime, 2);
+  assert.equal(reopened.document.URL, page);
+  assert.equal(reopened.node.src, '/b9/tone.wav');
+});
+
 test('B36 checks the chosen file independently of a protected player in the same document', async () => {
   const e = engine();
   const protectedPlayer = { ...e.node, currentSrc: 'https://fixture.invalid/protected.mp4', mediaKeys: {} };
@@ -916,25 +936,89 @@ test('a reload of the same media URL invalidates the retained claim during decod
   assert.equal((await e.command('fullscreen'))[0].ok, false);
 });
 
-test('copy uses the selected decoded SVG or AVIF pixels without another resource request', async () => {
+test('copy and share preserve full-size decoded SVG or AVIF pixels in lossless PNG without refetching', async () => {
   for (const format of ['svg', 'avif']) {
     const e = engine('img', { currentSrc: `https://fixture.invalid/picture.${format}`,
       complete: true, naturalWidth: 4000, naturalHeight: 2000 });
     const drawings = [];
+    const png = '\x89PNG\r\n\x1a\n' + 'fixture'.repeat(20_000);
     e.document.createElement = name => {
       assert.equal(name, 'canvas');
       return { getContext: () => ({ drawImage: (...args) => drawings.push(args) }),
-        toDataURL: mime => { assert.equal(mime, 'image/jpeg'); return 'data:image/jpeg;base64,' + btoa('\xff\xd8\xfffixture'); } };
+        toDataURL: mime => { assert.equal(mime, 'image/png'); return 'data:image/png;base64,' + btoa(png); } };
     };
     await e.press();
     const results = await e.command('raster');
     assert.equal(drawings[0][0], e.node);
-    assert.equal(drawings[0][3], 2048);
-    assert.equal(drawings[0][4], 1024);
-    assert.equal(results[0].mime, 'image/jpeg');
+    assert.equal(drawings[0][3], 4000);
+    assert.equal(drawings[0][4], 2000);
+    assert.equal(results[0].mime, 'image/png');
     assert.equal(results[1].phase, 'chunk');
+    assert.equal(results.length, 2, 'the next chunk requires the receiver to acknowledge');
+    while (e.actor.resource) await e.command('resource-ack');
+    const chunks = results.filter(item => item.phase === 'chunk').map(item => item.data);
+    assert.ok(chunks.length > 1);
+    assert.ok(chunks.every(data => data.length <= 65_536));
+    assert.equal(Buffer.from(chunks.join(''), 'base64').toString('latin1'), png);
+    assert.equal(results.at(-1).phase, 'end');
+    assert.equal(results.at(-1).ok, true);
     assert.equal(e.channels.length, 0);
   }
+});
+
+test('copy and share refuse oversized PNGs and failed canvas exports without a lossy fallback', async () => {
+  for (const result of ['data:image/png;base64,' + 'A'.repeat(11_184_840), 'data:,',
+    'data:image/jpeg;base64,/9j/', new Error('Canvas unavailable')]) {
+    const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.png',
+      complete: true, naturalWidth: 4000, naturalHeight: 2000 });
+    const formats = [];
+    e.document.createElement = () => ({ getContext: () => ({ drawImage() {} }), toDataURL: mime => {
+      formats.push(mime);
+      if (result instanceof Error) throw result;
+      return result;
+    } });
+    await e.press();
+    const replies = await e.command('raster');
+    assert.deepEqual(formats, ['image/png']);
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].ok, false);
+    assert.ok(!e.actor.resource);
+  }
+});
+
+test('full-size image export bounds canvas allocation and handles an unavailable drawing context', async () => {
+  const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.png',
+    complete: true, naturalWidth: 100_000, naturalHeight: 100_000 });
+  let created = 0;
+  e.document.createElement = () => { created++; return { getContext: () => null }; };
+  await e.press();
+  assert.equal((await e.command('raster'))[0].ok, false);
+  assert.equal(created, 0);
+  e.node.naturalWidth = 4000;
+  e.node.naturalHeight = 2000;
+  assert.equal((await e.command('raster'))[0].ok, false);
+  assert.equal(created, 1);
+});
+
+test('provenance keeps its bounded JPEG export separate from full-size owner copies', async () => {
+  const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.avif',
+    complete: true, naturalWidth: 4000, naturalHeight: 2000 });
+  const drawings = [];
+  const encodings = [];
+  e.document.createElement = () => ({ getContext: () => ({ drawImage: (...args) => drawings.push(args) }),
+    toDataURL: (mime, quality) => {
+      encodings.push([mime, quality]);
+      return 'data:image/jpeg;base64,' + btoa('\xff\xd8\xfffixture');
+    } });
+  await e.press();
+  const results = await e.command('provenance-pixels');
+  assert.deepEqual(drawings[0].slice(1), [0, 0, 1600, 800]);
+  assert.deepEqual(encodings, [['image/jpeg', 0.86]]);
+  assert.equal(results[0].mime, 'image/jpeg');
+  assert.equal(results[0].url, '');
+  await e.command('resource-ack');
+  assert.equal(results.at(-1).ok, true);
+  assert.equal(e.channels.length, 0);
 });
 
 test('resource channel is bound to the originating document and cookie policy, uses bounded backpressure', async () => {

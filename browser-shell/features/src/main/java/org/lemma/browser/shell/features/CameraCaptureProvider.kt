@@ -14,7 +14,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
 
-/** Grants access to a single camera JPEG or an explicitly shared legacy download. */
+/** Grants access to a camera JPEG, an owner-copied PNG or an explicitly shared legacy download. */
 class CameraCaptureProvider : ContentProvider() {
     override fun onCreate() = true
 
@@ -50,7 +50,9 @@ class CameraCaptureProvider : ContentProvider() {
 
     override fun getType(uri: Uri): String? =
         if (uri.pathSegments.firstOrNull() == "downloads") downloadGrant(uri)?.takeIf { downloadFile(it) != null }?.type
-        else "image/jpeg"
+        else uri.pathSegments.singleOrNull()?.takeIf(fileName::matches)?.let {
+            if (it.endsWith(".png")) "image/png" else "image/jpeg"
+        }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?): Cursor? {
         val file = downloadGrant(uri)?.let(::downloadFile) ?: return null
@@ -87,15 +89,19 @@ class CameraCaptureProvider : ContentProvider() {
     }.getOrNull()
 
     companion object {
-        private val fileName = Regex("capture-[0-9]+[.]jpg")
+        private val fileName = Regex("capture-[0-9]+[.](?:jpg|png)")
         private val grantId = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         private fun directory(context: Context) = File(context.cacheDir, "lemma-camera")
         private fun downloadGrants(context: Context) = context.getSharedPreferences("lemma-download-grants", Context.MODE_PRIVATE)
 
-        internal fun create(context: Context): File {
+        internal fun create(context: Context): File = create(context, ".jpg")
+
+        internal fun createPng(context: Context): File = create(context, ".png")
+
+        private fun create(context: Context, suffix: String): File {
             val parent = directory(context)
             if (!parent.isDirectory && !parent.mkdirs()) throw FileNotFoundException()
-            return File.createTempFile("capture-", ".jpg", parent)
+            return File.createTempFile("capture-", suffix, parent)
         }
 
         internal fun uri(context: Context, file: File): Uri = Uri.Builder()

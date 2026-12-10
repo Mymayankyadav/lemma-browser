@@ -5,6 +5,7 @@ const { setTimeout, clearTimeout } = ChromeUtils.importESModule('resource://gre/
 const EXTENSION = 'owner-menu@lemma.invalid';
 const LIMIT = 32 * 1024 * 1024;
 const MEDIA_LIMIT = 1024 * 1024 * 1024;
+const MAX_IMAGE_PIXELS = 16_777_216; // Bound the additional full-resolution RGBA canvas to 64 MiB.
 const IMAGE_TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend', 'touchcancel'];
 const IMAGE_TOUCH_SLOP = 8; // CSS pixels, measured from the start of the press.
 const DIRECT_CONTAINERS = new Set(['audio/wave', 'audio/x-wav', 'audio/wav', 'audio/x-pn-wav',
@@ -783,15 +784,24 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     }
     // Firefox's context-menu actor uses this off-DOM canvas path for decoded images, including SVG/AVIF.
     // A system-principal caller can read cross-origin pixels; no page UI or DOM tree is changed.
-    const canvas = document.createElement('canvas');
     const provenance = command.operation === 'provenance-pixels';
-    const scale = Math.min(1, (provenance ? 1600 : 2048) / Math.max(node.naturalWidth, node.naturalHeight));
-    canvas.width = Math.max(1, Math.round(node.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(node.naturalHeight * scale));
-    canvas.getContext('2d').drawImage(node, 0, 0, canvas.width, canvas.height);
-    let encoded = canvas.toDataURL('image/jpeg', provenance ? 0.86 : 0.92);
-    if (provenance && encoded.length > 1_333_355) encoded = canvas.toDataURL('image/jpeg', 0.66);
-    if (!this.state(target) || !encoded.startsWith('data:image/jpeg;base64,') ||
+    if (!provenance && node.naturalWidth * node.naturalHeight > MAX_IMAGE_PIXELS) {
+      reply({ ok: false }); return;
+    }
+    const mime = provenance ? 'image/jpeg' : 'image/png';
+    let encoded;
+    try {
+      const canvas = document.createElement('canvas');
+      const scale = provenance ? Math.min(1, 1600 / Math.max(node.naturalWidth, node.naturalHeight)) : 1;
+      canvas.width = Math.max(1, Math.round(node.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(node.naturalHeight * scale));
+      canvas.getContext('2d').drawImage(node, 0, 0, canvas.width, canvas.height);
+      encoded = canvas.toDataURL(mime, provenance ? 0.86 : undefined);
+      if (provenance && encoded.length > 1_333_355) encoded = canvas.toDataURL(mime, 0.66);
+    } catch {
+      reply({ ok: false }); return;
+    }
+    if (!this.state(target) || !encoded.startsWith(`data:${mime};base64,`) ||
         encoded.length > (provenance ? 1_333_355 : 11_184_840)) {
       reply({ ok: false }); return;
     }
@@ -815,7 +825,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     };
     resource.channel = { resume: next, cancel() {} };
     resource.timer = setTimeout(() => this.cancelResource(), 30_000);
-    emit({ phase: 'start', url: provenance ? '' : target.initial.source, mime: 'image/jpeg', disposition: '' });
+    emit({ phase: 'start', url: provenance ? '' : target.initial.source, mime, disposition: '' });
     next();
   }
 
