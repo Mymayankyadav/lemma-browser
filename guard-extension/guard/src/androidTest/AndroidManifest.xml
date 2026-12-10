@@ -3,5 +3,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:usesCleartextTraffic="true">
         <activity android:name="org.lemma.browser.guard.DriveOwnerFixtureActivity" android:exported="false" />
+        <service android:name="org.lemma.browser.guard.Bb58RateFixtureA" android:exported="false" android:process=":bb58_rates_a" />
+        <service android:name="org.lemma.browser.guard.Bb58RateFixtureB" android:exported="false" android:process=":bb58_rates_b" />
+        <service android:name="org.lemma.browser.guard.Bb58AuditFailureService" android:exported="false" android:process=":bb58_audit_failure" />
     </application>
 </manifest>

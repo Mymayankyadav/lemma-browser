@@ -37,6 +37,14 @@ import org.mozilla.geckoview.GeckoResult
 
 @Suppress("DEPRECATION")
 class NetworkGuardDeviceTest : InstrumentationTestCase() {
+    fun testBb58FirstNativeWriteSurvivesProcessExit() = Bb58Regressions.firstNativeWrite(instrumentation)
+    fun testBb58OwnerOutageSurvivesAnUncommittedProfileWrite() = Bb58Regressions.interruptedExtensionWrite(instrumentation, false)
+    fun testBb58ReplayDoesNotRequireTheOriginalRouteToConfigure() = Bb58Regressions.interruptedExtensionWrite(instrumentation, true)
+    fun testBb58ResumeDrainsNativeFallbacksWithoutOpeningAPage() = Bb58Regressions.resumeFallbacks(instrumentation)
+    fun testBb58LateReceiptDoesNotDeliverAnIdTwice() = Bb58Regressions.duplicateReceipt(instrumentation)
+    fun testBb58ReceiptMigrationPreservesPendingAudits() = Bb58Regressions.receiptUpgrade(instrumentation)
+    fun testBb58SeparateCallersShareIntervalAndDailyQuotas() = Bb58Regressions.crossProcessRates(instrumentation)
+
     fun testGuardFixtureTargetsTheApi35Host() {
         assertEquals("The installed guard fixture must target API 35 like the sample host",
             35, instrumentation.targetContext.applicationInfo.targetSdkVersion)
