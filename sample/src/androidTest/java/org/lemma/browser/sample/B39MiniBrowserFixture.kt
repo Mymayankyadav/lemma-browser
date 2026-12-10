@@ -308,7 +308,7 @@ internal object B39MiniBrowserFixture {
     fun windowBadges(activity: MainActivity, instrumentation: Instrumentation, openTab: IntConsumer) {
         val chromePreferences = BrowserChromePreferences(activity)
         val originalShortcut = chromePreferences.toolbarShortcut
-        val shell = instrumentation.onUi { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView }
+        val shell = instrumentation.onUi { activity.tray }
         val mini = instrumentation.onUi {
             MiniBrowserView(activity, object : MiniBrowserHost {
                 override fun openInFull(tab: MiniPersonalTab<GeckoSession>) = Unit

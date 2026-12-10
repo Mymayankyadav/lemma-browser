@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Drawing fixture</title>
+<style>
+  body { min-height: 1800px; margin: 0; background: white; }
+  #shift { position: fixed; top: 64px; left: 16px; }
+  #answer { position: absolute; left: 28px; top: 140px; width: 100px; height: 35px; background: #ffd96a; }
+  body.shifted #answer { left: 170px; top: 182px; }
+  input, #suggestion { position: absolute; left: 28px; width: 148px; height: 24px; background: #f32254; }
+  #password { top: 234px; }
+  #otp { top: 274px; }
+  #pin { top: 314px; }
+  #card { top: 354px; }
+  #payment { top: 394px; }
+  #suggestion { top: 426px; }
+  #editor { top: 458px; }
+  #scroll-anchor { position: absolute; left: 220px; top: calc(50vh + 52px); width: 110px; height: 24px; }
+</style>
+<button id="shift">Move note</button>
+<div id="answer">Second row</div>
+<input id="password" type="password" value="SyntheticPassword" aria-label="Password">
+<input id="otp" autocomplete="one-time-code" value="489266" aria-label="One-time code">
+<input id="pin" value="1579" aria-label="PIN">
+<input id="card" autocomplete="cc-number" value="4111111111111111" aria-label="Card">
+<input id="payment" autocomplete="transaction-amount" value="790" aria-label="Payment amount">
+<div id="suggestion" role="listbox" aria-label="Card number suggestions">Synthetic card autofill</div>
+<input id="editor" value="Synthetic ordinary field" aria-label="Editor">
+<div id="scroll-anchor">Scroll target</div>
+<script>
+  // The fixture publishes geometry for its own synthetic paint. No browser code injects this script.
+  let pageKeys = 0;
+  function report() {
+    const viewport = visualViewport;
+    const rects = {};
+    for (const element of document.querySelectorAll('[id]')) {
+      const box = element.getBoundingClientRect();
+      rects[element.id] = [box.left + scrollX, box.top + scrollY, box.right + scrollX, box.bottom + scrollY];
+    }
+    document.title = 'B35:' + JSON.stringify({
+      view: [viewport.pageLeft, viewport.pageTop, viewport.pageLeft + viewport.width, viewport.pageTop + viewport.height],
+      rects, focused: document.activeElement?.id, pageKeys,
+    });
+  }
+  window.addEventListener('load', report);
+  window.addEventListener('resize', report);
+  window.addEventListener('focusin', report);
+  window.addEventListener('focusout', () => queueMicrotask(report));
+  window.addEventListener('keydown', () => { pageKeys++; report(); });
+  visualViewport.addEventListener('scroll', report);
+  visualViewport.addEventListener('resize', report);
+  document.querySelector('#shift').addEventListener('click', () => {
+    document.body.classList.toggle('shifted');
+    report();
+  });
+</script>
+</html>

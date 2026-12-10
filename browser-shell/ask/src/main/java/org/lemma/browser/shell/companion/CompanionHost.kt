@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.companion
+
+import android.net.Uri
+import org.lemma.browser.agent.watch.WatchAudit
+import org.lemma.browser.agent.watch.WatchPolicy
+
+enum class CompanionFilePicker { PHOTO, PDF }
+
+/** Native surfaces controlled by the embedding app, outside the browser's own sheet and pickers. */
+data class CompanionProtectedSurfaces(
+    val sheetOpen: Boolean = false,
+    val approvalWaiting: Boolean = false,
+    val paymentHandover: Boolean = false,
+)
+
+/** Owner settings and native host actions for a personal browser surface. */
+class CompanionHost @JvmOverloads constructor(
+    val transport: CompanionTransport? = null,
+    val contextDefault: () -> CompanionDefault = { CompanionDefault.NOTHING },
+    val groupForTab: ((String) -> String)? = null,
+    val personalTabs: (() -> List<CompanionTab>)? = null,
+    val selectPersonalTab: ((String) -> Boolean)? = null,
+    val askOffForSite: (String) -> Boolean = { false },
+    val pickFile: ((CompanionFilePicker, (Uri?) -> Unit) -> Unit)? = null,
+    val openChat: (String) -> Boolean = { false },
+    val showOnPage: ((CompanionTab, CompanionReference) -> Boolean)? = null,
+    val makeCard: ((CompanionTab, String) -> Unit)? = null,
+    val saveToNotes: ((CompanionTab, String) -> Unit)? = null,
+    val protectedSurfaces: () -> CompanionProtectedSurfaces = { CompanionProtectedSurfaces() },
+    val watchPolicy: WatchPolicy = WatchPolicy { _, _ -> false },
+    val watchAudit: WatchAudit? = null,
+)

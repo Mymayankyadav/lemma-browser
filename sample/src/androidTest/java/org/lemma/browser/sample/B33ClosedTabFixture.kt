@@ -21,7 +21,7 @@ object B33ClosedTabFixture {
         val first = snapshot.readLines()[1].substringBefore('\t')
         lateinit var browser: ManualTabView
         instrumentation.runOnMainSync {
-            browser = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+            browser = activity.tray
             browser.openTabSwitcher()
             assertTrue(browser.findViewById<View>(R.id.tab_switcher_add).performClick())
             assertTrue(browser.onBackPressed())

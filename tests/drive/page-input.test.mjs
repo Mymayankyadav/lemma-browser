@@ -31,6 +31,63 @@ async function nativeEditorActor(extension) {
   });
 }
 
+test('a Companion shield seals only after its document paint is acknowledged and rejects a subsequent transaction', async () => {
+  let notifyPaint, shield, removed = false;
+  const view = { width: 100, height: 100, pageLeft: 0, pageTop: 0 };
+  const utils = { lastTransactionId: 20, paintCount: 3, isMozAfterPaintPending: false };
+  const window = { visualViewport: view, windowUtils: utils, windowRoot: {
+    addEventListener(type, listener) { assert.equal(type, 'MozAfterPaint'); notifyPaint = listener; },
+    removeEventListener() {},
+  } };
+  window.top = window;
+  window.document = { defaultView: window,
+    insertAnonymousContent: () => ({ root: { appendChild(element) { shield = element; } } }),
+    removeAnonymousContent() { removed = true; },
+    createElementNS: (namespace, tag) => ({ namespace, tag, style: {}, setAttribute() {}, children: [],
+      appendChild(child) { this.children.push(child); } }),
+  };
+  const sandbox = {};
+  const Actor = await nativeEditorActor({ getContext: () => ({ sandbox }) });
+  const actor = new Actor();
+  actor.contentWindow = window;
+  assert.equal(actor.receiveMessage({ name: 'Bind', data: 'page-map@lemma.invalid' }), true);
+  const regions = [[12, 18, 46, 32, '#000000'], [2, 2, 10, 10, '#234567'], [90, 2, 98, 10, '#456789'],
+    [2, 90, 10, 98, '#765432'], [90, 90, 98, 98, '#987654']];
+  const cover = sandbox.lemmaNativeCompanionCover(JSON.stringify({ ...view, regions }));
+  assert.equal(shield.tag, 'div');
+  assert.equal(shield.namespace, 'http://www.w3.org/1999/xhtml');
+  assert.equal(shield.children.length, regions.length);
+  for (const [index, box] of shield.children.entries()) {
+    const [left, top, right, bottom, color] = regions[index];
+    assert.equal(box.tag, 'div');
+    for (const [prop, value] of Object.entries({ left, top, width: right - left, height: bottom - top })) {
+      assert.ok(box.style.cssText.includes(`${prop}:${value}px!important`));
+    }
+    assert.ok(box.style.cssText.includes(`background-color:${color}!important`));
+  }
+  assert.equal(cover('seal'), 'pending');
+  utils.lastTransactionId++;
+  utils.paintCount++;
+  notifyPaint({ target: {}, isTrusted: true, transactionId: 21 });
+  notifyPaint({ target: window, isTrusted: false, transactionId: 21 });
+  assert.equal(cover('seal'), 'pending');
+  utils.isMozAfterPaintPending = true;
+  notifyPaint({ target: window, isTrusted: true, transactionId: 21 });
+  assert.equal(cover('seal'), 'pending');
+  utils.isMozAfterPaintPending = false;
+  assert.equal(cover('seal'), true);
+  assert.equal(cover('verify'), true);
+  utils.lastTransactionId++;
+  assert.equal(cover('verify'), false);
+  assert.deepEqual(JSON.parse(cover('counters')), [20, 3, 21, 4, 1, 22, 4, 21, 1, 0]);
+  utils.paintCount++;
+  notifyPaint({ target: window, isTrusted: true, transactionId: 22, clientRects: [{}] });
+  assert.equal(cover('verify'), false);
+  assert.deepEqual(JSON.parse(cover('counters')), [20, 3, 21, 4, 1, 22, 5, 22, 2, 1]);
+  assert.equal(cover('release'), true);
+  assert.equal(removed, true);
+});
+
 test('a tab input lease locks the live frame set and keeps new documents locked until release', async () => {
   let register, check;
   const browser = { runtime: {
@@ -260,6 +317,73 @@ test('clearing an expired held-input ticket removes its fence and preserves a ne
   assert.equal(currentFence('pointerdown'), true);
   input.handle('input-clear', { ticket: current });
   assert.equal(leases.size, 0);
+});
+
+test('a rejected sibling-frame gesture stays quarantined until its exact ticket is cleared', () => {
+  const location = new URL('https://fixture.test/');
+  const frames = [];
+  const timers = new Set();
+  let observer, boundary;
+  const doc = {
+    location, addEventListener() {}, querySelectorAll: () => frames,
+    lemmaInputBoundary: {
+      captures: () => true,
+      arm(check, reject) {
+        const armed = { check, reject };
+        boundary = armed;
+        return () => { if (boundary === armed) boundary = null; };
+      },
+    },
+  };
+  const node = {
+    localName: 'button', baseURI: location.href, matches: () => false, getAttribute: () => null,
+    getRootNode: () => doc,
+  };
+  doc.elementFromPoint = () => node;
+  const item = { node, frames: [] };
+  const input = runInNewContext(scripts.at(-1) + '\nlemmaPageInput;', {
+    document: doc, location, AbortController, Node: { ELEMENT_NODE: 1 },
+    MutationObserver: class {
+      constructor(callback) { this.deliver = callback; observer = this; }
+      observe() {}
+      disconnect() { this.disconnected = true; }
+    },
+    setTimeout(callback) { timers.add(callback); return callback; },
+    clearTimeout(callback) { timers.delete(callback); },
+    lemmaPageMap: {
+      currentTarget: () => item, viewport: () => ({ left: 0, top: 0 }), viewportRect: () => [10, 10, 40, 40],
+      roleOf: () => 'button', redactionSecrets: () => [], liveNames: () => () => 'Verified control', parentOf: () => null,
+    },
+    pagePrivacy: { ownerDocument: () => doc, sensitive: () => false, safeUrl: address => address, shadowTree: () => null },
+  });
+  const { ticket } = input.handle('input-prepare', { action: 'click', ref: 'b', snapshot: 'page' });
+  assert.ok(input.handle('input-validate', { ticket }));
+  const sibling = inert => ({
+    inert, nodeType: 1, isConnected: true, matches: () => true, querySelectorAll: () => [],
+  });
+  const inserted = sibling(false);
+  const authorInert = sibling(true);
+  frames.push(inserted, authorInert);
+  observer.deliver([{ type: 'childList', addedNodes: frames }]);
+  assert.equal(inserted.inert, true);
+  // A sibling now covers the old hit. The boundary rejects the stale input,
+  // but its release may still be queued, so rejection must not remove the fence.
+  doc.elementFromPoint = () => inserted;
+  assert.equal(boundary.check([node], doc, 'pointerdown'), false);
+  boundary.reject();
+  assert.equal(input.handle('input-hit', { ticket }), null);
+  assert.equal(input.handle('input-effect', { ticket }).effective, false);
+  assert.equal(inserted.inert, true);
+  input.handle('input-clear', { ticket: ticket + 1 });
+  assert.equal(inserted.inert, true);
+  assert.ok(boundary);
+  assert.equal(observer.disconnected, undefined);
+  input.handle('input-clear', { ticket });
+  assert.equal(inserted.inert, false);
+  assert.equal(authorInert.inert, true);
+  assert.equal(boundary, null);
+  assert.equal(observer.disconnected, true);
+  assert.equal(timers.size, 0);
 });
 
 test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
@@ -566,9 +690,17 @@ test('the input fence covers a sibling frame loaded after validation and permits
     frame.onload = resolve;
     document.body.append(frame);
   })`);
+  assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), true);
   await tap(top.proof);
   const frameEvents = () => browser.evaluate("document.querySelector('iframe').contentWindow.trustedEvents");
   assert.deepEqual(await frameEvents(), []);
+  assert.deepEqual(await call('input-effect', { ticket: top.ticket }), { effective: false });
+  assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), true);
+  // GeckoDriveBrowser clears the exact ticket when the refused operation ends.
+  // Until then, keep rejecting any queued continuation of the stale gesture.
+  await call('input-clear', { ticket: top.ticket + 1 });
+  assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), true);
+  await call('input-clear', { ticket: top.ticket });
   assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), false);
   const framed = await validate('Frame control');
   await tap(framed.proof);
