@@ -447,7 +447,7 @@
   }
 
   function watchGeometry(target) {
-    for (const type of ['scroll', 'animationend', 'animationcancel', 'transitionend', 'transitioncancel']) {
+    for (const type of ['scroll', 'input', 'change', 'animationend', 'animationcancel', 'transitionend', 'transitioncancel']) {
       target.addEventListener(type, scheduleReport, { capture: true, passive: true });
     }
   }

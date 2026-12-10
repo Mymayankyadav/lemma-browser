@@ -239,6 +239,25 @@ test('CSS animation and transition completion refresh the owner amount without a
   }
 });
 
+test('CSS form-state changes refresh the owner amount without a new scan', () => {
+  for (const type of ['input', 'change']) {
+    const total = { text: 'Total due: ₹876', left: -10000, top: 52 };
+    const fixture = paymentGeometryFixture([total]);
+    fixture.send({ type: 'mode', mode: 'owner' });
+    fixture.flush();
+    const lastAmount = () => fixture.events.filter(event => event.type === 'page').at(-1).amount;
+    assert.equal(lastAmount(), null);
+    total.left = 16;
+    fixture.view.dispatchEvent(new Event(type));
+    fixture.flush();
+    assert.equal(lastAmount(), '₹876', type);
+    total.left = -10000;
+    fixture.view.dispatchEvent(new Event(type));
+    fixture.flush();
+    assert.equal(lastAmount(), null, type);
+  }
+});
+
 test('classifies QR, collect, and card checkout without reading hidden amounts or field values', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   for (const [name, amount] of [['qr', 'INR 32.50'], ['collect', null], ['card', null], ['transaction', null]]) {
@@ -425,6 +444,26 @@ test('a completed CSS slide-in updates the live owner amount', { timeout: 16000 
   })`);
   assert.equal(await page.evaluate("document.querySelector('#due').getBoundingClientRect().left >= 0"), true);
   assert.equal((await report()).amount, '₹876');
+});
+
+test('checking a CSS-only checkout toggle refreshes the live owner amount', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate(`document.body.innerHTML = '<button>Pay Now</button>' +
+    '<style>#due {left:-10000px} #details:checked ~ #due {left:16px}</style>' +
+    '<input id="details" type="checkbox" style="position:fixed;left:20px;top:100px;width:24px;height:24px;margin:0">' +
+    '<p id="due" style="position:fixed;top:52px;color:black">Total due: ₹876</p>'`);
+  await page.evaluate("respond({ type: 'mode', mode: 'owner' })", true);
+  const report = () => page.evaluate(`new Promise(resolve => setTimeout(() => {
+    resolve(events.filter(event => event.type === 'page').at(-1));
+  }, 100))`, true);
+  assert.equal((await report()).amount, null);
+  await clickAt(page, 32, 112);
+  assert.equal(await page.evaluate("document.querySelector('#details').checked && document.querySelector('#due').getBoundingClientRect().left >= 0"), true);
+  assert.equal((await report()).amount, '₹876');
+  await clickAt(page, 32, 112);
+  assert.equal(await page.evaluate("document.querySelector('#details').checked"), false);
+  assert.equal((await report()).amount, null);
 });
 
 test('scrolling an accounting label offscreen does not turn its value into a total', { timeout: 16000 }, async t => {
