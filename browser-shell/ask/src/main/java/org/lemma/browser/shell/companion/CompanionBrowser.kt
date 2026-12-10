@@ -1279,7 +1279,7 @@ class CompanionBrowser private constructor(
         panel.messages(messages, host.makeCard != null || browser.menuHost.makeCard != null, host.saveToNotes != null)
     }
 
-    private fun panelChips() { panel.chips(chips) }
+    private fun panelChips() { panel.chips(chips, previewPhotos = localDrafts.handOff) }
     private fun panelDraft() {
         panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing, preserveWhitespace = localDrafts.handOff)
     }

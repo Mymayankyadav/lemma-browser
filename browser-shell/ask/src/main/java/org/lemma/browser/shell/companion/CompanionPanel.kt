@@ -243,7 +243,7 @@ internal class CompanionPanel(
         reflectVisibility()
     }
 
-    fun chips(selected: Map<CompanionChip, List<CaptureDraft>>) {
+    fun chips(selected: Map<CompanionChip, List<CaptureDraft>>, previewPhotos: Boolean = false) {
         chips.removeAllViews()
         for ((chip, drafts) in selected) {
             val drawing = drafts.singleOrNull()?.drawing
@@ -253,7 +253,7 @@ internal class CompanionPanel(
                 }.apply { setEditable(!busy) })
                 continue
             }
-            val photo = drafts.singleOrNull()?.takeIf { chip == CompanionChip.FILE && it.safeTitle == "Photo" }?.jpeg
+            val photo = drafts.singleOrNull()?.takeIf { previewPhotos && chip == CompanionChip.FILE && it.safeTitle == "Photo" }?.jpeg
             if (photo != null) {
                 chips.addView(CompanionPhotoChip(context, photo) { if (!busy) actions.dismissChip(chip) }
                     .apply { setEditable(!busy) })

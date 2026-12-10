@@ -564,6 +564,11 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                 B34CompanionFixture.exerciseModes(activity, getInstrumentation()));
     }
 
+    public void testB41SharedPhotoHandoffWaitsForSend() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseSharedPhotoHandoff(activity, getInstrumentation()));
+    }
+
     public void testB34NeverAskRefusesCapture() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B34CompanionFixture.exerciseNeverAsk(activity, getInstrumentation()));
