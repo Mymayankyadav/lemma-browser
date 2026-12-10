@@ -535,6 +535,12 @@ object B30MenuFixture {
         }
 
     @JvmStatic
+    fun visibleControlLabels(instrumentation: Instrumentation): List<String> =
+        instrumentation.uiAutomation.rootInActiveWindow?.descendants()?.take(192)
+            ?.filter { it.isVisibleToUser && it.isClickable }?.map { it.spokenLabel() }
+            ?.filter(String::isNotBlank)?.distinct()?.take(16)?.toList().orEmpty()
+
+    @JvmStatic
     fun clickPageMenuItem(instrumentation: Instrumentation, label: String) {
         await("the native menu row $label") { exposePageMenuItem(instrumentation, label) }
         val node = await("the visible menu row $label") {

@@ -14,6 +14,8 @@ The four classes in the sample's automated fixture suite now have a four-minute 
 
 On `566d0a14`, Reader reached its first zoom measurement and failed to find the page button. GeckoView 145 exposes HTML controls as virtual accessibility children and supplies their screen bounds. Its provider does not implement Android's text-search operation. The fixture now locates the exact visible button through those children, refreshes it, and reads its bounds for all six measurements. A host regression reproduced the original timeout, measured growth from 120 to 156 pixels, and rejected an unchanged width. The following new-tab Reader fixture now uses the same bounded launch of the real Personal catalogue. [API 35 log](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48456947227/job/148847457132)
 
+On `7022bef8`, both narration cases, the pinned shortcut and Reader on the first document of a new tab passed together. The remaining case failed to open Menu. The browser exposes a “Show browser toolbar” accessibility button when page scrolling collapses its controls. The fixture now activates that button when necessary and still requires the visible Menu and requested item within their existing deadlines. A failure identifies the requested item, active window and visible controls. The fixture also binds the owned catalogue to the test case while it is open, so numbered-tab clicks operate on that window. Host checks covered collapsed, visible and missing menus and an assertion during catalogue cleanup. [Five API 35 cases](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48461422529/job/148862547262)
+
 | Member | PR | Member head |
 | --- | --- | --- |
 | BB42 · Payment handover race | #44 | 6b34def |

@@ -517,7 +517,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
 
     public void testB31ReaderFindZoomAndQrAccessibility() throws Exception {
         try (AutoCloseable fontScale = B30MenuFixture.largeText(getInstrumentation())) {
-            PersonalTabsFixture.withPageToolsCatalogue(getInstrumentation(), launchPageToolsHost(), (activity, context, snapshot) -> {
+            withPageToolsCatalogue((activity, context, snapshot) -> {
                 String article = CATALOGUE + "b31-reader.html";
                 enterAddress(activity, article);
                 awaitManualTitle(activity, "The library on the hill");
@@ -649,7 +649,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testB31ReaderIsAvailableOnTheFirstPageOfANewTab() throws Exception {
-        PersonalTabsFixture.withPageToolsCatalogue(getInstrumentation(), launchPageToolsHost(), (activity, context, snapshot) -> {
+        withPageToolsCatalogue((activity, context, snapshot) -> {
             clickPageMenu("New tab");
             String article = CATALOGUE + "b31-reader.html";
             enterAddress(activity, article);
@@ -662,12 +662,11 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testB31NarrationControlsUseTheB9ServiceWithTheScreenOff() throws Exception {
-        PersonalTabsFixture.withPageToolsCatalogue(getInstrumentation(), launchPageToolsHost(),
-                (catalogue, context, snapshot) -> withNarrationTasks(catalogue, this::verifyScreenOffNarration));
+        withPageToolsCatalogue((catalogue, context, snapshot) -> withNarrationTasks(catalogue, this::verifyScreenOffNarration));
     }
 
     public void testB31NarrationFailureReturnsToTheCatalogue() throws Exception {
-        PersonalTabsFixture.withPageToolsCatalogue(getInstrumentation(), launchPageToolsHost(), (catalogue, context, snapshot) -> {
+        withPageToolsCatalogue((catalogue, context, snapshot) -> {
             var windows = new ArrayList<Activity>();
             var injected = new AssertionError("Injected narration fixture failure while asleep");
             var power = catalogue.getSystemService(PowerManager.class);
@@ -1766,6 +1765,18 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         PersonalTabsFixture.withFreshTabs(getInstrumentation(), this::getActivity, check);
     }
 
+    private void withPageToolsCatalogue(PersonalTabsFixture.Check check) throws Exception {
+        PersonalTabsFixture.withPageToolsCatalogue(getInstrumentation(), launchPageToolsHost(), (activity, context, snapshot) -> {
+            // Numbered tab controls resolve the current test activity on the UI thread.
+            setActivity(activity);
+            try {
+                check.run(activity, context, snapshot);
+            } finally {
+                setActivity(null);
+            }
+        });
+    }
+
     private void enterAddress(MainActivity activity, String location) {
         getInstrumentation().runOnMainSync(() -> {
             ViewGroup content = activity.findViewById(android.R.id.content);
@@ -1795,8 +1806,21 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     private void clickPageMenu(String item) {
-        clickTabControl("Menu");
-        B30MenuFixture.clickPageMenuItem(getInstrumentation(), item);
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            if (tabControl("Menu", true, 0)) {
+                awaitFixtureIdle(getInstrumentation(), "open the menu for " + item);
+                B30MenuFixture.clickPageMenuItem(getInstrumentation(), item);
+                return;
+            }
+            // Scrolling a page or a Find match can collapse the toolbar. Its reveal button
+            // stays in the accessibility tree until the owner restores the toolbar.
+            tabControl("Show browser toolbar", true, 0);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        Instrumentation instrumentation = getInstrumentation();
+        fail("Could not open the toolbar Menu for " + item + " ("
+                + fixtureWindowState(instrumentation.getTargetContext(), instrumentation) + ", visible controls="
+                + B30MenuFixture.visibleControlLabels(instrumentation) + ")");
     }
 
     private void setFindQuery(MainActivity activity, String query) {
