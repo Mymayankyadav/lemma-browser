@@ -720,17 +720,16 @@ class ManualTabView private constructor(
             private set
 
         fun open(): BrowserPage? = try {
-            val page = if (privateMode) {
-                profiles.openPrivate(activity, initialAddress, this)
-            } else {
-                profiles.openPersonal(activity, "about:blank", this)
-            }
-            page.also {
-                browser = it
-                configurePage(this, it)
-                if (initialAddress != "about:blank") it.navigate(initialAddress)
-            }
-            page.also { browser = it; configureAutofill(it) }
+            openManualTabPage(
+                privateMode, initialAddress,
+                openPrivate = { profiles.openPrivate(activity, it, this) },
+                openPersonal = { profiles.openPersonal(activity, it, this) },
+                configure = { page ->
+                    browser = page
+                    configurePage(this, page)
+                },
+                navigate = BrowserPage::navigate,
+            )
         } catch (_: IllegalStateException) {
             null
         } catch (_: IOException) {

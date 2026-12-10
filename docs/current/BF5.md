@@ -2,6 +2,8 @@
 
 The branch starts at main `84d19858`. Seven non-fast-forward merges preserve the member histories.
 
+The continuation self-review found a Private startup regression in the standalone shell. Gecko loads a page's constructor URI immediately. Both Personal and Private now open a blank page, install site policy, browser settings and autofill, and navigate to the start URL once. A blank start issues no second navigation. The JVM test `standalonePagesInstallSitePolicyBeforeTheirOnlyExternalNavigation` records the order for both profiles and both kinds of start address.
+
 | Member | PR | Member head |
 | --- | --- | --- |
 | BB42 · Payment handover race | #44 | 6b34def |
