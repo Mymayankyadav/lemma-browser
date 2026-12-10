@@ -12,6 +12,8 @@ The narration fixture keeps a real Personal catalogue open behind its two tempor
 
 The four classes in the sample's automated fixture suite now have a four-minute deadline for setup and the test body, plus a separate 15-second deadline for teardown. A timeout reports the fixture and Android main-thread stacks. Window diagnostics have their own two-second deadline. The JVM regressions in `FixtureDeadlineTest` exercise an uninterruptible launch followed by another test, and a hung teardown after a primary assertion.
 
+On `566d0a14`, Reader reached its first zoom measurement and failed to find the page button. GeckoView 145 exposes HTML controls as virtual accessibility children and supplies their screen bounds. Its provider does not implement Android's text-search operation. The fixture now locates the exact visible button through those children, refreshes it, and reads its bounds for all six measurements. A host regression reproduced the original timeout, measured growth from 120 to 156 pixels, and rejected an unchanged width. The following new-tab Reader fixture now uses the same bounded launch of the real Personal catalogue. [API 35 log](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48456947227/job/148847457132)
+
 | Member | PR | Member head |
 | --- | --- | --- |
 | BB42 · Payment handover race | #44 | 6b34def |

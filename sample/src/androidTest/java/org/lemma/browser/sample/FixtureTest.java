@@ -649,7 +649,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testB31ReaderIsAvailableOnTheFirstPageOfANewTab() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) -> {
+        PersonalTabsFixture.withPageToolsCatalogue(getInstrumentation(), launchPageToolsHost(), (activity, context, snapshot) -> {
             clickPageMenu("New tab");
             String article = CATALOGUE + "b31-reader.html";
             enterAddress(activity, article);
@@ -860,21 +860,20 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     private int waitForLabelWidth(String label, int smallerThanExpected) {
-        long deadline = SystemClock.elapsedRealtime() + 8_000;
-        do {
-            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
-            if (root != null) {
-                for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(label)) {
-                    if (node.isVisibleToUser() && label.equals(String.valueOf(node.getText()))) {
-                        var bounds = new Rect();
-                        node.getBoundsInScreen(bounds);
-                        if (bounds.width() > Math.max(smallerThanExpected, 0)) return bounds.width();
-                    }
-                }
+        var bounds = new Rect();
+        int minimum = Math.max(smallerThanExpected, 0);
+        // Gecko exposes HTML controls as virtual children. Its NodeProvider has no text search.
+        boolean found = PersonalTabsFixture.findControl(getInstrumentation(), label, 8_000, Button.class, node -> {
+            if (!node.refresh() || !node.isVisibleToUser() || !node.isClickable()
+                    || !(TextUtils.equals(label, node.getText()) || TextUtils.equals(label, node.getContentDescription()))) {
+                return false;
             }
-            SystemClock.sleep(100);
-        } while (SystemClock.elapsedRealtime() < deadline);
-        throw new AssertionError("Missing or unchanged Gecko text geometry for " + label);
+            node.getBoundsInScreen(bounds);
+            return bounds.width() > minimum;
+        });
+        if (found) return bounds.width();
+        throw new AssertionError("Expected Gecko button '" + label + "' wider than " + minimum
+                + " px. Last bounds " + bounds);
     }
 
     public void testB31PinnedShortcutIntentsTargetTheBrowser() throws Exception {

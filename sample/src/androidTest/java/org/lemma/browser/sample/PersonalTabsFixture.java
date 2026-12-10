@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Isolates the Personal stores used by the instrumented tab and chrome fixtures. */
@@ -123,6 +124,13 @@ final class PersonalTabsFixture {
     static boolean findControl(Instrumentation instrumentation, String label, boolean click, long timeoutMs,
             Class<?> controlType) {
         String samplePackage = instrumentation.getTargetContext().getPackageName();
+        return findControl(instrumentation, label, timeoutMs, controlType,
+                node -> !click || activateFixtureControl(node, samplePackage));
+    }
+
+    static boolean findControl(Instrumentation instrumentation, String label, long timeoutMs,
+            Class<?> controlType, Predicate<AccessibilityNodeInfo> accept) {
+        String samplePackage = instrumentation.getTargetContext().getPackageName();
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
             AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
@@ -135,8 +143,9 @@ final class PersonalTabsFixture {
                     if (node.isVisibleToUser()
                             && (controlType == null || controlType.getName().equals(String.valueOf(node.getClassName())))
                             && (label.equals(String.valueOf(node.getText()))
-                            || label.equals(String.valueOf(node.getContentDescription())))) {
-                        if (!click || activateFixtureControl(node, samplePackage)) return true;
+                            || label.equals(String.valueOf(node.getContentDescription())))
+                            && accept.test(node)) {
+                        return true;
                     }
                     int children = Math.min(node.getChildCount(), 192 - queue.size());
                     for (int i = 0; i < children; i++) {
