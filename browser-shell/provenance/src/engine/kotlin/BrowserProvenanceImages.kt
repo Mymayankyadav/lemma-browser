@@ -14,6 +14,8 @@ import org.lemma.browser.lookups.ProvenancePageReview
 import org.lemma.browser.lookups.ProvenanceRun
 import org.lemma.browser.lookups.allowsImageProvenancePage
 import org.lemma.browser.lookups.provenanceReviewElements
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 
 data class SelectedProvenanceImage(
@@ -23,11 +25,14 @@ data class SelectedProvenanceImage(
 )
 
 /** Reads only the retained B30 owner gesture, in its originating image document. */
-class BrowserProvenanceImages(context: Context) {
+class BrowserProvenanceImages(context: Context, installOwnerMenu: (GeckoRuntime) -> GeckoResult<WebExtension>) {
+    constructor(context: Context) : this(context, { runtime ->
+        runtime.webExtensionController.ensureBuiltIn("resource://android/assets/lemma-owner-menu/", ProvenanceImageInbox.EXTENSION)
+    })
+
     init {
         BrowserRuntime.requireUiThread()
-        BrowserRuntime.engine(context, BrowserProfile.Personal).webExtensionController
-            .ensureBuiltIn("resource://android/assets/lemma-owner-menu/", ProvenanceImageInbox.EXTENSION)
+        installOwnerMenu(BrowserRuntime.engine(context, BrowserProfile.Personal))
             .accept({ it?.let(ProvenanceImageInbox::install) }, {})
     }
 

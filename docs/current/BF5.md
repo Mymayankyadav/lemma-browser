@@ -30,6 +30,10 @@ On `a7ae9170`, the full suite ran all 199 device cases with zero skips. The five
 
 The API 35 trace on `9ef30abe` identified the exact refusal: the extension API instance handling the request had no registered window actor. On `c884175c`, the owner-menu extension owns the registration across API instances. Both startup and a media bind ensure the actor exists. Closing the extension unregisters it and releases its resource alias. Version 1.5 makes the updated built-in extension available to existing profiles. The host regression starts with no actor registered, sends an owner media request and checks that repeated initialization and stale cleanup preserve the active registration. The 49 owner-menu and media tests passed, and Firefox exercised all six media pages with startup registration deliberately omitted. [Android registration failure](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48470992789/job/148894943602)
 
+On Android, the first media request on `c884175c` still failed. The follow-up trace showed the new registration collided with an existing `LemmaOwnerMenu` actor, and that actor accepted the selected frame’s authenticated bind. Image provenance had been installing the same built-in extension independently of the menu and media code. Gecko reloads the active extension when its Private browsing permission changes. [Android duplicate registration and existing actor result](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48473709040/job/148904080747)
+
+Image provenance now waits for the installation used by the owner menu and media controls. It attaches to the extension returned after Gecko finishes the permission change. Standalone provenance keeps its original permission behavior. In version 1.6, a packaged Gecko module tracks active owners and releases the actor when its last owner closes. All 51 owner-menu and media host tests passed. Firefox exercised both close orders and all six media pages. The Android test uses the same packaged module.
+
 | Member verification record | PR | Member head |
 | --- | --- | --- |
 | [BB42 · Payment handover race](BB42.md) | #44 | 6b34def |

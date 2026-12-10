@@ -22,6 +22,7 @@ import org.lemma.browser.shell.MenuAction
 import org.lemma.browser.shell.MenuContext
 import org.lemma.browser.shell.MenuGroup
 import org.lemma.browser.shell.MenuTarget
+import org.lemma.browser.shell.ensureMenuExtension
 import org.lemma.browser.shell.R
 
 sealed interface ProvenanceSelection {
@@ -36,7 +37,7 @@ class BrowserProvenance(
     private val newRun: (ProvenanceInput) -> ProvenanceRun,
     private val actions: ProvenanceActions,
 ) : AutoCloseable {
-    private val images = BrowserProvenanceImages(activity)
+    private val images = BrowserProvenanceImages(activity, ::ensureMenuExtension)
     private val findImage: (MenuContext) -> Unit = { findSource(ProvenanceSelection.Page(it)) }
     private var dialog: AlertDialog? = null
     private var run: ProvenanceRun? = null

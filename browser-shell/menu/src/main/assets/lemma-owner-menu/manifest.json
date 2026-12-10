@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Lemma owner menus",
-  "version": "1.5",
+  "version": "1.6",
   "browser_specific_settings": { "gecko": { "id": "owner-menu@lemma.invalid" } },
   "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "http://*/*", "https://*/*"],
   "experiment_apis": {

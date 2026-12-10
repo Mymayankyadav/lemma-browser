@@ -541,25 +541,33 @@ test('untrusted page events cannot establish an owner target or native commands'
 
 function menuExperiment(top) {
   const registrations = new Set();
-  const aliases = new Map();
   const closers = [];
-  let next = 0;
-  const env = { ExtensionAPI: class {}, Ci: { nsISubstitutingProtocolHandler: {} },
-    Services: { uuid: { generateUUID: () => `{${++next}}` }, io: { getProtocolHandler: () => ({
-      QueryInterface: () => ({ setSubstitution: (id, uri) => uri ? aliases.set(id, uri) : aliases.delete(id) }),
-    }) } },
-    ChromeUtils: {
-      registerWindowActor(name) { assert.ok(!registrations.has(name)); registrations.add(name); },
-      unregisterWindowActor(name) { assert.ok(registrations.delete(name)); },
+  const chrome = {
+    registerWindowActor(name, options) {
+      if (registrations.has(name)) {
+        throw new DOMException(`ChromeUtils.registerWindowActor: '${name}' actor is already registered.`, 'NotSupportedError');
+      }
+      assert.equal(options.child.esModuleURI, 'resource://android/assets/lemma-owner-menu/menu_child.mjs');
+      registrations.add(name);
     },
+    unregisterWindowActor(name) { assert.ok(registrations.delete(name)); },
   };
-  vm.runInNewContext(readFileSync(new URL('menu_api.js', menuAssets), 'utf8'), env);
-  const extension = { id: 'owner-menu@lemma.invalid', rootURI: 'resource://android/assets/lemma-owner-menu/',
-    callOnClose: closer => closers.push(closer),
+  const module = readFileSync(new URL('menu-registration.sys.mjs', menuAssets), 'utf8');
+  const shared = vm.runInNewContext(module.replace(/^export /gm, '') + '\n({ ACTOR, ensureActor })', { ChromeUtils: chrome });
+  chrome.importESModule = uri => {
+    assert.equal(uri, 'resource://android/assets/lemma-owner-menu/menu-registration.sys.mjs');
+    return shared;
+  };
+  const newExtension = () => ({ id: 'owner-menu@lemma.invalid', callOnClose: closer => closers.push(closer),
     tabManager: { get: id => { assert.equal(id, 7); return { browser: { browsingContext: top } }; } },
-  };
-  return { registrations, aliases, closers, extension,
-    api: () => new env.lemmaOwnerMenu(extension).getAPI({ extension }).lemmaOwnerMenu };
+  });
+  const extension = newExtension();
+  const script = readFileSync(new URL('menu_api.js', menuAssets), 'utf8');
+  return { registrations, closers, extension, newExtension, api(owner = extension) {
+    const env = { ExtensionAPI: class {}, ChromeUtils: chrome };
+    vm.runInNewContext(script, env);
+    return new env.lemmaOwnerMenu(owner).getAPI({ extension: owner }).lemmaOwnerMenu;
+  } };
 }
 
 test('an owner request can bind a paused player before registration and share its lifetime with later API callers', async () => {
@@ -588,15 +596,51 @@ test('an owner request can bind a paused player before registration and share it
   e.document.nodePrincipal.originAttributes.privateBrowsingId = 1;
   assert.equal(await secondApi.bindMedia(7, 0), false);
   assert.equal(host.closers.length, 1);
-  assert.equal(host.aliases.size, 1);
   host.closers[0].close();
   assert.equal(host.registrations.size, 0);
-  assert.equal(host.aliases.size, 0);
   secondApi.initialize();
   host.closers[0].close();
   assert.equal(host.registrations.size, 1);
-  assert.equal(host.aliases.size, 1);
   host.closers[1].close();
+});
+
+test('overlapping extension installs can close in either order while the other can still bind', async () => {
+  for (const reverse of [false, true]) {
+    const e = engine();
+    const host = menuExperiment({ currentWindowGlobal: { getActor(name) {
+      assert.ok(host.registrations.has(name));
+      return { sendQuery: (name, data) => e.actor.receiveMessage({ name, data }) };
+    } } });
+    const first = host.api();
+    const second = host.api(host.newExtension());
+    first.initialize();
+    assert.equal(await second.bindMedia(7, 0), true);
+    const [closing, remaining] = reverse ? [...host.closers].reverse() : host.closers;
+    closing.close();
+    closing.close();
+    assert.equal(await (reverse ? first : second).bindMedia(7, 0), true);
+    assert.equal(host.closers.length, 2);
+    remaining.close();
+    assert.equal(host.registrations.size, 0);
+  }
+});
+
+test('using an already registered actor leaves its existing owner responsible for cleanup', async () => {
+  const e = engine();
+  const host = menuExperiment({ currentWindowGlobal: { getActor(name) {
+    assert.ok(host.registrations.has(name));
+    return { sendQuery: (name, data) => e.actor.receiveMessage({ name, data }) };
+  } } });
+  host.registrations.add('LemmaOwnerMenu');
+  const caller = host.api();
+  caller.initialize();
+  assert.equal(await caller.bindMedia(7, 0), true);
+  assert.equal(host.closers.length, 0);
+  host.registrations.clear();
+  assert.equal(await caller.bindMedia(7, 0), true);
+  assert.equal(host.closers.length, 1);
+  host.closers[0].close();
+  assert.equal(host.registrations.size, 0);
 });
 
 test('only the reporting media frame and its own top document participate', async () => {
