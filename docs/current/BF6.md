@@ -11,6 +11,17 @@ BF5 landed on main at `1f0e94c0`. The continuation merged that commit into the B
 - `Bf4PasskeyTlsFixture.kt` serves both Companion HTTPS pages and ranged media requests through the pinned fixture. `FixtureTest.java` retains all 158 distinct JUnit 3 tests from its two parents. Its B18 fullscreen test checks the delayed Send acknowledgement before tapping the mounted Gecko page. The B31 and B32 tests and six B32/B36/B39 Kotlin fixtures access the Personal shell inside the Companion wrapper. The original assertions still run.
 - Self-review found that the merged sample disabled the Private switcher on API 26–28. The sample now registers the Private entry on every supported API, leaving authentication and the unsupported-runtime explanation to `PrivateTabsActivity`. `testPersonalSwitcherRoutesToPrivateOnEverySupportedApi` follows the Personal switcher entry and checks its destination without starting a private Gecko session.
 
+### Verification after the base merge
+
+| Requirement | Evidence on the integrated implementation at `59757b94` |
+| --- | --- |
+| Merge order and scope | The second parents of `143dcbd3` and `60900c83` are B34 `3425e0ae` and B35 `33d695e8`. Merge `8680c8ff` adds BF5 `1f0e94c0`. The diff against main passed the [scope gate](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48496039818) and changes no protected paths. |
+| Host tests | The wrapper checksum matched. `./gradlew --dependency-verification strict :testing:check :testing:jar` passed all 44 tasks. The gate and merge-bot suites passed 21 tests. Kotlin 2.2.21 with JUnit 4.13.2 passed all 39 focused Companion, drawing and marks tests. |
+| Contracts | The checked-in JSON files match OS-L46 commit `8b92b948da173aee861ccdcd605f867fb7e44fa2`. On the JVM, the production validators accepted or refused all 38 applicable B34 examples and all 32 B35 examples as specified. Both optional-quote checks passed. The B34 harness read the fixture files from disk. |
+| Android and self-review | The [arm64 build](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48496089516/job/148978919841) produced a 220,238,926-byte APK against the 238,261,788-byte limit. The second independent code review found no blocking issue after the Private entry fix. |
+
+Two checks remained unverified on that implementation head. Cloud unit-lint stopped before Android compilation when the pinned GeckoView POM returned HTTP 403. The [API 35 job](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48496089516/job/148978919761) received HTTP 502 downloading Gradle and ran zero tests. The current head's build and device results are tracked on [PR #50](https://github.com/Mymayankyadav/lemma-browser/pull/50/checks).
+
 ## Merge resolutions
 
 - `FixtureTest.java` retains the B38 research tests and all B35 drawing, capture and mark entry points.
@@ -44,7 +55,7 @@ BF5 landed on main at `1f0e94c0`. The continuation merged that commit into the B
 
 The Gradle wrapper checksum, `:testing:check`, and `:testing:jar` passed. Seven Companion Chromium tests and 37 Companion, drawing and Watch JVM tests passed locally. Android compilation stopped when the Cloud instance received HTTP 403 fetching the pinned GeckoView POM from Mozilla Maven.
 
-The [full API 35 run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48373262251) passed the APK budget and failed instrumentation. The [filtered run on 729cdeb6](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48381910358) passed Companion modes and Hand-off across Activity recreation. Redaction, HTTPS-only chips, local staging, and Send after a failed chat launch still failed on that head. BF5 integration and a green full run are pending.
+The [full API 35 run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48373262251) passed the APK budget and failed instrumentation. The [filtered run on 729cdeb6](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48381910358) passed Companion modes and Hand-off across Activity recreation. Redaction, HTTPS-only chips, local staging, and Send after a failed chat launch still failed on that pre-BF5 head.
 
 The [filtered run on 465845d4](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48384323053) passed Send after a failed chat launch and B35 marks. The drawing and staging cases reached capture. JPEG redaction, a local element chip, a whole-page chip while listening, and the frozen drawing frame still failed on that head.
 
