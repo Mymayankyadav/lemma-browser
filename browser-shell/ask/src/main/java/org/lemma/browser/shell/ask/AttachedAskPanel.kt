@@ -26,7 +26,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
     private val pins = PinnedAnswers(activity.applicationContext)
     private var attachment: Attachment? = null
     private var version = 0L
-    private var busy = false
+    private var pendingMessage: AskOwnerMessage? = null
     private var closed = false
     private var pinList: AlertDialog? = null
     var status: Int? = null
@@ -49,7 +49,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         if (chat === previous?.chat && (chat == null || previous?.answers != null)) return
         val current = chat?.let(::Attachment)
         attachment = current
-        busy = false
+        pendingMessage = null
         version++
         panel.hide()
         clearStatus()
@@ -70,19 +70,22 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
 
     fun send(question: String, accepted: () -> Unit) {
         val chat = attachment?.chat ?: return
-        if (busy) return
+        if (pendingMessage != null) return
         val event = ownerMessage(chat.sessionId, addressBarInput(question)) ?: return
         if (attachment?.answers == null) attach(chat)
         val current = attachment?.takeIf { it.chat === chat && it.answers != null } ?: return
-        busy = true
-        val request = ++version
+        pendingMessage = event
         showStatus(R.string.ask_waiting)
         val complete = { ok: Boolean ->
             ui.post {
-                if (attachment === current) {
-                    busy = false
-                    if (ok) accepted()
-                    if (!ok && version == request) showStatus(R.string.ask_send_failed)
+                if (attachment === current && pendingMessage === event) {
+                    pendingMessage = null
+                    if (ok) {
+                        if (status == R.string.ask_waiting && statusChanged != null) clearStatus()
+                        accepted()
+                    } else if (status == R.string.ask_waiting) {
+                        showStatus(R.string.ask_send_failed)
+                    }
                 }
             }
             Unit
@@ -134,8 +137,14 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
     private fun pinError() = Toast.makeText(activity, R.string.ask_pin_failed, Toast.LENGTH_SHORT).show()
 
     private fun showStatus(message: Int) {
+        if (message == R.string.ask_waiting && statusChanged != null) {
+            // The open omnibox shows send progress. Leave the web viewport and any existing answer in place.
+            if (status != null) panel.hide()
+        } else {
+            version++
+            panel.showStatus(message)
+        }
         status = message
-        panel.showStatus(message)
         statusChanged?.invoke(message)
     }
 

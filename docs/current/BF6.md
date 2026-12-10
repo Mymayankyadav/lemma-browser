@@ -2,6 +2,28 @@
 
 B34 adds the Companion's Live and Hand-off modes. B35 connects drawing attachments and read-only marks to the Companion. The landing branch merges B34 at `3425e0a` and B35 at `33d695e`, in order, from main at `84d1985`.
 
+## Device continuation after BF5
+
+Agent: `chat-325337#82g0`.
+
+The source for this round is `eb1ef3276fbc06c3a7884fda0a569fd557403444`, which already contains BF5's main merge. Every existing test and fixture is preserved byte for byte. No deadline, assertion, filter implementation, workflow, dependency or protected path changed.
+
+The [attempt-2 instrumentation log](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48497275667/job/148985027429) and archived XML distinguish the three reported failures. The browser-core APK completed eight cases successfully. The sample expected 211 cases and recorded 110 before the emulator process segfaulted; its runner reported 109 completed cases plus the interrupted B39 case. B18 and B35 have assertion traces, while B39 has an empty failure element. The [APK budget job](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48497275667/job/148985028053) passed.
+
+| Device case | Cause and production change |
+| --- | --- |
+| `FixtureTest#testB18AnswerArrivingInFullscreenAppearsAfterExit` | Sending displayed the waiting status in both the modal omnibox and the answer panel, resizing the covered Gecko viewport and leaving the inline waiting panel after acknowledgement. Pending progress now stays in the active omnibox and clears on its matching acknowledgement. A real answer and its pin callbacks keep their presentation generation; a message identity guards the send completion. Early replies, rejected drafts, retry errors and the standalone inline-status host retain their behavior. The prior focus-only candidate did not fix the device failure and has been removed. The new device run must validate the layout correction. |
+| `FixtureTest#testB35DrawnCaptureRedactsBeforeEncoding` | Closing the keyboard or changing the dock can invalidate Send's geometry read. Live previously required that temporary geometry before retaining the committed drawing IDs, even though the frozen capture had its own valid anchor. Shared element IDs now remain bound to the authenticated Companion document generation. A new document or revoked owner permit still invalidates preparation. Every effect still requires a fresh page, the exact shared IDs and names, a unique visible BF4 result, secure-region and native-surface checks, and guarded, audited dispatch. |
+| `FixtureTest#testB39MiniDownloadUsesPickerAndSharedLibrary` | The recorded failure coincides with the emulator process crash, without a test assertion. The mini, destination picker and Library production paths match merged BF5. The unchanged device case verifies both save modes, the real Android picker, file contents, and the same URI from the mini snackbar and Library. |
+
+The [first three-case check](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48511395860/job/149030805584) on `bfc8338773efd54c31eb70ff9bfba063c1b88ea1` completed all three cases without skips. B35 and B39 passed. B18 still failed while finding the rendered fullscreen button, so restoring focus was insufficient. The follow-up removes that focus-only change and corrects the pending-status lifecycle before requesting a new check. There was no unchanged-head retry.
+
+Two independent code reviews of the follow-up found no blocking issue. They checked the previous answer and its asynchronous pin callbacks, early replies, duplicate or stale send callbacks, detach/reattach, failed sends and retries, and the standalone host. The member merge order, BF5 ancestry, security checks and all test blobs survive.
+
+Local checks passed: the wrapper checksum; 21 gate and merge-bot cases; seven mini boundary/download cases; 24 Watch transport/guard cases; seven SQLite Library cases; 12 Java Library cases; and the production fixture-server contract. The canonical unit-lint command was attempted but could not download the pinned Gradle 8.13 distribution. This environment has no Android SDK, KVM or usable Chromium binary, so Android builds, JVM Gradle suites and device verification depend on CI.
+
+The follow-up three-case `e2e-check` is pending. The final full-run head and result will be recorded under Current verification on [PR #50](https://github.com/Mymayankyadav/lemma-browser/pull/50). Ready requires a completed green full run on that exact head.
+
 ## Integration with BF5
 
 BF5 landed on main at `1f0e94c0`. The continuation merged that commit into the B34/B35 branch. The [B34 verification table](B34.md) and [B35 verification table](B35.md) map the individual Done criteria to their production paths and tests.
