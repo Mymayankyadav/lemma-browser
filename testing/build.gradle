@@ -219,6 +219,16 @@ def pageMapAssertionTest = tasks.register('pageMapAssertionTest', Exec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def secureFillBrowserRegressionTest = tasks.register('secureFillBrowserRegressionTest', Exec) {
+    group = 'verification'
+    description = 'Checks secure-label deltas and spaced credential masking in a real browser.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test',
+        '--test-name-pattern=a masked OTP classification change|spaced flex groups of a card number',
+        'tests/secure-fill/secure-fill.test.mjs', 'tests/pagemap/page-map.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
 def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
     group = 'verification'
     description = 'Checks the GET-only listener and closed lookup schema.'
@@ -380,7 +390,7 @@ def b40Checks = [
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
-        secureFillRegressionTest, pageMapAssertionTest,
+        secureFillRegressionTest, pageMapAssertionTest, secureFillBrowserRegressionTest,
         classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck, mediaInfoTest)
     dependsOn(companionPageMapTest, companionDrawingTest)
