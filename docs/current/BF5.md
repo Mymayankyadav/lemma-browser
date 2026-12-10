@@ -22,6 +22,7 @@ All five B31 cases passed together on `54b8ff11`, including the six real zoom me
 - The page-tools fixture requests focus for its own monitored task and requires that exact activity to gain focus within 15 seconds. The pinned-shortcut case waits for both its launcher and Gecko activity to be destroyed. A host regression rejected a refused foreground request and exercised delayed destruction.
 - The Hindi/PDF fixture now responds to the first Save's real notification-permission prompt before closing its browser. Download tests that require a first request can start with a previously denied test installation and still exercise Android’s Allow or Don’t allow button. The host regression reproduced both B33 failures and passed 19 scenarios covering fresh, previously denied and already-granted notification permissions.
 - Forward from native home uses the committed page and Gecko’s back-navigation signal when an indexed history update lags behind the location change. The regression exercises empty and stale history snapshots, including duplicate URLs.
+- The media fixture traverses native and virtual accessibility children to find the labeled controls, including the page’s seek button. Its Save options assertion now identifies the media page, operation and visible controls if the sheet does not appear.
 
 | Member | PR | Member head |
 | --- | --- | --- |

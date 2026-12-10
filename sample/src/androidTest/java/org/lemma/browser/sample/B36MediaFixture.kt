@@ -75,14 +75,14 @@ object B36MediaFixture {
                     }
                     available
                 }
-                openOptions(instrumentation)
+                openOptions(instrumentation, id)
                 val why = activity.getString(ShellR.string.browser_media_why)
                 val direct = activity.getString(ShellR.string.browser_media_save_video_file)
                 val offered = activity.getString(ShellR.string.browser_media_site_download)
                 if (id == "direct-ask") {
                     check(has(instrumentation, offered)) { "The licensed fixture's download link was missing" }
                     verifyAskAndDownload(activity, instrumentation, direct, tls.origin.toASCIIString())
-                    openOptions(instrumentation)
+                    openOptions(instrumentation, "direct-ask captions after download")
                     click(instrumentation, "Save captions as text")
                     val transcript = checkNotNull(captions.poll(12, TimeUnit.SECONDS))
                     check(transcript.pageUrl == url.toASCIIString())
@@ -112,7 +112,7 @@ object B36MediaFixture {
         click(instrumentation, direct)
         await("the first Ask confirmation") { has(instrumentation, ask) }
         B30MenuFixture.clickDialogButton(instrumentation, activity.getString(android.R.string.cancel))
-        openOptions(instrumentation)
+        openOptions(instrumentation, "direct-ask after cancelling the first confirmation")
         click(instrumentation, direct)
         await("a second independent Ask confirmation") { has(instrumentation, ask) }
         B30MenuFixture.clickDialogButton(instrumentation, save)
@@ -164,9 +164,9 @@ object B36MediaFixture {
             openMenuItem(instrumentation, activity.getString(ShellR.string.library_downloads))
             val complete = activity.getString(ShellR.string.library_complete)
             await("the completed $name row in Library Downloads") {
-                instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(name).orEmpty().any { node ->
+                visibleNodes(instrumentation).any { node ->
                     val lines = node.contentDescription?.toString()?.lines().orEmpty()
-                    node.isVisibleToUser && lines.firstOrNull() == name && lines.lastOrNull() == complete
+                    lines.firstOrNull() == name && lines.lastOrNull() == complete
                 }
             }
             click(instrumentation, activity.getString(ShellR.string.library_back))
@@ -195,7 +195,7 @@ object B36MediaFixture {
             await("the player to seek to two seconds") {
                 titleIs(activity, instrumentation, "B36 direct Ask at two seconds")
             }
-            openOptions(instrumentation)
+            openOptions(instrumentation, "direct-ask after seeking to two seconds")
             click(instrumentation, "Save this moment")
             await("the captured moment on disk") {
                 directory.listFiles { file -> file.extension == "json" && file !in previous }.orEmpty().isNotEmpty()
@@ -231,9 +231,14 @@ object B36MediaFixture {
         return matches
     }
 
-    private fun openOptions(instrumentation: Instrumentation) {
+    private fun openOptions(instrumentation: Instrumentation, stage: String) {
         openMenuItem(instrumentation, "Save options…")
-        await("the media Save options sheet") { has(instrumentation, "Save this moment") }
+        try {
+            await("the media Save options sheet on $stage") { has(instrumentation, "Save this moment") }
+        } catch (failure: IllegalStateException) {
+            val labels = B30MenuFixture.visibleControlLabels(instrumentation)
+            throw IllegalStateException("${failure.message}. Visible controls: $labels", failure)
+        }
     }
 
     private fun openMenuItem(instrumentation: Instrumentation, label: String) {
@@ -255,9 +260,21 @@ object B36MediaFixture {
     }
 
     private fun any(instrumentation: Instrumentation, label: String, predicate: (AccessibilityNodeInfo) -> Boolean): Boolean =
-        instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label).orEmpty().any {
-            it.isVisibleToUser && (it.text?.toString() == label || it.contentDescription?.toString() == label) && predicate(it)
+        visibleNodes(instrumentation).any {
+            (it.text?.toString() == label || it.contentDescription?.toString() == label) && predicate(it)
         }
+
+    private fun visibleNodes(instrumentation: Instrumentation): Sequence<AccessibilityNodeInfo> = sequence {
+        // Gecko exposes the page's seek button as a virtual child. Native text searches skip it.
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@sequence
+        val pending = ArrayDeque<AccessibilityNodeInfo>()
+        pending.add(root)
+        while (pending.isNotEmpty()) {
+            val node = pending.removeFirst()
+            if (node.isVisibleToUser) yield(node)
+            for (index in 0 until node.childCount) node.getChild(index)?.let(pending::addLast)
+        }
+    }
 
     private fun await(description: String, detect: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + 12_000
