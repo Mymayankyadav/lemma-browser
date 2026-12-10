@@ -28,7 +28,7 @@ class ChromeNavigationTest {
             hasNativeHome = true
             entries = listOf(entry(0))
             currentIndex = 0
-            hasWebPage = true
+            recordLocation(entry(0).address)
         }
         assertTrue(state.canMove(back = true))
         assertTrue(state.list(back = true, homeTitle = "New tab").single().isHome)
@@ -79,14 +79,44 @@ class ChromeNavigationTest {
     @Test fun forwardFromHomeUsesTheFirstEntryEvenAfterJumpingFromTheEnd() {
         val state = NavigationState().apply {
             hasNativeHome = true
-            hasWebPage = true
+            recordLocation(entry(0).address)
             entries = listOf(entry(0), entry(1), entry(2))
             currentIndex = 2
             atNativeHome = true
         }
-        assertEquals(entry(0), state.firstForwardEntryFromHome())
+        assertEquals(entry(0), state.forwardJumpFromHome(entry(2).address))
         state.atNativeHome = false
-        assertNull(state.firstForwardEntryFromHome())
+        assertNull(state.forwardJumpFromHome(entry(2).address))
+    }
+
+    @Test fun forwardFromHomeUsesTheFirstDocumentWhileGeckoHistoryLagsBehindLocation() {
+        val catalogue = entry(0)
+        val book = entry(1)
+        val state = NavigationState().apply {
+            hasNativeHome = true
+            recordLocation(catalogue.address)
+            recordLocation(book.address)
+            atNativeHome = true
+        }
+        // The location changed to the book but no history snapshot has arrived yet.
+        assertEquals(catalogue.index, state.forwardJumpFromHome(book.address)?.index)
+        assertEquals(catalogue.address, state.forwardJumpFromHome(book.address)?.address)
+
+        // The first snapshot still has the catalogue selected. The live document is the book.
+        state.entries = listOf(catalogue)
+        state.currentIndex = catalogue.index
+        assertEquals(catalogue, state.forwardJumpFromHome(book.address))
+        assertNull(state.forwardJumpFromHome(catalogue.address))
+
+        // A later visit to the same URL still has a real Back entry.
+        state.canGoBack = true
+        assertEquals(catalogue, state.forwardJumpFromHome(catalogue.address))
+        state.entries = listOf(catalogue, catalogue.copy(index = 1))
+        state.currentIndex = 1
+        assertEquals(catalogue, state.forwardJumpFromHome(catalogue.address))
+
+        state.resetWebHistory()
+        assertNull(state.forwardJumpFromHome(book.address))
     }
 
     @Test fun scrollNeedsSustainedMotionAndRevealsChromeAtTheTop() {

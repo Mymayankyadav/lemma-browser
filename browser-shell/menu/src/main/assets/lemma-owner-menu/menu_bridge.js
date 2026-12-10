@@ -4,9 +4,33 @@
   let port;
   let shown = true;
 
+  let imagePort;
+  let imageToken;
+
+  function rememberImage(token) {
+    if (browser.extension.inIncognitoContext || token === imageToken && imagePort) return;
+    if (!imagePort) {
+      const route = browser.runtime.connect({ name: 'lemma-provenance-image' });
+      imagePort = route;
+      route.onDisconnect.addListener(() => { if (imagePort === route) imagePort = null; });
+      route.onMessage.addListener(command => {
+        if (imagePort !== route || command.token !== imageToken) return;
+        globalThis.lemmaOwnerMenuCommand?.(JSON.stringify(command), reply => {
+          if (imagePort === route && command.token === imageToken) route.postMessage({ token: command.token, reply });
+        });
+      });
+    }
+    imageToken = token;
+    imagePort.postMessage({ token });
+  }
+
   function retire(current) {
     if (port !== current) return;
     port = null;
+    const image = imagePort;
+    imagePort = null;
+    imageToken = null;
+    image?.disconnect();
     globalThis.lemmaOwnerMenuCommand?.('{"operation":"release"}', () => {});
   }
 
@@ -32,7 +56,11 @@
 
   // Only the isolated actor for a trusted context gesture needs a native port.
   globalThis.lemmaOwnerMenuPost = value => {
-    if (shown && typeof value === 'string') (port ?? connect()).postMessage(value);
+    if (!shown || typeof value !== 'string') return;
+    (port ?? connect()).postMessage(value);
+    let target;
+    try { target = JSON.parse(value); } catch { return; }
+    if (target?.type === 'context' && target.targetType === 'image' && target.live) rememberImage(target.token);
   };
   addEventListener('pageshow', () => { shown = true; });
   addEventListener('pagehide', () => {

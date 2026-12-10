@@ -15,6 +15,7 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import org.lemma.browser.shell.R
 import java.io.File
 import java.io.FileNotFoundException
@@ -32,7 +33,9 @@ internal class DownloadFiles(private val context: Context) {
         fun output(offset: Long = 0): OutputStream
         fun snapshotIdentity(): String? = fileIdentity
         @Throws(IOException::class)
-        fun publish(): Saved
+        fun publish(): Saved = publish(null)
+        @Throws(IOException::class)
+        fun publish(beforePublish: BeforeDownloadPublish?): Saved
         fun discard()
     }
 
@@ -41,6 +44,27 @@ internal class DownloadFiles(private val context: Context) {
     fun create(id: String, name: String, mime: String): Pending =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) createScoped(name, mime)
         else createLegacy(id, name)
+
+    fun document(uri: Uri, name: String): Pending {
+        require(DocumentsContract.isDocumentUri(context, uri))
+        return object : Pending {
+            override val location = uri.toString()
+            override fun output(offset: Long): OutputStream {
+                require(offset == 0L)
+                return resolver.openOutputStream(uri, "wt") ?: throw IOException("Could not open document")
+            }
+            override fun publish(beforePublish: BeforeDownloadPublish?): Saved {
+                check(beforePublish == null)
+                val displayName = runCatching {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
+                }.getOrNull()
+                return Saved(location, displayName?.let(::downloadFileName) ?: name)
+            }
+            override fun discard() { DocumentsContract.deleteDocument(resolver, uri) }
+        }
+    }
 
     @TargetApi(Build.VERSION_CODES.Q)
     private fun createScoped(name: String, mime: String): Pending {
@@ -68,11 +92,13 @@ internal class DownloadFiles(private val context: Context) {
                     throw error
                 }
             }
-            override fun publish(): Saved {
-                val published = resolver.update(uri, ContentValues().apply {
-                    put(MediaStore.Downloads.IS_PENDING, 0)
-                }, null, null) == 1
-                if (!published) throw IOException("Could not publish download")
+            override fun publish(beforePublish: BeforeDownloadPublish?): Saved {
+                publishDownload(location, beforePublish) {
+                    val published = resolver.update(uri, ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }, null, null) == 1
+                    if (!published) throw IOException("Could not publish download")
+                }
                 val savedName = runCatching {
                     resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use {
                         if (it.moveToFirst()) it.getString(0) else null
@@ -133,7 +159,7 @@ internal class DownloadFiles(private val context: Context) {
                 }
             }
 
-            override fun publish(): Saved {
+            override fun publish(beforePublish: BeforeDownloadPublish?): Saved {
                 val identity = fileIdentity
                 if (!LegacyDownloadFile.matches(partial, identity)) throw IOException("Pending download changed")
                 val base = name.substringBeforeLast('.', name)
@@ -141,14 +167,19 @@ internal class DownloadFiles(private val context: Context) {
                 var suffix = 0
                 var file = File(partial.parentFile, name)
                 while (!file.createNewFile()) file = File(partial.parentFile, "$base (${++suffix})$extension")
+                val finalLocation = Uri.fromFile(file).toString()
+                val reservation = LegacyDownloadFile.identity(file)
                 try {
-                    Files.move(partial.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                    publishDownload(finalLocation, beforePublish) {
+                        if (!LegacyDownloadFile.matches(file, reservation)) throw IOException("Download destination changed")
+                        Files.move(partial.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                        if (!LegacyDownloadFile.matches(file, identity)) throw IOException("Published download changed")
+                    }
                 } catch (error: Exception) {
-                    file.delete()
+                    LegacyDownloadFile.delete(file, reservation)
                     throw error
                 }
-                if (!LegacyDownloadFile.matches(file, identity)) throw IOException("Published download changed")
-                return Saved(Uri.fromFile(file).toString(), file.name, identity)
+                return Saved(finalLocation, file.name, identity)
             }
             override fun discard() {
                 LegacyDownloadFile.delete(partial, fileIdentity)
@@ -181,6 +212,10 @@ internal class DownloadFiles(private val context: Context) {
     }
 
     fun discardUnpublished(record: DownloadRecord) {
+        documentUri(record.location)?.let {
+            DocumentsContract.deleteDocument(resolver, it)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             mediaUri(record.location)?.let { resolver.delete(it, "${MediaStore.Downloads.IS_PENDING} = 1", null) }
         } else {
@@ -190,6 +225,7 @@ internal class DownloadFiles(private val context: Context) {
 
     fun republish(record: DownloadRecord): Pending? {
         if (!record.readyToPublish) return null
+        documentUri(record.location)?.let { return it.takeIf(::readable)?.let { uri -> document(uri, record.name) } }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             mediaUri(record.location)?.takeIf {
                 try { readable(it) } catch (_: FileNotFoundException) { false }
@@ -205,6 +241,7 @@ internal class DownloadFiles(private val context: Context) {
 
     fun uri(record: DownloadRecord): Uri? {
         if (record.state != DownloadState.COMPLETE) return null
+        documentUri(record.location)?.let { return it }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) mediaUri(record.location)
         else legacyFileUri(record.location)?.takeIf { LegacyDownloadFile.matches(it, record.fileIdentity) }
             ?.let { CameraCaptureProvider.downloadUri(context, record.id, it, record.mimeType, checkNotNull(record.fileIdentity)) }
@@ -214,6 +251,7 @@ internal class DownloadFiles(private val context: Context) {
 
     fun delete(record: DownloadRecord): Boolean {
         if (record.state != DownloadState.COMPLETE) return false
+        documentUri(record.location)?.let { return DocumentsContract.deleteDocument(resolver, it) }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             val file = legacyFileUri(record.location) ?: return false
             return LegacyDownloadFile.delete(file, record.fileIdentity)
@@ -230,6 +268,10 @@ internal class DownloadFiles(private val context: Context) {
         it.scheme == "content" && it.authority == "media" &&
             it.pathSegments.size == 3 && it.pathSegments[1] == "downloads" &&
             it.lastPathSegment?.toLongOrNull()?.let { id -> id >= 0 } == true
+    }
+
+    private fun documentUri(location: String?): Uri? = location?.let(Uri::parse)?.takeIf {
+        it.scheme == "content" && DocumentsContract.isDocumentUri(context, it)
     }
 
     private fun legacyFileUri(location: String?): File? {
@@ -250,6 +292,16 @@ internal fun legacyDownloadChild(name: String): File? {
     val root = legacyDownloadsDirectory()
     val child = File(root, name)
     return child.takeIf { it.canonicalFile == child }
+}
+
+internal fun DownloadRecord.openWarning(context: Context): String? {
+    val label = when (risk) {
+        DownloadRisk.APK -> R.string.library_risk_apk
+        DownloadRisk.SCRIPT -> R.string.library_risk_script
+        null -> return null
+    }
+    val host = sourceHost.ifBlank { context.getString(R.string.library_unknown_source) }
+    return name + "\n" + context.getString(R.string.library_item_details, context.getString(label), host)
 }
 
 internal fun openDownload(activity: Activity, record: DownloadRecord, uri: Uri, action: DownloadFileAction): Boolean {

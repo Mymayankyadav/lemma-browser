@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction
+        android:key="image_provenance_blocked_origins"
+        android:title="@string/provenance_blocked_origins"
+        android:description="@string/provenance_blocked_origins_description"
+        android:restrictionType="string" />
+    <restriction android:key="image_provenance_phone_enrollment" android:restrictionType="bundle"
+        android:title="@string/provenance_enrollment">
+        <restriction android:key="owner_id" android:title="@string/provenance_owner_id" android:restrictionType="string" />
+        <restriction android:key="phone_id" android:title="@string/provenance_phone_id" android:restrictionType="string" />
+        <restriction android:key="session_id" android:title="@string/provenance_session_id" android:restrictionType="string" />
+        <restriction android:key="rules_key_id" android:title="@string/provenance_rules_key" android:restrictionType="string" />
+        <restriction android:key="rules_spki_base64" android:title="@string/provenance_rules_spki" android:restrictionType="string" />
+        <restriction android:key="approval_key_id" android:title="@string/provenance_approval_key" android:restrictionType="string" />
+        <restriction android:key="approval_spki_base64" android:title="@string/provenance_approval_spki" android:restrictionType="string" />
+    </restriction>
+    <restriction android:key="image_provenance_site_grants" android:restrictionType="bundle_array"
+        android:title="@string/provenance_site_grants">
+        <restriction android:key="grant" android:restrictionType="bundle" android:title="@string/provenance_site_grant">
+            <restriction android:key="statement_base64" android:title="@string/provenance_grant_frame" android:restrictionType="string" />
+            <restriction android:key="rules_signature_base64" android:title="@string/provenance_grant_signature" android:restrictionType="string" />
+            <restriction android:key="approval_signature_base64" android:title="@string/provenance_approval_signature" android:restrictionType="string" />
+        </restriction>
+    </restriction>
+    <restriction android:key="image_provenance_revoked_grant_ids" android:restrictionType="string"
+        android:title="@string/provenance_revoked_ids" />
+</restrictions>

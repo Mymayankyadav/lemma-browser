@@ -24,6 +24,12 @@ import java.util.concurrent.TimeUnit;
 import kotlin.Unit;
 
 public final class B33DownloadTestHooks {
+    public static void resetNotificationRequest(DownloadController controller) throws ReflectiveOperationException {
+        Field asked = DownloadController.class.getDeclaredField("askedNotificationPermission");
+        asked.setAccessible(true);
+        asked.setBoolean(controller, false);
+    }
+
     public static void enqueueFailedPdf(DownloadController controller, String address, String title) {
         controller.enqueuePagePdf(address, title, new InputStream() {
             @Override public int read() throws IOException { throw new IOException("Synthetic PDF read failure"); }

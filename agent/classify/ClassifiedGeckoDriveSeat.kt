@@ -4,8 +4,10 @@ package org.lemma.browser.agent.classify
 import android.app.Activity
 import android.view.View
 import android.view.WindowManager
+import org.json.JSONObject
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
+import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.DriveGuard
 import org.lemma.browser.agent.DriveLifecycle
@@ -20,10 +22,12 @@ import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepResult
+import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.collect.CollectionPage
 import org.lemma.browser.agent.collect.captureCollectionPage
+import org.lemma.browser.agent.media.resolveMediaApp
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.approvals.DriveSetupSelection
@@ -99,7 +103,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     internal class GuardedNetwork(val owner: NetworkGuard, val scope: DriveScope, val watchSession: Boolean = true)
 
-    private class MapRead(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState) {
+    private class MapRead(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState, val mediaInfo: Boolean) {
         val reply = CompletableFuture<MappedPage>()
         var pending: CompletableFuture<GuardedPage>? = null
         var deadline: AutoCloseable? = null
@@ -177,7 +181,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
         val binding = browser.readBinding()
         if (binding == null || reading != null || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
-        val job = MapRead(binding, runner.state)
+        val job = MapRead(binding, runner.state, request.mediaInfo)
         reading = job
         job.deadline = scheduler.after(15_000) { finishRead(job, null) }
         val beforeRead: (() -> CompletableFuture<Boolean>)? = if (request.scope == PageScope.ELEMENT) {
@@ -191,6 +195,17 @@ class ClassifiedGeckoDriveSeat internal constructor(
             if (job.reply.isCancelled) scheduler.dispatch { finishRead(job, null) }
         }
         return job.reply
+    }
+
+    /** Returns the OS-L46 shape after the existing guarded and audited page read. */
+    fun readMediaInfo(): CompletableFuture<JSONObject> {
+        val binding = browser.readBinding() ?: return failed("Drive cannot read media")
+        return read(PageRead.mediaInfo()).thenApply { page ->
+            val media = page.data.getJSONArray("media")
+            val appLink = resolveMediaApp(activity, binding.context.page.toASCIIString()) != null
+            for (index in 0 until media.length()) media.getJSONObject(index).put("app_link", appLink)
+            JSONObject().put("media", media)
+        }
     }
 
     private fun outline(job: MapRead, request: PageRead): CompletableFuture<Boolean> =
@@ -223,16 +238,27 @@ class ClassifiedGeckoDriveSeat internal constructor(
                 page.screenshot?.recycle()
                 job.reply.completeExceptionally(IllegalStateException("The collection page or session changed"))
             } else {
-                runCatching { captureCollectionPage(job.binding, page.data) }.getOrNull()?.let { selected ->
-                    collectionSelections[page.data.getString("id")] = selected
-                    while (collectionSelections.size > 64) collectionSelections.remove(collectionSelections.keys.first())
+                if (!job.mediaInfo) {
+                    runCatching { captureCollectionPage(job.binding, page.data) }.getOrNull()?.let { selected ->
+                        collectionSelections[page.data.getString("id")] = selected
+                        while (collectionSelections.size > 64) collectionSelections.remove(collectionSelections.keys.first())
+                    }
                 }
                 if (!job.reply.complete(page)) page.screenshot?.recycle()
             }
         }
         try {
-            audit.completeMapRead(job.binding.context, result?.page, publication, audited)
-        } catch (_: RuntimeException) {
+            val context = job.binding.context
+            if (job.mediaInfo) {
+                val page = result?.page?.takeIf { publication != null && it.snapshotProof === publication.snapshot }
+                page?.sourceProof = publication?.sourceProof
+                audit.record(DriveAuditEvent(context.step.kind, context.tabId, page?.displayOrigin(context.page),
+                    if (page == null) StepOutcome.BLOCKED else StepOutcome.APPLIED, DriveStep.MediaInfo.action))
+                if (page == null) audited.completeExceptionally(IllegalStateException("Media read was blocked"))
+                else audited.complete(page)
+            } else audit.completeMapRead(context, result?.page, publication, audited)
+        } catch (failure: RuntimeException) {
+            audited.completeExceptionally(failure)
             runner.stop()
         }
     }

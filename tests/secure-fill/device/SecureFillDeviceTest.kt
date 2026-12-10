@@ -5,7 +5,6 @@ import android.app.Instrumentation
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
-import android.test.ActivityInstrumentationTestCase2
 import android.util.SparseArray
 import android.view.KeyEvent
 import android.view.autofill.AutofillValue
@@ -29,7 +28,7 @@ import java.util.concurrent.TimeUnit
 private const val SYNTHETIC_PASSWORD = "SyntheticFixturePassword"
 
 @Suppress("DEPRECATION")
-class SecureFillDeviceTest : ActivityInstrumentationTestCase2<MainActivity>(MainActivity::class.java) {
+class SecureFillDeviceTest : GuardedBrowserFixtureTest() {
     private val editorRefusedPrivately = CompletableFuture<Boolean>()
     private val replacementRequested = CompletableFuture<Unit>()
     private val passwordDelivered = CompletableFuture<Boolean>()

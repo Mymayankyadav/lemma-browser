@@ -6,6 +6,7 @@ import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -46,7 +47,6 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.lang.ref.WeakReference
-import java.text.DateFormat
 import java.util.concurrent.Executors
 import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
@@ -78,6 +78,7 @@ import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.features.MediaPlaybackService
 import org.lemma.browser.shell.features.downloadOrigin
 import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.HistoryControls
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.HistoryVisits
@@ -102,7 +103,24 @@ import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.OmniboxHostHooks
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.omnibox.OmniboxTab
+import org.lemma.browser.shell.tabs.MiniPersonalTab
+import org.lemma.browser.shell.tabs.geckoPersonalTab
 import org.lemma.browser.shell.omnibox.SuggestionProvider
+import org.lemma.browser.shell.settings.BrowserActivityActions
+import org.lemma.browser.shell.settings.BrowserDownloadSettings
+import org.lemma.browser.shell.settings.BrowserPreferences
+import org.lemma.browser.shell.settings.BrowserSettingsHost
+import org.lemma.browser.shell.settings.GeckoBrowserSettings
+import org.lemma.browser.shell.settings.Homepage
+import org.lemma.browser.shell.settings.PdfViewer
+import org.lemma.browser.shell.settings.TabSetting
+import org.lemma.browser.shell.settings.ToolbarShortcut
+import org.lemma.browser.shell.settings.openBrowserSettingsDialog
+import org.lemma.browser.shell.siteinfo.ClaudeSiteAccessHost
+import org.lemma.browser.shell.siteinfo.GeckoSiteInformation
+import org.lemma.browser.shell.pagetools.PageReaderHost
+import org.lemma.browser.shell.pagetools.PageTools
+import org.lemma.browser.shell.pagetools.pageToolRuntime
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.GeckoResult
@@ -137,7 +155,7 @@ class ManualTabView private constructor(
     showSwitcherInitially: Boolean = false,
     private val onSystemOwnerInvalidated: (ManualPageFeatures) -> Unit = {},
     private val onSystemOwnerReady: () -> Unit = {},
-) : LinearLayout(activity), AutoCloseable {
+) : LinearLayout(activity), AutoCloseable, BrowserActivityActions {
     private val profiles = ProfileManager(activity)
     private val downloadOwner = WeakReference(this)
     // Private activities never construct a personal history, memory, or pinned-answer store.
@@ -158,6 +176,7 @@ class ManualTabView private constructor(
     private val memories = if (privateMode) null else MemoryInboxControls(activity)
     private val answers = if (privateMode) null else AttachedAskPanel(activity, ::navigate)
     private val ask = if (privateMode) null else AskControls(activity, ::finishQuestion, ::sendQuestion)
+    val browserPreferences = BrowserPreferences.from(activity)
     private val chromePreferences = BrowserChromePreferences(activity)
     private val fullscreen = BrowserFullscreen(activity, privateMode)
     private var fullscreenPage: Page? = null
@@ -168,6 +187,14 @@ class ManualTabView private constructor(
     private var preferenceObserver: AutoCloseable? = null
     private var backRegistration: AutoCloseable? = null
     private var navigationDialog: AlertDialog? = null
+    private var settingsHost = BrowserSettingsHost()
+    private var claudeSiteAccessHost: ClaudeSiteAccessHost? = null
+    private var browserSettingsDialog: Dialog? = null
+    private var siteInformationDialog: Dialog? = null
+    private val downloadSettings = if (privateMode) null else BrowserDownloadSettings(
+        activity, browserPreferences,
+        readerAvailable = { PdfViewer.LEMMA_READER in settingsHost.downloads?.pdfViewers.orEmpty() },
+    ) { browserSettingsDialog?.window?.decorView }
     private val fullscreenControls = LinearLayout(activity).apply {
         visibility = GONE
         addView(button(R.string.browser_exit_fullscreen) { fullscreenPage?.browser?.exitFullScreen() })
@@ -199,6 +226,7 @@ class ManualTabView private constructor(
     private var privateLocked = privateMode && initiallyLocked
     private var switcherOpen = showSwitcherInitially
     private var badgeProvider: TabBadgeProvider? = null
+    private var miniTabs: MiniTabWindow? = null
     private var sendToWeb: ((List<SelectedTab>) -> Unit)? = null
     private var tabSettingsOpener: (() -> Unit)? = null
     private var movePending = false
@@ -212,7 +240,7 @@ class ManualTabView private constructor(
     private class CitedPages(val addresses: List<String>, var readingTab: String? = null)
     private val citedGroups = mutableMapOf<String, CitedPages>()
     private val popups = mutableListOf<Page>()
-    private val viewport = FrameLayout(activity)
+    private val viewport = GeckoPageFrame(activity)
     private val revealToolbar = button(R.string.browser_show_toolbar) { setAutoHidden(false) }.apply {
         setBackgroundResource(android.R.color.transparent)
         contentDescription = resources.getString(R.string.browser_show_toolbar)
@@ -262,6 +290,13 @@ class ManualTabView private constructor(
     private var attached: Page? = null
     private var lastForegroundTabId: String? = null
     private var closed = false
+    private val pageTools = PageTools(
+        activity, privateMode, MediaPlaybackService.narrationNotification(activity, privateMode),
+        savePdf = { attached?.let { downloadPage(PageStamp(it)) } },
+        shareLink = ::share, copyLink = ::copyText, notice = ::showNotice,
+        sendToReader = { PageReaderHost.sendToReader(this) },
+    )
+
     /** Register owner-supplied menu capabilities on the main thread. */
     val menuHost = MenuHost()
     val menuRegistry = MenuRegistry(menuHost)
@@ -319,6 +354,16 @@ class ManualTabView private constructor(
         if (privateMode || switcherOpen) return null
         val page = attached ?: return null
         return SelectedTab(page.tabId ?: return null, page.actionAddress ?: return null)
+    }
+
+    internal fun selectedPersonalSession(tab: SelectedTab): GeckoSession? =
+        attached?.session?.takeIf { selectedPersonalTab() == tab && it.isOpen && !it.settings.usePrivateMode }
+
+    /** Lends a rendered Personal tab to the mini host. The full shell retains ownership. */
+    fun personalTabForMini(id: String): MiniPersonalTab<GeckoSession>? {
+        if (closed || privateMode || tabs.snapshot.tabs.none { it.id == id }) return null
+        val view = pages[id]?.takeIf { it.actionAddress != null }?.browser?.view as? GeckoView ?: return null
+        return view.session?.let { geckoPersonalTab(id, view) }
     }
 
     /** The phone supplies the transport for an already-attached owner-visible chat on the UI thread. */
@@ -402,6 +447,65 @@ class ManualTabView private constructor(
         if (!closed) navigationRules.rules = rules
     }
 
+    /** Registers only the Settings destinations the embedding host implements. */
+    fun setBrowserSettingsHost(host: BrowserSettingsHost) {
+        if (!closed) settingsHost = host
+    }
+
+    /** A20 owns verified grants, revocation and phone approval for Personal sites. */
+    fun setClaudeSiteAccessHost(host: ClaudeSiteAccessHost?) {
+        if (!closed && !privateMode) claudeSiteAccessHost = host
+    }
+
+    /** Entry point for the browser menu and the host's Settings route. */
+    fun showBrowserSettings() {
+        if (closed || privateLocked || pictureInPicture || browserSettingsDialog?.isShowing == true) return
+        omnibox.dismiss()
+        dismissMenuSurfaces()
+        navigationDialog?.dismiss()
+        siteInformationDialog?.dismiss()
+        // The native new-tab page has no session, but an autoplay edit can reload a background tab.
+        val siteSettings = if (privateMode) null else {
+            attached?.siteInformation ?: pages.values.firstNotNullOfOrNull { it.siteInformation }
+        }
+        val host = pageTools.registerSettings(settingsHost).copy(
+            toolbarShortcuts = setOf(ToolbarShortcut.NEW_TAB, ToolbarShortcut.SHARE, ToolbarShortcut.BOOKMARK),
+            newTabShortcutsAvailable = !privateMode,
+            tabSettings = TabSetting.entries.toSet(),
+            privateMode = privateMode,
+            siteSettings = siteSettings,
+            backgroundPlayAvailable = !privateMode,
+            pictureInPictureAvailable = fullscreen.supportsPictureInPicture,
+            downloads = settingsHost.downloads ?: downloadSettings?.controls,
+        )
+        lateinit var dialog: Dialog
+        dialog = openBrowserSettingsDialog(activity, browserPreferences, host,
+            getSession = { (attached?.browser?.view as? GeckoView)?.session }) {
+            if (browserSettingsDialog === dialog) {
+                browserSettingsDialog = null
+                if (!closed && !privateLocked && switcherOpen) switcher.refresh()
+            }
+        }
+        browserSettingsDialog = dialog
+    }
+
+    /** An Android VIEW intent opens its validated address in a new Personal tab. */
+    override fun openExternalAddress(location: String) {
+        if (closed || privateMode) return
+        val target = webAddress(location)?.toASCIIString() ?: return
+        if (tabs.snapshot.tabs.size >= MAX_TABS) {
+            showNotice(R.string.popup_capacity)
+            return
+        }
+        browserSettingsDialog?.dismiss()
+        siteInformationDialog?.dismiss()
+        navigationDialog?.dismiss()
+        dismissMenuSurfaces()
+        omnibox.dismiss()
+        popups.firstOrNull()?.let(::dismissPopup)
+        if (change { tabs.openAddresses(listOf(target)) }) closeSwitcher()
+    }
+
     /** Presents an already-denied native navigation together with its technical rule reason. */
     fun showRuleBlockedPage(address: String, reason: String = resources.getString(R.string.browser_rule_detail)) {
         val page = attached?.takeUnless { closed || privateLocked || switcherOpen } ?: return
@@ -411,9 +515,19 @@ class ManualTabView private constructor(
 
     fun openOmnibox() = showOmnibox(forAsk = false)
 
+    override fun onUserLeaveHint() {
+        if (!closed && !privateLocked && fullscreen.supportsPictureInPicture && fullscreenPage != null &&
+            browserSettingsDialog?.isShowing != true && siteInformationDialog?.isShowing != true &&
+            browserPreferences[BrowserPreferences.PictureInPictureOnLeave]
+        ) {
+            fullscreen.enterPictureInPicture()
+        }
+    }
+
     fun onPictureInPictureModeChanged(enabled: Boolean) {
         pictureInPicture = enabled
         if (enabled) {
+            attached?.cancelSiteInteraction()
             dismissMenuSurfaces()
             hideMediaControls()
         } else {
@@ -456,6 +570,7 @@ class ManualTabView private constructor(
         })
         browserChrome.apply {
             addView(toolbar.top, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(pageTools.translateBar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(viewportArea, LayoutParams(MATCH_PARENT, 0, 1f))
             addView(fullscreenControls)
             extraControls.forEach(::addView)
@@ -463,6 +578,8 @@ class ManualTabView private constructor(
             answers?.view?.let(::addView)
             addView(toolbar.bottom, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        val pill = toolbar.address.parent as LinearLayout
+        pill.addView(pageTools.readerIcon, pill.indexOfChild(toolbar.address) + 1, LayoutParams(dp(48), dp(48)))
         updatePlacement()
         change { tabs.initialize() }
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
@@ -484,9 +601,18 @@ class ManualTabView private constructor(
         backRegistration?.close()
         backRegistration = null
         omnibox.dismiss()
+        browserSettingsDialog?.dismiss()
+        attached?.cancelSiteInteraction()
         preferenceObserver?.close()
         preferenceObserver = null
+        pageTools.setChromeVisible(false)
+        pageTools.select(null)
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && !closed) pageTools.onHostFocus()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -616,11 +742,37 @@ class ManualTabView private constructor(
         switcher.refresh()
     }
 
+    internal fun bindMiniTabs(provider: TabBadgeProvider, returnTab: (String) -> Unit, detach: () -> Unit) {
+        if (privateMode || closed) return
+        miniTabs?.takeUnless { it.provider === provider }?.detach?.invoke()
+        miniTabs = MiniTabWindow(provider, returnTab, detach)
+        setTabBadgeProvider(provider)
+    }
+
+    internal fun unbindMiniTabs(provider: TabBadgeProvider) {
+        if (miniTabs?.provider === provider) miniTabs = null
+        if (badgeProvider === provider) setTabBadgeProvider(null)
+    }
+
+    internal fun refreshTabBadges(provider: TabBadgeProvider) {
+        if (!closed && badgeProvider === provider) switcher.refresh()
+    }
+
+    private data class MiniTabWindow(
+        val provider: TabBadgeProvider,
+        val returnTab: (String) -> Unit,
+        val detach: () -> Unit,
+    )
+
+    private fun returnMiniTab(id: String) {
+        miniTabs?.returnTab?.invoke(id)
+    }
+
     fun setSendTabsToWeb(send: ((List<SelectedTab>) -> Unit)?) {
         if (!privateMode && !closed) sendToWeb = send
     }
 
-    /** B32 supplies the action for opening the host's Browser settings. */
+    /** A host can route the switcher's Browser settings shortcut to its own screen. */
     fun setTabSettingsOpener(open: (() -> Unit)?) {
         if (!privateMode && !closed) tabSettingsOpener = open
     }
@@ -636,6 +788,7 @@ class ManualTabView private constructor(
             attached?.cancelOwnerInteraction()
             hideFind()
             omnibox.dismiss()
+            browserSettingsDialog?.dismiss()
             navigationDialog?.dismiss()
             dismissMenuSurfaces()
             setAutoHidden(false)
@@ -724,7 +877,7 @@ class ManualTabView private constructor(
             browserChrome.visibility = VISIBLE
             val selected = snapshot.tabs.firstOrNull { it.id == snapshot.selected }
             val page = popups.lastOrNull() ?: selected?.let { tab ->
-                pages.getOrPut(tab.id) { Page(tab.id, manualTabStartAddress(tab, startPage), tab.title) }
+                pages.getOrPut(tab.id) { Page(tab.id, tabStartAddress(tab), tab.title) }
             }
             if (page != null) showPage(page)
         }
@@ -735,6 +888,7 @@ class ManualTabView private constructor(
     private fun prunePages() {
         val openId = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
         val retained = undo?.entry?.tabs?.map(ManualTab::id).orEmpty()
+        if (miniTabs != null) (pages.keys - openId).forEach(::returnMiniTab)
         if (attached?.tabId?.let { it !in openId } == true) detachPage()
         pages.forEach { (id, page) ->
             if (id in openId || id in retained) page.setRetainedForUndo(id !in openId)
@@ -747,6 +901,7 @@ class ManualTabView private constructor(
     private fun detachPage(retainOwner: ManualPageFeatures? = null) {
         val page = attached ?: return
         if (page.features === retainOwner) {
+            page.cancelSiteInteraction()
             page.invalidateMenuActions()
             page.dismissEditorSelection()
         } else page.cancelOwnerInteraction()
@@ -754,6 +909,7 @@ class ManualTabView private constructor(
         hideFind()
         viewport.removeAllViews()
         attached = null
+        syncPageTools()
     }
 
     private data class PendingClose(val entry: ClosedTabs, val label: Int)
@@ -821,6 +977,7 @@ class ManualTabView private constructor(
         }
         dismissMenuSurfaces()
         navigationDialog?.dismiss()
+        browserSettingsDialog?.dismiss()
         switcher.hide()
         detachPage(retainOwner)
         omnibox.dismiss()
@@ -876,10 +1033,12 @@ class ManualTabView private constructor(
         wideTabs.removeAllViews()
         snapshot.tabs.forEachIndexed { index, tab ->
             val label = pages[tab.id]?.let(::pageTitle)?.takeUnless { it == resources.getString(R.string.tab_loading) }
-                ?: if (tab.address == NATIVE_NEW_TAB_ADDRESS) resources.getString(R.string.new_tab)
+                ?: if (tab.address == NATIVE_NEW_TAB_ADDRESS || tab.address == BLANK_TAB_ADDRESS) {
+                    resources.getString(R.string.new_tab)
+                }
                 else tab.title.ifBlank { tab.host ?: tabNumber(index) }
             wideTabs.addView(tabButton(label, tab.id == snapshot.selected) {
-                if (popups.isEmpty()) change { tabs.select(tab.id) }
+                if (popups.isEmpty()) selectFullTab(tab.id)
             }.apply {
                 maxWidth = dp(164)
                 maxLines = 2
@@ -963,14 +1122,29 @@ class ManualTabView private constructor(
         popups.firstOrNull()?.let(::dismissPopup)
         // A newly created Private tray already has one selected tab. Claim it for this first launch.
         val seed = if (reusePrivateSeed) vacantPrivateId else null
-        val opened = change {
-            if (seed == null) tabs.open(nativeHome = true) else tabs.remember(seed, NATIVE_NEW_TAB_ADDRESS)
+        val current = tabs.snapshot.selected
+        val homepage = if (address != null || privateMode) null else {
+            when (val choice = browserPreferences[BrowserPreferences.Homepage]) {
+                Homepage.LemmaNewTab -> null
+                Homepage.Blank -> BLANK_TAB_ADDRESS
+                is Homepage.Url -> choice.value
+            }
         }
-        if (!opened) return
+        val opened = change {
+            when {
+                seed != null -> tabs.remember(seed, NATIVE_NEW_TAB_ADDRESS)
+                homepage != null -> tabs.openAddresses(listOf(homepage))
+                else -> tabs.open(nativeHome = true)
+            }
+        }
+        if (!opened || (seed == null && current == tabs.snapshot.selected)) return
         vacantPrivateId = null
         closeSwitcher()
-        if (address == null) openOmnibox() else navigate(address, checkInitialAttachment)
+        if (address != null) navigate(address, checkInitialAttachment) else if (homepage == null) openOmnibox()
     }
+
+    private fun tabStartAddress(tab: ManualTab): String? =
+        if (tab.address == BLANK_TAB_ADDRESS) BLANK else manualTabStartAddress(tab, startPage)
 
     private fun openHomeLink(address: String, destination: NewTabDestination) {
         when (destination) {
@@ -981,7 +1155,11 @@ class ManualTabView private constructor(
     }
 
     private fun swipeTab(direction: Int) {
-        if (popups.isEmpty() && !switcherOpen && !omnibox.isShowing) change { tabs.selectAdjacent(direction) }
+        if (popups.isEmpty() && !switcherOpen && !omnibox.isShowing) change {
+            val before = tabs.snapshot.selected
+            tabs.selectAdjacent(direction)
+            tabs.snapshot.selected?.takeIf { it != before }?.let(::returnMiniTab)
+        }
     }
 
     private fun toggleTrayOrClosePopup() {
@@ -993,6 +1171,7 @@ class ManualTabView private constructor(
     private fun showOmnibox(forAsk: Boolean) {
         if (closed || privateLocked || switcherOpen || attached == null || omnibox.isShowing) return
         if (fullscreenPage != null || pictureInPicture) return
+        siteInformationDialog?.dismiss()
         attached?.invalidateMenuActions()
         attached?.dismissEditorSelection()
         hideFind()
@@ -1005,6 +1184,7 @@ class ManualTabView private constructor(
             setText(ASK_PREFIX)
             setSelection(text.length)
         }
+        syncPageTools()
         updateUndo()
     }
 
@@ -1014,12 +1194,13 @@ class ManualTabView private constructor(
             if (!privateMode) browserChrome.importantForAutofill = IMPORTANT_FOR_AUTOFILL_AUTO
         }
         ask?.hide()
+        syncPageTools()
         updateUndo()
     }
 
     private fun omniboxTabs(): List<OmniboxTab> = tabs.snapshot.tabs.mapIndexed { index, row ->
         val page = pages[row.id]
-        val address = if (page == null) manualTabStartAddress(row, startPage) else page.actionAddress
+        val address = if (page == null) tabStartAddress(row) else page.actionAddress
         val web = address?.let { webAddress(it)?.toASCIIString() }
         val title = when {
             page != null -> pageTitle(page)
@@ -1034,7 +1215,12 @@ class ManualTabView private constructor(
         if (closed || privateLocked || tabs.snapshot.tabs.none { it.id == id }) return
         omnibox.dismiss()
         popups.firstOrNull()?.let(::dismissPopup)
-        change { tabs.select(id) }
+        selectFullTab(id)
+    }
+
+    private fun selectFullTab(id: String, touchIfSelected: Boolean = false): Boolean = change {
+        if (touchIfSelected && tabs.snapshot.selected == id) tabs.touch(id) else tabs.select(id)
+        if (tabs.snapshot.selected == id) returnMiniTab(id)
     }
 
     private fun sendQuestion(question: String) {
@@ -1111,9 +1297,24 @@ class ManualTabView private constructor(
         return true
     }
 
-    private fun showSiteInformation() {
+    fun showSiteInformation() {
+        if (closed || privateLocked || switcherOpen || pictureInPicture) return
         val page = attached ?: return
         val address = page.displayAddress ?: return
+        omnibox.dismiss()
+        dismissMenuSurfaces()
+        browserSettingsDialog?.dismiss()
+        navigationDialog?.dismiss()
+        siteInformationDialog?.dismiss()
+        val site = page.siteInformation
+        if (site != null) {
+            lateinit var dialog: Dialog
+            dialog = site.show(address, claudeSiteAccessHost.takeUnless { privateMode }) {
+                if (siteInformationDialog === dialog) siteInformationDialog = null
+            }
+            siteInformationDialog = dialog
+            return
+        }
         val host = browserDisplayAddress(address)?.first ?: return
         val state = resources.getString(page.siteStatus)
         showNavigationDialog(AlertDialog.Builder(activity)
@@ -1144,14 +1345,15 @@ class ManualTabView private constructor(
         registerMenuAction(MenuIds.Bookmark, { _, context ->
             history != null && context.url?.let(::historyAddress) != null
         }) { page, context ->
-            if (context.bookmarkSaved != null) context.url?.let { toggleBookmark(page, it, context.title.orEmpty()) }
+            val displayedSaved = context.bookmarkSaved ?: return@registerMenuAction
+            context.url?.let { applyBookmarkStar(page, it, context.title.orEmpty(), displayedSaved) }
         }
         registerMenuAction(MenuIds.DownloadPage, { _, context -> context.url != null }) { page, _ ->
             downloadPage(PageStamp(page))
         }
-        registerMenuAction(MenuIds.SiteInformation, { _, context -> context.url != null }) { page, _ ->
-            showSiteInformation(page)
-        }
+        registerMenuAction(MenuIds.SiteInformation, { page, _ ->
+            page.siteInformation != null && page.displayAddress != null
+        }) { _, _ -> showSiteInformation() }
         registerMenuAction(MenuIds.Reload, { page, _ -> page.canReload }) { page, _ ->
             if (page.failure != null) reloadOrStop() else {
                 page.invalidateMenuActions()
@@ -1182,12 +1384,10 @@ class ManualTabView private constructor(
             ) { saveCurrentPageForOfflineReading() })
         }
         if (!privateMode) {
+            registerMenuAction(MenuIds.Settings) { _, _ -> showBrowserSettings() }
             registerMenuAction(MenuIds.RecentTabs) { _, _ ->
                 switcher.showRecentlyClosed()
             }
-        }
-        registerMenuAction(MenuIds.SharePage, { _, context -> context.url != null }) { _, context ->
-            context.url?.let(::share)
         }
         registerMenuAction(MenuIds.FindInPage, { page, _ -> page.hasWebDocument }) { page, _ -> page.browser?.let(::showFind) }
         registerMenuAction(MenuIds.PagePictureInPicture, { page, _ ->
@@ -1273,6 +1473,10 @@ class ManualTabView private constructor(
         registerMenuAction(MenuIds.SelectionSelectAll, { _, _ ->
             activeSelection?.isActionAvailable(SelectionActionDelegate.ACTION_SELECT_ALL) == true
         }) { _, _ -> activeSelection?.selectAll() }
+
+        pageTools.register { id, visible, action ->
+            registerMenuAction(id, { page, _ -> page.hasWebDocument && visible() }) { _, _ -> action() }
+        }
     }
 
     private fun registerMenuAction(
@@ -1530,6 +1734,12 @@ class ManualTabView private constructor(
         }
         private val rewind = menuButton(activity, resources.getString(R.string.browser_media_rewind)) { seek(-10.0) }
         private val advance = menuButton(activity, resources.getString(R.string.browser_media_advance)) { seek(10.0) }
+        private val save = menuButton(activity, resources.getString(R.string.browser_media_save_options)) {
+            if (stamp.isCurrent() && page.hasMediaTarget(context)) menuRegistry.perform(MenuIds.MediaSaveOptions, context)
+        }.apply {
+            contentDescription = text
+            text = "⋯"
+        }
         val view = HorizontalScrollView(activity).apply {
             id = R.id.browser_media_controls_panel
             background = menuBackground(activity, R.color.browser_menu_surface, 18, border = true)
@@ -1542,6 +1752,7 @@ class ManualTabView private constructor(
                 addView(play)
                 addView(rewind)
                 addView(advance)
+                addView(save)
                 addView(menuButton(activity, resources.getString(R.string.browser_media_close_controls), ::hideMediaControls))
             })
         }
@@ -1555,6 +1766,7 @@ class ManualTabView private constructor(
             val seekable = page.canSeek(context)
             rewind.visibility = if (seekable) VISIBLE else GONE
             advance.visibility = if (seekable) VISIBLE else GONE
+            save.visibility = if (menuRegistry.isAvailable(MenuIds.MediaSaveOptions, context)) VISIBLE else GONE
         }
 
         fun retarget(owner: Page, current: MenuContext): Boolean {
@@ -1568,39 +1780,19 @@ class ManualTabView private constructor(
         }
     }
 
-    private fun showSiteInformation(page: Page) {
-        val url = page.location ?: return
-        val origin = webAddress(url) ?: return
-        val information = page.security?.takeIf { security ->
-            val site = security.origin?.let(::webAddress) ?: return@takeIf false
-            site.scheme.equals(origin.scheme, ignoreCase = true) && site.host.equals(origin.host, ignoreCase = true) &&
-                menuPort(site) == menuPort(origin)
-        }
-        val sheet = showSheet(MenuHeader(R.string.browser_site_information, null, url), PageStamp(page)) ?: return
-        if (information?.isSecure == true && !information.isException) {
-            sheet.addInformation(resources.getString(R.string.browser_connection_secure))
-            information.certificate?.let { certificate ->
-                sheet.addInformation(resources.getString(R.string.browser_certificate_issuer, certificate.issuerX500Principal.name))
-                sheet.addInformation(resources.getString(R.string.browser_certificate_expiry, DateFormat.getDateInstance().format(certificate.notAfter)))
-            }
-        } else {
-            sheet.addInformation(resources.getString(R.string.browser_connection_unverified))
-        }
-    }
-
-    private fun toggleBookmark(page: Page, url: String, title: String) {
+    private fun applyBookmarkStar(page: Page, url: String, title: String, displayedSaved: Boolean) {
         val store = history ?: return
         val target = historyAddress(url) ?: return
         val stamp = PageStamp(page)
-        store.toggleBookmark(target, title) { result ->
+        store.applyBookmarkStar(target, title, displayedSaved) { result ->
             if (stamp.isCurrent()) result.fold(
-                { saved -> if (saved) showBookmarkSnackbar(stamp, target, title) else showNotice(R.string.browser_bookmark_removed) },
+                { saved -> if (saved != null) showBookmarkSnackbar(stamp, saved) else showNotice(R.string.browser_bookmark_removed) },
                 { showNotice(R.string.history_unavailable) },
             )
         }
     }
 
-    private fun showBookmarkSnackbar(stamp: PageStamp, url: String, title: String) {
+    private fun showBookmarkSnackbar(stamp: PageStamp, saved: Bookmark) {
         hideBookmarkSnackbar()
         val snackbar = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -1611,7 +1803,7 @@ class ManualTabView private constructor(
             addView(menuText(activity, resources.getString(R.string.browser_bookmark_saved), 16), LayoutParams(0, WRAP_CONTENT, 1f))
             addView(menuButton(activity, resources.getString(R.string.browser_bookmark_edit)) {
                 hideBookmarkSnackbar()
-                if (stamp.isCurrent()) editBookmark(stamp, url, title)
+                if (stamp.isCurrent()) editBookmark(stamp, saved)
             })
         }
         val inset = menuDp(activity, 12)
@@ -1634,10 +1826,10 @@ class ManualTabView private constructor(
         bookmarkSnackbar = null
     }
 
-    private fun editBookmark(stamp: PageStamp, url: String, title: String) {
+    private fun editBookmark(stamp: PageStamp, saved: Bookmark) {
         val store = history ?: return
         val editor = EditText(activity).apply {
-            setText(title.take(512))
+            setText(saved.title.take(512))
             setHint(R.string.browser_bookmark_title)
             setSingleLine()
             importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
@@ -1649,12 +1841,11 @@ class ManualTabView private constructor(
             .setPositiveButton(R.string.browser_save) { _, _ ->
                 if (stamp.isCurrent()) {
                     val newTitle = editor.text.toString().trim().take(512)
-                    store.query({
-                        bookmarkByAddress(url)?.let { existing ->
-                            editBookmark(existing.id, newTitle, url)
+                    store.query({ renameSavedBookmark(saved, newTitle) }) { result ->
+                        if (stamp.isCurrent()) {
+                            result.onSuccess { updated -> if (!updated) showNotice(R.string.browser_bookmark_gone) }
+                                .onFailure { showNotice(R.string.history_unavailable) }
                         }
-                    }) { result ->
-                        if (result.isFailure && stamp.isCurrent()) showNotice(R.string.history_unavailable)
                     }
                 }
             }.create()
@@ -1949,7 +2140,7 @@ class ManualTabView private constructor(
             showNotice(R.string.tab_open_failed)
             return null
         }
-        popup.bind(child)
+        popup.bind(child, location)
         popups.add(popup)
         showPage(popup)
         return child
@@ -2038,6 +2229,17 @@ class ManualTabView private constructor(
         val showChrome = fullscreenPage == null && !pictureInPicture
         revealToolbar.visibility = if (showChrome && autoHidden) VISIBLE else GONE
         slowLoad.visibility = if (showChrome && page?.isSlow == true) VISIBLE else GONE
+        syncPageTools()
+    }
+
+    private fun syncPageTools() {
+        val page = attached?.takeUnless {
+            closed || !isAttachedToWindow || privateLocked || switcherOpen || omnibox.isShowing ||
+                fullscreenPage != null || pictureInPicture || it.navigation.atNativeHome || it.failure != null
+        }
+        if (page == null || autoHidden) pageTools.setChromeVisible(false)
+        pageTools.select(page?.tools)
+        if (page != null && !autoHidden) pageTools.setChromeVisible(true)
     }
 
     private fun pageTitle(page: Page): String {
@@ -2083,6 +2285,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        pageTools.close()
         navigationRules.close()
         privateMenuImages.forEach(::deleteMenuImage)
         privateMenuImages.clear()
@@ -2091,6 +2294,9 @@ class ManualTabView private constructor(
         backRegistration?.close()
         backRegistration = null
         navigationDialog?.dismiss()
+        browserSettingsDialog?.dismiss()
+        siteInformationDialog?.dismiss()
+        downloadSettings?.close()
         omnibox.close()
         library?.close()
         library = null
@@ -2110,6 +2316,7 @@ class ManualTabView private constructor(
         popups.clear()
         pages.values.forEach(::closePage)
         pages.clear()
+        miniTabs = null
         // An unvisited, in-memory citation list has no durable browser pages to restore.
         citedGroups.keys.filter { id -> tabs.snapshot.tabs.none { it.groupId == id } }.forEach { id ->
             runCatching { tabs.ungroup(id) }
@@ -2144,7 +2351,15 @@ class ManualTabView private constructor(
         val scroll = ChromeScroll(dp(16))
         var browser: BrowserPage? = null
             private set
+        var tools: PageTools.Document? = null
+            private set
         private var gecko: GeckoChromeSession? = null
+        var siteInformation: GeckoSiteInformation? = null
+            private set
+        private var browserSettings: GeckoBrowserSettings? = null
+        private var loadAfterBind = false
+        private var documentGeneration = 0L
+        private var pdfOfferedGeneration = -1L
         private val visits = history?.let { store ->
             HistoryVisits(store) { if (!closed) showNotice(R.string.history_unavailable) }
         }
@@ -2448,8 +2663,10 @@ class ManualTabView private constructor(
         private fun installMenuBridge() {
             val engine = session?.takeIf { it.isOpen } ?: return
             if (menuExtension != null || menuInstalling) return
+            // The page still owns the engine while the mini view is rendering it.
+            val owner = browser
             fun installed(extension: WebExtension?) {
-                if (session !== engine) return
+                if (browser !== owner) return
                 menuInstalling = false
                 if (extension == null || closed || released || !engine.isOpen) return
                 // Gecko injects into existing documents and queues native connections until this delegate binds.
@@ -2642,12 +2859,19 @@ class ManualTabView private constructor(
 
                 override fun onCrash(session: GeckoSession) {
                     invalidateMenuActions()
+                    tools?.startNavigation(BLANK)
                     content.onCrash(session)
                 }
 
                 override fun onKill(session: GeckoSession) {
                     invalidateMenuActions()
+                    tools?.startNavigation(BLANK)
                     content.onKill(session)
+                }
+
+                override fun onWebAppManifest(session: GeckoSession, manifest: JSONObject) {
+                    content.onWebAppManifest(session, manifest)
+                    if (!privateMode) tools?.manifest = manifest
                 }
             })
             val shellSelection = menuDelegate(SelectionActionDelegate::class.java, selection, object : SelectionActionDelegate {
@@ -2741,34 +2965,41 @@ class ManualTabView private constructor(
         var painted = false
         var icon: Bitmap? = null
             private set
-        private var iconConnection: TabIconConnection? = null
+        private var iconConnection: TabIconConnection.Reader? = null
         private var retainedForUndo = false
-        private var previousSuspendMedia: Boolean? = null
 
         fun setRetainedForUndo(retained: Boolean) {
             if (retainedForUndo == retained) return
             retainedForUndo = retained
             media.setRetained(retained)
-            val session = (browser?.view as? GeckoView)?.session
+            browserSettings?.apply()
             if (retained) {
                 cancelOwnerInteraction()
-                if (session != null) {
-                    previousSuspendMedia = session.settings.suspendMediaWhenInactive
-                    session.settings.setSuspendMediaWhenInactive(true)
-                    session.setActive(false)
-                }
-            } else {
-                previousSuspendMedia?.let { session?.settings?.setSuspendMediaWhenInactive(it) }
-                previousSuspendMedia = null
+                (browser?.view as? GeckoView)?.session?.setActive(false)
             }
         }
 
+        fun cancelSiteInteraction() {
+            siteInformation?.unselect()
+            if (attached === this) downloadSettings?.cancelDownload()
+        }
+
         fun cancelOwnerInteraction() {
+            cancelSiteInteraction()
+            cancelFeatureInteraction()
+        }
+
+        private fun cancelFeatureInteraction() {
             invalidateMenuActions()
             dismissEditorSelection()
             features.unselect()
             if (privateMode) onSystemOwnerInvalidated(features)
         }
+
+        private fun ownsVisiblePage(): Boolean = isAttachedToWindow && isShown && windowVisibility == VISIBLE &&
+            !closed && !privateLocked && !switcherOpen &&
+            !released && !retainedForUndo && !pictureInPicture && !omnibox.isShowing && attached === this &&
+            !navigation.atNativeHome && failure == null && !activity.isFinishing && !activity.isDestroyed
 
         fun invalidatePreview() {
             previewGeneration++
@@ -2803,7 +3034,8 @@ class ManualTabView private constructor(
             if (released || iconConnection != null) return
             val session = (browser?.view as? GeckoView)?.session ?: return
             val extension = iconExtension ?: return
-            iconConnection = TabIconConnection(session, extension, faviconCache,
+            media.bindInlineVideo(session, extension)
+            iconConnection = TabIconConnection.bind(session, extension).observe(faviconCache,
                 allowed = { switcherOpen && !closed && !released && !privateLocked && !retainedForUndo },
                 canRead = { document ->
                     !closed && !released && !privateLocked &&
@@ -2818,25 +3050,34 @@ class ManualTabView private constructor(
 
         fun open(): BrowserPage? {
             val address = initialAddress ?: return null
+            loadAfterBind = false
             return try {
                 val page = if (privateMode) profiles.openPrivate(activity, address, this)
                     else profiles.openPersonal(activity, address, this)
-                bind(page)
+                bind(page, address)
+                if (loadAfterBind) page.navigate(address)
                 page
             } catch (_: IllegalStateException) {
+                closeBrowser()
                 null
             } catch (_: IOException) {
+                closeBrowser()
                 null
             }
         }
 
-        fun bind(page: BrowserPage) {
+        fun bind(page: BrowserPage, firstAddress: String) {
             browser = page
             val view = page.view as GeckoView
+            val session = checkNotNull(view.session)
             AndroidPasswordFilling.configure(view, personal = !privateMode)
+            view.setTag(R.id.mini_full_tab_media, media)
+            view.setTag(R.id.mini_full_tab_downloads, features.downloads)
             bindFavicon()
+            // Gecko injects the Reader script into existing pages and queues its port until the delegate binds.
+            bindPageTools()
             gecko = GeckoChromeSession(
-                checkNotNull(view.session), navigation,
+                session, navigation,
                 changed = { if (attached === this) updateToolbar() },
                 progressChanged = { percent ->
                     loadProgress = percent
@@ -2844,6 +3085,7 @@ class ManualTabView private constructor(
                 },
                 security = { info ->
                     security = info
+                    tools?.secure = info.isSecure && !info.isException
                     if (attached === this) updateToolbar()
                 },
                 scroll = { scrollY ->
@@ -2858,8 +3100,34 @@ class ManualTabView private constructor(
                     showFailure(BrowserFailure(BrowserError.fromGecko(error, offline()), target, error.code))
                 },
             )
+            siteInformation = GeckoSiteInformation(activity, session, browserPreferences, features::unselect) {
+                view.session === session && ownsVisiblePage()
+            }.also {
+                it.refreshPolicy(firstAddress)
+            }
+            browserSettings = GeckoBrowserSettings(session, browserPreferences,
+                globalZoomResources = null, retainedForUndo = { retainedForUndo }) {
+                if (!closed) showNotice(R.string.b32_runtime_setting_failed)
+            }
             installMenuDelegates()
             installMenuBridge()
+        }
+
+        private fun bindPageTools(): PageTools.Document? {
+            tools?.let { return it }
+            val view = browser?.view as? GeckoView ?: return null
+            val session = view.session ?: return null
+            val runtime = pageToolRuntime(session) ?: return null
+            val document = pageTools.createDocument(view, session, runtime)
+            tools = document
+            (pendingAddress ?: location)?.let(document::startNavigation)
+            location?.let(document::location)
+            document.title = title
+            document.secure = security?.let { it.isSecure && !it.isException } == true
+            if (painted) document.finishNavigation(true)
+            document.readerReady.accept({ document.source.checkDocument() }, {})
+            if (attached === this) syncPageTools()
+            return document
         }
 
         fun navigate(address: String, checkInitialAttachment: Boolean) {
@@ -2898,9 +3166,9 @@ class ManualTabView private constructor(
             if (!navigation.canMove(back)) return false
             when {
                 navigation.atNativeHome -> {
-                    val first = navigation.firstForwardEntryFromHome()
+                    val first = navigation.forwardJumpFromHome(location)
                     navigation.atNativeHome = false
-                    if (first != null && first.index != navigation.currentIndex) {
+                    if (first != null) {
                         pendingAddress = first.address
                         gecko?.jump(first.index)
                     } else {
@@ -2986,9 +3254,21 @@ class ManualTabView private constructor(
         }
 
         fun closeBrowser() {
+            tabId?.let(::returnMiniTab)
             removeMenuDelegates()
             menuInstalling = false
             finishLoad()
+            browser?.view?.setTag(R.id.mini_full_tab_media, null)
+            browser?.view?.setTag(R.id.mini_full_tab_downloads, null)
+            media.closeInlineVideo()
+            documentGeneration++
+            if (attached === this) downloadSettings?.cancelDownload()
+            browserSettings?.close()
+            browserSettings = null
+            siteInformation?.close()
+            siteInformation = null
+            tools?.close()
+            tools = null
             iconConnection?.close()
             iconConnection = null
             icon = null
@@ -3002,6 +3282,7 @@ class ManualTabView private constructor(
         override fun onTitle(title: String) {
             if (failure != null || navigation.atNativeHome || title.isBlank()) return
             this.title = title
+            tools?.title = title
             visits?.onTitle(title)
             if (attached === this) updateTitle(this)
             if (privateLocked || released) return
@@ -3023,8 +3304,9 @@ class ManualTabView private constructor(
                 ?: location.takeIf { it.startsWith("file:") }
             val changed = this.location != address
             this.location = address
+            bindPageTools()?.location(address)
             pendingAddress = null
-            if (address != null) navigation.hasWebPage = true
+            if (address != null) navigation.recordLocation(address)
             if (changed) {
                 invalidatePreview()
                 clearFavicon()
@@ -3049,16 +3331,22 @@ class ManualTabView private constructor(
         }
 
         override fun onPageStart(location: String) {
+            documentGeneration++
+            if (attached === this) downloadSettings?.cancelDownload()
             if (location == GeckoChromeSession.ERROR_DOCUMENT || failure != null) return
+            media.inlineVideo?.resetDocument()
+            browserSettings?.apply()
             navigationRevision++
             loadingInitialDocument = checkInitialAttachment && location != BLANK
             if (menuExtension == null && !menuInstalling) installMenuBridge()
             resetMediaPlayback()
-            if (privateMode) cancelOwnerInteraction() else invalidateMenuActions()
+            // Site information owns its reload lifecycle, including the focus needed to ask for autoplay.
+            if (privateMode) cancelFeatureInteraction() else invalidateMenuActions()
             clearFavicon()
             painted = false
             visits?.onPageStart(location)
             pendingAddress = geckoWebAddress(location)?.toASCIIString()
+            tools?.startNavigation(pendingAddress ?: location) ?: bindPageTools()
             security = null
             loadProgress = 0
             loadStarted = SystemClock.elapsedRealtime()
@@ -3073,6 +3361,7 @@ class ManualTabView private constructor(
 
         override fun onPageStop(success: Boolean) {
             val loaded = success && failure == null
+            tools?.finishNavigation(loaded)
             if (loaded && loadingInitialDocument) checkInitialAttachment = false
             loadingInitialDocument = false
             if (!released && !retainedForUndo) tabActivity.loaded(loaded, actionAddress != null)
@@ -3084,10 +3373,37 @@ class ManualTabView private constructor(
             rememberTitle()
             loadFavicon()
             if (switcherOpen) uiHandler.postDelayed({ capturePreview(this) }, 180L)
+            offerCurrentPdf()
+        }
+
+        private fun offerCurrentPdf() {
+            val downloads = downloadSettings ?: return
+            val source = browser ?: return
+            val session = (source.view as GeckoView).session ?: return
+            val generation = documentGeneration
+            fun current() = ownsVisiblePage() && browser === source && session.isOpen &&
+                documentGeneration == generation && downloads.opensPdfInAndroid
+            if (!current() || pdfOfferedGeneration == generation) return
+            session.isPdfJs().accept({ pdf ->
+                if (pdf == true && current() && pdfOfferedGeneration != generation) {
+                    pdfOfferedGeneration = generation
+                    session.pdfFileSaver.save().accept({ response ->
+                        if (response != null && (!current() || !downloads.offer(response, ::current))) {
+                            BrowserDownloads.discard(response.body)
+                        }
+                    }, { if (current()) showNotice(R.string.b32_pdf_unavailable) })
+                }
+            }, { /* Navigation or teardown can finish while Gecko answers. */ })
         }
 
         override fun onLoadRequest(request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
             if (privateLocked || closed || released) return GeckoResult.deny()
+            // Gecko can request the first URI inside openPersonal/openPrivate. Load it synchronously
+            // after binding the site policy so a later omnibox navigation cannot overtake it.
+            if (browser == null && request.isDirectNavigation) {
+                loadAfterBind = true
+                return GeckoResult.deny()
+            }
             val target = geckoWebAddress(request.uri)?.toASCIIString()
             val denial = target?.let(navigationRules::denialReason)
             if (denial != null) {
@@ -3106,7 +3422,7 @@ class ManualTabView private constructor(
             val session = if (privateMode) null else (browser?.view as? GeckoView)?.session
             if (session != null && BrowserDownloadRetry.receiveBlobReplay(session, response)) return true
             if (!checkInitialAttachment) {
-                features.download(response)
+                offerDownload(response)
                 return true
             }
             // The initial navigation from a context menu may redirect to a protected attachment.
@@ -3132,13 +3448,20 @@ class ManualTabView private constructor(
                     activity.runOnUiThread {
                         if (!stamp.isCurrent()) BrowserDownloads.discard(checked)
                         else if (checked == null) showNotice(R.string.browser_download_failed)
-                        else features.download(WebResponse.Builder(response.uri).statusCode(response.statusCode).apply {
+                        else offerDownload(WebResponse.Builder(response.uri).statusCode(response.statusCode).apply {
                             response.headers.forEach { (name, value) -> header(name, value) }
                         }.body(checked).build())
                     }
                 }
             }
             return true
+        }
+
+        private fun offerDownload(response: WebResponse) {
+            val generation = documentGeneration
+            if (downloadSettings?.offer(response) { ownsVisiblePage() && generation == documentGeneration } != true) {
+                features.download(response)
+            }
         }
 
         override fun onFullScreen(fullScreen: Boolean) {
@@ -3219,10 +3542,7 @@ class ManualTabView private constructor(
 
         override fun open(id: String) {
             vacantPrivateId = null
-            val saved = this@ManualTabView.change {
-                if (tabs.snapshot.selected == id) tabs.touch(id) else tabs.select(id)
-            }
-            if (saved) {
+            if (selectFullTab(id, touchIfSelected = true)) {
                 libraryTabTimes?.noteUse(id)
                 closeSwitcher()
             }
@@ -3305,7 +3625,7 @@ class ManualTabView private constructor(
         }
 
         override fun settings() {
-            tabSettingsOpener?.invoke() ?: showNotice(R.string.switcher_settings_unavailable)
+            tabSettingsOpener?.invoke() ?: showBrowserSettings()
         }
 
         override fun presentation(tab: ManualTab): TabSwitcher.Presentation {
@@ -3327,12 +3647,14 @@ class ManualTabView private constructor(
         private fun addressFor(tab: ManualTab): String? {
             val page = pages[tab.id]
             if (page?.browser != null || page?.failure != null) return page.actionAddress
-            return manualTabStartAddress(tab, startPage)?.let { webAddress(it)?.toASCIIString() }
+            return tabStartAddress(tab)?.let { webAddress(it)?.toASCIIString() }
         }
     }
 
     companion object {
         private const val BLANK = "about:blank"
+        // The tab store persists web addresses and uses an empty address for the host's start page.
+        private const val BLANK_TAB_ADDRESS = "https://blank-tab.lemma.invalid/"
         private const val ASK_PREFIX = "@ask "
         private const val WIDE_DP = 700
         private const val SLOW_LOAD_MS = 8_000L

@@ -9,6 +9,7 @@ android {
     compileSdk 36
     defaultConfig {
         minSdk 26
+        consumerProguardFiles 'pagetools/consumer-rules.pro'
         javaCompileOptions {
             annotationProcessorOptions {
                 arguments += ['room.schemaLocation': file('history/schemas').absolutePath]
@@ -16,13 +17,16 @@ android {
         }
     }
     sourceSets {
+        debug.manifest.srcFile 'pagetools/src/main/AndroidManifest.xml'
+        release.manifest.srcFile 'pagetools/src/main/AndroidManifest.xml'
         main {
-            ['history', 'features', 'autofill', 'ask'].each { feature ->
+            ['history', 'features', 'autofill', 'ask', 'pagetools'].each { feature ->
                 java.srcDir "${feature}/src/main/java"
                 res.srcDir "${feature}/src/main/res"
             }
             java.srcDir rootProject.file('memory-signals/src/main/java')
             res.srcDir rootProject.file('memory-signals/src/main/res')
+            assets.srcDir 'pagetools/src/main/assets'
         }
     }
     compileOptions {
@@ -36,6 +40,16 @@ kotlin {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
 }
 
+configurations {
+    readerComponentAssets {
+        canBeConsumed = false
+        transitive = false
+    }
+}
+
+// A pinned shell can be embedded in a Gradle root with its own version catalog.
+def mozillaComponentsVersion = '145.0.2'
+def readerComponent = "org.mozilla.components:feature-readerview:${mozillaComponentsVersion}"
 dependencies {
     implementation project(':browser-core')
     // The public history database and isolated DAO instrumentation expose Room types.
@@ -43,5 +57,76 @@ dependencies {
     annotationProcessor 'androidx.room:room-compiler:2.7.2'
     // browser-core packages this engine; shell delegates only need its public API to compile.
     compileOnly 'org.mozilla.geckoview:geckoview:145.0.20251124145406'
+    implementation readerComponent
+    implementation "org.mozilla.components:feature-pwa:${mozillaComponentsVersion}"
+    // feature-pwa uses these already pinned B2 components at runtime. The manifest adapter
+    // also uses their public state and manifest types on the shell's compile classpath.
+    implementation "org.mozilla.components:browser-state:${mozillaComponentsVersion}"
+    implementation "org.mozilla.components:concept-engine:${mozillaComponentsVersion}"
+    implementation 'com.google.zxing:core:3.5.4'
+    readerComponentAssets(readerComponent) {
+        artifact { type = 'aar' }
+    }
     testImplementation 'junit:junit:4.13.2'
+}
+
+apply from: file('settings/sources.gradle')
+abstract class PrepareReaderAssets extends DefaultTask {
+    @Classpath
+    abstract ConfigurableFileCollection getReaderArchive()
+
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getReaderAssets()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract ArchiveOperations getArchives()
+
+    @Inject
+    abstract FileSystemOperations getFiles()
+
+    @TaskAction
+    void bundle() {
+        // Keep the pinned component's readerability, source serialization and Readability scripts.
+        def component = archives.zipTree(readerArchive.singleFile)
+        files.sync {
+            into outputDirectory.dir('extensions/lemma-reader')
+            from(component) {
+                include 'assets/extensions/readerview/readability/**',
+                    'assets/extensions/readerview/readerview-content.js'
+                eachFile { entry ->
+                    entry.relativePath = new RelativePath(true, entry.relativePath.segments.drop(3) as String[])
+                }
+                includeEmptyDirs = false
+            }
+            from readerAssets
+        }
+    }
+}
+
+def prepareReaderAssets = tasks.register('prepareReaderAssets', PrepareReaderAssets) {
+    readerArchive.from(configurations.readerComponentAssets)
+    readerAssets.set(layout.projectDirectory.dir('pagetools/reader'))
+    outputDirectory.set(layout.buildDirectory.dir('generated/assets/reader'))
+}
+// Hosts add their tab manifest and menu assets when they configure the shell.
+// Accessing variant.sources here captures the source sets before those registrations.
+android.sourceSets.main.assets.srcDir(prepareReaderAssets.flatMap { it.outputDirectory })
+// Both packaging and lint consume this generated asset directory.
+tasks.named('preBuild') {
+    dependsOn prepareReaderAssets
+}
+
+tasks.register('b31ReaderViewTest', Exec) {
+    group = 'verification'
+    description = 'Checks the isolated reader with the pinned component’s packaged parser.'
+    dependsOn prepareReaderAssets
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs'
+    doFirst {
+        environment 'B31_READER_COMPONENT_ASSETS', prepareReaderAssets.get().outputDirectory.dir('extensions/lemma-reader').get().asFile
+    }
 }

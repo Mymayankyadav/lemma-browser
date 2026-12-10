@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "browser_specific_settings": { "gecko": { "id": "reader@lemma.invalid" } },
+  "name": "Lemma Reader view",
+  "version": "1.0.0",
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["readability/readability-readerable-0.4.2.js", "readerview-content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": { "scripts": ["reader-cache.js"], "persistent": false },
+  "permissions": ["mozillaAddons", "geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "storage"],
+  "content_security_policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
+}

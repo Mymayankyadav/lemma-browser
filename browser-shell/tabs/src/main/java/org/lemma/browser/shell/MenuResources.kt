@@ -37,21 +37,24 @@ internal fun ensureMenuExtension(session: GeckoSession): GeckoResult<WebExtensio
     // Gecko 145 exposes no public session-runtime accessor. Use only this pinned, R8-kept library method;
     // getDefault() would create a different runtime and lose the foreground tab's profile boundary.
     val method = GeckoSession::class.java.getDeclaredMethod("getRuntime").apply { isAccessible = true }
-    val runtime = method.invoke(session) as GeckoRuntime
-    menuExtensions.getOrPut(runtime) {
-        val controller = runtime.webExtensionController
-        val result = controller.ensureBuiltIn("resource://android/assets/lemma-owner-menu/", MENU_EXTENSION_ID).then { extension ->
-            val installed = extension ?: return@then GeckoResult.fromException<WebExtension>(
-                IllegalStateException("Gecko returned no owner menu extension"),
-            )
-            if (installed.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(installed)
-            else controller.setAllowedInPrivateBrowsing(installed, true)
-        }
-        result.accept({}, { if (menuExtensions[runtime] === result) menuExtensions.remove(runtime) })
-        result
-    }
+    ensureMenuExtension(method.invoke(session) as GeckoRuntime)
 } catch (failure: Exception) {
     GeckoResult.fromException(failure)
+}
+
+internal fun ensureMenuExtension(runtime: GeckoRuntime): GeckoResult<WebExtension> {
+    menuExtensions[runtime]?.let { return it }
+    val controller = runtime.webExtensionController
+    val result = controller.ensureBuiltIn("resource://android/assets/lemma-owner-menu/", MENU_EXTENSION_ID).then { extension ->
+        val installed = extension ?: return@then GeckoResult.fromException<WebExtension>(
+            IllegalStateException("Gecko returned no owner menu extension"),
+        )
+        if (installed.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(installed)
+        else controller.setAllowedInPrivateBrowsing(installed, true)
+    }
+    menuExtensions[runtime] = result
+    result.accept({}, { if (menuExtensions[runtime] === result) menuExtensions.remove(runtime) })
+    return result
 }
 
 internal data class MenuEngineTarget(

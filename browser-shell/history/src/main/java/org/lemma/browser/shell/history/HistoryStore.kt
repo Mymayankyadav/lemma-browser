@@ -138,6 +138,13 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
             }
         }, finished)
 
+    internal fun applyBookmarkStar(
+        address: String, title: String, displayedSaved: Boolean, finished: (Result<Bookmark?>) -> Unit,
+    ) = query({
+        val candidate = newBookmark(requireWebAddress(address), title, System.currentTimeMillis(), BookmarkFolder.MOBILE_ID)
+        applyBookmarkStar(candidate, displayedSaved)
+    }, finished)
+
     internal fun saveBookmark(address: String, title: String, finished: (Result<Unit>) -> Unit) =
         transaction({
             val safeAddress = requireWebAddress(address)

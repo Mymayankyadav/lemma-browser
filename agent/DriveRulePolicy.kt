@@ -3,6 +3,7 @@ package org.lemma.browser.agent
 
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.approval.ApprovalSummary
+import org.lemma.browser.agent.media.MediaSource
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
@@ -11,6 +12,7 @@ import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
 import org.lemma.browser.rules.ScopedRule
 import org.lemma.browser.rules.SignedRelaxation
+import org.lemma.browser.rules.SignedSiteGrant
 import org.lemma.browser.securefill.SecureFill
 import java.util.Locale
 
@@ -20,6 +22,8 @@ data class DriveRuleInputs(
     val session: ScopedRule? = null,
     val relaxation: SignedRelaxation? = null,
     val approvedInSetup: Boolean = false,
+    val grants: List<SignedSiteGrant> = emptyList(),
+    val revokedGrantIds: Set<String> = emptySet(),
 )
 
 /** Public review details and the exact planned transport, from the host's trusted step data. */
@@ -130,6 +134,15 @@ class DriveRulePolicy private constructor(
             )
         }
         val source = context.page.httpsDriveOrigin() ?: return StepPermission.Block
+        if (action == ActionClass.DOWNLOAD && context.destination?.let { MediaSource.mayBeDownload(it) } == true) {
+            val evidence = context.mediaDownload ?: return StepPermission.Block
+            val downloadOrigin = context.destination.httpsDriveOrigin() ?: return StepPermission.Block
+            if (!engine.requestable(downloadOrigin)) return StepPermission.Block
+            val mediaRules = rulesFor(source, ActionClass.MEDIA_SAVE) ?: return StepPermission.Block
+            if (engine.evaluate(mediaRules.request, mediaRules.site, mediaRules.session, mediaRules.relaxation,
+                    mediaRules.grants, mediaRules.revokedGrantIds, hasMediaLicenceHint = evidence.hasLicenceHint) != Decision.ALLOW
+            ) return StepPermission.Block
+        }
         if (action.requiresPasskey) return if (passkeyEnabled) evaluatePasskey(context, source, action) else StepPermission.Block
         val awaitRequest = action == ActionClass.FORM_SUBMIT
         val expected = if (awaitRequest && target?.formMethod == null) {

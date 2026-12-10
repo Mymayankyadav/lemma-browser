@@ -1,33 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
-const ACTOR = 'LemmaOwnerMenu';
+const { ACTOR, ensureActor } = ChromeUtils.importESModule(
+  'resource://android/assets/lemma-owner-menu/menu-registration.sys.mjs'
+);
 
 this.lemmaOwnerMenu = class extends ExtensionAPI {
-  getAPI() {
-    return { lemmaOwnerMenu: { initialize: () => {
-      if (this.registered) return;
-      this.resource = 'lemma-owner-menu-' + Services.uuid.generateUUID().toString().slice(1, -1);
-      this.resources = Services.io.getProtocolHandler('resource').QueryInterface(Ci.nsISubstitutingProtocolHandler);
-      this.resources.setSubstitution(this.resource, this.extension.rootURI);
-      try {
-        ChromeUtils.registerWindowActor(ACTOR, {
-          allFrames: true,
-          matches: ['http://*/*', 'https://*/*'],
-          child: {
-            esModuleURI: `resource://${this.resource}/menu_child.mjs`,
-            events: { contextmenu: { capture: true, mozSystemGroup: true }, pagehide: {} },
-          },
-        });
-        this.registered = true;
-        this.extension.callOnClose(this);
-      } catch (error) {
-        this.resources.setSubstitution(this.resource, null);
-        throw error;
-      }
-    } } };
-  }
-
-  close() {
-    try { ChromeUtils.unregisterWindowActor(ACTOR); }
-    finally { this.resources.setSubstitution(this.resource, null); }
+  getAPI(context) {
+    const extension = context.extension;
+    return { lemmaOwnerMenu: {
+      initialize: () => ensureActor(extension),
+      bindMedia: async (tabId, frameId) => {
+        ensureActor(extension);
+        const top = extension.tabManager.get(tabId).browser.browsingContext;
+        // Gecko gives extension subframes their browsing-context ID; resolve only inside the sender's tab.
+        const frame = frameId === 0 ? top : top.getAllBrowsingContextsInSubtree().find(context => context.id === frameId);
+        if (!frame?.currentWindowGlobal) return false;
+        if (frame !== top) top.currentWindowGlobal?.getActor(ACTOR).sendAsyncMessage('MediaFrame', extension.id);
+        return frame.currentWindowGlobal.getActor(ACTOR).sendQuery('BindMedia', extension.id);
+      },
+    } };
   }
 };

@@ -21,7 +21,7 @@ internal object SiteGrantTest {
     private const val ISSUED_AT = 1_700_000_000L
     private const val NOW = ISSUED_AT + 120
     private const val APPROVAL_KEY_ID = "approval-b27-fixture"
-    private val yaml = resource("site-rules.defaults.yaml").readText()
+    private val yaml = resource("site-rules.defaults.yaml").readText().withoutMediaSave()
     private val defaults = RuleDefaults.parse(yaml)
     private val changedDefaults = RuleDefaults.parse(yaml.replace("restricted.fixture.invalid", "other.fixture.invalid"))
     private val fixture = RuleRequest(
@@ -53,6 +53,7 @@ internal object SiteGrantTest {
         malformedSignedClaims()
         groupAndStepPolicy()
         neverAskMatching()
+        provenanceFaceSearchDefaults()
         neverAskOnlyRestrictsSiteGrantsNotInstalledPaymentPolicy()
         defaultsVersionsAndBounds()
         println("B27 site-grant vectors, refusals, step policy and never-ask defaults passed")
@@ -76,6 +77,10 @@ internal object SiteGrantTest {
             )
             val wire = decode(vectors.getProperty("${name}_statement_base64"))
             check(claims.signingBytes().contentEquals(wire)) { "$name rules statement bytes" }
+            check(SiteGrant.fromSigningBytes(wire) == claims) { "$name canonical grant import" }
+            check(SiteGrant.fromSigningBytes(wire.copyOf(wire.size - 1)) == null)
+            check(SiteGrant.fromSigningBytes(wire.toString(US_ASCII).replaceFirst("\n${claims.issuedAtEpochSecond}\n",
+                "\n0${claims.issuedAtEpochSecond}\n").toByteArray(US_ASCII)) == null)
             check(claims.approvalSigningBytes(approvalId).contentEquals(approvalFrame(approvalId, wire))) {
                 "$name approval statement bytes"
             }
@@ -287,6 +292,31 @@ internal object SiteGrantTest {
         val installed = fixture.copy(origin = origin("https://reference.fixture.invalid"))
         check(!overlap.requestable(installed.origin))
         check(overlap.evaluate(installed) == Decision.SESSION_ONLY)
+    }
+
+    private fun provenanceFaceSearchDefaults() {
+        val previous = RuleDefaults.parse(resource("site-rules-b27.defaults.yaml").readText())
+        val previousEngine = RuleEngine(previous, authority, at(NOW))
+        check(previous.revision != defaults.revision)
+        val faceHosts = resource("b37-face-search-hosts.txt").readText().lineSequence().filter(String::isNotBlank).toList()
+        check(faceHosts.containsAll(listOf("pimeyes.com", "facecheck.id")) && faceHosts.size == faceHosts.toSet().size)
+        check(yaml.lineSequence().filter { it.startsWith("  - ") }.map { it.trim().removePrefix("- ") }.toSet() ==
+            faceHosts.toSet() + setOf("never-ask.fixture.invalid", "restricted.fixture.invalid"))
+        for (host in faceHosts) {
+            for (name in listOf(host, "www.$host", "$host:8443")) {
+                val request = fixture.copy(origin = origin("https://$name"))
+                val earlier = sign(session.copy(origin = request.origin, defaultsRevision = previous.revision))
+                val current = sign(session.copy(origin = request.origin))
+                check(previousEngine.evaluate(request, grants = listOf(earlier)) == Decision.SESSION_ONLY)
+                check(authority.verifies(current, request, defaults.revision, NOW))
+                check(!engine.requestable(request.origin))
+                blocked(NEVER_ASK, request, listOf(current, earlier))
+            }
+            check(engine.requestable(origin("https://$host.example.com")))
+        }
+        for (host in listOf("lens.google.com", "www.bing.com", "tineye.com", "yandex.com")) {
+            check(previousEngine.requestable(origin("https://$host")) && engine.requestable(origin("https://$host")))
+        }
     }
 
     private fun neverAskOnlyRestrictsSiteGrantsNotInstalledPaymentPolicy() {

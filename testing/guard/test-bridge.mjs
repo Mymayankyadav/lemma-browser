@@ -38,6 +38,7 @@ export function bridge(decide, {
   const configured = new Map();
   const holds = [];
   const requests = events();
+  const sendHeaders = events();
   const headers = events();
   let reconnect;
   let connected = false;
@@ -80,6 +81,7 @@ export function bridge(decide, {
   const api = {
     storage: { local: storage },
     webRequest: {
+      onBeforeSendHeaders: sendHeaders,
       onHeadersReceived: headers,
       onCompleted: events(),
       onErrorOccurred: events(),
@@ -124,6 +126,7 @@ export function bridge(decide, {
     eventsToHost, holds,
     audits: () => eventsToHost.filter(isAudit),
     request: requests.emit,
+    sendHeaders: sendHeaders.emit,
     headers: headers.emit,
     disconnect: () => {
       connected = registered = false;

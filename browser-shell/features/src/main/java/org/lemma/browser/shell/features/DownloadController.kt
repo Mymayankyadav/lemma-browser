@@ -250,8 +250,9 @@ class DownloadController private constructor(private val context: Context) {
         repeatable: Boolean,
         sourceSession: (String) -> GeckoSession?,
         navigationRules: BrowserNavigationRules?,
+        result: (Result<DownloadRecord>) -> Unit = ::finishNotice,
     ) = enqueue(address, response, networkDownload = true, repeatable = repeatable,
-        sourceSession = sourceSession, navigationRules = navigationRules, result = ::finishNotice)
+        sourceSession = sourceSession, navigationRules = navigationRules, result = result)
 
     private fun enqueue(
         address: String,
@@ -266,7 +267,9 @@ class DownloadController private constructor(private val context: Context) {
         val source = downloadPageAddress(geckoWebAddress(address)?.toASCIIString() ?: address)
         val host = source?.let { URI(it).host }
             ?: geckoWebAddress(address.removePrefix("blob:"))?.host.orEmpty()
-        val canPause = repeatable && downloadAddress(address) != null
+        val canReplay = response.beforePublish == null && response.documentUri == null
+        val canPause = canReplay && repeatable && downloadAddress(address) != null
+        val retryBlob = canReplay && networkDownload && address.startsWith("blob:")
         val record = DownloadRecord(
             id = UUID.randomUUID().toString(),
             name = response.name,
@@ -277,8 +280,8 @@ class DownloadController private constructor(private val context: Context) {
             totalBytes = response.totalBytes,
             state = DownloadState.DOWNLOADING,
             sourceAddress = source,
-            retryAddress = if (canPause || networkDownload && address.startsWith("blob:")) retryDownloadAddress(address) else null,
-            location = null,
+            retryAddress = if (canPause || retryBlob) retryDownloadAddress(address) else null,
+            location = response.documentUri?.toString(),
             generatedPdf = !networkDownload,
             declaredRisk = downloadRisk(response.name, response.mimeType),
             sourceTitle = sourceTitle,
@@ -297,6 +300,7 @@ class DownloadController private constructor(private val context: Context) {
                 store.add(entry)
             } catch (error: Exception) {
                 discardBody(response.body)
+                if (response.documentUri != null) runCatching { files.discardUnpublished(record) }
                 ui.post { result(Result.failure(error)) }
                 return@execute
             }
@@ -350,13 +354,14 @@ class DownloadController private constructor(private val context: Context) {
         reopen: OpenDownload?,
     ) {
         var pending: DownloadFiles.Pending? = null
-        var containsCompleteBody = false
+        var canRetryPublication = false
         val saved = runCatching {
             val (input, generation) = if (initialResponse != null) initialResponse to 0L
                 else openRetryResponse(transfer, checkNotNull(reopen))
             input.body.use {
+                pending = input.documentUri?.let { files.document(it, input.name) }
                 if (transfer.cancelled) throw DownloadCancelled()
-                val destination = files.create(initial.id, input.name, input.mimeType).also { pending = it }
+                val destination = pending ?: files.create(initial.id, input.name, input.mimeType).also { pending = it }
                 disk.submit<Unit> {
                     val row = transfer.entry.record
                     if (transfer.cancelled) throw DownloadCancelled()
@@ -405,17 +410,18 @@ class DownloadController private constructor(private val context: Context) {
                     }
                 }
             }
-            containsCompleteBody = true
+            // A later Retry cannot recreate an owner's publication callback after process death.
+            canRetryPublication = input.beforePublish == null
             transfer.beginPublishing()
             val destination = checkNotNull(pending)
             disk.submit<Unit> {
                 val row = transfer.entry.record
-                updateTransfer(transfer, row.copy(bytesDownloaded = transfer.bytes, readyToPublish = true,
+                updateTransfer(transfer, row.copy(bytesDownloaded = transfer.bytes, readyToPublish = canRetryPublication,
                     fileIdentity = destination.fileIdentity))
             }.get()
-            destination.publish()
+            destination.publish(input.beforePublish)
         }
-        val retained = if (containsCompleteBody && !transfer.cancelled) pending?.location else null
+        val retained = if (canRetryPublication && !transfer.cancelled) pending?.location else null
         if (saved.isFailure && retained == null) runCatching { pending?.discard() }
         finishTransfer(transfer, saved, retained, result)
     }
@@ -580,7 +586,7 @@ class DownloadController private constructor(private val context: Context) {
     private fun readableFile(record: DownloadRecord): Uri? =
         runCatching { files.uri(record)?.takeIf(files::readable) }.getOrNull()
 
-    private fun finishNotice(result: Result<DownloadRecord>) {
+    internal fun finishNotice(result: Result<DownloadRecord>) {
         if (result.exceptionOrNull() is DownloadCancelled) return
         finishNotice(result.isSuccess)
     }
