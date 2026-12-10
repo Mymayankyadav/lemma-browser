@@ -44,7 +44,9 @@ class BrowserChromePreferencesTest {
         values["toolbar_shortcut"] = "future value"
         assertEquals(AddressBarPosition.BOTTOM, restored.addressBarPosition)
         assertEquals(ToolbarShortcut.FORWARD, restored.toolbarShortcut)
-        assertEquals(listOf("forward", "new_tab", "share", "bookmark"), ToolbarShortcut.entries.map(ToolbarShortcut::value))
+        assertEquals(listOf("forward", "new_tab", "share", "bookmark", "draw_to_ask"), ToolbarShortcut.entries.map(ToolbarShortcut::value))
+        preferences.toolbarShortcut = ToolbarShortcut.DRAW_TO_ASK
+        assertEquals(ToolbarShortcut.DRAW_TO_ASK, restored.toolbarShortcut)
     }
 
     @Test fun searchTermsAreShownOnlyForTheSelectedEngineResults() {

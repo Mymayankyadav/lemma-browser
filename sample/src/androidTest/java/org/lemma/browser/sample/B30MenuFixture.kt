@@ -75,6 +75,8 @@ object B30MenuFixture {
     @JvmStatic
     fun contextMenus(activity: MainActivity, instrumentation: Instrumentation) =
         Run(activity, instrumentation).use { run ->
+            // Exercise an unregistered Ask action before the host installs its media observer below.
+            instrumentation.onUi { run.tray.menuHost.askAbout = null }
             val link = run.openContext("link", ContextElement.TYPE_NONE)
             check(link.linkUri == LINK && link.textContent == LINK_TEXT)
             run.node(LINK_TEXT, ShellR.id.browser_menu_sheet)
@@ -670,9 +672,7 @@ object B30MenuFixture {
         private val recentGestures = ArrayDeque<List<B3TouchFixture.Delivery>>()
         private var navigationSequence = 0
         private val navigationEpochs = mutableMapOf<String, Int>()
-        val tray = instrumentation.onUi {
-            activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
-        }
+        val tray = instrumentation.onUi { activity.tray }
         init {
             automation.serviceInfo = automation.serviceInfo.apply {
                 flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
@@ -1427,7 +1427,7 @@ object B30MenuFixture {
     }
 
     /** Java interface default methods must reach the real shell, including title, navigation and clipboard callbacks. */
-    private fun <T : Any> forwarding(type: Class<T>, original: T, observer: T): T = checkNotNull(type.cast(
+    internal fun <T : Any> forwarding(type: Class<T>, original: T, observer: T): T = checkNotNull(type.cast(
         java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, arguments ->
             val override = observer.javaClass.declaredMethods.firstOrNull {
                 it.name == method.name && it.parameterTypes.contentEquals(method.parameterTypes) && !it.isSynthetic

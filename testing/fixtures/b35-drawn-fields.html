@@ -1,0 +1,53 @@
+<!-- The device and Chromium tests append this template to the B10 login and secure-fill fixture documents. -->
+<style id="drawing-template-style">
+  html, body { margin: 0; background: white; }
+  .drawing-field { position: absolute; left: 28vw; width: 38vw; height: 5vh; }
+  .drawing-field label { font-size: 0; }
+  .drawing-field input, .drawing-field [role=listbox] {
+    position: absolute; inset: 0; box-sizing: border-box; padding: 0 4px;
+    width: 100%; height: 100%; min-height: 0; margin: 0; border: 0; border-radius: 0;
+    appearance: none; white-space: nowrap; overflow: hidden;
+    color: black; background: #f42254 !important; font: min(3.2vh, 18px) sans-serif;
+  }
+  #drawing-reference { position: absolute; left: 28vw; top: 19vh; width: 30vw; height: 6vh; margin: 0; padding: 0; border: 0;
+    appearance: none; background: #00cf54; color: black; font: min(3vh, 14px) sans-serif; }
+</style>
+<script>
+  (() => {
+    // The template follows the original document body, which is replaced by the measured controls.
+    document.head.append(document.getElementById('drawing-template-style'));
+    const login = document.getElementById('pass') !== null;
+    const fields = login ? [['pass', 'SyntheticPassword']] : [
+      ['explicit', '489266'], ['masked-hindi', '716348'],
+      // Keep the three-digit fixture code out of the HTTPS fixture's ephemeral port.
+      ['card-security', location.port.includes('863') ? '742' : '863'],
+      ['pin-entry', '157934'], ['card-number', '4111111111111111'],
+      ['payment-amount', '790.32'], ['suggestions', 'Synthetic card autofill'], ['ordinary', 'Synthetic ordinary text'],
+    ];
+    if (!login) {
+      document.body.insertAdjacentHTML('beforeend',
+        '<input id="pin-entry" aria-label="PIN" inputmode="numeric">' +
+        '<input id="card-number" aria-label="Card number" autocomplete="cc-number">' +
+        '<input id="payment-amount" aria-label="Payment amount" autocomplete="transaction-amount">' +
+        '<div id="suggestions" role="listbox" aria-label="Card number suggestions"></div>');
+    }
+    const content = document.createElement('main');
+    const reference = document.createElement('button');
+    reference.id = 'drawing-reference';
+    reference.textContent = 'Second row';
+    content.append(reference);
+    for (const [index, [id, value]] of fields.entries()) {
+      const field = document.getElementById(id);
+      const row = document.createElement('div');
+      row.className = 'drawing-field';
+      row.style.top = (30 + index * 6.5) + 'vh';
+      const label = field.labels?.[0];
+      if (label) row.append(label);
+      if (!row.contains(field)) row.append(field);
+      if ('value' in field) field.value = value;
+      else field.textContent = value;
+      content.append(row);
+    }
+    document.body.replaceChildren(content);
+  })();
+</script>

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="b35_drawing_overlay" type="id" />
+    <item name="b35_composer_pen" type="id" />
+    <item name="b35_marks_rail" type="id" />
+    <string name="b35_toolbar_shortcut">Toolbar shortcut</string>
+    <item name="b35_drawing_chip" type="id" />
+    <item name="b35_marks_layer" type="id" />
+    <item name="b35_marks_clear" type="id" />
+    <string name="b35_draw">Draw to ask</string>
+    <string name="b35_drawing">Drawing</string>
+    <string name="b35_pen_rose">Pen · Rose</string>
+    <string name="b35_pen_teal">Pen · Teal</string>
+    <string name="b35_pen_ink">Pen · Ink</string>
+    <string name="b35_highlighter">Highlighter</string>
+    <string name="b35_box">Box</string>
+    <string name="b35_arrow">Arrow</string>
+    <string name="b35_text">Text label</string>
+    <string name="b35_eraser">Eraser</string>
+    <string name="b35_undo">Undo</string>
+    <string name="b35_cancel">Cancel</string>
+    <string name="b35_ask">Ask</string>
+    <string name="b35_add_label">Add label</string>
+    <string name="b35_ask_off">Ask is off on this site</string>
+    <string name="b35_capture_unavailable">Couldn’t capture this page</string>
+    <string name="b35_mark_details">Claude marked this</string>
+    <string name="b35_copy">Copy</string>
+    <string name="b35_marks_clear">Claude’s marks · %1$d · Clear</string>
+    <plurals name="b35_drawing_chip">
+        <item quantity="one">Drawing · %1$d mark</item>
+        <item quantity="other">Drawing · %1$d marks</item>
+    </plurals>
+    <string name="b35_drawing_thumbnail">Drawing thumbnail</string>
+    <string name="b35_drawing_whole_screen">Use whole screen</string>
+    <string name="b35_drawing_crop">Use drawing crop</string>
+    <string name="b35_remove_drawing">Remove drawing</string>
+</resources>
