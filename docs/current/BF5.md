@@ -36,6 +36,8 @@ Image provenance now waits for the installation used by the owner menu and media
 
 On `a3dc7f9a`, the complete B36 Android test passed. It exercised all six media pages, both owner confirmations, the downloaded bytes and Library entry, captions, and reopening the saved moment at two seconds. Hosted strict build, unit tests and lint also passed. The previous unfiltered run on `8d124f72` completed eight core and 171 of 191 sample cases. It reported eight failures, including B36, a selected-tab zoom mismatch and later viewport and input failures, before the instrumentation process stopped. [B36 device result](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48475356254/job/148911360879) · [Strict build and lint](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48475297755/job/148909264896) · [Earlier unfiltered run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48472639682/job/148900493242)
 
+The zoom fixture recorded 1139 pixels while Gecko was still applying three successive zoom changes. Returning to the tab produced the final 1265-pixel width. The failed assertion left the loopback site's 130% setting in place, which reproduces the later B3 viewport dimensions exactly. The fixture now waits for the document's rendered resolution and reads the real button bounds within the original eight-second deadline. It restores both fixture sites' previous settings on every exit. Host regressions reproduced both widths, rejected an incorrect final width and exercised eight preference restoration cases.
+
 | Member verification record | PR | Member head |
 | --- | --- | --- |
 | [BB42 · Payment handover race](BB42.md) | #44 | 6b34def |

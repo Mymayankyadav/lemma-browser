@@ -6,10 +6,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Zoom page fixture</title>
   <style>
-    button { font: 20px sans-serif; padding: .3em .5em; white-space: nowrap; }
+    button { font: 12px sans-serif; padding: .3em .5em; white-space: nowrap; }
+    output { display: block; }
   </style>
 </head>
 <body>
   <button onclick="this.textContent = 'Zoom sample kept'">Zoom sample</button>
+  <output></output>
+  <script>
+    // Report the current document's layout resolution as Gecko finishes each asynchronous reflow.
+    function reportLayout() {
+      const ratio = window.devicePixelRatio;
+      document.querySelector('output').textContent = 'Zoom layout ' + Math.round(60 / ratio);
+      const resolution = matchMedia(`(min-resolution: ${ratio - 0.0001}dppx) and (max-resolution: ${ratio + 0.0001}dppx)`);
+      resolution.addEventListener('change', reportLayout, {once: true});
+    }
+    reportLayout();
+  </script>
 </body>
 </html>

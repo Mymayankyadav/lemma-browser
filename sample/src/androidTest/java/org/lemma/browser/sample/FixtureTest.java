@@ -82,6 +82,7 @@ import org.lemma.browser.core.WatchRuntimeFixture;
 import org.lemma.browser.shell.features.MediaPlaybackService;
 import org.lemma.browser.shell.features.PrivateMediaPlaybackService;
 import org.lemma.browser.shell.pagetools.NarrationCommands;
+import org.lemma.browser.shell.pagetools.PageToolPreferences;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends GuardedBrowserFixtureTest {
@@ -516,7 +517,8 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testB31ReaderFindZoomAndQrAccessibility() throws Exception {
-        try (AutoCloseable fontScale = B30MenuFixture.largeText(getInstrumentation())) {
+        try (AutoCloseable zoom = isolateFixtureSiteZoom(getInstrumentation().getTargetContext());
+             AutoCloseable fontScale = B30MenuFixture.largeText(getInstrumentation())) {
             withPageToolsCatalogue((activity, context, snapshot) -> {
                 String article = CATALOGUE + "b31-reader.html";
                 enterAddress(activity, article);
@@ -569,7 +571,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                 enterAddress(activity, zoomSite);
                 awaitManualTitle(activity, "Zoom page fixture");
                 clickTabControl("Zoom sample");
-                int before = waitForLabelWidth("Zoom sample kept", -1);
+                int before = waitForZoomButtonWidth(activity, 100, 1, Integer.MAX_VALUE);
                 clickPageMenu("Zoom");
                 clickTabControl("Zoom in");
                 clickTabControl("Zoom in");
@@ -577,20 +579,20 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                 assertTrue(tabControl("130%", false, 2_000));
                 getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
                 awaitActivityFocus(activity, "return from zoom controls");
-                int larger = waitForLabelWidth("Zoom sample kept", before);
+                int larger = waitForZoomButtonWidth(activity, 130, before + 1, Integer.MAX_VALUE);
                 assertTrue("Gecko must reflow the current page at the new zoom", larger > before);
 
                 clickPageMenu("New tab");
                 enterAddress(activity, "http://localhost:8765/b31-zoom.html");
                 awaitManualTitle(activity, "Zoom page fixture");
                 clickTabControl("Zoom sample");
-                int independent = waitForLabelWidth("Zoom sample kept", -1);
+                int independent = waitForZoomButtonWidth(activity, 100, 1, larger - 1);
                 assertTrue("A different site should use its own zoom", independent < larger);
                 if (!tabControl("Personal tab 1", false, 500)) clickTabControl("2 tabs");
                 clickTabControl("Personal tab 1");
                 awaitAddress(activity, zoomSite);
                 assertEquals("Tab focus should reapply the selected site's zoom without reloading",
-                        larger, waitForLabelWidth("Zoom sample kept", independent));
+                        larger, waitForZoomButtonWidth(activity, 130, larger, larger));
                 new B32BrowserFixture(activity, getInstrumentation()).verifySettingsPreserveSiteZoom(130);
                 var monitor = getInstrumentation().addMonitor(
                         org.lemma.browser.shell.pagetools.PageShortcutActivity.class.getName(), null, false);
@@ -603,14 +605,14 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                     shortcut = getInstrumentation().waitForMonitorWithTimeout(monitor, 10_000);
                     assertNotNull("The shortcut must open its own browser window", shortcut);
                     clickTabControl("Zoom sample");
-                    assertEquals(independent, waitForLabelWidth("Zoom sample kept", -1));
+                    assertEquals(independent, waitForZoomButtonWidth(shortcut, 100, independent, independent));
                 } finally {
                     if (shortcut != null) getInstrumentation().runOnMainSync(shortcut::finish);
                     getInstrumentation().removeMonitor(monitor);
                 }
                 awaitActivityFocus(activity, "return to the already loaded browser window");
                 assertEquals("Window focus should restore the foreground site's zoom",
-                        larger, waitForLabelWidth("Zoom sample kept", independent));
+                        larger, waitForZoomButtonWidth(activity, 130, larger, larger));
                 clickPageMenu("Zoom");
                 assertTrue(tabControl("130%", false, 2_000));
                 clickTabControl("Reset zoom");
@@ -858,21 +860,50 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         return state != null && state.getState() == expectedState;
     }
 
-    private int waitForLabelWidth(String label, int smallerThanExpected) {
+    private static AutoCloseable isolateFixtureSiteZoom(Context context) {
+        var prefs = context.getSharedPreferences(PageToolPreferences.FILE, Context.MODE_PRIVATE);
+        var prior = prefs.getAll();
+        // Both fixture sites start at the default zoom. Preserve absence as well as saved overrides.
+        var sites = List.of(PageToolPreferences.SITE_ZOOM + "127.0.0.1", PageToolPreferences.SITE_ZOOM + "localhost");
+        var clean = prefs.edit();
+        sites.forEach(clean::remove);
+        clean.apply();
+        return () -> {
+            var restore = prefs.edit();
+            for (String site : sites) {
+                if (prior.containsKey(site)) restore.putInt(site, (Integer) prior.get(site));
+                else restore.remove(site);
+            }
+            restore.apply();
+        };
+    }
+
+    private int waitForZoomButtonWidth(Activity activity, int percent, int minimum, int maximum) {
+        var resources = activity.getResources();
+        // Gecko's nsDeviceContext rounds the 60 layout units per CSS pixel at each scale.
+        // At 200% system text, even two distinct site settings can produce the same device scale.
+        int unitZoom = Math.max(1, Math.round(60f / resources.getDisplayMetrics().density));
+        float zoom = resources.getConfiguration().fontScale * percent / 100f;
+        int layoutUnits = Math.max(1, Math.round(unitZoom / zoom));
+        String layout = "Zoom layout " + layoutUnits;
+        long deadline = SystemClock.elapsedRealtime() + 8_000;
+        assertTrue("Gecko did not render " + percent + "% at " + layout,
+                tabControl(layout, false, 8_000));
+        String label = "Zoom sample kept";
         var bounds = new Rect();
-        int minimum = Math.max(smallerThanExpected, 0);
         // Gecko exposes HTML controls as virtual children. Its NodeProvider has no text search.
-        boolean found = PersonalTabsFixture.findControl(getInstrumentation(), label, 8_000, Button.class, node -> {
+        long remaining = Math.max(0, deadline - SystemClock.elapsedRealtime());
+        boolean found = PersonalTabsFixture.findControl(getInstrumentation(), label, remaining, Button.class, node -> {
             if (!node.refresh() || !node.isVisibleToUser() || !node.isClickable()
                     || !(TextUtils.equals(label, node.getText()) || TextUtils.equals(label, node.getContentDescription()))) {
                 return false;
             }
             node.getBoundsInScreen(bounds);
-            return bounds.width() > minimum;
+            return bounds.width() >= minimum && bounds.width() <= maximum;
         });
         if (found) return bounds.width();
-        throw new AssertionError("Expected Gecko button '" + label + "' wider than " + minimum
-                + " px. Last bounds " + bounds);
+        throw new AssertionError("Expected Gecko button '" + label + "' width in [" + minimum + ", " + maximum
+                + "] px. Last bounds " + bounds);
     }
 
     public void testB31PinnedShortcutIntentsTargetTheBrowser() throws Exception {
