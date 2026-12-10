@@ -34,6 +34,8 @@ On Android, the first media request on `c884175c` still failed. The follow-up tr
 
 Image provenance now waits for the installation used by the owner menu and media controls. It attaches to the extension returned after Gecko finishes the permission change. Standalone provenance keeps its original permission behavior. In version 1.6, a packaged Gecko module tracks active owners and releases the actor when its last owner closes. All 51 owner-menu and media host tests passed. Firefox exercised both close orders and all six media pages. The Android test uses the same packaged module.
 
+On `a3dc7f9a`, the complete B36 Android test passed. It exercised all six media pages, both owner confirmations, the downloaded bytes and Library entry, captions, and reopening the saved moment at two seconds. Hosted strict build, unit tests and lint also passed. The previous unfiltered run on `8d124f72` completed eight core and 171 of 191 sample cases. It reported eight failures, including B36, a selected-tab zoom mismatch and later viewport and input failures, before the instrumentation process stopped. [B36 device result](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48475356254/job/148911360879) · [Strict build and lint](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48475297755/job/148909264896) · [Earlier unfiltered run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48472639682/job/148900493242)
+
 | Member verification record | PR | Member head |
 | --- | --- | --- |
 | [BB42 · Payment handover race](BB42.md) | #44 | 6b34def |
