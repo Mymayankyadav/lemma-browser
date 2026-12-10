@@ -6,6 +6,8 @@ The continuation self-review found a Private startup regression in the standalon
 
 The unfiltered run on `0253c5af` passed eight browser-core tests and the first 43 sample tests. The narration fixture then found that unlocking did not return focus to its window. It now puts the other fixture window in front before sleep and selects the original task by ID after unlock. Cleanup preserves the original playback error if restoring focus also fails. The next pinned-shortcut fixture stalled while its test used the framework's synchronous singleTop launcher. It now starts the unchanged shortcut intent from a separate, bounded debug host and verifies that Android focuses the shortcut in the host's task and renders the requested article. [API 35 log](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48441512779/job/148794429313)
 
+On `872612fd`, the Hindi/PDF, screen-off narration and pinned-shortcut cases passed. The fourth case, `testB31ReaderFindZoomAndQrAccessibility`, stalled until CI interrupted the run. It now starts the real Personal browser in a fixture-owned Android task, confirms that task's identity, and waits for its destruction before resetting tab storage. The fixture waits for the persisted font scale and the applied configuration. Its menu and tab clicks still require the main queue to become idle, with a deadline that reports the selected control and the main thread's stack. [Four-case device result](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48449465721/job/148821703825)
+
 | Member | PR | Member head |
 | --- | --- | --- |
 | BB42 · Payment handover race | #44 | 6b34def |

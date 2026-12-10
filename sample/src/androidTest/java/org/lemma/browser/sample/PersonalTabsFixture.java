@@ -2,16 +2,25 @@
 package org.lemma.browser.sample;
 
 import static junit.framework.Assert.assertEquals;
+import static junit.framework.Assert.assertNotNull;
 
+import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
+import java.util.UUID;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** Isolates the Personal stores used by the instrumented tab and chrome fixtures. */
@@ -40,6 +49,54 @@ final class PersonalTabsFixture {
 
     static File snapshot(Context context) {
         return new File(context.getNoBackupFilesDir(), "manual-personal-tabs.v1");
+    }
+
+    static void withReaderTabs(Instrumentation instrumentation, Activity taskRoot, Check check) throws Exception {
+        Context context = instrumentation.getTargetContext();
+        var browser = new AtomicReference<MainActivity>();
+        try (AutoCloseable cleanup = () -> {
+            taskRoot.runOnUiThread(taskRoot::finishAndRemoveTask);
+            // Both destruction callbacks must finish before we reset the Personal store.
+            awaitReaderWindow(taskRoot, () -> taskRoot.isDestroyed() &&
+                    (browser.get() == null || browser.get().isDestroyed()), "destroy the Reader fixture task");
+            reset(context);
+        }) {
+            reset(context);
+            // The standard-launch root owns this task even if another singleTop browser survived
+            // a font-scale change. Only this launch can satisfy our monitor.
+            awaitReaderWindow(taskRoot, taskRoot::hasWindowFocus, "focus the Reader fixture task");
+            String action = "org.lemma.browser.sample.READER_FIXTURE." + UUID.randomUUID();
+            Intent intent = new Intent(action).setClass(taskRoot, MainActivity.class);
+            var monitor = instrumentation.addMonitor(new IntentFilter(action), null, false);
+            try {
+                var launch = new FutureTask<Void>(() -> taskRoot.startActivity(intent), null);
+                taskRoot.runOnUiThread(launch);
+                launch.get(15, TimeUnit.SECONDS);
+                browser.set((MainActivity) monitor.waitForActivityWithTimeout(15_000));
+            } finally {
+                instrumentation.removeMonitor(monitor);
+            }
+            MainActivity activity = browser.get();
+            assertNotNull("Android did not create the Reader fixture browser", activity);
+            assertEquals("The Reader browser must belong to the fixture task", taskRoot.getTaskId(), activity.getTaskId());
+            awaitCatalogueTitle(instrumentation, activity);
+            check.run(activity, context, snapshot(context));
+        }
+    }
+
+    private static void awaitReaderWindow(Activity taskRoot, BooleanSupplier condition, String stage) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            var state = new FutureTask<>(condition::getAsBoolean);
+            taskRoot.runOnUiThread(state);
+            try {
+                if (state.get(Math.max(1, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS)) return;
+            } catch (TimeoutException blocked) {
+                throw new AssertionError("Android's main thread did not " + stage, blocked);
+            }
+            SystemClock.sleep(50);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("Android did not " + stage);
     }
 
     static void reset(Context context) throws IOException {

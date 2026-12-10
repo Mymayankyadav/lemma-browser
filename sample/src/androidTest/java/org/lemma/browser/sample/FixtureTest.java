@@ -521,7 +521,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB31ReaderFindZoomAndQrAccessibility() throws Exception {
         try (AutoCloseable fontScale = B30MenuFixture.largeText(getInstrumentation())) {
-            withFreshPersonalTabs((activity, context, snapshot) -> {
+            PersonalTabsFixture.withReaderTabs(getInstrumentation(), launchPageToolsHost(), (activity, context, snapshot) -> {
                 String article = CATALOGUE + "b31-reader.html";
                 enterAddress(activity, article);
                 awaitManualTitle(activity, "The library on the hill");
@@ -1873,11 +1873,27 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 || label.matches("(?:Close )?Personal tab [0-9]+");
         if (inTray && !tabControl(label, false, 100)) openTabTray();
         assertTrue("Could not select fixture control " + label, tabControl(label, true, 15_000));
-        getInstrumentation().waitForIdleSync();
+        awaitFixtureIdle(getInstrumentation(), "select " + label);
         if (label.startsWith("Close Personal tab ")) {
             getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-            getInstrumentation().waitForIdleSync();
+            awaitFixtureIdle(getInstrumentation(), "return after " + label);
         }
+    }
+
+    static void awaitFixtureIdle(Instrumentation instrumentation, String stage) {
+        var idle = new CountDownLatch(1);
+        instrumentation.waitForIdle(idle::countDown);
+        try {
+            if (idle.await(15, TimeUnit.SECONDS)) return;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while waiting to " + stage, interrupted);
+        }
+        var blocked = new AssertionError("Android's UI did not become idle after " + stage);
+        var mainThread = new Throwable("Main thread at the idle deadline");
+        mainThread.setStackTrace(Looper.getMainLooper().getThread().getStackTrace());
+        blocked.addSuppressed(mainThread);
+        throw blocked;
     }
 
     private void openTabTray() {

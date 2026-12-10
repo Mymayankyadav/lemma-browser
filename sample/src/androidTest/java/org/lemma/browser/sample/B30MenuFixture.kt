@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.Settings
 import android.system.Os
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -541,7 +542,7 @@ object B30MenuFixture {
                 ?.firstOrNull { it.isVisibleToUser && it.spokenLabel() == label }
         }
         check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate $label" }
-        instrumentation.waitForIdleSync()
+        FixtureTest.awaitFixtureIdle(instrumentation, "select menu item $label")
     }
 
     internal fun exposePageMenuItem(instrumentation: Instrumentation, label: String): View? = instrumentation.onUi {
@@ -563,24 +564,23 @@ object B30MenuFixture {
 
     @JvmStatic
     fun largeText(instrumentation: Instrumentation): AutoCloseable {
-        val prior = shell(instrumentation, "settings get system font_scale").toFloatOrNull()
-        val restore = AutoCloseable {
-            val command = if (prior == null) "settings delete system font_scale" else "settings put system font_scale $prior"
-            shell(instrumentation, command)
-            await("restoring the emulator font scale") {
-                val scale = instrumentation.onUi { instrumentation.targetContext.resources.configuration.fontScale }
-                scale.takeIf { it == (prior ?: 1f) }
+        val context = instrumentation.targetContext
+        val prior = Settings.System.getString(context.contentResolver, Settings.System.FONT_SCALE)?.toFloatOrNull()
+        fun applyScale(value: Float?) {
+            val command = if (value == null) "settings delete system font_scale" else "settings put system font_scale $value"
+            instrumentation.uiAutomation.executeShellCommand(command).use {
+                await("Android font scale " + (value ?: 1f)) {
+                    val saved = Settings.System.getString(context.contentResolver, Settings.System.FONT_SCALE)?.toFloatOrNull()
+                    val scale = context.resources.configuration.fontScale
+                    scale.takeIf { saved == value && it == (value ?: 1f) }
+                }
             }
-            Unit
         }
+        val restore = AutoCloseable { applyScale(prior) }
         try {
-            shell(instrumentation, "settings put system font_scale 2.0")
-            await("Android font scale 200%") {
-                val scale = instrumentation.onUi { instrumentation.targetContext.resources.configuration.fontScale }
-                scale.takeIf { it == 2f }
-            }
+            applyScale(2f)
         } catch (error: Throwable) {
-            restore.close()
+            runCatching(restore::close).exceptionOrNull()?.let(error::addSuppressed)
             throw error
         }
         return restore
