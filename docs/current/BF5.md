@@ -38,6 +38,8 @@ On `a3dc7f9a`, the complete B36 Android test passed. It exercised all six media 
 
 The zoom fixture recorded 1139 pixels while Gecko was still applying three successive zoom changes. Returning to the tab produced the final 1265-pixel width. The failed assertion left the loopback site's 130% setting in place, which reproduces the later B3 viewport dimensions exactly. The fixture now waits for the document's rendered resolution and reads the real button bounds within the original eight-second deadline. It restores both fixture sites' previous settings on every exit. Host regressions reproduced both widths, rejected an incorrect final width and exercised eight preference restoration cases.
 
+On `a6350df5`, all six Android cases passed together with zero skipped. The sequence covered Reader/Find/Zoom/QR, both B3 viewport cases, the held-request approval and owner-pause cases, and the classified-review case. The strict host checks also passed all 42 Gradle tasks locally. [Six API 35 cases](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48478214163/job/148922549477)
+
 | Member verification record | PR | Member head |
 | --- | --- | --- |
 | [BB42 · Payment handover race](BB42.md) | #44 | 6b34def |
