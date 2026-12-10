@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.lookups
 
-import android.annotation.SuppressLint
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.guard.AuditDestination
@@ -53,18 +55,44 @@ class RecipeRuntime(context: Context, recipes: Collection<SiteRecipe>, audit: Au
 }
 
 internal class AndroidRateStore(context: Context) : RateStore {
-    private val store = context.getSharedPreferences("lemma.recipe-rates", Context.MODE_PRIVATE)
+    private val legacy = context.getSharedPreferences("lemma.recipe-rates", Context.MODE_PRIVATE)
+    private val database = object : SQLiteOpenHelper(
+        context.applicationContext, File(context.noBackupFilesDir, "lemma-recipe-rates.sqlite").absolutePath, null, 1,
+    ) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS recipe_rates (origin TEXT PRIMARY KEY, day INTEGER NOT NULL, " +
+                "count INTEGER NOT NULL, last INTEGER NOT NULL)")
+        }
 
-    override fun read(key: String): RateRecord? = store.getString(key, null)?.let { raw ->
-        val (day, count, last) = raw.split(',')
-        RateRecord(day.toLong(), count.toInt(), last.toLong())
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
     }
 
-    @SuppressLint("ApplySharedPref")
+    override fun read(key: String): RateRecord? {
+        database.readableDatabase.rawQuery("SELECT day, count, last FROM recipe_rates WHERE origin = ?", arrayOf(key)).use {
+            if (it.moveToFirst()) return RateRecord(it.getLong(0), it.getInt(1), it.getLong(2))
+        }
+        // The first reservation imports the old allowance inside the same writer
+        // transaction. Keep the preferences intact; later callers read SQLite.
+        return legacy.getString(key, null)?.let { raw ->
+            val (day, count, last) = raw.split(',')
+            RateRecord(day.toLong(), count.toInt(), last.toLong())
+        }
+    }
+
     override fun write(key: String, value: RateRecord) {
-        // Reserve the allowance durably before the reader can issue its GET.
-        check(store.edit().putString(key, "${value.day},${value.count},${value.last}").commit()) {
-            "Lookup rate state unavailable"
+        database.writableDatabase.execSQL("INSERT OR REPLACE INTO recipe_rates (origin, day, count, last) VALUES (?, ?, ?, ?)",
+            arrayOf(key, value.day, value.count, value.last))
+    }
+
+    override fun <T> transaction(block: () -> T): T {
+        // SQLite serializes the read/check/write across every authorized app
+        // process. A process-local lock or cached SharedPreferences cannot do so.
+        val db = database.writableDatabase
+        db.beginTransaction()
+        return try {
+            block().also { db.setTransactionSuccessful() }
+        } finally {
+            db.endTransaction()
         }
     }
 }

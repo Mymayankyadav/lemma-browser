@@ -3,6 +3,7 @@ package org.lemma.browser.guard
 
 import android.content.Context
 import android.os.Bundle
+import android.os.FileObserver
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -10,6 +11,12 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
+import java.util.concurrent.atomic.AtomicBoolean
 import org.mozilla.geckoview.GeckoResult
 
 /** Reuse the same non-identifying key for the same logical sink after an app restart. */
@@ -71,30 +78,68 @@ private const val STAGE = 1
 private const val STORED = 2
 private const val RETRY_MS = 250L
 internal const val OWNER_AUDIT_JOURNAL = "lemma-owner-audit.sqlite"
+internal val GUARD_AUDIT_JOURNALS = listOf(
+    "lemma-drive-audit.sqlite", "lemma-recipe-audit.sqlite", "lemma-drive-delivery.sqlite", "lemma-payment-delivery.sqlite",
+    "lemma-research-audit.sqlite", "lemma-provenance-audit.sqlite",
+)
 
 private object AuditReceivers {
     private val worker by lazy { Handler(HandlerThread("Lemma audit outbox").apply { start() }.looper) }
+    private val fallbackWorker by lazy { Handler(HandlerThread("Lemma audit fallback replay").apply { start() }.looper) }
     private val receivers = mutableMapOf<String, AuditReceiver>()
+    private val watchers = mutableMapOf<String, FileObserver>()
 
     @Synchronized
     fun register(context: Context, destination: AuditDestination): AuditReceiver {
+        watch(context)
         val receiver = receivers.getOrPut(destination.key) {
-            AuditReceiver(context.applicationContext, destination.key, destination.sink, worker)
+            AuditReceiver(context.applicationContext, destination.key, destination.sink, worker, fallbackWorker)
         }
         receiver.sink = destination.sink
-        worker.post(receiver::drain)
+        receiver.resume()
         return receiver
+    }
+
+    @Suppress("DEPRECATION")
+    private fun watch(context: Context) {
+        val directory = context.noBackupFilesDir.absolutePath
+        if (directory in watchers) return
+        val queued = AtomicBoolean()
+        // SQLite is shared by the app's isolated browser processes. Observe its
+        // commits so a resumed sink also receives later fallback writes, without
+        // opening a page or polling an idle journal for the lifetime of the app.
+        val observer = object : FileObserver(directory,
+            FileObserver.MODIFY or FileObserver.DELETE or FileObserver.MOVED_TO) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path == null || (GUARD_AUDIT_JOURNALS + OWNER_AUDIT_JOURNAL).none {
+                        path == it || path == "$it-journal" || path == "$it-wal"
+                    } || !queued.compareAndSet(false, true)) return
+                worker.post {
+                    queued.set(false)
+                    val current = synchronized(AuditReceivers) { receivers.values.toList() }
+                    current.forEach(AuditReceiver::resume)
+                }
+            }
+        }
+        watchers[directory] = observer
+        observer.startWatching()
     }
 }
 
 private class AuditReceiver(
-    context: Context, private val route: String, initialSink: NetworkAudit, private val worker: Handler,
+    private val context: Context, private val route: String, initialSink: NetworkAudit, private val worker: Handler,
+    private val fallbackWorker: Handler,
 ) {
     @Volatile var sink = initialSink
     private val main = Handler(Looper.getMainLooper())
     private val journal = NativeAuditJournal(context, OWNER_AUDIT_JOURNAL)
     private val pending = linkedMapOf<String, Pair<NetworkDecision, Messenger?>>()
     private val retry = Runnable(::drain)
+    private val replayScheduled = AtomicBoolean()
+    private val replay = Runnable {
+        replayScheduled.set(false)
+        importFallbacks()
+    }
     private var delivering = false
     private val writer = Messenger(Handler(worker.looper, ::receive))
     private val recorder = NetworkAudit { sink.record(it) }.endpoint()
@@ -103,6 +148,37 @@ private class AuditReceiver(
         putString("route", route)
         putBinder("record", recorder)
         putBinder("stage", writer.binder)
+    }
+
+    fun resume() {
+        worker.post(::drain)
+        scheduleReplay()
+    }
+
+    private fun scheduleReplay(delay: Long = 0) {
+        if (replayScheduled.compareAndSet(false, true)) fallbackWorker.postDelayed(replay, delay)
+    }
+
+    private fun importFallbacks() {
+        var retryNeeded = false
+        for (name in GUARD_AUDIT_JOURNALS) {
+            if (!File(context.noBackupFilesDir, name).isFile) continue
+            try {
+                NativeAuditJournal(context, name).use { fallback ->
+                    while (true) {
+                        val decision = fallback.first(route) ?: break
+                        journal.append(route, decision)
+                        worker.post(::drain)
+                        // A fallback failure must never hold up the independent
+                        // owner writer or a row already committed to its outbox.
+                        fallback.acknowledge(route, decision.requestId)
+                    }
+                }
+            } catch (_: RuntimeException) {
+                retryNeeded = true
+            }
+        }
+        if (retryNeeded) scheduleReplay(RETRY_MS)
     }
 
     private fun receive(message: Message): Boolean {
@@ -130,19 +206,53 @@ private class AuditReceiver(
             return
         }
         if (delivering) return
+        // The same logical sink can resume in two app processes. Serialize the
+        // read/callback/receipt across them; process death releases the OS lock.
+        val lease = try { AuditDeliveryLease.acquire(context, route) } catch (_: Exception) { null }
+        if (lease == null) {
+            worker.postDelayed(retry, RETRY_MS)
+            return
+        }
         val next = try {
             journal.first(route)
         } catch (_: RuntimeException) {
+            lease.close()
             worker.postDelayed(retry, RETRY_MS)
             return
-        } ?: return
+        }
+        if (next == null) {
+            lease.close()
+            return
+        }
         delivering = true
         main.post {
             val recorded = runCatching { sink.record(next) }.isSuccess
             worker.post {
-                delivering = false
                 val removed = recorded && runCatching { journal.acknowledge(route, next.requestId) }.isSuccess
+                lease.close()
+                delivering = false
                 if (removed) drain() else worker.postDelayed(retry, RETRY_MS)
+            }
+        }
+    }
+}
+
+private class AuditDeliveryLease(private val channel: FileChannel, private val lock: FileLock) : AutoCloseable {
+    override fun close() {
+        try { lock.release() } finally { channel.close() }
+    }
+
+    companion object {
+        fun acquire(context: Context, route: String): AuditDeliveryLease? {
+            val channel = RandomAccessFile(File(context.noBackupFilesDir, "lemma-audit-$route.lock"), "rw").channel
+            try {
+                val lock = try { channel.tryLock() } catch (_: OverlappingFileLockException) { null }
+                if (lock != null) return AuditDeliveryLease(channel, lock)
+                channel.close()
+                return null
+            } catch (failure: Exception) {
+                channel.close()
+                throw failure
             }
         }
     }

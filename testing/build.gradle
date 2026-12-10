@@ -128,6 +128,12 @@ def guardLoopbackFixtureTest = tasks.register('guardLoopbackFixtureTest', JavaEx
     timeout.set(Duration.ofSeconds(20))
 }
 
+def auditSqliteTest = tasks.register('auditSqliteTest', Exec) {
+    group = 'verification'
+    description = 'Checks denial receipts and the additive journal migration with production SQL.'
+    commandLine 'python3', 'guard/audit-sqlite-test.py'
+}
+
 def paymentFixtureTest = tasks.register('paymentFixtureTest', Exec) {
     group = 'verification'
     description = 'Exercises payment checkout fixtures and the guarded gateway redirect.'
@@ -359,6 +365,7 @@ def b40Checks = [
 }
 
 tasks.named('check') {
+    dependsOn(auditSqliteTest)
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)

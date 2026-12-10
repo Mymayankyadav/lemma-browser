@@ -20,20 +20,21 @@ internal data class RateRecord(val day: Long, val count: Int, val last: Long)
 internal interface RateStore {
     fun read(key: String): RateRecord?
     fun write(key: String, value: RateRecord)
+    fun <T> transaction(block: () -> T): T = synchronized(this) { block() }
 }
 
 internal class RateBudget(private val store: RateStore, private val clock: Clock = Clock.systemUTC()) {
     /** Research queues a paced read without consuming its reservation until the deadline. */
-    fun delay(recipe: SiteRecipe, used: Int): Long = synchronized(lock) {
+    fun delay(recipe: SiteRecipe, used: Int): Long = synchronized(lock) { store.transaction {
         val limit = recipe.rate
         val now = clock.millis()
         val previous = store.read(recipe.origin)
         val count = if (previous?.day == Math.floorDiv(now, 86_400_000L)) previous.count else 0
         check(used < limit.perSession && count < limit.perDay) { "Lookup rate limit reached" }
         if (previous == null) 0L else (previous.last + limit.minIntervalMs - now).coerceAtLeast(0)
-    }
+    } }
 
-    fun take(recipe: SiteRecipe, used: Int) = synchronized(lock) {
+    fun take(recipe: SiteRecipe, used: Int) = synchronized(lock) { store.transaction {
         val limit = recipe.rate
         val now = clock.millis()
         val day = Math.floorDiv(now, 86_400_000L)
@@ -42,7 +43,7 @@ internal class RateBudget(private val store: RateStore, private val clock: Clock
         check(used < limit.perSession && count < limit.perDay &&
             (previous == null || now >= previous.last + limit.minIntervalMs)) { "Lookup rate limit reached" }
         store.write(recipe.origin, RateRecord(day, count + 1, now))
-    }
+    } }
 
     companion object {
         private val lock = Any()

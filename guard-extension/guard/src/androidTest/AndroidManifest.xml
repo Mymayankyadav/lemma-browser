@@ -6,5 +6,7 @@
         <service android:name="org.lemma.browser.guard.Bb58RateFixtureA" android:exported="false" android:process=":bb58_rates_a" />
         <service android:name="org.lemma.browser.guard.Bb58RateFixtureB" android:exported="false" android:process=":bb58_rates_b" />
         <service android:name="org.lemma.browser.guard.Bb58AuditFailureService" android:exported="false" android:process=":bb58_audit_failure" />
+        <service android:name="org.lemma.browser.guard.Bb58SinkFixtureA" android:exported="false" android:process=":bb58_sink_a" />
+        <service android:name="org.lemma.browser.guard.Bb58SinkFixtureB" android:exported="false" android:process=":bb58_sink_b" />
     </application>
 </manifest>

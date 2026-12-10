@@ -10,6 +10,7 @@ import android.content.SharedPreferences
 import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.Message
@@ -20,6 +21,9 @@ import java.lang.reflect.Proxy
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.lemma.browser.lookups.AndroidRateStore
 import org.lemma.browser.lookups.RateBudget
@@ -96,7 +100,7 @@ class Bb58AuditFailureService : Service() {
         val data = message.data
         val route = checkNotNull(data.getString("route"))
         val journal = NativeAuditJournal(context, "lemma-drive-audit.sqlite")
-        val channel = if (message.what == FIRST_WRITE) AuditChannel(checkNotNull(data.getBundle("audit"))) else {
+        val channel = if (message.what != OWNER_UNAVAILABLE) AuditChannel(checkNotNull(data.getBundle("audit"))) else {
             // No owner writer can accept this message. The profile has not
             // committed anything either; only the native fallback can survive.
             AuditChannel(Bundle().apply {
@@ -109,10 +113,12 @@ class Bb58AuditFailureService : Service() {
         val constructor = NetworkGuard::class.java.declaredConstructors.single { it.parameterCount == 3 }
         constructor.isAccessible = true
         val guard = constructor.newInstance(extension, channel, journal) as NetworkGuard
-        if (message.what == FIRST_WRITE) {
+        var handoff = false
+        if (message.what != OWNER_UNAVAILABLE) {
             journal.writableDatabase.execSQL("CREATE TRIGGER fail_first_append BEFORE INSERT ON audit_outbox " +
                 "BEGIN SELECT RAISE(ABORT, 'synthetic first append failure'); END")
-            guard.enqueueNativeAudit(channel, navigationDenial("1", "external-navigation"))
+            if (message.what == PAYMENT_FIRST_WRITE) handoff = guard.reportPaymentDenial("payment-gateway")
+            else guard.enqueueNativeAudit(channel, navigationDenial("1", "external-navigation"))
         } else {
             val senderConstructor = WebExtension.MessageSender::class.java.getDeclaredConstructor(
                 WebExtension::class.java, GeckoSession::class.java, String::class.java,
@@ -127,6 +133,9 @@ class Bb58AuditFailureService : Service() {
                 .put("reason", "rule-block").put("elapsedMs", 600)
             guard.onMessage("lemma_guard", raw, sender)
         }
+        message.replyTo?.send(Message.obtain(null, message.what).apply {
+            this.data = Bundle().apply { putBoolean("handoff", handoff) }
+        })
         Process.killProcess(Process.myPid())
         true
     })
@@ -152,5 +161,57 @@ class Bb58AuditFailureService : Service() {
     companion object {
         const val FIRST_WRITE = 1
         const val OWNER_UNAVAILABLE = 2
+        const val PAYMENT_FIRST_WRITE = 3
     }
 }
+
+/** Two resumed processes compete for one route while its first callback is held. */
+abstract class Bb58SinkFixtureService : Service() {
+    private lateinit var context: Context
+    private val gates = ConcurrentLinkedQueue<CountDownLatch>()
+    private val controlThread = HandlerThread("BB58 sink control").apply { start() }
+    private val endpoint = Messenger(Handler(controlThread.looper) { message ->
+        if (message.sendingUid != Process.myUid()) return@Handler true
+        val reply = message.replyTo
+        when (message.what) {
+            REGISTER -> {
+                val route = checkNotNull(message.data.getString("route"))
+                AuditDestination(route, NetworkAudit { decision ->
+                    val gate = CountDownLatch(1)
+                    gates.add(gate)
+                    reply.send(Message.obtain(null, REGISTER).apply {
+                        data = decision.bundle().apply { putString("kind", "delivered"); putInt("pid", Process.myPid()) }
+                    })
+                    check(gate.await(15, TimeUnit.SECONDS)) { "Fixture did not release the audit callback" }
+                    gates.remove(gate)
+                }).resume(context)
+            }
+            RELEASE -> gates.forEach(CountDownLatch::countDown)
+        }
+        reply.send(Message.obtain(null, message.what).apply {
+            data = Bundle().apply { putString("kind", "control"); putInt("pid", Process.myPid()) }
+        })
+        true
+    })
+
+    override fun onBind(intent: Intent): IBinder {
+        check(Application.getProcessName().contains(":bb58_sink_"))
+        context = bb58Context(applicationContext, checkNotNull(intent.getStringExtra("fixture")))
+        return endpoint.binder
+    }
+
+    override fun onDestroy() {
+        gates.forEach(CountDownLatch::countDown)
+        controlThread.quitSafely()
+        super.onDestroy()
+        Process.killProcess(Process.myPid())
+    }
+
+    companion object {
+        const val REGISTER = 1
+        const val RELEASE = 2
+    }
+}
+
+class Bb58SinkFixtureA : Bb58SinkFixtureService()
+class Bb58SinkFixtureB : Bb58SinkFixtureService()

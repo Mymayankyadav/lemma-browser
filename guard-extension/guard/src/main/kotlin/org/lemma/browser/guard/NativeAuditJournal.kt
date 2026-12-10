@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.guard
 
-import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -24,17 +23,24 @@ internal class AuditCheckpoint(private val journal: NativeAuditJournal) {
 
 /** App-private denial outbox. Each row belongs to the stable route that created it. */
 internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHelper(
-    context.applicationContext, File(context.noBackupFilesDir, name).absolutePath, null, 3,
+    context.applicationContext, File(context.noBackupFilesDir, name).absolutePath, null, 4,
 ) {
     override fun onCreate(db: SQLiteDatabase) {
-        createOutbox(db)
-        createCheckpoint(db)
+        // SQLiteOpenHelper reads user_version before taking the migration lock.
+        // Another process may have initialized this file while we waited.
+        if (db.version == 0) {
+            createOutbox(db)
+            createCheckpoint(db)
+        }
+        if (db.version < 4) createReceipts(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (db.version >= newVersion) return
         // Legacy rows lack an owner route. Retain them without assigning them to a new caller.
         if (oldVersion < 2) createOutbox(db)
         if (oldVersion < 3) createCheckpoint(db)
+        if (oldVersion < 4) createReceipts(db)
     }
 
     private fun createOutbox(db: SQLiteDatabase) {
@@ -48,6 +54,11 @@ internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHe
         db.execSQL("CREATE TABLE audit_checkpoint (id INTEGER PRIMARY KEY, route TEXT NOT NULL)")
     }
 
+    private fun createReceipts(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS audit_receipts (route TEXT NOT NULL, request_id TEXT NOT NULL, " +
+            "PRIMARY KEY (route, request_id))")
+    }
+
     fun checkpoint(): String? = readableDatabase.rawQuery("SELECT route FROM audit_checkpoint WHERE id = 1", null).use {
         if (it.moveToFirst()) it.getString(0) else null
     }
@@ -58,17 +69,16 @@ internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHe
 
     fun append(route: String, decision: NetworkDecision) {
         check(decision.phase == NetworkAuditPhase.DENIAL)
-        writableDatabase.insertWithOnConflict("audit_outbox", null, ContentValues().apply {
-            put("route", route)
-            put("epoch", decision.epoch)
-            put("request_id", decision.requestId)
-            put("method", decision.method)
-            put("source", decision.source)
-            put("initiator", decision.initiator)
-            put("destination", decision.destination)
-            put("reason", decision.reason)
-            put("elapsed", decision.elapsedMs)
-        }, SQLiteDatabase.CONFLICT_IGNORE)
+        // Keep the receipt after removing a delivered row. A delayed sender may
+        // retry that ID after process restart; it must not create a second delivery.
+        // execSQL also propagates write failures instead of returning insert's -1.
+        writableDatabase.execSQL("INSERT OR IGNORE INTO audit_outbox " +
+            "(route, epoch, request_id, method, source, initiator, destination, reason, elapsed) " +
+            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS " +
+            "(SELECT 1 FROM audit_receipts WHERE route = ? AND request_id = ?)", arrayOf(
+                route, decision.epoch, decision.requestId, decision.method, decision.source,
+                decision.initiator, decision.destination, decision.reason, decision.elapsedMs, route, decision.requestId,
+            ))
     }
 
     fun first(route: String): NetworkDecision? = readableDatabase.rawQuery(
@@ -82,6 +92,14 @@ internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHe
     }
 
     fun acknowledge(route: String, requestId: String) {
-        writableDatabase.delete("audit_outbox", "route = ? AND request_id = ?", arrayOf(route, requestId))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("INSERT OR IGNORE INTO audit_receipts (route, request_id) VALUES (?, ?)", arrayOf(route, requestId))
+            db.delete("audit_outbox", "route = ? AND request_id = ?", arrayOf(route, requestId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 }

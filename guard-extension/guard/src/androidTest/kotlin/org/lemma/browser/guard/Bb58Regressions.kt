@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.os.FileObserver
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -20,6 +21,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNotNull
@@ -28,8 +30,8 @@ import junit.framework.Assert.assertTrue
 
 internal object Bb58Regressions {
     private val fallbackJournals = listOf("lemma-drive-audit.sqlite", "lemma-recipe-audit.sqlite",
-        "lemma-drive-delivery.sqlite", "lemma-payment-delivery.sqlite")
-    fun firstNativeWrite(instrumentation: Instrumentation) {
+        "lemma-drive-delivery.sqlite", "lemma-payment-delivery.sqlite", "lemma-research-audit.sqlite", "lemma-provenance-audit.sqlite")
+    fun firstNativeWrite(instrumentation: Instrumentation, payment: Boolean = false) {
         val fixture = UUID.randomUUID().toString()
         val context = bb58Context(instrumentation.targetContext, fixture)
         val route = "first-$fixture"
@@ -37,16 +39,21 @@ internal object Bb58Regressions {
         val destination = AuditDestination(route, NetworkAudit { delivered.add(it) })
         val endpoint = destination.endpoint(context)
         BoundFixture(instrumentation.targetContext, Bb58AuditFailureService::class.java, fixture).use { service ->
-            service.exitAfter(Bb58AuditFailureService.FIRST_WRITE, Bundle().apply {
+            val result = service.exitAfter(if (payment) Bb58AuditFailureService.PAYMENT_FIRST_WRITE
+                else Bb58AuditFailureService.FIRST_WRITE, Bundle().apply {
                 putString("route", route)
                 putBundle("audit", endpoint)
             })
+            assertFalse("A failed durable payment audit must not grant the handoff", result.getBoolean("handoff"))
         }
         val decision = delivered.poll(10, TimeUnit.SECONDS)
         assertNotNull("The first failed native append lost its denial when the guarded process exited", decision)
         assertEquals(NetworkAuditPhase.DENIAL, decision!!.phase)
-        assertEquals("external-navigation", decision.reason)
+        assertEquals(if (payment) "payment-gateway" else "external-navigation", decision.reason)
         assertEquals("navigation", decision.source)
+        assertNull(decision.method)
+        assertNull(decision.initiator)
+        assertNull(decision.destination)
         NativeAuditJournal(context, "lemma-drive-audit.sqlite").use {
             assertNull("The fixture must fail its native append, not recover via a retry", it.first(route))
         }
@@ -125,6 +132,117 @@ internal object Bb58Regressions {
         assertNull("The same durable denial ID was delivered twice", delivered.poll(1, TimeUnit.SECONDS))
     }
 
+    @Suppress("DEPRECATION")
+    fun idleReplaySettles(instrumentation: Instrumentation) {
+        val context = bb58Context(instrumentation.targetContext, UUID.randomUUID().toString())
+        val route = "idle-${UUID.randomUUID()}"
+        val delivered = LinkedBlockingQueue<NetworkDecision>()
+        val decision = navigationDenial("1", "external-navigation")
+        val name = fallbackJournals.first()
+        NativeAuditJournal(context, name).use { it.append(route, decision) }
+        val closes = AtomicInteger()
+        val observer = object : FileObserver(context.noBackupFilesDir.absolutePath, FileObserver.CLOSE_WRITE) {
+            override fun onEvent(event: Int, path: String?) { if (path == name) closes.incrementAndGet() }
+        }
+        observer.startWatching()
+        try {
+            AuditDestination(route, NetworkAudit { delivered.add(it) }).resume(context)
+            assertEquals(decision, delivered.poll(10, TimeUnit.SECONDS))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            var previous = -1
+            var stable = 0
+            while (stable < 3 && System.nanoTime() < deadline) {
+                Thread.sleep(200)
+                val current = closes.get()
+                stable = if (current == previous) stable + 1 else 0
+                previous = current
+            }
+            assertTrue("An idle receiver kept reopening its fallback journal (${closes.get()} closes)", stable == 3)
+        } finally {
+            observer.stopWatching()
+        }
+    }
+
+    fun lockedFallbackDoesNotBlockOwner(instrumentation: Instrumentation) {
+        val context = bb58Context(instrumentation.targetContext, UUID.randomUUID().toString())
+        val route = "locked-${UUID.randomUUID()}"
+        val delivered = LinkedBlockingQueue<NetworkDecision>()
+        NativeAuditJournal(context, fallbackJournals.first()).use { fallback ->
+            val db = fallback.writableDatabase
+            db.beginTransaction()
+            try {
+                val channel = AuditChannel(AuditDestination(route, NetworkAudit { delivered.add(it) }).endpoint(context))
+                val decision = navigationDenial("1", "external-navigation")
+                val receipt = CompletableFuture<Unit>()
+                instrumentation.runOnMainSync {
+                    channel.stage(decision).accept({ receipt.complete(Unit) }, { receipt.completeExceptionally(checkNotNull(it)) })
+                }
+                receipt.get(10, TimeUnit.SECONDS)
+                assertEquals("An unrelated locked guard DB blocked the healthy owner outbox",
+                    decision, delivered.poll(10, TimeUnit.SECONDS))
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    fun failedFallbackAckDoesNotBlockOwner(instrumentation: Instrumentation) {
+        val context = bb58Context(instrumentation.targetContext, UUID.randomUUID().toString())
+        val route = "ack-failure-${UUID.randomUUID()}"
+        val delivered = LinkedBlockingQueue<NetworkDecision>()
+        val fallbackDecision = navigationDenial("1", "external-navigation")
+        val ownerDecision = navigationDenial("2", "navigation-closed")
+        NativeAuditJournal(context, fallbackJournals.first()).use { fallback ->
+            fallback.append(route, fallbackDecision)
+            fallback.writableDatabase.execSQL("CREATE TRIGGER fail_ack BEFORE DELETE ON audit_outbox " +
+                "BEGIN SELECT RAISE(ABORT, 'synthetic fallback ack failure'); END")
+            try {
+                val channel = AuditChannel(AuditDestination(route, NetworkAudit { delivered.add(it) }).endpoint(context))
+                val receipt = CompletableFuture<Unit>()
+                instrumentation.runOnMainSync {
+                    channel.stage(ownerDecision).accept({ receipt.complete(Unit) }, { receipt.completeExceptionally(checkNotNull(it)) })
+                }
+                receipt.get(10, TimeUnit.SECONDS)
+                assertEquals(setOf(ownerDecision, fallbackDecision),
+                    List(2) { delivered.poll(10, TimeUnit.SECONDS) }.toSet())
+                assertEquals(fallbackDecision, fallback.first(route))
+            } finally {
+                fallback.writableDatabase.execSQL("DROP TRIGGER fail_ack")
+            }
+        }
+    }
+
+    fun concurrentSinks(instrumentation: Instrumentation) {
+        val fixture = UUID.randomUUID().toString()
+        val context = bb58Context(instrumentation.targetContext, fixture)
+        val route = "shared-${UUID.randomUUID()}"
+        val events = LinkedBlockingQueue<Bundle>()
+        val decision = navigationDenial("1", "external-navigation")
+        BoundFixture(instrumentation.targetContext, Bb58SinkFixtureA::class.java, fixture).use { first ->
+            BoundFixture(instrumentation.targetContext, Bb58SinkFixtureB::class.java, fixture).use { second ->
+                val registration = Bundle().apply { putString("route", route) }
+                first.observe(Bb58SinkFixtureService.REGISTER, registration, events)
+                second.observe(Bb58SinkFixtureService.REGISTER, registration, events)
+                val registrations = List(2) { checkNotNull(events.poll(10, TimeUnit.SECONDS)) }
+                assertTrue(registrations.all { it.getString("kind") == "control" })
+                assertEquals(2, registrations.map { it.getInt("pid") }.toSet().size)
+                try {
+                    NativeAuditJournal(context, fallbackJournals.first()).use { it.append(route, decision) }
+                    val firstDelivery = checkNotNull(events.poll(10, TimeUnit.SECONDS))
+                    assertEquals("delivered", firstDelivery.getString("kind"))
+                    assertEquals(decision.requestId, firstDelivery.getString("requestId"))
+                    assertNull("Two resumed processes concurrently delivered one logical denial",
+                        events.poll(1, TimeUnit.SECONDS))
+                } finally {
+                    first.call(Bb58SinkFixtureService.RELEASE, Bundle())
+                    second.call(Bb58SinkFixtureService.RELEASE, Bundle())
+                }
+                assertNull("The competing process delivered again after the first receipt",
+                    events.poll(1, TimeUnit.SECONDS))
+            }
+        }
+    }
+
     fun receiptUpgrade(instrumentation: Instrumentation) {
         val context = bb58Context(instrumentation.targetContext, UUID.randomUUID().toString())
         val name = "upgrade.sqlite"
@@ -143,6 +261,17 @@ internal object Bb58Regressions {
         NativeAuditJournal(context, name).use { journal ->
             assertEquals("original", journal.checkpoint())
             assertEquals(decision, journal.first("original"))
+            // A second process can enter these callbacks with the version it
+            // observed before the first process acquired the migration lock.
+            val db = journal.writableDatabase
+            db.beginTransaction()
+            try {
+                journal.onUpgrade(db, 3, 4)
+                journal.onCreate(db)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
             journal.acknowledge("original", decision.requestId)
         }
         NativeAuditJournal(context, name).use { journal ->
@@ -168,15 +297,20 @@ internal object Bb58Regressions {
                 fun call(service: BoundFixture, command: Int, origin: String, time: Long = now) =
                     service.call(command, Bundle().apply { putString("origin", origin); putLong("now", time) })
                 for (origin in listOf(daily, interval)) {
-                    val a = call(first, Bb58RateFixtureService.WARM, origin)
-                    val b = call(second, Bb58RateFixtureService.WARM, origin)
+                    val warmed = LinkedBlockingQueue<Bundle>()
+                    val data = Bundle().apply { putString("origin", origin); putLong("now", now) }
+                    first.observe(Bb58RateFixtureService.WARM, data, warmed)
+                    second.observe(Bb58RateFixtureService.WARM, data, warmed)
+                    val a = checkNotNull(warmed.poll(10, TimeUnit.SECONDS))
+                    val b = checkNotNull(warmed.poll(10, TimeUnit.SECONDS))
                     assertTrue(a.getInt("pid") != b.getInt("pid") && a.getInt("pid") != Process.myPid())
                     assertEquals(a.getInt("count"), b.getInt("count"))
                 }
                 for ((origin, expectedCount) in listOf(daily to 3, interval to 1)) {
                     val admitted = call(first, Bb58RateFixtureService.TAKE, origin)
                     assertTrue("The first caller must receive its remaining allowance: $admitted", admitted.getBoolean("taken"))
-                    val refused = call(second, Bb58RateFixtureService.TAKE, origin)
+                    val refused = call(second, Bb58RateFixtureService.TAKE, origin,
+                        if (origin == daily) now + 1_000 else now)
                     assertFalse("A stale second process exceeded the combined quota", refused.getBoolean("taken"))
                     assertEquals("Lookup rate limit reached", refused.getString("failure"))
                     assertEquals(expectedCount, refused.getInt("count"))
@@ -210,9 +344,18 @@ internal object Bb58Regressions {
             connected.get(10, TimeUnit.SECONDS).send(Message.obtain(null, command).apply { this.data = data; replyTo = reply })
             return answer.get(10, TimeUnit.SECONDS)
         }
-        fun exitAfter(command: Int, data: Bundle) {
-            connected.get(10, TimeUnit.SECONDS).send(Message.obtain(null, command).apply { this.data = data })
+        fun observe(command: Int, data: Bundle, events: LinkedBlockingQueue<Bundle>) {
+            val reply = Messenger(Handler(Looper.getMainLooper()) { message ->
+                if (message.sendingUid == Process.myUid()) events.add(message.data)
+                true
+            })
+            connected.get(10, TimeUnit.SECONDS).send(Message.obtain(null, command).apply { this.data = data; replyTo = reply })
+        }
+        fun exitAfter(command: Int, data: Bundle): Bundle {
+            val events = LinkedBlockingQueue<Bundle>()
+            observe(command, data, events)
             died.get(10, TimeUnit.SECONDS)
+            return checkNotNull(events.poll(10, TimeUnit.SECONDS)) { "The fixture exited before executing the denial" }
         }
         override fun close() { context.unbindService(this) }
     }

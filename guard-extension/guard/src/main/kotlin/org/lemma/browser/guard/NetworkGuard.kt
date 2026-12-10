@@ -204,28 +204,54 @@ internal class NetworkGuard private constructor(
     /** Persist a redacted payment denial before notifying the Drive seat. */
     internal fun reportPaymentDenial(reason: String): Boolean {
         uiThread()
-        val route = audit.route
         val decision = navigationDenial(auditRevision, reason)
-        try {
-            journal.append(route, decision)
-        } catch (_: RuntimeException) {
-            unsavedAudits.addLast(route to decision)
-            scheduleNativeAudits()
+        val stored = persistNativeAudit(audit.route, decision, audit)
+        stored.receipt.accept({}, {})
+        if (!stored.locallySaved) {
             retireSession()
             return false
         }
-        scheduleNativeAudits()
         return true
     }
 
     internal fun enqueueNativeAudit(sink: AuditChannel, decision: NetworkDecision) {
+        persistNativeAudit(sink.route, decision, sink).receipt.accept({}, {})
+    }
+
+    private data class DenialStorage(val locallySaved: Boolean, val receipt: GeckoResult<Unit>)
+
+    private fun persistNativeAudit(route: String, decision: NetworkDecision, sink: AuditChannel?): DenialStorage {
         uiThread()
-        try {
-            journal.append(sink.route, decision)
+        if (sink != null) auditChannels[route] = sink
+        // Copy to the owner before touching the local journal. A failed first
+        // append must not leave the only copy in the guarded process's memory.
+        val transfer = try { sink?.stage(decision) } catch (_: RuntimeException) { null }
+        val receipt = GeckoResult<Unit>()
+        val saved = try {
+            journal.append(route, decision)
+            true
         } catch (_: RuntimeException) {
-            unsavedAudits.addLast(sink.route to decision)
+            unsavedAudits.addLast(route to decision)
+            false
         }
+        if (saved) receipt.complete(Unit)
+        if (transfer == null) {
+            if (!saved) receipt.completeExceptionally(IllegalStateException("Denial storage unavailable"))
+        } else transfer.accept({
+            unsavedAudits.removeAll { it.first == route && it.second.requestId == decision.requestId }
+            try {
+                journal.acknowledge(route, decision.requestId)
+            } catch (_: RuntimeException) {
+                // The owner has the durable copy; a local replay is deduplicated there.
+            }
+            if (!saved) receipt.complete(Unit)
+            scheduleNativeAudits()
+        }, {
+            if (!saved) receipt.completeExceptionally(IllegalStateException("Denial storage unavailable"))
+            scheduleNativeAudits(NATIVE_AUDIT_RETRY_MS)
+        })
         scheduleNativeAudits()
+        return DenialStorage(saved, receipt)
     }
 
     private fun configure(
@@ -405,6 +431,11 @@ internal class NetworkGuard private constructor(
                 }
                 if (mode != "drive" && mode != "read-document") return null
             }
+            // Saved denials retain their own route across a guard restart. They
+            // can enter the durable journal before that route has a live sink.
+            if (phase == NetworkAuditPhase.DENIAL && AUDIT_ROUTE.matches(route)) {
+                return record(raw, revision, id, phase, auditChannels[route], route)
+            }
             return record(raw, revision, id, phase, auditChannels[route] ?: return null)
         }
         if (!current || raw.opt("type") != "hold") return null
@@ -484,7 +515,8 @@ internal class NetworkGuard private constructor(
     }
 
     private fun record(
-        raw: JSONObject, revision: String, id: String, phase: NetworkAuditPhase, sink: AuditChannel,
+        raw: JSONObject, revision: String, id: String, phase: NetworkAuditPhase, sink: AuditChannel?,
+        route: String = checkNotNull(sink).route,
         mayRelease: (() -> Boolean)? = null,
     ): GeckoResult<Any>? {
         val source = raw.string("source")?.takeIf { it == "tab" || it == "no-tab" } ?: return null
@@ -504,19 +536,19 @@ internal class NetworkGuard private constructor(
             result.complete(GeckoBundle(4).apply {
                 putString("id", id)
                 putString("epoch", revision)
-                putString("auditRoute", sink.route)
+                putString("auditRoute", route)
                 putBoolean(if (preRelease) "audited" else "stored", accepted)
             })
         }
         fun failed() {
-            if (preRelease && revision == epoch.toString() && sink.route == audit.route && mode != "stopped") retireSession()
+            if (preRelease && revision == epoch.toString() && route == audit.route && mode != "stopped") retireSession()
             acknowledge(false)
         }
         try {
-            val delivery = if (preRelease) sink.record(decision) else sink.stage(decision)
+            val delivery = if (preRelease) checkNotNull(sink).record(decision) else persistNativeAudit(route, decision, sink).receipt
             delivery.accept({
                 if (mode == "read-document" && revision == epoch.toString() && reason == "lookup-document" &&
-                    sink.route == audit.route && preRelease
+                    route == audit.route && preRelease
                 ) {
                     val reading = documentAudit
                     documentAudit = null
