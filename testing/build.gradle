@@ -337,8 +337,8 @@ def bf2MapRegressionTest = tasks.register('bf2MapRegressionTest', Exec) {
     description = 'Exercises BF2 Harden form, search, glyph and map-redaction regressions.'
     workingDir rootProject.projectDir
     commandLine 'node', '--test', '--test-name-pattern=' +
-        'credential assertions exclude|a form control named form|ordinary search values|adjacent search values|same-color text stays|' +
-        'spaced flex groups|displaced private glyph ink|capture bounds include mixed|' +
+        'credential assertions exclude|a form control named form|ordinary search values|adjacent search values|clipped static search|same-color text stays|' +
+        'spaced flex groups|search values using blank|displaced private glyph ink|capture bounds include mixed|' +
         'formatting fonts and long|public glyph overhang', 'tests/pagemap/page-map.test.mjs'
     timeout.set(browserFixtureTimeout)
 }

@@ -1193,7 +1193,7 @@ class DriveChrome(
         val deadline = scheduler.nowMillis() + 2_000L
         fun tryStart() {
             if (rev != version || !editor.isAttachedToWindow || scheduler.nowMillis() >= deadline) return
-            val imeVisible = (browserView as? DriveGeckoView)?.keyboardVisible() == true
+            val imeVisible = browserKeyboardVisible()
             if (imeVisible) scheduler.after(40, ::tryStart) else start()
         }
         tryStart()

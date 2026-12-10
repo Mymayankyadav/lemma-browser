@@ -45,6 +45,9 @@ Other recorded gaps outside issue #59 remain:
   Reproduction: a paragraph with font-feature-settings: tnum can be withheld.
 - Joined neighboring cells forming a known code or Luhn-valid card can be masked
   conservatively; example: 4111 1111 beside 1111 1111.
+- Protected text whose font or shaping cannot be reproduced refuses capture;
+  a search value using authored shaping is withheld. Public text remains
+  available. BB59 records the raw-run, clipping and native-font recovery checks.
 - Other unproved text/crops remain conservatively omitted; source attribution
   and consent are withheld after proof withdrawal.
 

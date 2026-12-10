@@ -313,7 +313,13 @@ internal object Bf2ApprovalFixture {
             check(chrome.descendants().filterIsInstance<EditText>().single().text.toString() == "Only compare prices")
             check(chrome.control("Shopping preset").isSelected && chrome.control("60 minutes").isSelected)
             check(chrome.descendants().filterIsInstance<Switch>().single().isChecked && chrome.text("Submit forms") != null)
+            if (Build.VERSION.SDK_INT >= 30) keyboardVisible = true
             chrome.control("Start Claude's drive session").performClick()
+            if (Build.VERSION.SDK_INT >= 30) {
+                check(selected == null) { "Setup cannot start while the browser keyboard is still visible" }
+                keyboardVisible = false
+                clock.advance(40)
+            }
             check(selected == DriveSetupSelection("shopping", 60, true, "Only compare prices"))
 
             chrome.showSetup(setup.copy(task = "Review another catalogue")) { error("This setup is only inspected") }

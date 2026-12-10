@@ -227,6 +227,7 @@ test('adjacent search values join visible text in the credential and card screen
       <div class=row><input type=search aria-label="First group" value=4111><input type=search aria-label="Last group" value=111111111111></div>
       <div class=row><span>482</span><input type=search aria-label="Mixed query" value=915></div>
       <div class=row><input type=search aria-label="Echo left" value=PrivateEcho482><input type=search aria-label="Echo right" value=915PrivateEcho></div>
+      <div class=row style="gap:4px"><input type=search aria-label="Single echo" value=PrivateEcho><input type=search aria-label="Tight public" value="Library books"></div>
       <div class=row><input type=search aria-label="Public query" value="Library books"></div>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
@@ -236,7 +237,31 @@ test('adjacent search values join visible text in the credential and card screen
       assert.equal(map.elements.find(entry => entry.name === name)?.value, '••••', name + ': ' + scope);
     }
     assert.equal(map.elements.find(entry => entry.name === 'Public query').value, 'Library books');
+    assert.equal(map.elements.find(entry => entry.name === 'Tight public').value, 'Library books');
+    assert.equal(map.elements.find(entry => entry.name === 'Single echo').value, '••••');
     assert.doesNotMatch(mapContentText(map), /482|915|4111|111111111111/);
+  }
+});
+
+test('clipped static search values stay private until the full value can be seen', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { background:white } #clip { width:14px;overflow:hidden }
+      input { appearance:none;border:0;background:transparent;padding:0;font:16px/24px sans-serif;height:32px;width:400px }
+      </style><div id=clip><input type=search aria-label="Clipped query" value="VisiblePrefixUnreadableSuffix"></div>
+      <input type=search aria-label="Public query" value="Library books">`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    assert.equal(map.elements.find(entry => entry.name === 'Clipped query')?.value, undefined);
+    assert.equal(map.elements.find(entry => entry.name === 'Public query').value, 'Library books');
+    assert.doesNotMatch(mapContentText(map), /UnreadableSuffix/);
+  }
+  await browser.evaluate("document.getElementById('clip').style.width = '420px'");
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    assert.equal(map.elements.find(entry => entry.name === 'Clipped query').value, 'VisiblePrefixUnreadableSuffix');
   }
 });
 
@@ -2832,6 +2857,40 @@ test('text and native captions beyond a reachable scroll edge stay out of the ma
 const mixedInkFont = 'AAEAAAAKAIAAAwAgT1MvMmn5b2UAAAEoAAAAVmNtYXAAjQBcAAAB8AAAADxnbHlme297KQAAAmgAAAREaGVhZNumq5MAAACsAAAANmhoZWG7pwZVAAAA5AAAACRobXR4k1QRJgAAAYAAAABwbG9jYQ7uDd0AAAIsAAAAOm1heHAAHwAJAAABCAAAACBuYW1lBFgMDwAABqwAAABGcG9zdP/bAFoAAAb0AAAAIAABAAAAAl64Xej82V8PPPUAHwgAAAAAAOD60TkAAAAA50AxLbHgAAACWAV4AAAACAACAAAAAAAAAAEAAAdt/h0AAAfpseAAMgJYAAEAAAAAAAAAAAAAAAAAAAAcAAEAAAAcAAgAAgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAQQOAZAABQAABTMFmQAAAR4FMwWZAAAD1wBmAhIAAAILBgMDCAQCAgQAAAABAAAAAAAAAAAAAAAAUGZFZABAACAAWgYU/hQBmgdtAeMAAAABAAAAAAAABM0AZgKLAAAFebHgBX2x4AWWseAGKbHgBQ6x4ASaseAGM7HgBgSx4AJcseACXLHgBT+x4AR1seAG57HgBfyx4AZMseAE07HgBkyx4AWPseAFFLHgBOOx4AXbseAFebHgB+mx4AV7seAE47HgBXux4AAAAAIAAAADAAAAFAADAAEAAAAUAAQAKAAAAAYABAABAAIAIABa//8AAAAgAEH////h/8EAAQAAAAAAAAAAAAAAAAAVACoAPwBUAGkAfgCTAKgAvQDSAOcA/AERASYBOwFQAWUBegGPAaQBuQHOAeMB+AINAiIAAAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAIqBXgAAwAHAAAzIREhASERITIB+P4Isa4D6PwYBXj6iAV4AAACseAAAAIqBXgAAwAHAAAzIREhASERITIB+P4Isa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAAAAAIAHgADAAEECQABACAAAAADAAEECQACAAgAIABMAGUAbQBtAGEARgBpAHgAdAB1AHIAZQBSAGUAYQBsAEIAbwBvAGsAAAADAAAAAAAA/9gAWgAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const overhangFont = 'AAEAAAAKAIAAAwAgT1MvMmn5b2UAAAEoAAAAVmNtYXAAjQBcAAAB8AAAADxnbHlmQThBEAAAAmgAAAKkaGVhZCliq5MAAACsAAAANmhoZWEJYwZVAAAA5AAAACRobXR4k1v2PgAAAYAAAABwbG9jYQk+CJUAAAIsAAAAOm1heHAAHgAFAAABCAAAACBuYW1lBFgMDwAABQwAAABGcG9zdP/bAFoAAAVUAAAAIAABAAAAAl64prm2U18PPPUAHwgAAAAAAOD60TkAAAAA50AxLf+cAAACWAV4AAAACAACAAAAAAAAAAEAAAdt/h0AAAfp/5wAMgJYAAEAAAAAAAAAAAAAAAAAAAAcAAEAAAAcAAQAAQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAQQOAZAABQAABTMFmQAAAR4FMwWZAAAD1wBmAhIAAAILBgMDCAQCAgQAAAABAAAAAAAAAAAAAAAAUGZFZABAACAAWgYU/hQBmgdtAeMAAAABAAAAAAAABM0AZgKLAAAFef+cBX3/nAWW/5wGKf+cBQ7/nASa/5wGM/+cBgT/nAJc/5wCXP+cBT//nAR1/5wG5/+cBfz/nAZM/5wE0/+cBkz/nAWP/5wFFP+cBOP/nAXb/5wFef+cB+n/nAV7/5wE4/+cBXv/nAAAAAIAAAADAAAAFAADAAEAAAAUAAQAKAAAAAYABAABAAIAIABa//8AAAAgAEH////h/8EAAQAAAAAAAAAAAAAAAAANABoAJwA0AEEATgBbAGgAdQCCAI8AnACpALYAwwDQAN0A6gD3AQQBEQEeASsBOAFFAVIAAAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACKgV4AAMAACMhESFkAo79cgV4AAAB/5wAAAIqBXgAAwAAIyERIWQCjv1yBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAAACAB4AAwABBAkAAQAgAAAAAwABBAkAAgAIACAATABlAG0AbQBhAEYAaQB4AHQAdQByAGUAUgBlAGEAbABCAG8AbwBrAAAAAwAAAAAAAP/YAFoAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
 
+const blankLigatureFont = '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';
+
+test('search values using blank shaped ligatures are withheld until visible in a native font', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      @font-face { font-family:BlankLigature;src:url(data:font/ttf;base64,${blankLigatureFont}) }
+      body { background:white;margin:0 }
+      input { appearance:none;border:0;padding:0;background:white;color:black;caret-color:transparent;width:200px;height:40px }
+      input::-webkit-search-decoration,input::-webkit-search-cancel-button { display:none }
+      #shaped { position:fixed;left:20px;top:20px;font:24px/40px BlankLigature;font-variant-ligatures:common-ligatures }
+      #ordinary { position:fixed;left:20px;top:80px;font:16px/40px sans-serif }
+      </style><input id=shaped type=search aria-label="Shaped query" value=AB>
+      <input id=ordinary type=search aria-label="Public query" value="Library books">`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate('document.fonts.ready.then(() => true)');
+  const sample = { x: 20, y: 20, width: 200, height: 40, scale: 1 };
+  const shaped = await screenshotSample(browser, sample);
+  await browser.evaluate("document.getElementById('shaped').value = ''");
+  assert.equal(await screenshotSample(browser, sample), shaped, 'the query shapes to no visible ink');
+  await browser.evaluate("document.getElementById('shaped').value = 'AB'");
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    assert.equal(map.elements.find(entry => entry.name === 'Shaped query')?.value, undefined);
+    assert.equal(map.elements.find(entry => entry.name === 'Public query').value, 'Library books');
+  }
+  await browser.evaluate("document.getElementById('shaped').style.fontFamily = 'sans-serif'");
+  assert.notEqual(await screenshotSample(browser, sample), shaped, 'the native-font query is actually visible');
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    assert.equal(map.elements.find(entry => entry.name === 'Shaped query').value, 'AB');
+  }
+});
+
 test('text drawn with empty or displaced glyphs stays out of the map', { timeout: 30_000 }, async t => {
   const face = (name, data) => `@font-face{font-family:${name};src:url(data:font/ttf;base64,${data})}`;
   const browser = await fixtureBrowser(t, {
@@ -2887,13 +2946,16 @@ test('capture bounds include mixed contours and glyph overhang at the rendered s
   const page = (family, size) => `<!doctype html><style>
     @font-face { font-family:Mixed;src:url(data:font/ttf;base64,${mixedInkFont}) }
     @font-face { font-family:Overhang;src:url(data:font/ttf;base64,${overhangFont}) }
+    @font-face { font-family:Dual;font-stretch:normal;src:url(data:font/ttf;base64,${realFont}) }
+    @font-face { font-family:Dual;font-stretch:condensed;src:url(data:font/ttf;base64,${mixedInkFont}) }
     body { margin:0;background:white }
     #target { position:fixed;left:40px;top:70px;width:260px;height:160px;background:white;appearance:none;border:0 }
-    #echo { position:fixed;left:300px;top:80px;margin:0;color:red;z-index:1;font:${size}px/120px ${family} }
+    #echo { position:fixed;left:300px;top:80px;margin:0;color:red;z-index:1;font:${size}px/120px ${family};${family === 'Dual' ? 'font-stretch:condensed' : ''} }
     </style><input type=password value=AAAA hidden>
     <button id=target aria-label="Review glyph crop">Review glyph crop</button><p id=echo>AAAA</p>`;
-  const browser = await fixtureBrowser(t, { '/mixed': page('Mixed', 16), '/large': page('Overhang', 96) }, [mockPort, ...scripts]);
-  for (const kind of ['mixed', 'large']) {
+  const browser = await fixtureBrowser(t, { '/mixed': page('Mixed', 16), '/large': page('Overhang', 96),
+    '/condensed': page('Dual', 16) }, [mockPort, ...scripts]);
+  for (const kind of ['mixed', 'large', 'condensed']) {
     await browser.load('/' + kind);
     await browser.evaluate('document.fonts.ready.then(() => true)');
     const sample = { x: 40, y: 70, width: 260, height: 160, scale: 1 };

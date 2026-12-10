@@ -36,7 +36,7 @@ function fixture(outline) {
     },
   };
   canvas.getContext = () => context;
-  return { createElement: () => canvas };
+  return { createElement: () => canvas, fonts: new Set() };
 }
 
 const style = { fontSize: '96px', fontFamily: 'Fixture', fontStyle: 'normal', fontWeight: '400',
@@ -87,4 +87,40 @@ test('capture refuses an ancestor formatting font even when the text parent font
 test('unchanged formatting fonts preserve the ordinary capture path', () => {
   const node = { parent: null, document: { defaultView: { getComputedStyle: () => style } } };
   assert.equal(checkFormatting(node, new WeakMap()), false);
+});
+
+test('capture refuses font and layout settings that its probe does not reproduce', () => {
+  for (const [key, value] of Object.entries({ fontStretch: 'condensed', fontVariantCaps: 'small-caps',
+    fontVariantLigatures: 'discretionary-ligatures', fontSizeAdjust: '0.5', fontOpticalSizing: 'none',
+    letterSpacing: '-2px', wordSpacing: '4px', writingMode: 'vertical-rl' })) {
+    assert.equal(checkInk(fixture(() => ({})), { ...style, [key]: value }, 'AA', true), true, key);
+  }
+});
+
+test('capture cannot certify author-shaped clusters from singleton or whole-node probes', () => {
+  const doc = fixture(() => ({}));
+  doc.fonts.add({ family: 'Fixture' });
+  assert.equal(checkInk(doc, style, 'AA', true), true);
+  assert.equal(checkInk(doc, { ...style, fontFamily: '"Fixture", sans-serif' }, 'AA', true), true);
+  assert.equal(checkInk(doc, { ...style, fontFamily: 'sans-serif' }, 'AA', true), false);
+  assert.equal(checkInk(doc, { ...style, fontFamily: 'UnrelatedSystemFamily' }, 'AA', true), false);
+});
+
+test('a native search value cannot use an authored blank-ligature visibility proof', () => {
+  const node = { type: 'search', value: 'AB', scrollLeft: 0,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 40 }) };
+  const fontStyle = { ...style, textIndent: '0px', borderLeftWidth: '0px', borderTopWidth: '0px',
+    borderRightWidth: '0px', borderBottomWidth: '0px', paddingLeft: '0px', paddingTop: '0px',
+    paddingRight: '0px', paddingBottom: '0px' };
+  const doc = { fonts: new Set([{ family: 'Fixture' }]), defaultView: { getComputedStyle: () => fontStyle } };
+  const authorCheck = source.slice(source.indexOf('  function authoredFontMayShape('),
+    source.indexOf('  function formattingChangesFont('));
+  const nativeValue = source.slice(source.indexOf('  function nativeInputValue('), source.indexOf('  function captionFits('));
+  const readValue = runInNewContext(authorCheck + nativeValue + '\nnativeInputValue;', {
+    pagePrivacy: { ownerDocument: () => doc }, embeddingFrames: () => [], visiblePageRect: () => true,
+    hiddenTextPaint: () => false, captionFits: () => true,
+  });
+  assert.equal(readValue(node), null, 'individual ink and fitting advances do not prove a shaped query');
+  doc.fonts.clear();
+  assert.equal(readValue(node), 'AB', 'ordinary visible native text remains available');
 });

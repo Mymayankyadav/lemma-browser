@@ -391,6 +391,26 @@ const lemmaPageMap = (() => {
       ? null : rendered;
   }
 
+  function authoredFontMayShape(doc, style) {
+    if (!doc.fonts || typeof doc.fonts[Symbol.iterator] !== 'function') return true;
+    if (!doc.fonts.size) return false;
+    // Generic family keywords cannot select an authored face. For named
+    // families, an unresolved/escaped spelling is not a containment proof.
+    const generic = /^(serif|sans-serif|monospace|system-ui|cursive|fantasy|ui-serif|ui-sans-serif|ui-monospace|ui-rounded|math|fangsong)$/i;
+    if (generic.test(style.fontFamily.trim())) return false;
+    const familyName = value => {
+      const name = String(value).trim().replace(/^(["'])(.*)\1$/, '$2');
+      return /[\\,"']/.test(name) ? null : name.toLowerCase();
+    };
+    const families = style.fontFamily.split(',').map(familyName);
+    if (families.includes(null)) return true;
+    for (const font of doc.fonts) {
+      const family = familyName(font.family);
+      if (family === null || families.includes(family)) return true;
+    }
+    return false;
+  }
+
   function formattingChangesFont(node, cache) {
     const fontKeys = ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontStretch', 'fontSizeAdjust',
       'fontVariantCaps', 'fontVariantLigatures', 'fontVariantPosition', 'fontVariantNumeric', 'fontVariantEastAsian',
@@ -416,6 +436,17 @@ const lemmaPageMap = (() => {
     // the canvas cannot resolve counts as unproven.
     const rendered = capture ? captureSourceText(text) : pagePrivacy.plain(text);
     if (rendered === null) return true;
+    if (capture) {
+      const replicated = {
+        fontStretch: ['normal', '100%'], fontSizeAdjust: ['none'], fontOpticalSizing: ['auto'],
+        fontVariantCaps: ['normal'], fontVariantLigatures: ['normal'], fontVariantPosition: ['normal'],
+        fontVariantNumeric: ['normal'], fontVariantEastAsian: ['normal'], fontVariantAlternates: ['normal'],
+        fontVariantEmoji: ['normal'], fontLanguageOverride: ['normal'], textRendering: ['auto'],
+        letterSpacing: ['normal', '0px'], wordSpacing: ['normal', '0px'], writingMode: ['horizontal-tb'],
+      };
+      if (Object.entries(replicated).some(([key, allowed]) => style[key] && !allowed.includes(style[key])) ||
+          authoredFontMayShape(doc, style)) return true;
+    }
     const shown = rendered.replace(/\s/gu, '');
     if (!shown && !capture) return false;
     // Feature and variation settings can substitute glyphs the canvas cannot reproduce.
@@ -1066,7 +1097,7 @@ const lemmaPageMap = (() => {
     for (let ancestor = parentOf(node); ancestor; ancestor = parentOf(ancestor)) {
       if (ancestor === scroller || ancestor === doc.documentElement || ancestor === doc.body && bodyOverflow) continue;
       const style = win.getComputedStyle(ancestor);
-      rect = clipOverflow(ancestor, rect, style, fixed, text);
+      rect = clipOverflow(ancestor, rect, style, fixed, text || fullText);
       if (!rect) return null;
       const horizontal = !fixed && scrollsInPage(style.overflowX);
       const vertical = !fixed && scrollsInPage(style.overflowY);
@@ -1231,11 +1262,9 @@ const lemmaPageMap = (() => {
           segment.forEach(item => mask(item.run));
           return;
         }
-        const fragments = segment.map(item => item.node.data);
-        if (redacts(fragments.join(''), secrets) || redacts(fragments.join(' '), secrets) ||
-            redacts(fragments.reverse().join(''), secrets)) {
-          segment.forEach(item => mask(item.run));
-        }
+        // Tight inline spacing must not turn a singleton private echo into a
+        // joint credential. Use the same cleaned, minimal spans as the row.
+        maskSpans(segment);
       };
       for (const item of row) {
         const distance = previous && item.rect[0] - previous.rect[2];
@@ -1431,7 +1460,11 @@ const lemmaPageMap = (() => {
 
   function nativeInputValue(node, pixels = false) {
     if (!pixels) {
-      const style = pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node);
+      const doc = pagePrivacy.ownerDocument(node);
+      const style = doc.defaultView.getComputedStyle(node);
+      // A page-defined ligature can be blank even though every separate glyph
+      // paints. Do not disclose a search query from that unproved shaped run.
+      if (node.type === 'search' && authoredFontMayShape(doc, style)) return null;
       if (style.textIndent !== '0px' || node.scrollLeft !== 0) return null;
       const box = node.getBoundingClientRect();
       const left = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
