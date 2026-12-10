@@ -70,7 +70,8 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
                 return when (update.state) {
                     ResearchState.PLANNED, ResearchState.RUNNING -> update.phase?.let(run::setPhase) ?: true
                     ResearchState.PAUSED -> run.pause()
-                    ResearchState.STOPPED -> run.stop()
+                    ResearchState.STOPPED -> update.readerRef?.let { run.stopWithReport(it, update.citedUrls) }
+                        ?: run.stop()
                     ResearchState.DONE -> {
                         val reference = update.readerRef ?: return false
                         // The controller verifies these candidates against its own approved read cache.

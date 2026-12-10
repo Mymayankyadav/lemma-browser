@@ -57,6 +57,7 @@ import org.lemma.browser.shell.ask.AskControls
 import org.lemma.browser.shell.ask.AttachedAskPanel
 import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
+import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.chrome.BrowserError
 import org.lemma.browser.shell.chrome.BrowserFailure
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
@@ -469,7 +470,12 @@ class ManualTabView private constructor(
             attached?.siteInformation ?: pages.values.firstNotNullOfOrNull { it.siteInformation }
         }
         val host = pageTools.registerSettings(settingsHost).copy(
-            toolbarShortcuts = setOf(ToolbarShortcut.NEW_TAB, ToolbarShortcut.SHARE, ToolbarShortcut.BOOKMARK),
+            toolbarShortcuts = buildSet {
+                addAll(listOf(ToolbarShortcut.NEW_TAB, ToolbarShortcut.SHARE, ToolbarShortcut.BOOKMARK))
+                if (!privateMode && findViewById<View>(R.id.browser_ask)?.companionEntry != null) {
+                    add(ToolbarShortcut.DRAW_TO_ASK)
+                }
+            },
             newTabShortcutsAvailable = !privateMode,
             tabSettings = TabSetting.entries.toSet(),
             privateMode = privateMode,
@@ -709,7 +715,11 @@ class ManualTabView private constructor(
         openTabSwitcher()
         if (!switcherOpen) return false
         if (preferences.tabGroupsEnabled && valid.size <= MAX_TABS - tabs.snapshot.tabs.size) {
-            return change { addGroupTabs(group.id, valid) }
+            return change {
+                val opened = addGroupTabs(group.id, valid)
+                // Keep the picker and an existing viewer if the owner later hides ordinary groups.
+                citedGroups[group.id] = CitedPages(valid, opened.last())
+            }
         }
 
         // The report picker stays available when ordinary groups are hidden or the batch cannot fit.
@@ -859,7 +869,7 @@ class ManualTabView private constructor(
     private fun syncViews() {
         if (closed || privateLocked) return
         val snapshot = tabs.snapshot
-        citedGroups.keys.removeAll { id -> snapshot.groups.none { it.id == id } }
+        pruneCitedGroups()
         renderWideTabs(snapshot)
         prunePages()
         if (snapshot.selected == null) switcherOpen = true
@@ -914,6 +924,13 @@ class ManualTabView private constructor(
 
     private data class PendingClose(val entry: ClosedTabs, val label: Int)
 
+    private fun pruneCitedGroups() {
+        val snapshot = tabs.snapshot
+        val retained = (snapshot.groups + snapshot.recentlyClosed.flatMap { it.groups } +
+            undo?.entry?.groups.orEmpty()).mapTo(mutableSetOf(), TabGroup::id)
+        citedGroups.keys.retainAll(retained)
+    }
+
     private fun rememberUndo(entry: ClosedTabs?, label: Int) {
         if (entry == null) return
         uiHandler.removeCallbacks(expireUndo)
@@ -932,6 +949,7 @@ class ManualTabView private constructor(
     private fun clearUndo() {
         uiHandler.removeCallbacks(expireUndo)
         undoWindow.clear()
+        pruneCitedGroups()
         prunePages()
         updateUndo()
         // B7 ends the empty Private host. Keep the last page only for its Undo window,
@@ -1199,7 +1217,8 @@ class ManualTabView private constructor(
     }
 
     private fun omniboxTabs(): List<OmniboxTab> = tabs.snapshot.tabs.mapIndexed { index, row ->
-        val page = pages[row.id]
+        // Open in new tab stores the address before the background tab gets a Gecko session.
+        val page = pages[row.id]?.takeUnless { it !== attached && it.awaitingFirstWebLoad }
         val address = if (page == null) tabStartAddress(row) else page.actionAddress
         val web = address?.let { webAddress(it)?.toASCIIString() }
         val title = when {
@@ -2318,8 +2337,10 @@ class ManualTabView private constructor(
         pages.clear()
         miniTabs = null
         // An unvisited, in-memory citation list has no durable browser pages to restore.
-        citedGroups.keys.filter { id -> tabs.snapshot.tabs.none { it.groupId == id } }.forEach { id ->
-            runCatching { tabs.ungroup(id) }
+        tabs.snapshot.groups.filter { group ->
+            group.id in citedGroups && tabs.snapshot.tabs.none { it.groupId == group.id }
+        }.forEach { group ->
+            runCatching { tabs.ungroup(group.id) }
         }
         citedGroups.clear()
         store?.close()
@@ -2384,6 +2405,8 @@ class ManualTabView private constructor(
             get() = failure?.address ?: if (navigation.atNativeHome) null else pendingAddress ?: location
         val actionAddress: String?
             get() = location?.takeIf { !navigation.atNativeHome && failure == null && !it.startsWith("file:") }
+        val awaitingFirstWebLoad: Boolean
+            get() = browser == null && location == null && failure == null && !navigation.atNativeHome
         val isLoading get() = loadStarted != null && failure == null && !navigation.atNativeHome
         val isSlow get() = loadStarted?.let { isLoading && SystemClock.elapsedRealtime() - it >= SLOW_LOAD_MS } == true
         val canReload get() = failure?.let { it.isRetryable() && it.address != null }
@@ -3553,9 +3576,12 @@ class ManualTabView private constructor(
         override fun openCitedPage(groupId: String, address: String) {
             val citations = citedGroups[groupId] ?: return
             if (closed || privateMode || !switcherOpen || address !in citations.addresses) return
-            val readingTab = tabs.snapshot.tabs.firstOrNull {
-                it.id == citations.readingTab && it.groupId == groupId && !it.pinned
-            }
+            val members = tabs.snapshot.tabs.filter { it.groupId == groupId }
+            // Fitting batches already own these pages; selecting one must not overwrite a sibling.
+            // A pinned exact match is safe to select, but never to retarget to another citation.
+            val readingTab = members.firstOrNull { it.address == address }
+                ?: members.firstOrNull { it.id == citations.readingTab && !it.pinned }
+                ?: members.firstOrNull { !it.pinned && it.address in citations.addresses }
             if (readingTab != null) {
                 open(readingTab.id)
                 if (attached?.tabId == readingTab.id && attached?.location != address) navigate(address)

@@ -223,6 +223,50 @@ class ResearchRunControllerTest {
             fixture.progress.sources.map { it.status })
     }
 
+    @Test fun stoppedReportCancelsOutstandingWorkAndKeepsTheStoppedState() {
+        val fixture = Fixture(completeReads = false)
+        fixture.controller.ownerWatchChanged(WATCHING)
+        val run = fixture.start(visible = true)
+        val read = run.addSource("$SITE/one")
+        fixture.completeLast()
+        assertEquals(ResearchSourceStatus.READ, read.join()?.source?.status)
+        val pending = run.addSource("$SITE/in-flight")
+        val queued = run.addSource("$SITE/queued")
+        assertTrue(run.stopWithReport(REPORT, listOf("$SITE/one")))
+        assertTrue(fixture.lookups.last().future.isCancelled)
+        assertNull(pending.join())
+        assertNull(queued.join())
+        assertTrue(fixture.groupClosed)
+        assertEquals(ResearchState.STOPPED, fixture.progress.state)
+        assertEquals(REPORT, fixture.progress.readerRef)
+        assertEquals(listOf("$SITE/one"), fixture.progress.citedUrls)
+        assertTrue(fixture.progress.hasReport)
+        assertFalse(fixture.controller.resume())
+        assertFalse(run.stopWithReport(REPORT, emptyList()))
+        assertNull(run.addSource("$SITE/late").join())
+        assertEquals(2, fixture.lookups.size)
+    }
+
+    @Test fun unverifiedStoppedReportCannotPreventPendingAndQueuedWorkFromStopping() {
+        val fixture = Fixture(completeReads = false)
+        fixture.controller.ownerWatchChanged(WATCHING)
+        val run = fixture.start(visible = true)
+        val pending = run.addSource("$SITE/in-flight")
+        val queued = run.addSource("$SITE/queued")
+        assertTrue(run.stopWithReport(REPORT, listOf("$SITE/one")))
+        assertTrue(fixture.lookups.single().future.isCancelled)
+        assertNull(pending.join())
+        assertNull(queued.join())
+        assertTrue(fixture.groupClosed)
+        assertEquals(ResearchState.STOPPED, fixture.progress.state)
+        assertNull(fixture.progress.readerRef)
+        assertTrue(fixture.progress.citedUrls.isEmpty())
+        assertFalse(fixture.progress.hasReport)
+        assertFalse(fixture.controller.resume())
+        assertNull(run.addSource("$SITE/late").join())
+        assertEquals(1, fixture.lookups.size)
+    }
+
     private class Fixture(private val completeReads: Boolean = true) {
         val clock = FakeClock()
         val transport = Transport()

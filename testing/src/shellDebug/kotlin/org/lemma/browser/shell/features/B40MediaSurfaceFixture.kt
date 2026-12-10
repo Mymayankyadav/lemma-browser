@@ -6,9 +6,11 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -99,6 +101,22 @@ object B40MediaSurfaceFixture {
         private val page = checkNotNull(renderedBrowserPage(activity))
         private val viewport = page.parent as FrameLayout
         private val previousLayout = page.layoutParams
+
+        fun visiblePageBounds(windowId: Int): Rect? {
+            if (!page.isShown || !page.hasWindowFocus() || page !== renderedBrowserPage(activity) ||
+                activity.findViewById<View>(R.id.omnibox_overlay).isShown ||
+                (Build.VERSION.SDK_INT >= 30 && page.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) != false)) return null
+            val owner = page.createAccessibilityNodeInfo()
+            try {
+                if (owner.windowId != windowId) return null
+            } finally {
+                owner.recycle()
+            }
+            val bounds = Rect()
+            if (!page.getLocalVisibleRect(bounds)) return null
+            val location = IntArray(2).also(page::getLocationOnScreen)
+            return bounds.apply { offset(location[0], location[1]) }
+        }
 
         private fun controls(): BrowserFullscreenControls? {
             val rotate = activity.findViewById<View>(R.id.browser_fullscreen_rotate_lock) ?: return null

@@ -1,0 +1,473 @@
+{
+  "valid": [
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "selection",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "text": "Annual plan, payable once per year."
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "element",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "text": "Annual",
+      "outline": "<h1>Plan comparison</h1><p>Two options &amp; terms.</p><ul><li>Annual</li></ul><ol><li>Read conditions</li></ol><table><thead><tr><th>Plan</th></tr></thead><tbody><tr><td>Annual</td></tr></tbody></table><a href=\"/terms\">Terms</a><pre><code>x &lt; y</code></pre><figure><img alt=\"Plans\"><figcaption>Plan chart</figcaption></figure>",
+      "element_ids": [
+        "pm:lesson-table"
+      ]
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "image",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "image": {
+        "blob": "53d691e3-de5c-48d5-9b01-c0ecaeb189ad/72051b5e-5095-4ae3-a60d-21ebb68d0427",
+        "mime": "image/jpeg",
+        "width": 1600,
+        "height": 900,
+        "bytes": 1048576,
+        "redactions": []
+      }
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "video_moment",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "image": {
+        "blob": "53d691e3-de5c-48d5-9b01-c0ecaeb189ad/72051b5e-5095-4ae3-a60d-21ebb68d0427",
+        "mime": "image/jpeg",
+        "width": 1200,
+        "height": 675,
+        "bytes": 181063,
+        "redactions": []
+      },
+      "video": {
+        "time_s": 751,
+        "duration_s": 3120,
+        "captions": [
+          {
+            "t": 740,
+            "text": "Consider the first term."
+          },
+          {
+            "t": 751,
+            "text": "Now take the limit."
+          }
+        ]
+      }
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "area",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "element_ids": [
+        "pm:lesson-table",
+        "pm:second-row"
+      ],
+      "image": {
+        "blob": "53d691e3-de5c-48d5-9b01-c0ecaeb189ad/72051b5e-5095-4ae3-a60d-21ebb68d0427",
+        "mime": "image/png",
+        "width": 1600,
+        "height": 900,
+        "bytes": 1048576,
+        "redactions": [
+          {
+            "rect": {
+              "x": 10,
+              "y": 24,
+              "w": 190,
+              "h": 85
+            },
+            "reason": "password"
+          },
+          {
+            "rect": {
+              "x": 10,
+              "y": 125,
+              "w": 190,
+              "h": 85
+            },
+            "reason": "otp"
+          },
+          {
+            "rect": {
+              "x": 10,
+              "y": 226,
+              "w": 190,
+              "h": 85
+            },
+            "reason": "pin"
+          },
+          {
+            "rect": {
+              "x": 10,
+              "y": 327,
+              "w": 190,
+              "h": 85
+            },
+            "reason": "card"
+          },
+          {
+            "rect": {
+              "x": 10,
+              "y": 428,
+              "w": 190,
+              "h": 85
+            },
+            "reason": "payment"
+          }
+        ]
+      },
+      "strokes": {
+        "count": 3,
+        "labels": [
+          "this one?"
+        ]
+      }
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "page",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "outline": "<h2>Plan prices</h2><p>See terms.</p>",
+      "element_ids": [
+        "pm:lesson-table"
+      ]
+    },
+    {
+      "capture_id": "4bff1a91-90ac-4f7e-bd45-b5351f705c38",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "file",
+      "url": "",
+      "title": "Shared photo",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "image": {
+        "blob": "53d691e3-de5c-48d5-9b01-c0ecaeb189ad/4bff1a91-90ac-4f7e-bd45-b5351f705c38",
+        "mime": "image/jpeg",
+        "width": 1000,
+        "height": 1600,
+        "bytes": 382671,
+        "redactions": []
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "selection",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": true
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "element",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "text": "Annual",
+      "outline": "<section>Outside the allowlist</section>",
+      "element_ids": [
+        "pm:lesson-table"
+      ]
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "element",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "text": "Annual",
+      "outline": "<p>Visible</p><script>alert(1)</script>",
+      "element_ids": [
+        "pm:lesson-table"
+      ]
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "element",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "text": "Annual",
+      "outline": "<p hidden>Hidden text</p>",
+      "element_ids": [
+        "pm:lesson-table"
+      ]
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "element",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "text": "Annual",
+      "outline": "<a href=\"/terms\" onclick=\"run()\">Terms</a>",
+      "element_ids": [
+        "pm:lesson-table"
+      ]
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "element",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "text": "Annual",
+      "outline": "<img src=\"/site-image.jpg\" alt=\"Image source disclosed\">",
+      "element_ids": [
+        "pm:lesson-table"
+      ]
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "element",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "text": "Annual",
+      "outline": "<input value=\"undisclosed-field-value\">",
+      "element_ids": [
+        "pm:lesson-table"
+      ]
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "image",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "image": {
+        "blob": "53d691e3-de5c-48d5-9b01-c0ecaeb189ad/72051b5e-5095-4ae3-a60d-21ebb68d0427",
+        "mime": "image/jpeg",
+        "width": 1600,
+        "height": 900,
+        "bytes": 1048577,
+        "redactions": []
+      }
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "image",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "image": {
+        "blob": "53d691e3-de5c-48d5-9b01-c0ecaeb189ad/72051b5e-5095-4ae3-a60d-21ebb68d0427",
+        "mime": "image/jpeg",
+        "width": 1601,
+        "height": 900,
+        "bytes": 1048576,
+        "redactions": []
+      }
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "image",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "image": {
+        "blob": "53d691e3-de5c-48d5-9b01-c0ecaeb189ad/72051b5e-5095-4ae3-a60d-21ebb68d0427",
+        "mime": "image/jpeg",
+        "width": 1600,
+        "height": 1601,
+        "bytes": 1048576,
+        "redactions": []
+      }
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "image",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "image": {
+        "blob": "53d691e3-de5c-48d5-9b01-c0ecaeb189ad/72051b5e-5095-4ae3-a60d-21ebb68d0427",
+        "mime": "image/gif",
+        "width": 1600,
+        "height": 900,
+        "bytes": 1048576,
+        "redactions": []
+      }
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "image",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "image": {
+        "blob": "https://courses.example.invalid/screenshot.jpg",
+        "mime": "image/jpeg",
+        "width": 1600,
+        "height": 900,
+        "bytes": 1048576,
+        "redactions": []
+      }
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "image",
+      "url": "https://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false,
+      "image": {
+        "blob": "53d691e3-de5c-48d5-9b01-c0ecaeb189ad/72051b5e-5095-4ae3-a60d-21ebb68d0427",
+        "mime": "image/jpeg",
+        "width": 1600,
+        "height": 900,
+        "bytes": 1048576,
+        "redactions": [
+          {
+            "rect": {
+              "x": 10,
+              "y": 24,
+              "w": 190,
+              "h": 85
+            },
+            "reason": "password",
+            "value": "fixture-secret"
+          }
+        ]
+      }
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "selection",
+      "url": "http://courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "selection",
+      "url": "https://example:credential@courses.example.invalid/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false
+    }
+  ],
+  "invalidSemantic": [
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "selection",
+      "url": "",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false
+    },
+    {
+      "capture_id": "72051b5e-5095-4ae3-a60d-21ebb68d0427",
+      "session_id": "7a9ea152-5f94-4351-a50d-bd83a5430471",
+      "tab_ref": "lesson-tab",
+      "kind": "selection",
+      "url": "https://courses.example.invalid:99999/lesson",
+      "title": "Plans and prices",
+      "created_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-09T10:00:00Z",
+      "private": false
+    }
+  ]
+}

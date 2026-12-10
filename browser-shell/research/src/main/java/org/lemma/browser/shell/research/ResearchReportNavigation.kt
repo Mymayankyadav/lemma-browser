@@ -10,12 +10,12 @@ class ResearchReportNavigation(
 ) : ResearchReportHost {
     override fun openResearchReport(readerRef: String) {
         val progress = controller.progress() ?: return
-        if (progress.state == ResearchState.DONE && progress.readerRef == readerRef) reader.openResearchReport(readerRef)
+        if (progress.hasReport && progress.readerRef == readerRef) reader.openResearchReport(readerRef)
     }
 
     override fun openResearchSources(question: String, citedUrls: List<String>): Boolean {
         val progress = controller.progress() ?: return false
-        if (progress.state != ResearchState.DONE || progress.request.question != question ||
+        if (!progress.hasReport || progress.request.question != question ||
             progress.citedUrls != citedUrls || citedUrls.isEmpty() || citedUrls.any { sites.sourceUrl(it) != it }
         ) return false
         // This is the owner's navigation of validated citations after the chat has finished.
