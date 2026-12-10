@@ -109,14 +109,24 @@ private object AuditReceivers {
         // commits so a resumed sink also receives later fallback writes, without
         // opening a page or polling an idle journal for the lifetime of the app.
         val observer = object : FileObserver(directory,
-            FileObserver.MODIFY or FileObserver.DELETE or FileObserver.MOVED_TO) {
+            FileObserver.MODIFY or FileObserver.DELETE or FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE) {
             override fun onEvent(event: Int, path: String?) {
-                // Closing the last WAL reader can delete an empty WAL without
-                // committing anything. Reopening it on DELETE creates an idle loop.
-                if (path?.endsWith("-wal") == true && event and FileObserver.DELETE != 0) return
-                if (path == null || (GUARD_AUDIT_JOURNALS + OWNER_AUDIT_JOURNAL).none {
+                if (path == null) return
+                // WAL page writes precede commit publication. A dedicated
+                // descriptor closes after append commits (or its process exits).
+                val pulse = GUARD_AUDIT_JOURNALS.any { path == "$it-pulse" }
+                if (pulse) {
+                    if (event and FileObserver.CLOSE_WRITE == 0) return
+                } else {
+                    if (event and FileObserver.CLOSE_WRITE != 0) return
+                    // Closing the last WAL reader can delete an empty WAL without
+                    // committing anything. Reopening it on DELETE creates an idle loop.
+                    if (path.endsWith("-wal") && event and FileObserver.DELETE != 0) return
+                    if ((GUARD_AUDIT_JOURNALS + OWNER_AUDIT_JOURNAL).none {
                         path == it || path == "$it-journal" || path == "$it-wal"
-                    } || !queued.compareAndSet(false, true)) return
+                    }) return
+                }
+                if (!queued.compareAndSet(false, true)) return
                 worker.post {
                     queued.set(false)
                     val current = synchronized(AuditReceivers) { receivers.values.toList() }

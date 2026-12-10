@@ -17,6 +17,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CyclicBarrier
@@ -100,15 +101,65 @@ internal object Bb58Regressions {
         assertEquals(expected.toSet(), expected.map { delivered.poll(10, TimeUnit.SECONDS) }.toSet())
         fallbackJournals.forEachIndexed { index, name ->
             NativeAuditJournal(context, name).use {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (it.first(route) != null && System.nanoTime() < deadline) Thread.sleep(10)
                 assertNull(it.first(route))
                 assertEquals("Resuming A must not drain B", expected[index], it.first(other))
             }
         }
         val later = navigationDenial("2", "navigation-closed")
-        NativeAuditJournal(context, fallbackJournals.first()).use { it.append(route, later) }
-        assertEquals("A resumed sink must also see a subsequent fallback commit",
-            later, delivered.poll(10, TimeUnit.SECONDS))
+        NativeAuditJournal(context, fallbackJournals.first()).use {
+            it.append(route, later)
+            assertEquals("A resumed sink must see a later commit while its writer remains open",
+                later, delivered.poll(10, TimeUnit.SECONDS))
+            assertTrue(it.writableDatabase.isOpen)
+        }
         assertNull(delivered.poll())
+    }
+
+    @Suppress("DEPRECATION")
+    fun committedFallbackSignalsWhileWriterRemainsOpen(instrumentation: Instrumentation) {
+        val context = bb58Context(instrumentation.targetContext, UUID.randomUUID().toString())
+        val name = fallbackJournals.first()
+        val route = "signal-${UUID.randomUUID()}"
+        val decision = navigationDenial("1", "external-navigation")
+        NativeAuditJournal(context, name).use { writer ->
+            writer.setWriteAheadLoggingEnabled(true)
+            writer.writableDatabase
+            val pulse = File(context.noBackupFilesDir, "$name-pulse")
+            FileOutputStream(pulse, true).use { }
+            SQLiteDatabase.openDatabase(File(context.noBackupFilesDir, name).absolutePath,
+                null, SQLiteDatabase.OPEN_READONLY).use { reader ->
+                val committed = CompletableFuture<String?>()
+                val observer = object : FileObserver(pulse.absolutePath, FileObserver.CLOSE_WRITE) {
+                    override fun onEvent(event: Int, path: String?) {
+                        if (event and FileObserver.CLOSE_WRITE == 0) return
+                        try {
+                            reader.rawQuery("SELECT request_id FROM audit_outbox WHERE route = ?", arrayOf(route)).use {
+                                committed.complete(if (it.moveToFirst()) it.getString(0) else null)
+                            }
+                        } catch (failure: RuntimeException) { committed.completeExceptionally(failure) }
+                    }
+                }
+                observer.startWatching()
+                try {
+                    writer.append(route, decision)
+                    assertEquals("The explicit wakeup must expose the committed row to another connection",
+                        decision.requestId, committed.get(10, TimeUnit.SECONDS))
+                    assertTrue(writer.writableDatabase.isOpen)
+                } finally { observer.stopWatching() }
+            }
+        }
+    }
+
+    fun fallbackJournalClosesOnLegacyAndroid(instrumentation: Instrumentation) {
+        assertTrue("API 26–28 requires the journal itself to implement AutoCloseable",
+            NativeAuditJournal::class.java.interfaces.any { AutoCloseable::class.java.isAssignableFrom(it) })
+        val context = bb58Context(instrumentation.targetContext, UUID.randomUUID().toString())
+        val journal = NativeAuditJournal(context, "legacy-close.sqlite")
+        val db = journal.writableDatabase
+        (journal as AutoCloseable).close()
+        assertFalse(db.isOpen)
     }
 
     fun duplicateReceipt(instrumentation: Instrumentation) {
@@ -151,11 +202,21 @@ internal object Bb58Regressions {
             it.append(route, decision)
         }
         val closes = AtomicInteger()
-        val observer = object : FileObserver(context.noBackupFilesDir.absolutePath, FileObserver.CLOSE_WRITE) {
-            override fun onEvent(event: Int, path: String?) { if (path == name) closes.incrementAndGet() }
+        // Watch the file inode, independently of the production directory watch.
+        // Android replaces observers that register the same inode in one process.
+        val databaseFile = File(context.noBackupFilesDir, name)
+        val observer = object : FileObserver(databaseFile.absolutePath, FileObserver.CLOSE_WRITE) {
+            override fun onEvent(event: Int, path: String?) {
+                if (event and FileObserver.CLOSE_WRITE != 0) closes.incrementAndGet()
+            }
         }
         observer.startWatching()
         try {
+            // No bytes change: this is a positive control for the close counter.
+            FileOutputStream(databaseFile, true).use { }
+            val observedBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (closes.get() == 0 && System.nanoTime() < observedBy) Thread.sleep(10)
+            assertTrue("The independent close observer must see its positive control", closes.get() > 0)
             AuditDestination(route, NetworkAudit { delivered.add(it) }).resume(context)
             assertEquals(decision, delivered.poll(10, TimeUnit.SECONDS))
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)

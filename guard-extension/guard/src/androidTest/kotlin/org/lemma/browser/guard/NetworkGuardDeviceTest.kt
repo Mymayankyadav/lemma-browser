@@ -51,6 +51,8 @@ class NetworkGuardDeviceTest : InstrumentationTestCase() {
     fun testBb58ConcurrentSinksDoNotDeliverTheSameIdTwice() = Bb58Regressions.concurrentSinks(instrumentation)
     fun testBb58ContendedDenialKeepsTheMainThreadResponsive() = Bb58Regressions.contendedDenialKeepsMainThreadResponsive(instrumentation)
     fun testBb58ConcurrentFixtureDirectoryCreation() = Bb58Regressions.concurrentFixtureDirectoryCreation(instrumentation)
+    fun testBb58CommittedFallbackSignalsWhileTheWriterRemainsOpen() = Bb58Regressions.committedFallbackSignalsWhileWriterRemainsOpen(instrumentation)
+    fun testBb58FallbackJournalClosesOnLegacyAndroid() = Bb58Regressions.fallbackJournalClosesOnLegacyAndroid(instrumentation)
 
     fun testGuardFixtureTargetsTheApi35Host() {
         assertEquals("The installed guard fixture must target API 35 like the sample host",

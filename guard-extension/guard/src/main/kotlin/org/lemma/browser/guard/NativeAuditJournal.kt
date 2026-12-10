@@ -5,7 +5,10 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Build
+import java.io.Closeable
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 
 /** Accepts an ownership change on the main thread that serializes configurations. */
 internal class AuditCheckpoint(private val journal: NativeAuditJournal) {
@@ -25,7 +28,12 @@ internal class AuditCheckpoint(private val journal: NativeAuditJournal) {
 /** App-private denial outbox. Each row belongs to the stable route that created it. */
 internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHelper(
     context.applicationContext, File(context.noBackupFilesDir, name).absolutePath, null, 4,
-) {
+), Closeable {
+    // SQLiteOpenHelper did not implement AutoCloseable before API 29. Declare
+    // Closeable here so replay's .use cleanup also works on API 26–28.
+    private val replaySignal = if (name in GUARD_AUDIT_JOURNALS)
+        File(context.noBackupFilesDir, "$name-pulse") else null
+
     init {
         // Older platforms reject row-returning PRAGMAs in per-connection SQL.
         // This helper uses their single connection (including compatibility WAL).
@@ -87,16 +95,33 @@ internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHe
 
     fun append(route: String, decision: NetworkDecision) {
         check(decision.phase == NetworkAuditPhase.DENIAL)
+        val db = writableDatabase
+        var signalFailure: IOException? = null
+        // Open before the commit and close after it. A process exit closes this
+        // descriptor too, including an exit immediately after SQLite commits.
+        // Only guard journals pulse: importing into the owner outbox cannot
+        // recursively wake replay when a fallback acknowledgment is failing.
+        val signal = try { replaySignal?.let { FileOutputStream(it, true) } } catch (failure: IOException) {
+            signalFailure = failure
+            null
+        }
         // Keep the receipt after removing a delivered row. A delayed sender may
         // retry that ID after process restart; it must not create a second delivery.
         // execSQL also propagates write failures instead of returning insert's -1.
-        writableDatabase.execSQL("INSERT OR IGNORE INTO audit_outbox " +
-            "(route, epoch, request_id, method, source, initiator, destination, reason, elapsed) " +
-            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS " +
-            "(SELECT 1 FROM audit_receipts WHERE route = ? AND request_id = ?)", arrayOf(
-                route, decision.epoch, decision.requestId, decision.method, decision.source,
-                decision.initiator, decision.destination, decision.reason, decision.elapsedMs, route, decision.requestId,
-            ))
+        try {
+            db.execSQL("INSERT OR IGNORE INTO audit_outbox " +
+                "(route, epoch, request_id, method, source, initiator, destination, reason, elapsed) " +
+                "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS " +
+                "(SELECT 1 FROM audit_receipts WHERE route = ? AND request_id = ?)", arrayOf(
+                    route, decision.epoch, decision.requestId, decision.method, decision.source,
+                    decision.initiator, decision.destination, decision.reason, decision.elapsedMs, route, decision.requestId,
+                ))
+        } finally {
+            try { signal?.close() } catch (failure: IOException) { signalFailure = failure }
+        }
+        // Retain the sender's retry if notification failed, even though the row
+        // is already durable. Receipt deduplication makes that retry harmless.
+        signalFailure?.let { throw IllegalStateException("Could not signal the committed audit", it) }
     }
 
     fun first(route: String): NetworkDecision? = readableDatabase.rawQuery(
