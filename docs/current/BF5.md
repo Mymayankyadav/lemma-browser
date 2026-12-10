@@ -4,6 +4,8 @@ The branch starts at main `84d19858`. Seven non-fast-forward merges preserve the
 
 The continuation self-review found a Private startup regression in the standalone shell. Gecko loads a page's constructor URI immediately. Both Personal and Private now open a blank page, install site policy, browser settings and autofill, and navigate to the start URL once. A blank start issues no second navigation. The JVM test `standalonePagesInstallSitePolicyBeforeTheirOnlyExternalNavigation` records the order for both profiles and both kinds of start address.
 
+The unfiltered run on `0253c5af` passed eight browser-core tests and the first 43 sample tests. The narration fixture then found that unlocking did not return focus to its window. It now puts the other fixture window in front before sleep and selects the original task by ID after unlock. Cleanup preserves the original playback error if restoring focus also fails. The next pinned-shortcut fixture stalled while its test used the framework's synchronous singleTop launcher. It now starts the unchanged shortcut intent from a separate, bounded debug host and verifies that Android focuses the shortcut in the host's task and renders the requested article. [API 35 log](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48441512779/job/148794429313)
+
 | Member | PR | Member head |
 | --- | --- | --- |
 | BB42 · Payment handover race | #44 | 6b34def |

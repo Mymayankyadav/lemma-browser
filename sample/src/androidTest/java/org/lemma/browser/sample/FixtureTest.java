@@ -667,13 +667,13 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB31NarrationControlsUseTheB9ServiceWithTheScreenOff() throws Exception {
         // Exercise the launch with a previous instance still at the top of a task.
-        Activity existing = launchNarrationHost();
+        Activity existing = launchPageToolsHost();
         try {
             awaitActivityFocus(existing, "open the existing fixture window");
-            Activity activity = launchNarrationHost();
+            Activity activity = launchPageToolsHost();
             try {
                 assertTrue("Narration must own a fresh task", existing.getTaskId() != activity.getTaskId());
-                verifyScreenOffNarration(activity);
+                verifyScreenOffNarration(activity, existing);
             } finally {
                 getInstrumentation().runOnMainSync(activity::finishAndRemoveTask);
             }
@@ -682,24 +682,24 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
-    private Activity launchNarrationHost() {
+    private Activity launchPageToolsHost() {
         var instrumentation = getInstrumentation();
         Context context = instrumentation.getTargetContext();
-        var intent = new Intent(context, B31NarrationHostActivity.class)
+        var intent = new Intent(context, B31PageToolsHostActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
                         | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
-        var monitor = instrumentation.addMonitor(B31NarrationHostActivity.class.getName(), null, false);
+        var monitor = instrumentation.addMonitor(B31PageToolsHostActivity.class.getName(), null, false);
         try {
             context.startActivity(intent);
             Activity activity = monitor.waitForActivityWithTimeout(15_000);
-            assertNotNull("Android did not launch the narration fixture window", activity);
+            assertNotNull("Android did not launch the page-tools fixture window", activity);
             return activity;
         } finally {
             instrumentation.removeMonitor(monitor);
         }
     }
 
-    private void verifyScreenOffNarration(Activity activity) throws Exception {
+    private void verifyScreenOffNarration(Activity activity, Activity otherWindow) throws Exception {
         awaitActivityFocus(activity, "start the Reader narration fixture");
         var privateService = activity.getPackageManager().getServiceInfo(
                 new ComponentName(activity, PrivateMediaPlaybackService.class), 0);
@@ -718,9 +718,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         // notification action even while playback is paused and the display remains asleep.
         var controls = display.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lemma:ReaderNotificationFixture");
         controls.acquire();
-        try {
+        try (AutoCloseable release = controls::release;
+             AutoCloseable stop = () -> getInstrumentation().runOnMainSync(commands::stop);
+             AutoCloseable restore = () -> restoreNarrationWindow(activity, display)) {
             getInstrumentation().runOnMainSync(() -> notification.started(commands, title));
             awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
+            // Waking the device unlocks whichever task was on top. Exercise the case
+            // where that is a different window of this app, with the same component.
+            focusNarrationTask(otherWindow, SystemClock.elapsedRealtime() + 15_000,
+                    "Focus the other fixture window before sleep");
             setNarrationDisplay(display, false);
             var playing = awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
             playing.actions[0].actionIntent.send();
@@ -736,26 +742,28 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             resumed.actions[1].actionIntent.send();
             assertEquals("stop", operations.poll(5, TimeUnit.SECONDS));
             assertFalse("The playback controls should leave the display asleep", display.isInteractive());
-        } finally {
-            try {
-                setNarrationDisplay(display, true);
-                try (var command = getInstrumentation().getUiAutomation().executeShellCommand("wm dismiss-keyguard")) {
-                    var keyguard = activity.getSystemService(KeyguardManager.class);
-                    long deadline = SystemClock.elapsedRealtime() + 15_000;
-                    while (SystemClock.elapsedRealtime() < deadline) {
-                        if (!keyguard.isKeyguardLocked() && activityHasFocus(activity)) break;
-                        SystemClock.sleep(50);
-                    }
-                    assertFalse("The browser must be unlocked after narration", keyguard.isKeyguardLocked());
-                    assertTrue("Restore the browser window after screen-off narration", activityHasFocus(activity));
-                }
-            } finally {
-                try {
-                    getInstrumentation().runOnMainSync(commands::stop);
-                } finally {
-                    controls.release();
-                }
+        }
+    }
+
+    private void restoreNarrationWindow(Activity activity, PowerManager display) throws IOException {
+        setNarrationDisplay(display, true);
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        var keyguard = activity.getSystemService(KeyguardManager.class);
+        try (var command = getInstrumentation().getUiAutomation().executeShellCommand("wm dismiss-keyguard")) {
+            while (keyguard.isKeyguardLocked() && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(50);
             }
+            assertFalse("The browser must be unlocked after narration", keyguard.isKeyguardLocked());
+        }
+        focusNarrationTask(activity, deadline, "Restore the browser window after screen-off narration");
+    }
+
+    private void focusNarrationTask(Activity activity, long deadline, String stage) throws IOException {
+        int taskId = activity.getTaskId();
+        assertTrue("Expected a live fixture task", taskId >= 0);
+        try (var command = getInstrumentation().getUiAutomation().executeShellCommand("am task focus " + taskId)) {
+            awaitActivityWindowFocus(activity, true, stage + " (task " + taskId + ")",
+                    Math.max(0L, deadline - SystemClock.elapsedRealtime()));
         }
     }
 
@@ -838,19 +846,24 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         assertEquals("org.lemma.browser.shell.OPEN_INSTALLED_WEB_APP", install.getAction());
         assertEquals(scope, install.getStringExtra("org.lemma.browser.shell.PWA_SCOPE"));
 
-        MainActivity activity = getActivity();
-        awaitActivityFocus(activity, "open the pinned shortcut window");
-        var monitor = getInstrumentation().addMonitor(component.getClassName(), null, false);
-        Activity shortcut = null;
+        // A launcher opens the production shortcut from its own foreground task.
+        Activity launcher = launchPageToolsHost();
         try {
-            getInstrumentation().runOnMainSync(() -> activity.startActivity(site));
-            shortcut = getInstrumentation().waitForMonitorWithTimeout(monitor, 10_000);
-            assertNotNull("A pinned link should start Lemma’s Gecko shortcut window", shortcut);
-            assertTrue("The shortcut should render its link in the personal browser",
-                    tabControl("Change article route", false, 10_000));
+            awaitActivityFocus(launcher, "open the pinned shortcut window");
+            var monitor = getInstrumentation().addMonitor(component.getClassName(), null, false);
+            try {
+                getInstrumentation().runOnMainSync(() -> launcher.startActivity(site));
+                Activity shortcut = monitor.waitForActivityWithTimeout(10_000);
+                assertNotNull("A pinned link should start Lemma’s Gecko shortcut window", shortcut);
+                assertEquals("The shortcut must open above its launcher", launcher.getTaskId(), shortcut.getTaskId());
+                awaitActivityFocus(shortcut, "display the pinned site");
+                assertTrue("The shortcut should render its link in the personal browser",
+                        tabControl("Change article route", false, 10_000));
+            } finally {
+                getInstrumentation().removeMonitor(monitor);
+            }
         } finally {
-            if (shortcut != null) getInstrumentation().runOnMainSync(shortcut::finish);
-            getInstrumentation().removeMonitor(monitor);
+            getInstrumentation().runOnMainSync(launcher::finishAndRemoveTask);
         }
     }
 
