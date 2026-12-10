@@ -107,6 +107,7 @@ internal fun submitOmnibox(
     completion: InlineCompletion? = null,
     groups: List<SuggestionSection> = emptyList(),
     allowPrefixedAsk: Boolean = false,
+    currentTabId: String? = null,
 ): OmniboxSubmission {
     // The legacy Ask submission deliberately rejects URL-leading phrases. The omnibox searches
     // phrases, while retaining the same credential/scheme checks and single-host navigation.
@@ -118,10 +119,14 @@ internal fun submitOmnibox(
     }
     if (query.scope == SuggestionScope.COMMANDS) return OmniboxSubmission.Ignore
     if (completion != null) return OmniboxSubmission.Open(SuggestionAction.Navigate(completion.address))
-    // An address explicitly submitted in All loads in this tab. Matching open tabs remain
-    // selectable rows (and Enter targets them when the owner explicitly scopes to Tabs).
+    // Reuse an exact open-tab match. Other suggestions must not divert an explicitly typed URL.
     if (query.scope == SuggestionScope.ALL && input is AddressBarInput.Web) {
-        return OmniboxSubmission.Open(SuggestionAction.Navigate(input.address))
+        val address = tabMatchAddress(input.address)
+        val existingTab = groups.asSequence().filter { it.group == SuggestionGroup.TABS }
+            .flatMap { it.rows.asSequence() }.map(Suggestion::action)
+            .filterIsInstance<SuggestionAction.SwitchTab>()
+            .firstOrNull { it.tabId != currentTabId && address != null && it.address?.let(::tabMatchAddress) == address }
+        return OmniboxSubmission.Open(existingTab ?: SuggestionAction.Navigate(input.address))
     }
     if (input != AddressBarInput.Empty || query.scope != SuggestionScope.ALL) {
         groups.asSequence().flatMap { it.rows.asSequence() }.map(Suggestion::action).firstOrNull {
@@ -135,6 +140,14 @@ internal fun submitOmnibox(
         AddressBarInput.Empty -> OmniboxSubmission.Ignore
         AddressBarInput.Invalid -> OmniboxSubmission.Invalid
     }
+}
+
+private fun tabMatchAddress(address: String) = webAddress(address)?.let { uri ->
+    val defaultPort = if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
+    val authority = if (uri.port == defaultPort) uri.rawAuthority.substringBeforeLast(':') else uri.rawAuthority
+    // HTTP(S) sends an empty path as /. Preserve raw path, query and fragment distinctions.
+    webAddress("${uri.scheme}://$authority${uri.rawPath.ifEmpty { "/" }}" +
+        (uri.rawQuery?.let { "?$it" } ?: "") + (uri.rawFragment?.let { "#$it" } ?: ""))
 }
 
 private val pinOrOtp = Regex("\\p{Nd}(?:[\\s\\p{Z}.\\-]*\\p{Nd}){3,}")

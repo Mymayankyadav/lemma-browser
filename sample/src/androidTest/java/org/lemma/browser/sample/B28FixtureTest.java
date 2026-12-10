@@ -38,6 +38,10 @@ public final class B28FixtureTest extends GuardedBrowserFixtureTest {
         withFreshTabs(B28ToolbarFixtures::exactAddressSwitch);
     }
 
+    public void testBB54CurrentAddressStillNavigates() throws Exception {
+        withFreshTabs(B28ToolbarFixtures::currentAddressNavigation);
+    }
+
     public void testBB54HiddenToolbarDoesNotInterceptPageTaps() throws Exception {
         withFreshTabs(B28ToolbarFixtures::hiddenToolbarPageTap);
     }

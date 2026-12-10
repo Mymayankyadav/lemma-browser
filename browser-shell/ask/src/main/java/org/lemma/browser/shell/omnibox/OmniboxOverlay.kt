@@ -56,6 +56,7 @@ internal class OmniboxOverlay(
     private val onDismiss: () -> Unit = {},
     private val askActions: View? = null,
     private val onQueryChanged: (String) -> Unit = {},
+    private val currentTabId: () -> String?,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
     private val engine = SuggestionEngine(
@@ -455,7 +456,8 @@ internal class OmniboxOverlay(
         val complete = completion?.takeIf { it.text == field.text.toString() }
         val input = complete?.text?.take(complete.suffixStart) ?: field.text.toString()
         val query = omniboxQuery(input, chipScope)
-        submit(submitOmnibox(query, complete, sections, allowPrefixedAsk = !privateMode && openAsk != null))
+        submit(submitOmnibox(query, complete, sections, allowPrefixedAsk = !privateMode && openAsk != null,
+            currentTabId = currentTabId()))
     }
 
     private fun submit(submission: OmniboxSubmission) = when (submission) {

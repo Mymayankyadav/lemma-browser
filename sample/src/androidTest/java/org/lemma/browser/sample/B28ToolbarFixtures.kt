@@ -263,8 +263,13 @@ object B28ToolbarFixtures {
             shell(activity).selectedPersonalTab()?.address == CATALOGUE && activity.title.toString() == "Lemma browser fixture" &&
                 activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
         }
+        val historyTab = instrumentation.onMain { checkNotNull(shell(activity).selectedPersonalTab()).id }
         awaitBookHistory(activity, instrumentation, book, "The second native-home history entry did not load") {
-            navigate(activity, instrumentation, book)
+            // Enter intentionally switches to the first tab's book; follow the page link to build this tab's history.
+            openBook.run()
+        }
+        instrumentation.onMain {
+            assertEquals("The page link must keep the new tab selected", historyTab, shell(activity).selectedPersonalTab()?.id)
         }
         openBackHistory(activity, instrumentation)
         awaitAccessibleText(instrumentation, "Lemma browser fixture")
@@ -362,7 +367,7 @@ object B28ToolbarFixtures {
         assertTrue("The fixture needs two different tabs", first != second)
         instrumentation.onMain {
             shell(activity).openOmnibox()
-            activity.findViewById<EditText>(R.id.browser_address).setText(CATALOGUE)
+            activity.findViewById<EditText>(R.id.browser_address).setText(CATALOGUE.removeSuffix("/"))
         }
         await(instrumentation, "The matching open tab was not offered") {
             descendants(activity.findViewById(R.id.omnibox_suggestion_rows)).any {
@@ -378,6 +383,24 @@ object B28ToolbarFixtures {
         }
     }
 
+    @JvmStatic fun currentAddressNavigation(activity: MainActivity, instrumentation: Instrumentation) {
+        HttpFixture().use { server ->
+            val address = server.address("/scroll")
+            navigate(activity, instrumentation, address)
+            await(instrumentation, "The current-address fixture did not load") {
+                shell(activity).selectedPersonalTab()?.address == address &&
+                    activity.title.toString().startsWith("B28 scroll") && server.scrollRequests.get() > 0 &&
+                    activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
+            }
+            val selected = instrumentation.onMain { checkNotNull(shell(activity).selectedPersonalTab()).id }
+            val requests = server.scrollRequests.get()
+            navigate(activity, instrumentation, address)
+            await(instrumentation, "Re-entering the current address became a no-op tab switch") {
+                server.scrollRequests.get() > requests && shell(activity).selectedPersonalTab()?.id == selected
+            }
+        }
+    }
+
     @JvmStatic fun hiddenToolbarPageTap(activity: MainActivity, instrumentation: Instrumentation) {
         HttpFixture().use { server ->
             navigate(activity, instrumentation, server.address("/scroll"))
@@ -389,8 +412,9 @@ object B28ToolbarFixtures {
             }
             val gecko = instrumentation.onMain { descendants(shell(activity)).filterIsInstance<GeckoView>().first { it.isShown } }
             gesture(instrumentation, gecko, .5f, .8f, .5f, .25f)
-            await(instrumentation, "Downward page scroll did not hide the toolbar") {
-                !activity.findViewById<View>(R.id.browser_action_row).isShown
+            await(instrumentation, "The page did not finish scrolling with the toolbar hidden") {
+                activity.title.toString() == "B28 scroll settled" &&
+                    !activity.findViewById<View>(R.id.browser_action_row).isShown
             }
             val reveal = instrumentation.onMain {
                 descendants(shell(activity)).single {
@@ -840,6 +864,7 @@ object B28ToolbarFixtures {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val stopped = CountDownLatch(1)
         val requests = AtomicInteger()
+        val scrollRequests = AtomicInteger()
         @Volatile private var client: Socket? = null
         fun address(path: String) = "http://127.0.0.1:${listener.localPort}$path"
         private val worker = thread(name = "B28 loopback fixture", isDaemon = true) {
@@ -856,11 +881,14 @@ object B28ToolbarFixtures {
                             return@use
                         }
                         val count = requests.incrementAndGet()
+                        if (request.startsWith("GET /scroll ")) scrollRequests.incrementAndGet()
                         val body = "<!doctype html><meta name='viewport' content='width=device-width'><title>B28 scroll $count</title>" +
                             "<style>body{height:12000px;margin:24px;font:20px sans-serif}</style><h1>B28 scroll fixture</h1>" +
                             "<p>Synthetic content for native gestures and reload.</p>" +
                             "<button style='position:fixed;left:0;bottom:0;width:100%;height:40px' " +
-                            "onclick=\"document.title='B28 bottom tapped'\">B28 bottom control</button>"
+                            "onclick=\"document.title='B28 bottom tapped'\">B28 bottom control</button>" +
+                            "<script>document.addEventListener('scrollend',()=>{" +
+                            "if(window.scrollY>0)document.title='B28 scroll settled'});</script>"
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
                             write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n" +

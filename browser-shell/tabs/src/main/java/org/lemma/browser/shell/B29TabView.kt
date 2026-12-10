@@ -346,6 +346,7 @@ class ManualTabView private constructor(
         onDismiss = ::afterOmniboxDismissed,
         askActions = ask?.actions,
         onQueryChanged = { query -> ask?.update(addressBarInput(query)) },
+        currentTabId = { attached?.tabId },
     )
 
     data class SelectedTab(val id: String, val address: String)

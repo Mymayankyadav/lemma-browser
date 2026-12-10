@@ -79,21 +79,46 @@ class OmniboxInputTest {
         }
     }
 
-    @Test fun explicitAddressesSwitchToAnExactOpenTabInAllAndTabsScopes() {
+    @Test fun explicitAddressesSwitchToAnotherExactTabAndRetainCurrentTabNavigation() {
         val address = "https://orchids.invalid/"
         for (id in listOf("current-tab", "another-tab")) {
             val switch = SuggestionAction.SwitchTab(id, address)
             val groups = listOf(SuggestionSection(SuggestionGroup.TABS,
                 listOf(Suggestion(id, "Orchids", switch))))
+            val expected = if (id == "current-tab") SuggestionAction.Navigate(address) else switch
+            assertEquals(OmniboxSubmission.Open(expected),
+                submitOmnibox(omniboxQuery(address), groups = groups, currentTabId = "current-tab"))
+            assertEquals(OmniboxSubmission.Open(expected),
+                submitOmnibox(omniboxQuery("orchids.invalid/"), groups = groups, currentTabId = "current-tab"))
+            if (id != "current-tab") assertEquals(OmniboxSubmission.Open(switch),
+                submitOmnibox(omniboxQuery("https://ORCHIDS.invalid/"), groups = groups, currentTabId = "current-tab"))
             assertEquals(OmniboxSubmission.Open(switch),
-                submitOmnibox(omniboxQuery(address), groups = groups))
-            assertEquals(OmniboxSubmission.Open(switch),
-                submitOmnibox(omniboxQuery("orchids.invalid/"), groups = groups))
-            assertEquals(OmniboxSubmission.Open(switch),
-                submitOmnibox(omniboxQuery("https://ORCHIDS.invalid/"), groups = groups))
-            assertEquals(OmniboxSubmission.Open(switch),
-                submitOmnibox(omniboxQuery("@tabs $address"), groups = groups))
+                submitOmnibox(omniboxQuery("@tabs $address"), groups = groups, currentTabId = "current-tab"))
         }
+    }
+
+    @Test fun rootAddressesMatchWithOrWithoutSlashAndDefaultPort() {
+        for ((scheme, port) in listOf("https" to 443, "http" to 80)) {
+            val addresses = listOf("$scheme://orchids.invalid", "$scheme://orchids.invalid/",
+                "$scheme://orchids.invalid:$port", "$scheme://orchids.invalid:$port/")
+            for (open in addresses) for (typed in addresses) {
+                val action = SuggestionAction.SwitchTab("another-tab", open)
+                val groups = listOf(SuggestionSection(SuggestionGroup.TABS, listOf(Suggestion("tab", "Orchids", action))))
+                assertEquals("$typed should select $open", OmniboxSubmission.Open(action),
+                    submitOmnibox(omniboxQuery(typed), groups = groups, currentTabId = "current-tab"))
+            }
+        }
+    }
+
+    @Test fun exactTabMatchSkipsTheCurrentTabEvenWhenItRanksFirst() {
+        val address = "https://orchids.invalid/"
+        val current = Suggestion("current", "Orchids", SuggestionAction.SwitchTab("current", address))
+        val other = Suggestion("other", "Orchids", SuggestionAction.SwitchTab("other", address))
+        val groups = listOf(SuggestionSection(SuggestionGroup.TABS, listOf(current, other)))
+        assertEquals(OmniboxSubmission.Open(other.action),
+            submitOmnibox(omniboxQuery(address), groups = groups, currentTabId = "current"))
+        assertEquals(OmniboxSubmission.Open(current.action),
+            submitOmnibox(omniboxQuery(address), groups = groups, currentTabId = "other"))
     }
 
     @Test fun explicitAddressOnlySwitchesToTheSameAddressAndKeepsInlinePriority() {
