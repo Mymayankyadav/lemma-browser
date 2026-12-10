@@ -111,6 +111,9 @@ private object AuditReceivers {
         val observer = object : FileObserver(directory,
             FileObserver.MODIFY or FileObserver.DELETE or FileObserver.MOVED_TO) {
             override fun onEvent(event: Int, path: String?) {
+                // Closing the last WAL reader can delete an empty WAL without
+                // committing anything. Reopening it on DELETE creates an idle loop.
+                if (path?.endsWith("-wal") == true && event and FileObserver.DELETE != 0) return
                 if (path == null || (GUARD_AUDIT_JOURNALS + OWNER_AUDIT_JOURNAL).none {
                         path == it || path == "$it-journal" || path == "$it-wal"
                     } || !queued.compareAndSet(false, true)) return

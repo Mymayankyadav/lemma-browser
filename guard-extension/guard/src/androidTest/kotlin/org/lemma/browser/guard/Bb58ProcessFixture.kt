@@ -32,18 +32,51 @@ import org.lemma.browser.lookups.RecipeRate
 import org.lemma.browser.lookups.SiteRecipe
 import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.WebExtension
 
 internal fun bb58Context(base: Context, fixture: String): Context {
     require(Regex("[a-f0-9-]{36}").matches(fixture))
     return object : ContextWrapper(base) {
         override fun getApplicationContext(): Context = this
-        override fun getNoBackupFilesDir(): File = File(base.noBackupFilesDir, "bb58-$fixture").apply {
-            check(isDirectory || mkdir())
-        }
+        override fun getNoBackupFilesDir(): File = bb58Directory(File(base.noBackupFilesDir, "bb58-$fixture"))
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
             base.getSharedPreferences("bb58-$fixture-$name", mode)
     }
+}
+
+internal fun bb58Directory(directory: File): File = directory.apply {
+    check(isDirectory || mkdir() || isDirectory)
+}
+
+internal fun bb58Guard(journal: NativeAuditJournal, channel: AuditChannel): NetworkGuard {
+    // Real Gecko identity and native handler; no runtime or browser session is
+    // needed to exercise its process IPC or contended local journal.
+    val providerType = Class.forName("org.mozilla.geckoview.WebExtension\$DelegateControllerProvider")
+    val provider = Proxy.newProxyInstance(providerType.classLoader, arrayOf(providerType)) { _, _, _ -> null }
+    val extensionConstructor = WebExtension::class.java.getDeclaredConstructor(providerType, GeckoBundle::class.java)
+    extensionConstructor.isAccessible = true
+    val extension = extensionConstructor.newInstance(provider, GeckoBundle(1).apply {
+        putString("webExtensionId", "network-guard@lemma.invalid")
+    }) as WebExtension
+    val constructor = NetworkGuard::class.java.declaredConstructors.single { it.parameterCount == 3 }
+    constructor.isAccessible = true
+    return constructor.newInstance(extension, channel, journal) as NetworkGuard
+}
+
+internal fun bb58Denial(guard: NetworkGuard, route: String): GeckoResult<Any> {
+    val constructor = WebExtension.MessageSender::class.java.getDeclaredConstructor(
+        WebExtension::class.java, GeckoSession::class.java, String::class.java,
+        Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+    )
+    constructor.isAccessible = true
+    val sender = constructor.newInstance(guard.extension, null, null,
+        WebExtension.MessageSender.ENV_TYPE_EXTENSION, true) as WebExtension.MessageSender
+    val raw = JSONObject().put("type", "audit-denial").put("allow", false)
+        .put("epoch", "1").put("id", "1").put("auditRoute", route)
+        .put("auditId", "a".repeat(32) + "-1-d").put("method", "POST").put("source", "tab")
+        .put("reason", "rule-block").put("elapsedMs", 600)
+    return checkNotNull(guard.onMessage("lemma_guard", raw, sender))
 }
 
 /** Real separate callers with independent SharedPreferences caches and JVM locks. */
@@ -109,10 +142,7 @@ class Bb58AuditFailureService : Service() {
                 putBinder("stage", Binder())
             })
         }
-        val extension = fixtureExtension()
-        val constructor = NetworkGuard::class.java.declaredConstructors.single { it.parameterCount == 3 }
-        constructor.isAccessible = true
-        val guard = constructor.newInstance(extension, channel, journal) as NetworkGuard
+        val guard = bb58Guard(journal, channel)
         var handoff = false
         if (message.what != OWNER_UNAVAILABLE) {
             journal.writableDatabase.execSQL("CREATE TRIGGER fail_first_append BEFORE INSERT ON audit_outbox " +
@@ -120,18 +150,7 @@ class Bb58AuditFailureService : Service() {
             if (message.what == PAYMENT_FIRST_WRITE) handoff = guard.reportPaymentDenial("payment-gateway")
             else guard.enqueueNativeAudit(channel, navigationDenial("1", "external-navigation"))
         } else {
-            val senderConstructor = WebExtension.MessageSender::class.java.getDeclaredConstructor(
-                WebExtension::class.java, GeckoSession::class.java, String::class.java,
-                Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
-            )
-            senderConstructor.isAccessible = true
-            val sender = senderConstructor.newInstance(extension, null, null,
-                WebExtension.MessageSender.ENV_TYPE_EXTENSION, true) as WebExtension.MessageSender
-            val raw = JSONObject().put("type", "audit-denial").put("allow", false)
-                .put("epoch", "1").put("id", "1").put("auditRoute", route)
-                .put("auditId", "a".repeat(32) + "-1-d").put("method", "POST").put("source", "tab")
-                .put("reason", "rule-block").put("elapsedMs", 600)
-            guard.onMessage("lemma_guard", raw, sender)
+            bb58Denial(guard, route)
         }
         message.replyTo?.send(Message.obtain(null, message.what).apply {
             this.data = Bundle().apply { putBoolean("handoff", handoff) }
@@ -144,18 +163,6 @@ class Bb58AuditFailureService : Service() {
         check(Application.getProcessName().endsWith(":bb58_audit_failure"))
         context = bb58Context(applicationContext, checkNotNull(intent.getStringExtra("fixture")))
         return endpoint.binder
-    }
-
-    private fun fixtureExtension(): WebExtension {
-        // Construct Gecko's identity object, not a substitute for NetworkGuard
-        // or its journal. No runtime or browser session is needed for native IPC.
-        val providerType = Class.forName("org.mozilla.geckoview.WebExtension\$DelegateControllerProvider")
-        val provider = Proxy.newProxyInstance(providerType.classLoader, arrayOf(providerType)) { _, _, _ -> null }
-        val constructor = WebExtension::class.java.getDeclaredConstructor(providerType, GeckoBundle::class.java)
-        constructor.isAccessible = true
-        return constructor.newInstance(provider, GeckoBundle(1).apply {
-            putString("webExtensionId", "network-guard@lemma.invalid")
-        }) as WebExtension
     }
 
     companion object {

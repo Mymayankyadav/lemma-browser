@@ -4,6 +4,7 @@ package org.lemma.browser.guard
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.Build
 import java.io.File
 
 /** Accepts an ownership change on the main thread that serializes configurations. */
@@ -25,6 +26,23 @@ internal class AuditCheckpoint(private val journal: NativeAuditJournal) {
 internal class NativeAuditJournal(context: Context, name: String) : SQLiteOpenHelper(
     context.applicationContext, File(context.noBackupFilesDir, name).absolutePath, null, 4,
 ) {
+    init {
+        // Older platforms reject row-returning PRAGMAs in per-connection SQL.
+        // This helper uses their single connection (including compatibility WAL).
+        // Keep it so a guard's no-wait PRAGMA cannot be lost through idle eviction.
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT >= 27 && Build.VERSION.SDK_INT < 35) setIdleConnectionTimeout(Long.MAX_VALUE)
+    }
+
+    fun useImmediateLockAttempts() {
+        // Guard callbacks must not wait behind another process's SQLite writer.
+        // The owner handoff is already queued; a failed local attempt stays in
+        // the retry queue. Install/migration keeps its normal initialization.
+        val db = writableDatabase
+        if (Build.VERSION.SDK_INT >= 35) db.execPerConnectionSQL("PRAGMA busy_timeout=0", null)
+        else db.rawQuery("PRAGMA busy_timeout=0", null).use { it.moveToFirst() }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         // SQLiteOpenHelper reads user_version before taking the migration lock.
         // Another process may have initialized this file while we waited.

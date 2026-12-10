@@ -19,6 +19,8 @@ import android.os.Process
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -27,6 +29,7 @@ import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNotNull
 import junit.framework.Assert.assertNull
 import junit.framework.Assert.assertTrue
+import org.mozilla.gecko.util.GeckoBundle
 
 internal object Bb58Regressions {
     private val fallbackJournals = listOf("lemma-drive-audit.sqlite", "lemma-recipe-audit.sqlite",
@@ -139,7 +142,14 @@ internal object Bb58Regressions {
         val delivered = LinkedBlockingQueue<NetworkDecision>()
         val decision = navigationDenial("1", "external-navigation")
         val name = fallbackJournals.first()
-        NativeAuditJournal(context, name).use { it.append(route, decision) }
+        NativeAuditJournal(context, name).use {
+            it.setWriteAheadLoggingEnabled(true)
+            assertEquals("wal", it.writableDatabase.rawQuery("PRAGMA journal_mode", null).use { mode ->
+                check(mode.moveToFirst())
+                mode.getString(0)
+            })
+            it.append(route, decision)
+        }
         val closes = AtomicInteger()
         val observer = object : FileObserver(context.noBackupFilesDir.absolutePath, FileObserver.CLOSE_WRITE) {
             override fun onEvent(event: Int, path: String?) { if (path == name) closes.incrementAndGet() }
@@ -183,6 +193,72 @@ internal object Bb58Regressions {
             } finally {
                 db.endTransaction()
             }
+        }
+    }
+
+    fun contendedDenialKeepsMainThreadResponsive(instrumentation: Instrumentation) {
+        val context = bb58Context(instrumentation.targetContext, UUID.randomUUID().toString())
+        val route = "responsive-${UUID.randomUUID()}"
+        val delivered = LinkedBlockingQueue<NetworkDecision>()
+        val endpoint = AuditDestination(route, NetworkAudit { delivered.add(it) }).endpoint(context)
+        val journal = NativeAuditJournal(context, fallbackJournals.first())
+        journal.setWriteAheadLoggingEnabled(true)
+        lateinit var guard: NetworkGuard
+        instrumentation.runOnMainSync { guard = bb58Guard(journal, AuditChannel(endpoint)) }
+        SQLiteDatabase.openDatabase(File(context.noBackupFilesDir, fallbackJournals.first()).absolutePath,
+            null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING).use { blocker ->
+            blocker.beginTransaction()
+            try {
+                val returned = CompletableFuture<Long>()
+                val stored = CompletableFuture<Boolean>()
+                val main = Handler(Looper.getMainLooper())
+                main.post {
+                    val started = System.nanoTime()
+                    val response = bb58Denial(guard, route)
+                    returned.complete(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
+                    response.accept({ stored.complete((it as GeckoBundle).getBoolean("stored")) },
+                        { stored.completeExceptionally(checkNotNull(it)) })
+                }
+                assertTrue("The denial waited on SQLite beyond the guard's existing hold budget",
+                    returned.get(2, TimeUnit.SECONDS) < 600)
+                assertTrue("The independent owner must durably acknowledge before the local lock is released",
+                    stored.get(2, TimeUnit.SECONDS))
+                assertNotNull(delivered.poll(2, TimeUnit.SECONDS))
+                // Cover the owner-receipt acknowledgment and scheduled native
+                // retry too, with the same SQLite writer still holding its lock.
+                repeat(2) {
+                    val stopped = CompletableFuture<Unit>()
+                    main.post { guard.stop().accept({}, {}); stopped.complete(Unit) }
+                    stopped.get(600, TimeUnit.MILLISECONDS)
+                    Thread.sleep(350)
+                }
+            } finally {
+                blocker.endTransaction()
+            }
+        }
+    }
+
+    fun concurrentFixtureDirectoryCreation(instrumentation: Instrumentation) {
+        val directory = File(instrumentation.targetContext.noBackupFilesDir, "bb58-${UUID.randomUUID()}")
+        val reachedMkdir = CyclicBarrier(2)
+        val threads = Executors.newFixedThreadPool(2)
+        try {
+            // Both callers must observe the absent directory before either
+            // creates it. The actual mkdir and subsequent checks use the disk.
+            val callers = List(2) {
+                threads.submit<File> {
+                    bb58Directory(object : File(directory.absolutePath) {
+                        override fun mkdir(): Boolean {
+                            reachedMkdir.await(10, TimeUnit.SECONDS)
+                            return super.mkdir()
+                        }
+                    })
+                }
+            }
+            callers.forEach { assertTrue(it.get(10, TimeUnit.SECONDS).isDirectory) }
+        } finally {
+            threads.shutdownNow()
+            directory.delete()
         }
     }
 

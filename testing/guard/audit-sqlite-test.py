@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -110,6 +111,23 @@ class AuditSqliteTest(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             append(self.db)
         self.assertIsNone(pending(self.db))
+
+    def test_guard_does_not_wait_for_a_contending_sqlite_writer(self):
+        self.db.execute(sql("PRAGMA busy_timeout=0"))
+        self.db.commit()
+        blocker = sqlite3.connect(self.path)
+        try:
+            blocker.execute("BEGIN EXCLUSIVE")
+            started = time.monotonic()
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                append(self.db)
+            self.assertLess(time.monotonic() - started, 0.6)
+        finally:
+            blocker.rollback()
+            blocker.close()
+        with self.db:
+            append(self.db)
+        self.assertIsNotNone(pending(self.db))
 
     def test_v4_addition_preserves_v3_rows_and_route(self):
         old = sqlite3.connect(":memory:")

@@ -98,6 +98,8 @@ internal class NetworkGuard private constructor(
         onGuardFailure?.invoke()
     }
 
+    init { journal.useImmediateLockAttempts() }
+
     /** Wait for acknowledgment before granting AI control or issuing a step. */
     internal fun drive(scope: DriveScope): GeckoResult<Unit> =
         configure("drive", JSONObject(scope.configuration.toString()), scope, scope.audit)
