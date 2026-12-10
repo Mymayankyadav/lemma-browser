@@ -4,7 +4,6 @@ package org.lemma.browser.sample
 import android.app.Instrumentation
 import android.os.SystemClock
 import android.view.ViewGroup
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.mini.MiniBrowserHost
 import org.lemma.browser.shell.mini.MiniBrowserView
 import org.lemma.browser.shell.mini.MiniState
@@ -20,7 +19,7 @@ internal class B39TransferredTab(
     expected: GeckoSession,
 ) : AutoCloseable {
     private val root = instrumentation.onUi { activity.findViewById<ViewGroup>(android.R.id.content) }
-    private val shell = instrumentation.onUi { root.getChildAt(0) as ManualTabView }
+    private val shell = instrumentation.onUi { activity.tray }
     private val selection = instrumentation.onUi { checkNotNull(shell.selectedPersonalTab()) }
     private val tab = instrumentation.onUi {
         checkNotNull(shell.personalTabForMini(selection.id)).also { check(it.session === expected) }

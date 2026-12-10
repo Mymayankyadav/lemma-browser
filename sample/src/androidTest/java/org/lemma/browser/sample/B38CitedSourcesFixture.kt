@@ -68,7 +68,7 @@ object B38CitedSourcesFixture {
                 val groups = ResearchTabGroupsAdapter(ResearchWatchTabs(activity), tray) { group, urls ->
                     check(urls == references) { "The report did not pass all validated citations to B29" }
                     val opened = tray.openTabGroupAddresses(group, destinations)
-                    if (opened) activity.setContentView(tray)
+                    if (opened) activity.setContentView(activity.companion)
                     opened
                 }
                 val research = checkNotNull(ResearchFeature.install(

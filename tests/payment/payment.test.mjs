@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { fixtureBrowser } from '../browser-fixture.mjs';
 import { bridge } from '../../testing/guard/test-bridge.mjs';
 
@@ -47,6 +48,135 @@ async function clickAt(page, x, y) {
   await page.command('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
   await page.command('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
 }
+
+function paymentGeometryFixture(lines) {
+  const view = Object.assign(new EventTarget(), { innerWidth: 960, innerHeight: 720 });
+  view.visualViewport = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, width: 960, height: 720 });
+  const style = { display: 'block', visibility: 'visible', opacity: '1', color: 'rgb(0, 0, 0)',
+    webkitTextFillColor: 'currentcolor', textShadow: 'none', webkitTextStrokeWidth: '0px',
+    backgroundImage: 'none', appearance: 'none', mixBlendMode: 'normal', backgroundColor: 'rgba(0, 0, 0, 0)',
+    clip: 'auto', clipPath: 'none', maskImage: 'none', filter: 'none', overflowX: 'visible', overflowY: 'visible' };
+  view.getComputedStyle = () => style;
+  const document = { defaultView: view };
+  const element = parentElement => ({ ownerDocument: document, parentElement, getRootNode: () => document,
+    getClientRects: () => [{}], matches: () => false, querySelectorAll: () => [] });
+  document.documentElement = element(null);
+  document.body = element(document.documentElement);
+  Object.defineProperty(document.body, 'innerText', { get: () => lines.map(line => line.text).join('\n') });
+  const nodes = lines.map(line => ({ parentElement: element(document.body), get data() { return line.text; }, line }));
+  document.createTreeWalker = () => {
+    let index = 0;
+    return { nextNode: () => nodes[index++] };
+  };
+  document.createRange = () => {
+    let selected;
+    return { selectNode: node => { selected = node; }, getBoundingClientRect: () => {
+      const { left = 10, top, width = 160, height = 15 } = selected.line;
+      return { left, top, right: left + width, bottom: top + height, width, height };
+    } };
+  };
+  const events = [];
+  const timers = new Map();
+  let timerId = 0;
+  let receive;
+  runInNewContext(paymentScript, {
+    window: view, top: view, document, Element: class {}, NodeFilter: { SHOW_TEXT: 4 }, URL,
+    location: { pathname: '/checkout/pay', href: 'https://merchant.fixture.invalid/checkout/pay' },
+    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+    getComputedStyle: () => style,
+    setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
+    clearTimeout: id => timers.delete(id),
+    browser: { runtime: { connectNative: () => ({
+      onMessage: { addListener: callback => { receive = callback; } },
+      onDisconnect: { addListener() {} }, postMessage: message => events.push(message),
+    }) } },
+  });
+  const flush = () => {
+    const pending = [...timers.values()];
+    timers.clear();
+    pending.forEach(callback => callback());
+  };
+  let scanId = 0;
+  return { view, events, flush, send: message => receive(message), scan: () => {
+    receive({ type: 'scan', id: ++scanId });
+    return events.find(event => event.type === 'scan' && event.id === scanId);
+  } };
+}
+
+test('payable amount clipping excludes offscreen bounds in the owning viewport', () => {
+  // Load the complete shipped script, exposing only its clipping function to this test.
+  // The browser fixture below also checks its integration with rendered payable totals.
+  const view = { innerWidth: 960, innerHeight: 720, addEventListener() {} };
+  const environment = {
+    window: view, top: view, Element: class {}, MutationObserver: class {},
+    getComputedStyle: () => ({ display: 'block', clip: 'auto', clipPath: 'none', maskImage: 'none',
+      filter: 'none', overflowX: 'visible', overflowY: 'visible' }),
+  };
+  runInNewContext(paymentScript.replace('\n})();', '\n  globalThis.clips = insideAmountClip;\n})();'), environment);
+  const { clips } = environment;
+  assert.equal(typeof clips, 'function');
+  const element = { ownerDocument: { defaultView: view }, getRootNode: () => ({}) };
+  const box = (left, top, width = 160, height = 20) =>
+    ({ left, top, right: left + width, bottom: top + height, width, height });
+  assert.equal(clips(box(16, 52), element), true);
+  for (const bounds of [box(-10000, 52), box(960, 52), box(16, -20), box(16, 720)]) {
+    assert.equal(clips(bounds, element), false, JSON.stringify(bounds));
+  }
+  assert.equal(clips(box(-159, 52), element), true, 'a one-pixel intersection is still onscreen');
+  view.visualViewport = { offsetLeft: 100, offsetTop: 200, width: 320, height: 240 };
+  assert.equal(clips(box(120, 220), element), true);
+  for (const bounds of [box(-60, 220), box(420, 220), box(120, 180), box(120, 440)]) {
+    assert.equal(clips(bounds, element), false, 'outside visual viewport: ' + JSON.stringify(bounds));
+  }
+});
+
+test('the owner amount report follows scrolling and viewport resizing without a new scan', () => {
+  const total = { text: 'Total due: ₹876', top: 1200 };
+  const fixture = paymentGeometryFixture([total]);
+  fixture.send({ type: 'mode', mode: 'owner' });
+  fixture.flush();
+  const lastAmount = () => fixture.events.filter(event => event.type === 'page').at(-1)?.amount;
+  assert.equal(lastAmount(), null);
+  total.top = 80;
+  fixture.view.dispatchEvent(new Event('scroll'));
+  fixture.flush();
+  assert.equal(lastAmount(), '₹876');
+  fixture.view.visualViewport.height = 60;
+  fixture.view.dispatchEvent(new Event('resize'));
+  fixture.flush();
+  assert.equal(lastAmount(), null);
+  fixture.view.visualViewport.height = 720;
+  fixture.view.visualViewport.dispatchEvent(new Event('resize'));
+  fixture.flush();
+  assert.equal(lastAmount(), '₹876');
+  fixture.view.visualViewport.offsetTop = 200;
+  fixture.view.visualViewport.dispatchEvent(new Event('scroll'));
+  fixture.flush();
+  assert.equal(lastAmount(), null);
+});
+
+test('the payment port withholds a wholly offscreen payable total', () => {
+  const total = { text: 'Total due: ₹876', left: -10000, top: 52 };
+  const fixture = paymentGeometryFixture([total]);
+  const hidden = fixture.scan();
+  assert.equal(hidden.payment, true);
+  assert.equal(hidden.private, true);
+  assert.equal(hidden.amount, null);
+  assert.equal(hidden.ambiguous, false);
+  total.left = 16;
+  assert.equal(fixture.scan().amount, '₹876');
+});
+
+test('an offscreen accounting label still excludes its visible value from the payable total', () => {
+  const label = { text: 'Total fees', top: -20 };
+  const amount = { text: '₹300', top: 12 };
+  const fixture = paymentGeometryFixture([label, amount]);
+  assert.equal(fixture.scan().amount, null);
+  label.text = 'Order total';
+  assert.equal(fixture.scan().amount, '₹300');
+  amount.top = -20;
+  assert.equal(fixture.scan().amount, null);
+});
 
 test('classifies QR, collect, and card checkout without reading hidden amounts or field values', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
@@ -198,6 +328,38 @@ test('the owner keeps receiving updates to a gateway-only checkout total', { tim
   assert.equal(handedBack.amount, null);
 });
 
+test('the live owner amount follows a real scroll without a new scan', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate(`document.body.innerHTML = '<button style="position:fixed;top:16px;left:500px">Pay Now</button>' +
+    '<p id="due" style="position:absolute;left:16px;top:1200px;margin:0;color:black">Total due: ₹876</p>' +
+    '<div style="height:2400px"></div>'`);
+  await page.evaluate("respond({ type: 'mode', mode: 'owner' })", true);
+  const report = () => page.evaluate(`new Promise(resolve => setTimeout(() => {
+    resolve(events.filter(event => event.type === 'page').at(-1));
+  }, 100))`, true);
+  assert.equal((await report()).amount, null);
+  await page.evaluate('window.scrollTo(0, 1150)');
+  assert.equal(await page.evaluate("scrollY > 0 && document.querySelector('#due').getBoundingClientRect().top >= 0"), true);
+  assert.equal((await report()).amount, '₹876');
+  await page.evaluate('window.scrollTo(0, 0)');
+  assert.equal((await report()).amount, null);
+});
+
+test('scrolling an accounting label offscreen does not turn its value into a total', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate(`document.body.innerHTML = '<button style="position:fixed;top:16px;left:500px">Pay Now</button>' +
+    '<p id="label" style="position:absolute;top:1000px;height:20px;margin:0">Total fees</p>' +
+    '<p id="amount" style="position:absolute;top:1040px;margin:0;color:black">₹300</p>' +
+    '<div style="height:2400px"></div>'; window.scrollTo(0, 1025)`);
+  assert.equal(await page.evaluate("document.querySelector('#label').getBoundingClientRect().bottom <= 0 && " +
+    "document.querySelector('#amount').getBoundingClientRect().top >= 0"), true);
+  assert.equal((await scan(page, 1)).amount, null);
+  await page.evaluate("document.querySelector('#label').textContent = 'Order total'");
+  assert.equal((await scan(page, 2)).amount, '₹300');
+});
+
 test('the displayed amount follows rendered totals and drops ambiguous amounts', { timeout: 16000 }, async t => {
   const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
   await page.load('/b24-upi.html?show');
@@ -283,6 +445,68 @@ test('only a visible payable total is reported alongside accounting lines', { ti
   const equivalent = await scan(page, 7);
   assert.equal(equivalent.amount, '₹20.00');
   assert.equal(equivalent.ambiguous, false);
+});
+
+test('an entirely offscreen payable total is withheld until it is onscreen', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate(`document.body.innerHTML = '<button>Pay Now</button>' +
+    '<p id="due" style="position:fixed;left:16px;top:52px;margin:0;color:black">Total due: ₹876</p>'`);
+  let id = 1;
+  assert.equal((await scan(page, id++)).amount, '₹876');
+  const placements = [
+    "due.style.left = '-10000px'",
+    "due.style.left = innerWidth + 'px'",
+    "due.style.left = '16px'; due.style.top = '-10000px'",
+    "due.style.top = innerHeight + 'px'",
+  ];
+  for (const place of placements) {
+    await page.evaluate(`{ const due = document.querySelector('#due'); ${place}; }`);
+    assert.equal(await page.evaluate(`(() => {
+      const range = document.createRange();
+      range.selectNode(document.querySelector('#due').firstChild);
+      const box = range.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 &&
+        (box.right <= 0 || box.left >= innerWidth || box.bottom <= 0 || box.top >= innerHeight);
+    })()`), true, place);
+    const hidden = await scan(page, id++);
+    assert.equal(hidden.payment, true, place);
+    assert.equal(hidden.private, true, place);
+    assert.equal(hidden.amount, null, place);
+    assert.equal(hidden.ambiguous, false, place);
+  }
+  await page.evaluate("document.body.insertAdjacentHTML('beforeend', '<p>Total due: ₹125</p>')");
+  const visible = await scan(page, id++);
+  assert.equal(visible.amount, '₹125');
+  assert.equal(visible.ambiguous, false);
+  await page.evaluate("document.querySelector('#due').style.top = '52px'");
+  assert.equal((await scan(page, id++)).ambiguous, true);
+  await page.evaluate("document.querySelector('#due').nextElementSibling.remove()");
+  assert.equal((await scan(page, id++)).amount, '₹876');
+});
+
+test('offscreen input amounts and checkout frames do not supply a payable total', { timeout: 16000 }, async t => {
+  const page = await fixtureBrowser(t, fixtures, [adapter, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate(`document.body.innerHTML = '<button>Pay Now</button>' +
+    '<input type="button" value="Pay ₹876" style="position:fixed;left:-10000px;top:52px">'`);
+  assert.equal((await scan(page, 1)).amount, null);
+  await page.evaluate("document.querySelector('input').style.left = '16px'");
+  assert.equal((await scan(page, 2)).amount, '₹876');
+  await page.evaluate(`new Promise(resolve => {
+    document.querySelector('input').remove();
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;left:-10000px;top:52px;width:300px;height:150px';
+    frame.srcdoc = '<p style="color:black">Total due: ₹876</p>';
+    frame.onload = resolve;
+    document.body.append(frame);
+  })`);
+  assert.equal((await scan(page, 3)).amount, null);
+  await page.evaluate("document.querySelector('iframe').style.left = '16px'");
+  assert.equal((await scan(page, 4)).amount, '₹876');
+  await page.evaluate(`document.querySelector('iframe').contentDocument.querySelector('p').style.cssText =
+    'position:fixed;left:350px;top:16px;color:black'`);
+  assert.equal((await scan(page, 5)).amount, null);
 });
 
 test('recognizes Payment amount and Amount to pay on a checkout', { timeout: 16000 }, async t => {

@@ -79,6 +79,9 @@ import org.lemma.browser.core.StrictPrivateLifecycleFixture;
 import org.lemma.browser.core.StrictPrivateRequest;
 import org.lemma.browser.core.StrictPrivateResult;
 import org.lemma.browser.core.WatchRuntimeFixture;
+import org.lemma.browser.shell.ManualTabView;
+import org.lemma.browser.shell.companion.CompanionBrowser;
+import org.lemma.browser.shell.features.B40MediaSurfaceFixture;
 import org.lemma.browser.shell.features.MediaPlaybackService;
 import org.lemma.browser.shell.features.PrivateMediaPlaybackService;
 import org.lemma.browser.shell.pagetools.NarrationCommands;
@@ -126,6 +129,27 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         }
     }
 
+    public void testB35ViewStepContract() {
+        B35MarksFixture.contract(getInstrumentation());
+    }
+
+    public void testB35OnlyCommittedElementIdsReachLive() throws Exception {
+        B35SharedCaptureFixture.verify();
+    }
+
+    public void testB35DrawnCaptureRedactsBeforeEncoding() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B35DrawingFixture.capture(activity, getInstrumentation()));
+    }
+
+    public void testB35MarksReanchorAndClear() {
+        B35MarksFixture.anchors(awaitFocusedGeckoFixtureHost(), getInstrumentation());
+    }
+
+    public void testB35LiveWatchOverlay() {
+        Bf4WatchFixture.liveOverlay(getActivity(), getInstrumentation());
+    }
+
     public void testB1PassiveLifecycleFixture() {
         B1LifecycleFixture.run(getActivity(), getInstrumentation());
     }
@@ -158,7 +182,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
 
     public void testB3OwnerProbeOnLoopback() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
-            // The probe adds its own footer and measures the full scroll panel.
+            B3OwnerTest.mountProbeShell(activity, getInstrumentation());
             B3OwnerProbe.verifyFixture(activity, getInstrumentation());
         });
     }
@@ -378,9 +402,8 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             var supportsBrowserActions = new AtomicBoolean();
             getInstrumentation().runOnMainSync(() -> {
-                ViewGroup content = activity.findViewById(android.R.id.content);
-                supportsBrowserActions.set(
-                        content.getChildAt(0) instanceof org.lemma.browser.shell.settings.BrowserActivityActions);
+                View browser = personalBrowser(activity);
+                supportsBrowserActions.set(browser instanceof org.lemma.browser.shell.settings.BrowserActivityActions);
             });
             assertTrue("The active Personal view must supply B32 activity callbacks", supportsBrowserActions.get());
             var before = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
@@ -511,6 +534,72 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         }
     }
 
+    public void testB34OsL46Contracts() throws Exception {
+        B34ContractFixture.run(getInstrumentation());
+        B34ContractFixture.transport();
+    }
+
+    public void testB34GeckoJpegRedaction() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseRedaction(activity, getInstrumentation()));
+    }
+
+    public void testB34CompanionModes() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseModes(activity, getInstrumentation()));
+    }
+
+    public void testB34NeverAskRefusesCapture() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseNeverAsk(activity, getInstrumentation()));
+    }
+
+    public void testB34PickingDrawingAndAnotherTabStayLocal() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseStaging(activity, getInstrumentation()));
+    }
+
+    public void testB34LateHandOffPinsToTheOriginalPage() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseLateHandOff(activity, getInstrumentation()));
+    }
+
+    public void testB34HandOffPinsAfterActivityRecreation() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseRestoredHandOff(activity, getInstrumentation()));
+    }
+
+    public void testB34OnlyHttpsPageChipsReachTheFakeRelay() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseHttpsCapture(activity, getInstrumentation()));
+    }
+
+    public void testB34DefaultCompanionKeepsLateHostCallback() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseDefaultAskHost(activity, getInstrumentation()));
+    }
+
+    public void testB34SendUsesCurrentHttpsContextAfterChatOpenFails() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseSendWithContext(activity, getInstrumentation()));
+    }
+
+    public void testB34ExistingHostKeepsItsAskAboutCallback() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseExistingAskHost(activity, getInstrumentation()));
+    }
+
+    public void testB34TabGroupsKeepSeparateDrafts() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseTabGroups(activity, getInstrumentation()));
+    }
+
+    public void testB18ProviderDraftsWithoutCompanionTransport() throws Exception {
+        setActivityIntent(new Intent().putExtra(MainActivityKt.COMPANION_DRAFTS_FIXTURE, true));
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B34CompanionFixture.exerciseProviderDrafts(activity, getInstrumentation()));
+    }
+
     public void testB36MediaSaveOptions() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B36MediaFixture.run(activity, getInstrumentation()));
@@ -526,8 +615,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                 awaitAddress(activity, article);
                 var imported = new AtomicReference<org.lemma.browser.shell.pagetools.ReaderArticle>();
                 getInstrumentation().runOnMainSync(() -> {
-                    android.view.ViewGroup content = activity.findViewById(android.R.id.content);
-                    org.lemma.browser.shell.pagetools.PageReaderHost.setSendToReader(content.getChildAt(0),
+                    org.lemma.browser.shell.pagetools.PageReaderHost.setSendToReader(personalBrowser(activity),
                             data -> { imported.set(data); return kotlin.Unit.INSTANCE; });
                 });
                 clickTabControl("Reader view");
@@ -1056,11 +1144,18 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             connection.disconnect();
         }
 
-        awaitCatalogueTitle(getActivity());
+        openFreshCatalogue();
     }
 
     private void awaitCatalogueTitle(MainActivity activity) {
         PersonalTabsFixture.awaitCatalogueTitle(getInstrumentation(), activity);
+    }
+
+    private MainActivity openFreshCatalogue() throws IOException {
+        PersonalTabsFixture.reset(getInstrumentation().getTargetContext());
+        MainActivity activity = getActivity();
+        awaitCatalogueTitle(activity);
+        return activity;
     }
 
     public void testB7ManualPersonalTabsKeepSeparateIdsAndRestore() throws Exception {
@@ -1128,6 +1223,22 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     public void testB29PrivateLockLabelsAndStateAtTwoHundredPercent() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B29TabFixtures.privateLockLabelsAndLargeText(activity, getInstrumentation()));
+    }
+
+    public void testPersonalSwitcherRoutesToPrivateOnEverySupportedApi() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enableSwitcherViewIds();
+            openTabTray();
+            var runner = getInstrumentation();
+            var monitor = runner.addMonitor(org.lemma.browser.shell.PrivateTabsActivity.class.getName(), null, true);
+            try {
+                clickActiveSwitcherView("tab_switcher_private", 0);
+                assertEquals("Private must reach the activity that owns the lock and runtime availability check",
+                        1, monitor.getHits());
+            } finally {
+                runner.removeMonitor(monitor);
+            }
+        });
     }
 
     public void testB29PrivateDirectOpenRetainsTabsAlongsideNativeHome() throws Exception {
@@ -1512,6 +1623,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testB18AskProvidersScreenshot() throws Exception {
+        setActivityIntent(new Intent().putExtra(MainActivityKt.COMPANION_DRAFTS_FIXTURE, true));
         withFreshPersonalTabs((activity, context, snapshot) -> {
             String question = "Orchids & café?";
             getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
@@ -1551,6 +1663,16 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         } finally {
             getInstrumentation().removeMonitor(monitor);
         }
+    }
+
+    public void testB18AddressQuestionsOpenCompanion() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            String question = "Orchids & café?";
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.edit(activity, question));
+            assertTrue(tabControl("Ask", false, 5_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.snapshot(activity, false));
+            getInstrumentation().runOnMainSync(() -> B34CompanionFixture.openSuggestion(activity, question));
+        });
     }
 
     public void testB18AttachedAnswerScreenshotPinCopyAndDetach() throws Exception {
@@ -1647,11 +1769,12 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b9-media.html");
             awaitManualTitle(activity, "Fixture browser media");
-            String fullscreen = "Open fixture full screen";
-            assertTrue("The media document must expose its fullscreen button before Ask opens",
-                    tabControl(fullscreen, false, 10_000));
+            assertTrue("The media page did not expose its fullscreen control before Ask opened",
+                    tabControl("Open fixture full screen", false, 10_000));
             var chat = new Bf1AskFixtures.FakeChat(true);
+            var fullscreen = new AtomicReference<B40MediaSurfaceFixture.FullscreenCheck>();
             getInstrumentation().runOnMainSync(() -> {
+                fullscreen.set(new B40MediaSurfaceFixture.FullscreenCheck(activity));
                 Bf1AskFixtures.attach(activity, chat);
                 Bf1AskFixtures.edit(activity, "Which orchid is blue?");
             });
@@ -1663,13 +1786,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             getInstrumentation().runOnMainSync(() -> assertTrue("Ask must wait for acknowledgement",
                     activity.findViewById(overlayId).isShown()));
             chat.acknowledgeMessage();
-            PersonalTabsFixture.awaitWindow(activity, () -> {
-                var insets = activity.getWindow().getDecorView().getRootWindowInsets();
-                boolean imeClosed = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
-                        || (insets != null && !insets.isVisible(android.view.WindowInsets.Type.ime()));
-                return activity.hasWindowFocus() && !activity.findViewById(overlayId).isShown() && imeClosed;
-            }, "return to the media document after Ask acceptance");
-            clickTabControl(fullscreen);
+            clickFullscreenPageControl(activity, fullscreen.get());
             assertTrue("The page did not enter full screen", tabControl("Exit full screen", false, 10_000));
 
             String title = "Fixture answer received in full screen";
@@ -1829,8 +1946,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
 
     private void enterAddress(MainActivity activity, String location) {
         getInstrumentation().runOnMainSync(() -> {
-            ViewGroup content = activity.findViewById(android.R.id.content);
-            ((org.lemma.browser.shell.ManualTabView) content.getChildAt(0)).openOmnibox();
+            personalBrowser(activity).openOmnibox();
             EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
             field.setText(location);
             field.onEditorAction(EditorInfo.IME_ACTION_GO);
@@ -1842,8 +1958,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         long deadline = SystemClock.elapsedRealtime() + 10_000;
         do {
             getInstrumentation().runOnMainSync(() -> {
-                ViewGroup content = activity.findViewById(android.R.id.content);
-                var shell = (org.lemma.browser.shell.ManualTabView) content.getChildAt(0);
+                var shell = personalBrowser(activity);
                 shell.openOmnibox();
                 EditText field = activity.findViewById(org.lemma.browser.shell.R.id.browser_address);
                 actual.set(field.getText().toString());
@@ -1853,6 +1968,11 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
         assertEquals(expected, actual.get());
+    }
+
+    private ManualTabView personalBrowser(MainActivity activity) {
+        ViewGroup content = activity.findViewById(android.R.id.content);
+        return ((CompanionBrowser) content.getChildAt(0)).getBrowser();
     }
 
     private void clickPageMenu(String item) {
@@ -2052,6 +2172,21 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
 
     private boolean actOnBrowserWindowView(int id, long timeoutMs,
             java.util.function.Predicate<AccessibilityNodeInfo> action) {
+        String viewId = getInstrumentation().getTargetContext().getResources().getResourceName(id);
+        return actOnBrowserWindow(timeoutMs, root -> {
+            var nodes = root.findAccessibilityNodeInfosByViewId(viewId);
+            try {
+                for (var node : nodes) {
+                    if (node.isVisibleToUser() && action.test(node)) return true;
+                }
+                return false;
+            } finally {
+                nodes.forEach(AccessibilityNodeInfo::recycle);
+            }
+        });
+    }
+
+    private boolean actOnBrowserWindow(long timeoutMs, java.util.function.Predicate<AccessibilityNodeInfo> action) {
         // The Private window is in a different process and the IME may be the active window.
         var instrumentation = getInstrumentation();
         var automation = instrumentation.getUiAutomation();
@@ -2061,7 +2196,6 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
         automation.setServiceInfo(info);
-        String viewId = context.getResources().getResourceName(id);
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         try {
             do {
@@ -2073,14 +2207,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                         if (root == null) continue;
                         try {
                             if (!context.getPackageName().equals(String.valueOf(root.getPackageName()))) continue;
-                            var nodes = root.findAccessibilityNodeInfosByViewId(viewId);
-                            try {
-                                for (var node : nodes) {
-                                    if (node.isVisibleToUser() && action.test(node)) return true;
-                                }
-                            } finally {
-                                nodes.forEach(AccessibilityNodeInfo::recycle);
-                            }
+                            if (action.test(root)) return true;
                         } finally {
                             root.recycle();
                         }
@@ -2095,6 +2222,69 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             info.flags = savedFlags;
             automation.setServiceInfo(info);
         }
+    }
+
+    private void clickFullscreenPageControl(MainActivity activity, B40MediaSurfaceFixture.FullscreenCheck fullscreen) {
+        var runner = getInstrumentation();
+        var automation = runner.getUiAutomation();
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        Rect target = null;
+        String waitingFor = "active owner window";
+        do {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache();
+            var root = automation.getRootInActiveWindow();
+            if (root != null) {
+                try {
+                    if (isOwnedFixtureWindow(root, activity)) {
+                        int window = root.getWindowId();
+                        var page = new AtomicReference<Rect>();
+                        runner.runOnMainSync(() -> page.set(fullscreen.visiblePageBounds(window)));
+                        waitingFor = page.get() == null ? "mounted page, dismissed omnibox and hidden IME" : "rendered button";
+                        if (page.get() != null) target = pageButtonBounds(root, "Open fixture full screen", false, page.get());
+                    }
+                } finally {
+                    root.recycle();
+                }
+            }
+            if (target != null) break;
+            SystemClock.sleep(50);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        assertNotNull("Could not activate the fullscreen control in the owner window after Ask dismissed the omnibox and IME. Waiting for "
+                + waitingFor, target);
+        long down = SystemClock.uptimeMillis();
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            var event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, target.exactCenterX(), target.exactCenterY(), 0);
+            try {
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                runner.sendPointerSync(event);
+            } finally {
+                event.recycle();
+            }
+        }
+        runner.waitForIdleSync();
+    }
+
+    private static Rect pageButtonBounds(AccessibilityNodeInfo node, String label, boolean clickable, Rect page) {
+        if (node.isVisibleToUser() && node.isEnabled() && (node.isClickable() ||
+                node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK))) {
+            clickable = true;
+        }
+        if (clickable && node.isVisibleToUser() && (label.equals(String.valueOf(node.getText()))
+                || label.equals(String.valueOf(node.getContentDescription())))) {
+            var bounds = new Rect();
+            node.getBoundsInScreen(bounds);
+            if (bounds.intersect(page)) return bounds;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            var child = node.getChild(i);
+            if (child == null) continue;
+            try {
+                Rect bounds = pageButtonBounds(child, label, clickable, page);
+                if (bounds != null) return bounds;
+            }
+            finally { child.recycle(); }
+        }
+        return null;
     }
 
     private void clickDialogButton(String displayedLabel) {
@@ -2154,8 +2344,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testB6PersonalUsesPinnedRecommendedTrackingDefaults() throws Exception {
-        MainActivity activity = getActivity();
-        awaitCatalogueTitle(activity);
+        MainActivity activity = openFreshCatalogue();
         CountDownLatch read = new CountDownLatch(1);
         AtomicReference<String> mismatch = new AtomicReference<>();
         getInstrumentation().runOnMainSync(() -> PersonalTrackingFixture.checkConfiguredPreferences(detail -> {
@@ -2257,7 +2446,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testForegroundPrivateEntryUsesSeparateStrictRuntime() throws Exception {
-        MainActivity activity = getActivity();
+        MainActivity activity = openFreshCatalogue();
         ProfileManager profiles = new ProfileManager(activity, () -> true);
         PageOpener<BrowserPage> personal = (url, onTitle) ->
                 show(activity, profiles.openPersonal(activity, url, onTitle));
@@ -2291,7 +2480,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             aiSeed = openAndExpect(lookup, "seed-alpha", "seeded-alpha");
             getInstrumentation().runOnMainSync(() -> activity.setContentView(originalContent.get()));
 
-            assertTrue("Missing private entry point", fixtureView("Open private fixture", true, 15_000));
+            clickPrivateEntry(activity, originalContent.get());
             privateVisible = true;
             assertTrue("Private fixture did not open with a clean jar", fixtureView("B6:none", false, 75_000));
             int privatePid = appProcessPid(activity, ":lemma_private");
@@ -2307,7 +2496,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
 
             assertTrue("Private fixture could not close", fixtureView("Close private fixture", true, 10_000));
             privateVisible = false;
-            assertTrue("The personal host did not resume", fixtureView("Open private fixture", true, 15_000));
+            clickPrivateEntry(activity, originalContent.get());
             privateVisible = true;
             assertTrue("Closing the last private page retained its cookie",
                     fixtureView("B6:none", false, 30_000));
@@ -2531,8 +2720,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testStrictPrivateEntryConfirmsTheDedicatedRenderedHost() throws Exception {
-        MainActivity activity = getActivity();
-        awaitCatalogueTitle(activity);
+        MainActivity activity = openFreshCatalogue();
         awaitActivityFocus(activity, "Strict entry initial focus");
         var component = new ComponentName(activity.getPackageName(),
                 "org.lemma.browser.core.StrictPrivateHostActivity");
@@ -2567,8 +2755,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testStrictPrivateEntryRefusesOffMainAndCancelsOnce() throws Exception {
-        MainActivity activity = getActivity();
-        awaitCatalogueTitle(activity);
+        MainActivity activity = openFreshCatalogue();
         awaitActivityFocus(activity, "Refusal/cancellation initial focus");
         int before = appProcessPid(activity, ":lemma_private");
         var results = new LinkedBlockingQueue<StrictPrivateResult>();
@@ -2754,6 +2941,31 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     private void clickPrivateFixture(String label, String expected) {
         assertTrue("Missing fixture control: " + label, fixtureView(label, true, 10_000));
         assertTrue("Missing fixture result: " + expected, fixtureView(expected, false, 30_000));
+    }
+
+    private void clickPrivateEntry(MainActivity activity, View browser) {
+        var clicked = new AtomicBoolean();
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            getInstrumentation().runOnMainSync(() -> {
+                ViewGroup content = activity.findViewById(android.R.id.content);
+                if (!activity.hasWindowFocus() || browser.getParent() != content || !browser.isAttachedToWindow()) return;
+                var matches = new ArrayList<View>();
+                String label = activity.getString(R.string.open_private_fixture);
+                browser.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
+                for (View view : matches) {
+                    if (view instanceof Button button && label.contentEquals(button.getText()) && button.isEnabled()
+                            && button.isShown() && button.getGlobalVisibleRect(new Rect())) {
+                        assertTrue("The restored private-entry button rejected the click", button.performClick());
+                        clicked.set(true);
+                        return;
+                    }
+                }
+            });
+            if (clicked.get()) return;
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("The focused Personal window did not show its restored private-entry button");
     }
 
     private boolean fixtureView(String text, boolean click, long timeoutMs) {

@@ -216,17 +216,32 @@
       range.selectNode(node);
       const bounds = range.getBoundingClientRect();
       if (bounds.width <= 0 || bounds.height <= 0 ||
-          !hasAmountText(parent, style, bounds) || !insideAmountClip(bounds, parent)) continue;
+          !hasAmountText(parent, style, bounds) || !insideAmountClip(bounds, parent, false)) continue;
+      const inView = insideAmountClip(bounds, parent);
       let block = parent;
       while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
-      if (block === previousBlock) lines[lines.length - 1] += node.data;
-      else lines.push(node.data);
+      if (block === previousBlock) {
+        lines[lines.length - 1].text += node.data;
+        lines[lines.length - 1].inView &&= inView;
+      } else lines.push({ text: node.data, inView });
       previousBlock = block;
     }
-    return lines.map(line => line.replace(/\s+/g, ' ').trim()).join('\n');
+    // Preserve offscreen labels as context, but never use their amounts.
+    return lines.map(line => ({ ...line, text: line.text.replace(/\s+/g, ' ').trim() }));
   }
 
-  function insideAmountClip(bounds, element) {
+  function insideAmountClip(bounds, element, checkViewport = true) {
+    if (checkViewport) {
+      const view = element.ownerDocument.defaultView;
+      if (!view) return false;
+      // Layout bounds also exist offscreen, including beyond a zoomed visual viewport.
+      const viewport = view.visualViewport;
+      const left = viewport?.offsetLeft ?? 0;
+      const top = viewport?.offsetTop ?? 0;
+      if (bounds.right <= left || bounds.bottom <= top ||
+          bounds.left >= left + (viewport?.width ?? view.innerWidth) ||
+          bounds.top >= top + (viewport?.height ?? view.innerHeight)) return false;
+    }
     for (let ancestor = element; ancestor; ancestor = parentElement(ancestor)) {
       const style = getComputedStyle(ancestor);
       if (style.display === 'contents') continue;
@@ -242,7 +257,7 @@
     const frame = element.ownerDocument.defaultView?.frameElement;
     if (!frame) return true;
     const frameBounds = frame.getBoundingClientRect();
-    return frameBounds.width > 0 && frameBounds.height > 0 && visible(frame) && insideAmountClip(frameBounds, frame);
+    return frameBounds.width > 0 && frameBounds.height > 0 && visible(frame) && insideAmountClip(frameBounds, frame, checkViewport);
   }
 
   function scan(force = false, reader = false) {
@@ -257,6 +272,8 @@
       if (mode && !observedRoots.has(observed)) {
         observedRoots.add(observed);
         observer.observe(observed, mutationOptions);
+        observed.addEventListener('scroll', scheduleReport, { capture: true, passive: true });
+        watchViewport(observed.defaultView);
         revision++;
       }
     };
@@ -311,23 +328,25 @@
         roots.some(root => paymentText.test(root.textContent.slice(0, 24000))));
       return { payment, amount: null, private: receipt || hiddenPayment, receipt };
     }
-    const shown = frameShown ? roots.filter(root => !hiddenRoots.has(root)).map(renderedLines).join('\n').split('\n') : [];
-    const totals = shown.flatMap((line, index) => {
-      const prefix = line.match(totalLabel)?.[0];
+    const lines = frameShown ? roots.filter(root => !hiddenRoots.has(root)).flatMap(renderedLines) : [];
+    const totals = lines.flatMap((line, index) => {
+      const prefix = line.text.match(totalLabel)?.[0];
       if (!prefix) return [];
-      const value = line.slice(prefix.length) || shown[index + 1];
-      return value && leadingCurrency.test(value) ? [value] : [];
+      const inlineValue = line.text.slice(prefix.length);
+      const amountLine = inlineValue ? line : lines[index + 1];
+      const value = inlineValue || amountLine?.text;
+      return amountLine?.inView && value && leadingCurrency.test(value) ? [value] : [];
     });
     const paymentLabels = payButtons.map(element => {
-      if (element.localName !== 'input') return renderedLines(element);
+      if (element.localName !== 'input') return renderedLines(element).filter(line => line.inView).map(line => line.text).join('\n');
       const bounds = element.getBoundingClientRect();
       return hasAmountText(element, getComputedStyle(element), bounds) && insideAmountClip(bounds, element) ? element.value : '';
     });
     const amounts = frameShown ? visibleAmounts([...totals, ...paymentLabels].join(' ')) : [];
     if ((checkout || gatewayCheckout) && amounts.length === 0) {
-      const standalone = shown.filter((line, index, lines) =>
-        standaloneCurrency.test(line) && !otherTotals.test(lines[index - 1] ?? ''));
-      amounts.push(...visibleAmounts(standalone.join(' ')));
+      const standalone = lines.filter((line, index) =>
+        line.inView && standaloneCurrency.test(line.text) && !otherTotals.test(lines[index - 1]?.text ?? ''));
+      amounts.push(...visibleAmounts(standalone.map(line => line.text).join(' ')));
     }
     return { payment, amount: amounts.length === 1 ? amounts[0] : null, ambiguous: amounts.length > 1, private: true, receipt };
   }
@@ -413,6 +432,15 @@
     observedRoots = new WeakSet();
     observer.observe(document, mutationOptions);
   }
+
+  function watchViewport(view) {
+    if (!view) return;
+    view.addEventListener('scroll', scheduleReport, { capture: true, passive: true });
+    view.addEventListener('resize', scheduleReport);
+    view.visualViewport?.addEventListener('scroll', scheduleReport);
+    view.visualViewport?.addEventListener('resize', scheduleReport);
+  }
+  watchViewport(window);
 
   window.addEventListener('load', event => {
     if (event.target?.localName === 'iframe' || event.target?.localName === 'frame') {
