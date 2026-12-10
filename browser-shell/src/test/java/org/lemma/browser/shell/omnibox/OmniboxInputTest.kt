@@ -79,17 +79,48 @@ class OmniboxInputTest {
         }
     }
 
-    @Test fun explicitAddressesLoadHereWhileTabsScopeCanSwitchToAnExistingTab() {
+    @Test fun explicitAddressesSwitchToAnExactOpenTabInAllAndTabsScopes() {
         val address = "https://orchids.invalid/"
         for (id in listOf("current-tab", "another-tab")) {
             val switch = SuggestionAction.SwitchTab(id, address)
             val groups = listOf(SuggestionSection(SuggestionGroup.TABS,
                 listOf(Suggestion(id, "Orchids", switch))))
-            assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate(address)),
+            assertEquals(OmniboxSubmission.Open(switch),
                 submitOmnibox(omniboxQuery(address), groups = groups))
+            assertEquals(OmniboxSubmission.Open(switch),
+                submitOmnibox(omniboxQuery("orchids.invalid/"), groups = groups))
+            assertEquals(OmniboxSubmission.Open(switch),
+                submitOmnibox(omniboxQuery("https://ORCHIDS.invalid/"), groups = groups))
             assertEquals(OmniboxSubmission.Open(switch),
                 submitOmnibox(omniboxQuery("@tabs $address"), groups = groups))
         }
+    }
+
+    @Test fun explicitAddressOnlySwitchesToTheSameAddressAndKeepsInlinePriority() {
+        val address = "https://orchids.invalid/Notes?month=April#care"
+        val differentAddresses = listOf(
+            "https://orchids.invalid/notes?month=April#care",
+            "https://orchids.invalid/Notes?month=May#care",
+            "https://orchids.invalid/Notes?month=April#other",
+            "http://orchids.invalid/Notes?month=April#care",
+            "https://orchids.invalid:8443/Notes?month=April#care",
+            null,
+        )
+        val tabs = differentAddresses.mapIndexed { index, other ->
+            Suggestion("tab-$index", "Orchids", SuggestionAction.SwitchTab("tab-$index", other))
+        }
+        val groups = listOf(library("https://different.invalid/"), SuggestionSection(SuggestionGroup.TABS, tabs))
+        val query = omniboxQuery(address)
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate(address)), submitOmnibox(query, groups = groups))
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate(address)), submitOmnibox(query))
+
+        val exact = SuggestionAction.SwitchTab("exact", address)
+        val matching = groups + SuggestionSection(SuggestionGroup.TABS, listOf(Suggestion("exact", "Orchids", exact)))
+        assertEquals(OmniboxSubmission.Open(exact), submitOmnibox(query, groups = matching))
+        val inline = InlineCompletion("orchids.invalid/Notes", 4, "https://orchids.invalid/Notes")
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate(inline.address)),
+            submitOmnibox(omniboxQuery("orch"), inline, matching))
+        assertEquals(OmniboxSubmission.Ignore, submitOmnibox(omniboxQuery("@money $address"), groups = emptyList()))
     }
 
     @Test fun hostnameAndUrlLeadingPhrasesSearchWithoutChangingLegacyAskRouting() {

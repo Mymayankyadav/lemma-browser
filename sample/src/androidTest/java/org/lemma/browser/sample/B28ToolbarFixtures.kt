@@ -349,6 +349,82 @@ object B28ToolbarFixtures {
         }
     }
 
+    @JvmStatic fun exactAddressSwitch(activity: MainActivity, instrumentation: Instrumentation) {
+        val first = instrumentation.onMain { checkNotNull(shell(activity).selectedPersonalTab()).id }
+        instrumentation.onMain { openNewTab(activity) }
+        val book = CATALOGUE + "book.html"
+        navigate(activity, instrumentation, book)
+        await(instrumentation, "The second tab did not load") {
+            shell(activity).selectedPersonalTab()?.address == book &&
+                activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
+        }
+        val second = instrumentation.onMain { checkNotNull(shell(activity).selectedPersonalTab()).id }
+        assertTrue("The fixture needs two different tabs", first != second)
+        instrumentation.onMain {
+            shell(activity).openOmnibox()
+            activity.findViewById<EditText>(R.id.browser_address).setText(CATALOGUE)
+        }
+        await(instrumentation, "The matching open tab was not offered") {
+            descendants(activity.findViewById(R.id.omnibox_suggestion_rows)).any {
+                it.isShown && it.isClickable && it.contentDescription?.contains(CATALOGUE) == true
+            }
+        }
+        instrumentation.onMain {
+            activity.findViewById<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
+        }
+        await(instrumentation, "Enter in All loaded the address instead of switching to its existing tab") {
+            shell(activity).selectedPersonalTab()?.id == first &&
+                !activity.findViewById<View>(R.id.omnibox_overlay).isShown
+        }
+    }
+
+    @JvmStatic fun hiddenToolbarPageTap(activity: MainActivity, instrumentation: Instrumentation) {
+        HttpFixture().use { server ->
+            navigate(activity, instrumentation, server.address("/scroll"))
+            await(instrumentation, "The bottom-control fixture did not load") {
+                activity.title.toString().startsWith("B28 scroll") &&
+                    activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE &&
+                    activity.hasWindowFocus() && (Build.VERSION.SDK_INT < 30 ||
+                        activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false)
+            }
+            val gecko = instrumentation.onMain { descendants(shell(activity)).filterIsInstance<GeckoView>().first { it.isShown } }
+            gesture(instrumentation, gecko, .5f, .8f, .5f, .25f)
+            await(instrumentation, "Downward page scroll did not hide the toolbar") {
+                !activity.findViewById<View>(R.id.browser_action_row).isShown
+            }
+            val reveal = instrumentation.onMain {
+                descendants(shell(activity)).single {
+                    it.isShown && it.contentDescription == activity.getString(R.string.browser_show_toolbar)
+                }.also(::labelledTarget)
+            }
+            // The fixture's fixed 40 CSS px button is inside the old transparent 48 dp hit region.
+            val point = instrumentation.onMain {
+                val location = IntArray(2).also(gecko::getLocationOnScreen)
+                floatArrayOf(location[0] + gecko.width / 2f,
+                    location[1] + gecko.height - 20 * gecko.resources.displayMetrics.density)
+            }
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point[0], point[1], 0).also {
+                    it.source = InputDevice.SOURCE_TOUCHSCREEN
+                    instrumentation.sendPointerSync(it)
+                    it.recycle()
+                }
+            }
+            await(instrumentation, "The hidden toolbar swallowed the page button's tap") {
+                activity.title.toString() == "B28 bottom tapped"
+            }
+            instrumentation.onMain {
+                assertTrue("The reveal action must remain accessible", reveal.performAccessibilityAction(
+                    AccessibilityNodeInfo.ACTION_CLICK, null))
+            }
+            await(instrumentation, "The accessible reveal action did not restore the toolbar") {
+                val row = activity.findViewById<View>(R.id.browser_action_row)
+                row.isShown && row.alpha > .9f && row.getGlobalVisibleRect(Rect())
+            }
+        }
+    }
+
     @JvmStatic fun gestures(activity: MainActivity, instrumentation: Instrumentation) {
         HttpFixture().use { server ->
             val first = instrumentation.onMain { checkNotNull(shell(activity).selectedPersonalTab()).id }
@@ -782,7 +858,9 @@ object B28ToolbarFixtures {
                         val count = requests.incrementAndGet()
                         val body = "<!doctype html><meta name='viewport' content='width=device-width'><title>B28 scroll $count</title>" +
                             "<style>body{height:12000px;margin:24px;font:20px sans-serif}</style><h1>B28 scroll fixture</h1>" +
-                            "<p>Synthetic content for native gestures and reload.</p>"
+                            "<p>Synthetic content for native gestures and reload.</p>" +
+                            "<button style='position:fixed;left:0;bottom:0;width:100%;height:40px' " +
+                            "onclick=\"document.title='B28 bottom tapped'\">B28 bottom control</button>"
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
                             write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n" +
