@@ -13,6 +13,7 @@ import org.lemma.browser.agent.CompanionOutline
 import org.lemma.browser.agent.CompanionPaintWitness
 import org.lemma.browser.agent.CompanionPixels
 import org.lemma.browser.agent.CompanionRect
+import org.lemma.browser.core.RetiredPageMapPorts
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -51,7 +52,9 @@ internal class CompanionGecko(
     init {
         require(!session.settings.usePrivateMode)
         extensionFor(session).accept({ installed ->
-            if (!closed && installed != null) {
+            if (installed != null && !session.isOpen) {
+                RetiredPageMapPorts.drain(session, installed)
+            } else if (!closed && installed != null) {
                 extension = installed
                 session.webExtensionController.setMessageDelegate(installed, this, NATIVE_APP)
             }
@@ -60,11 +63,18 @@ internal class CompanionGecko(
 
     override fun onConnect(port: WebExtension.Port) {
         val sender = port.sender
-        if (closed || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
+        if (closed || !session.isOpen || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || !sender.isTopLevel ||
             webUri(sender.url.orEmpty()) == null || session.settings.usePrivateMode
-        ) return
-        retire()
+        ) {
+            port.disconnect()
+            return
+        }
+        retire(closePeer = true)
+        if (closed || !session.isOpen) {
+            port.disconnect()
+            return
+        }
         this.port = port
         port.setDelegate(this)
     }
@@ -353,8 +363,10 @@ internal class CompanionGecko(
         return future
     }
 
-    private fun retire() {
+    private fun retire(closePeer: Boolean = false) {
+        val previous = port
         port = null
+        if (closePeer && previous != null) runCatching { previous.postMessage(JSONObject().put("type", "close-port")) }
         drawingPage.retireDocument()
         val retired = pending.values.toList()
         pending.clear()
@@ -365,9 +377,16 @@ internal class CompanionGecko(
     }
 
     override fun close() {
+        if (closed) return
         closed = true
-        retire()
-        extension?.let { session.webExtensionController.setMessageDelegate(it, null, NATIVE_APP) }
+        retire(closePeer = true)
+        extension?.let { installed ->
+            val controller = session.webExtensionController
+            if (controller.getMessageDelegate(installed, NATIVE_APP) === this) {
+                controller.setMessageDelegate(installed, null, NATIVE_APP)
+            }
+            RetiredPageMapPorts.drain(session, installed)
+        }
         extension = null
     }
 

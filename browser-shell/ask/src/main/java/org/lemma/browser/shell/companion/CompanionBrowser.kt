@@ -180,7 +180,7 @@ class CompanionBrowser private constructor(
             syncPage()
             enforceVisibility()
             refreshHeader()
-            postDelayed(this, 250)
+            handler.postDelayed(this, 250)
         }
     }
     private val menuHandler: (MenuAskRequest) -> Unit = ::askFromMenu
