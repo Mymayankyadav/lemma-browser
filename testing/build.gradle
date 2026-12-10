@@ -308,7 +308,7 @@ def bf2DriveHostTest = tasks.register('bf2DriveHostTest', Exec) {
     description = 'Checks BF2 credential screening, exact request previews and native editor rollback.'
     workingDir rootProject.projectDir
     commandLine 'node', '--test', 'tests/drive/privacy.test.mjs', 'tests/drive/owned-request.test.mjs',
-        'tests/drive/native-editor.test.mjs'
+        'tests/drive/native-editor.test.mjs', 'tests/pagemap/ink-bounds.test.mjs', 'tests/pagemap/search-runs.test.mjs'
     timeout.set(browserFixtureTimeout)
 }
 
@@ -337,8 +337,8 @@ def bf2MapRegressionTest = tasks.register('bf2MapRegressionTest', Exec) {
     description = 'Exercises BF2 Harden form, search, glyph and map-redaction regressions.'
     workingDir rootProject.projectDir
     commandLine 'node', '--test', '--test-name-pattern=' +
-        'credential assertions exclude|a form control named form|ordinary search values|same-color text stays|' +
-        'spaced flex groups|displaced private glyph ink', 'tests/pagemap/page-map.test.mjs'
+        'credential assertions exclude|a form control named form|ordinary search values|adjacent search values|same-color text stays|' +
+        'spaced flex groups|displaced private glyph ink|capture bounds include mixed', 'tests/pagemap/page-map.test.mjs'
     timeout.set(browserFixtureTimeout)
 }
 

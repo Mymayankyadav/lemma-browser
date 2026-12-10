@@ -6,12 +6,14 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.Rect
 import android.os.Build
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -77,7 +79,13 @@ object B40SurfaceScreenshotFixture {
             gravity = Gravity.CENTER
             minHeight = TOOLBAR_HEIGHT
         }
-        val page = View(phone)
+        var keyboardVisible = false
+        val page = object : View(phone) {
+            override fun getRootWindowInsets(): WindowInsets? = if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsets.Builder().setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, if (keyboardVisible) 240 else 0))
+                    .setVisible(WindowInsets.Type.ime(), keyboardVisible).build()
+            } else super.getRootWindowInsets()
+        }
         chrome.setBrowserView(page)
         chrome.setToolbar(siteChip)
 
@@ -136,9 +144,22 @@ object B40SurfaceScreenshotFixture {
             PaymentPrompt(MERCHANT, AMOUNT, canRetry = true)) { retries++ }
         check(!updatePayee(PAYEE))
         chrome.landmark<View>(R.id.b40_payment_details).visibleLabel("Shown in your UPI app")
-        check(chrome.landmark<View>(R.id.b40_payment_sheet).visibleButton("Give back").performClick())
+        val paymentGiveBack = chrome.landmark<View>(R.id.b40_payment_sheet).visibleButton("Give back")
+        if (Build.VERSION.SDK_INT >= 30) {
+            keyboardVisible = true
+            chrome.viewTreeObserver.dispatchOnGlobalLayout()
+            check(!paymentGiveBack.isEnabled)
+            paymentGiveBack.performClick()
+            check(handbacks == 1)
+            keyboardVisible = false
+            chrome.viewTreeObserver.dispatchOnGlobalLayout()
+            check(paymentGiveBack.isEnabled)
+        }
+        check(paymentGiveBack.performClick())
         check(handbacks == 2)
         check(chrome.dismissSheet())
+        paymentGiveBack.performClick()
+        check(handbacks == 2) { "A detached payment sheet cannot give back after its version retires" }
         check(chrome.landmark<View>(R.id.b40_drive_band).visibleButton("Give back").performClick())
         check(handbacks == 3)
         check(chrome.visibleButton("Continue checkout").performClick() && retries == 1)

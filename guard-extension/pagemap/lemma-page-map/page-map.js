@@ -338,10 +338,23 @@ const lemmaPageMap = (() => {
     return false;
   }
 
-  function glyphInkHidden(context, face, glyph, tolerance, originX, originY) {
+  function captureInkBoundsFit(metrics) {
+    const values = ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight',
+      'actualBoundingBoxAscent', 'actualBoundingBoxDescent', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent'];
+    // Test the complete outline bounds before drawing a finite probe. A font
+    // can contain an ordinary contour and another one beyond that canvas.
+    return values.every(key => Number.isFinite(metrics[key])) && metrics.width >= 0 &&
+      metrics.actualBoundingBoxLeft <= 0 && metrics.actualBoundingBoxRight <= metrics.width &&
+      metrics.actualBoundingBoxAscent <= metrics.fontBoundingBoxAscent &&
+      metrics.actualBoundingBoxDescent <= metrics.fontBoundingBoxDescent;
+  }
+
+  function glyphInkHidden(context, face, glyph, tolerance, originX, originY, capture = false) {
     const canvas = context.canvas;
     context.font = face;
     const metrics = context.measureText(glyph);
+    if (capture && (!captureInkBoundsFit(metrics) || metrics.actualBoundingBoxAscent > originY ||
+        metrics.actualBoundingBoxDescent > 160 - originY)) return true;
     const width = Math.ceil(metrics.width + 2 * originX);
     if (!(metrics.width >= 0) || width > 1024) return true;
     if (canvas.width !== Math.max(128, width)) canvas.width = Math.max(128, width);
@@ -368,7 +381,7 @@ const lemmaPageMap = (() => {
     return !inked;
   }
 
-  function inkHidden(doc, style, text) {
+  function inkHidden(doc, style, text, capture = false) {
     // Layout boxes come from advances, not from the glyphs a font draws. A
     // font can draw nothing, or draw its outlines far from the text's box.
     // Every distinct glyph must paint ink inside its own advance box; a face
@@ -391,18 +404,26 @@ const lemmaPageMap = (() => {
     if (!(parseFloat(style.fontSize) > 0)) return true;
     // Draw each glyph at a fixed size and require ink, all of it inside the
     // glyph's own advance box. Measured bounds alone can disagree with paint.
-    const probe = '32px';
+    const probe = capture ? style.fontSize : '32px';
     context.font = '1px sans-serif';
     context.font = `${style.fontStyle} ${style.fontWeight} ${probe} ${style.fontFamily}`;
     if (context.font === '1px sans-serif') return true;
     const face = context.font;
-    const tolerance = 11, originX = 32, originY = 96;
+    if (capture) {
+      // Shaping can substitute a whole run even when its individual glyphs
+      // look ordinary. Check its bounds too, at the actual rendered size.
+      context.direction = style.direction;
+      context.textAlign = 'left';
+      context.textBaseline = 'alphabetic';
+      if (!captureInkBoundsFit(context.measureText(pagePrivacy.plain(text)))) return true;
+    }
+    const tolerance = capture ? 0 : 11, originX = 32, originY = 96;
     for (const glyph of characters) {
       // A family name can resolve to different faces in different documents.
-      const key = id + '\0' + face + '\0' + glyph;
+      const key = id + '\0' + face + '\0' + tolerance + '\0' + glyph;
       let hidden = glyphInk.get(key);
       if (hidden === undefined) {
-        hidden = glyphInkHidden(context, face, glyph, tolerance, originX, originY);
+        hidden = glyphInkHidden(context, face, glyph, tolerance, originX, originY, capture);
         if (glyphInk.size >= 4096) glyphInk.clear();
         glyphInk.set(key, hidden);
       }
@@ -1233,7 +1254,10 @@ const lemmaPageMap = (() => {
 
     for (const item of nodes) {
       const { node, frames } = item;
-      if (node.nodeType !== Node.TEXT_NODE) {
+      const text = node.nodeType === Node.TEXT_NODE;
+      const value = !text && node.localName === 'input' && node.type === 'search' && !item.sensitive
+        ? nativeInputValue(node, pixels) : null;
+      if (!text && value === null) {
         // A block with no text still separates its adjacent inline runs.
         const display = pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node).display;
         if (run && display !== 'contents' && !display.startsWith('inline') && run.flow !== node) {
@@ -1244,20 +1268,32 @@ const lemmaPageMap = (() => {
         }
         continue;
       }
+      const data = text ? node.data : value;
       const box = pixels ? clippedBounds(node, frames, false, true) : item.pageRect;
-      if (!box && pagePrivacy.plain(node.data)) continue;
+      if (!box && pagePrivacy.plain(data)) continue;
       const flow = textFlow(node, flows);
+      if (!text) {
+        finish();
+        run = null;
+        const valueRun = { flow, parts: [data], nodes: [node], length: data.length, masked: false };
+        byNode.set(node, valueRun);
+        if (redacts(data, secrets)) mask(valueRun);
+        if (box && pagePrivacy.plain(data)) positioned.push({ node: { data }, rect: box, run: valueRun });
+        continue;
+      }
       if (!run || flow !== run.flow) {
         finish();
         run = { flow, parts: [], nodes: [], length: 0, masked: false };
       }
       run.nodes.push(node);
       byNode.set(node, run);
-      if (box && pagePrivacy.plain(node.data)) positioned.push({ node, rect: box, run });
+      // Include displayed native search values in the same row/flow screen as
+      // text. Individual cleaning cannot detect credentials split across them.
+      if (box && pagePrivacy.plain(data)) positioned.push({ node: { data }, rect: box, run });
       if (!run.masked) {
-        run.length += node.data.length;
+        run.length += data.length;
         if (run.length > 8192) run.masked = true;
-        else run.parts.push(node.data);
+        else run.parts.push(data);
       }
     }
     if (partial && run) run.masked = true;
@@ -1455,7 +1491,11 @@ const lemmaPageMap = (() => {
     if (sensitive) entry.value = pagePrivacy.MASK;
     else if (node.localName === 'input' && node.type === 'search') {
       const value = nativeInputValue(node);
-      if (value !== null) entry.value = pagePrivacy.clean(value, secrets, 300);
+      if (value !== null) {
+        const screened = pagePrivacy.clean(value, secrets, 300);
+        entry.value = runs.byNode.get(node)?.masked && screened === pagePrivacy.plain(value)
+          ? pagePrivacy.MASK : screened;
+      }
     }
     if (node.localName === 'select' && !sensitive && usesNativeOptionLabels(node)) {
       entry.options = visibleOptions(node).map(option => ({
@@ -1914,7 +1954,7 @@ const lemmaPageMap = (() => {
         // Mask rectangles describe layout advances. They cannot cover a font
         // whose outlines paint elsewhere, even when those glyphs were omitted
         // from the text map. Refuse both full captures and disjoint crops.
-        if (inkHidden(owner, owner.defaultView.getComputedStyle(glyphNode), text ? node.data : node.value)) return null;
+        if (inkHidden(owner, owner.defaultView.getComputedStyle(glyphNode), text ? node.data : node.value, true)) return null;
       }
       const reason = companion && !text ? companionFieldReason(node) : null;
       const disclosedMedia = companion?.media === node;

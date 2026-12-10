@@ -140,7 +140,7 @@ internal fun DriveChrome.createPaymentSheet(
         id = R.id.b40_open_upi
         isEnabled = !payment.canRetry
     }, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(12) })
-    addView(button("Give back", "Give back to Claude after your payment handover", press = giveBack),
+    addView(giveBackButton("Give back", "Give back to Claude after your payment handover", press = giveBack),
         LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(8) })
 }
 

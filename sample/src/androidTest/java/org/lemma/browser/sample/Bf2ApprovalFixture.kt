@@ -149,13 +149,20 @@ internal object Bf2ApprovalFixture {
             check(decisions.isEmpty() && !allow.isEnabled && !block.isEnabled)
             clock.advance(1)
             check(allow.isEnabled && block.isEnabled && allowSite.isEnabled)
-            repeat(6) {
+            check(stop.requestFocus())
+            val visited = mutableListOf<View>()
+            repeat(4) {
                 check(chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)))
-                check(chrome.findFocus() in listOf(stop, block, allow, allowSite))
+                visited.add(checkNotNull(chrome.findFocus()))
             }
-            check(chrome.dispatchKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0,
-                KeyEvent.META_SHIFT_ON)))
-            check(chrome.findFocus() in listOf(stop, block, allow, allowSite) && ownerKeys == 0)
+            check(visited.toSet() == setOf(stop, block, allow, allowSite) && visited.last() === stop)
+            visited.clear()
+            repeat(4) {
+                check(chrome.dispatchKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0,
+                    KeyEvent.META_SHIFT_ON)))
+                visited.add(checkNotNull(chrome.findFocus()))
+            }
+            check(visited.toSet() == setOf(stop, block, allow, allowSite) && visited.last() === stop && ownerKeys == 0)
             allow.performClick()
             block.performClick()
             check(decisions == listOf(ApprovalChoice.ALLOW_ONCE, ApprovalChoice.BLOCK))

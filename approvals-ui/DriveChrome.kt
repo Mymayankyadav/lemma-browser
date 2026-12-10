@@ -171,14 +171,16 @@ class DriveChrome(
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val overlay = sheet
-        if (overlay != null && event.keyCode == KeyEvent.KEYCODE_TAB &&
+        if (overlay != null && (state.approval != null || passkey != null) && event.keyCode == KeyEvent.KEYCODE_TAB &&
             !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
         ) {
             if (event.action == KeyEvent.ACTION_DOWN) {
                 val direction = if (event.isShiftPressed) FOCUS_BACKWARD else FOCUS_FORWARD
                 val focusable = ArrayList<View>()
                 overlay.addFocusables(focusable, direction, FOCUSABLES_ALL)
-                val controls = focusable.filter { it.isEnabled && it.isShown }
+                // The clickable scrim is itself auto-focusable. Modal Tab
+                // navigation belongs to its action buttons, never that scrim.
+                val controls = focusable.filterIsInstance<Button>().filter { it.isEnabled && it.isShown }
                 val next = overlay.findFocus()?.focusSearch(direction)?.takeIf { it in controls }
                     ?: if (event.isShiftPressed) controls.lastOrNull() else controls.firstOrNull()
                 next?.apply {
@@ -201,9 +203,11 @@ class DriveChrome(
         giveBackButtons.forEach { it.isEnabled = enabled }
     }
 
-    private fun giveBackButton(text: String, description: String, primary: Boolean = false) =
+    internal fun giveBackButton(
+        text: String, description: String, primary: Boolean = false, press: () -> Unit = giveBack,
+    ) =
         button(text, description, primary = primary) {
-            if (!browserKeyboardVisible()) giveBack()
+            if (!browserKeyboardVisible()) press()
         }.also {
             giveBackButtons.add(it)
             it.isEnabled = !browserKeyboardVisible()

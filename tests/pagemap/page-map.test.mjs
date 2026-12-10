@@ -217,6 +217,28 @@ test('ordinary search values are displayed while credentials and unrelated edito
   }
 });
 
+test('adjacent search values join visible text in the credential and card screen', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      body { font:16px sans-serif } .row { display:flex;gap:12px;margin-bottom:16px }
+      input[type=search] { font:16px sans-serif;width:180px;height:32px }
+      </style><input type=password value=482915 hidden>
+      <div class=row><input type=search aria-label="Left query" value=482><input type=search aria-label="Right query" value=915></div>
+      <div class=row><input type=search aria-label="First group" value=4111><input type=search aria-label="Last group" value=111111111111></div>
+      <div class=row><span>482</span><input type=search aria-label="Mixed query" value=915></div>
+      <div class=row><input type=search aria-label="Public query" value="Library books"></div>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    for (const name of ['Left query', 'Right query', 'First group', 'Last group', 'Mixed query']) {
+      assert.equal(map.elements.find(entry => entry.name === name)?.value, '••••', name + ': ' + scope);
+    }
+    assert.equal(map.elements.find(entry => entry.name === 'Public query').value, 'Library books');
+    assert.doesNotMatch(mapContentText(map), /482|915|4111|111111111111/);
+  }
+});
+
 test('semantic review includes offscreen markers beyond a capped ordinary map', { timeout: 30_000 }, async t => {
   const listing = '<p>Public catalogue description and synthetic fixture metadata for a long listing.</p>'.repeat(500);
   const browser = await fixtureBrowser(t, { '/': `<!doctype html><button>Count fixture</button>${listing}
@@ -2806,6 +2828,9 @@ test('text and native captions beyond a reachable scroll edge stay out of the ma
   }
 });
 
+const mixedInkFont = 'AAEAAAAKAIAAAwAgT1MvMmn5b2UAAAEoAAAAVmNtYXAAjQBcAAAB8AAAADxnbHlme297KQAAAmgAAAREaGVhZNumq5MAAACsAAAANmhoZWG7pwZVAAAA5AAAACRobXR4k1QRJgAAAYAAAABwbG9jYQ7uDd0AAAIsAAAAOm1heHAAHwAJAAABCAAAACBuYW1lBFgMDwAABqwAAABGcG9zdP/bAFoAAAb0AAAAIAABAAAAAl64Xej82V8PPPUAHwgAAAAAAOD60TkAAAAA50AxLbHgAAACWAV4AAAACAACAAAAAAAAAAEAAAdt/h0AAAfpseAAMgJYAAEAAAAAAAAAAAAAAAAAAAAcAAEAAAAcAAgAAgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAQQOAZAABQAABTMFmQAAAR4FMwWZAAAD1wBmAhIAAAILBgMDCAQCAgQAAAABAAAAAAAAAAAAAAAAUGZFZABAACAAWgYU/hQBmgdtAeMAAAABAAAAAAAABM0AZgKLAAAFebHgBX2x4AWWseAGKbHgBQ6x4ASaseAGM7HgBgSx4AJcseACXLHgBT+x4AR1seAG57HgBfyx4AZMseAE07HgBkyx4AWPseAFFLHgBOOx4AXbseAFebHgB+mx4AV7seAE47HgBXux4AAAAAIAAAADAAAAFAADAAEAAAAUAAQAKAAAAAYABAABAAIAIABa//8AAAAgAEH////h/8EAAQAAAAAAAAAAAAAAAAAVACoAPwBUAGkAfgCTAKgAvQDSAOcA/AERASYBOwFQAWUBegGPAaQBuQHOAeMB+AINAiIAAAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAIqBXgAAwAHAAAzIREhASERITIB+P4Isa4D6PwYBXj6iAV4AAACseAAAAIqBXgAAwAHAAAzIREhASERITIB+P4Isa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAACseAAAAJYBXgAAwAHAAAzIREhASERITICJv3asa4D6PwYBXj6iAV4AAAAAAIAHgADAAEECQABACAAAAADAAEECQACAAgAIABMAGUAbQBtAGEARgBpAHgAdAB1AHIAZQBSAGUAYQBsAEIAbwBvAGsAAAADAAAAAAAA/9gAWgAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const overhangFont = 'AAEAAAAKAIAAAwAgT1MvMmn5b2UAAAEoAAAAVmNtYXAAjQBcAAAB8AAAADxnbHlmQThBEAAAAmgAAAKkaGVhZCliq5MAAACsAAAANmhoZWEJYwZVAAAA5AAAACRobXR4k1v2PgAAAYAAAABwbG9jYQk+CJUAAAIsAAAAOm1heHAAHgAFAAABCAAAACBuYW1lBFgMDwAABQwAAABGcG9zdP/bAFoAAAVUAAAAIAABAAAAAl64prm2U18PPPUAHwgAAAAAAOD60TkAAAAA50AxLf+cAAACWAV4AAAACAACAAAAAAAAAAEAAAdt/h0AAAfp/5wAMgJYAAEAAAAAAAAAAAAAAAAAAAAcAAEAAAAcAAQAAQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAQQOAZAABQAABTMFmQAAAR4FMwWZAAAD1wBmAhIAAAILBgMDCAQCAgQAAAABAAAAAAAAAAAAAAAAUGZFZABAACAAWgYU/hQBmgdtAeMAAAABAAAAAAAABM0AZgKLAAAFef+cBX3/nAWW/5wGKf+cBQ7/nASa/5wGM/+cBgT/nAJc/5wCXP+cBT//nAR1/5wG5/+cBfz/nAZM/5wE0/+cBkz/nAWP/5wFFP+cBOP/nAXb/5wFef+cB+n/nAV7/5wE4/+cBXv/nAAAAAIAAAADAAAAFAADAAEAAAAUAAQAKAAAAAYABAABAAIAIABa//8AAAAgAEH////h/8EAAQAAAAAAAAAAAAAAAAANABoAJwA0AEEATgBbAGgAdQCCAI8AnACpALYAwwDQAN0A6gD3AQQBEQEeASsBOAFFAVIAAAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACKgV4AAMAACMhESFkAo79cgV4AAAB/5wAAAIqBXgAAwAAIyERIWQCjv1yBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAf+cAAACWAV4AAMAACMhESFkArz9RAV4AAAB/5wAAAJYBXgAAwAAIyERIWQCvP1EBXgAAAH/nAAAAlgFeAADAAAjIREhZAK8/UQFeAAAAAACAB4AAwABBAkAAQAgAAAAAwABBAkAAgAIACAATABlAG0AbQBhAEYAaQB4AHQAdQByAGUAUgBlAGEAbABCAG8AbwBrAAAAAwAAAAAAAP/YAFoAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
+
 test('text drawn with empty or displaced glyphs stays out of the map', { timeout: 30_000 }, async t => {
   const face = (name, data) => `@font-face{font-family:${name};src:url(data:font/ttf;base64,${data})}`;
   const browser = await fixtureBrowser(t, {
@@ -2855,6 +2880,36 @@ test('displaced private glyph ink refuses full and cropped capture before any pi
   assert.ok(proof, 'ordinary glyph geometry still permits a disjoint crop');
   assert.equal(await screenshotHasRed(browser, sample), false);
   assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
+});
+
+test('capture bounds include mixed contours and glyph overhang at the rendered size', { timeout: 30_000 }, async t => {
+  const page = (family, size) => `<!doctype html><style>
+    @font-face { font-family:Mixed;src:url(data:font/ttf;base64,${mixedInkFont}) }
+    @font-face { font-family:Overhang;src:url(data:font/ttf;base64,${overhangFont}) }
+    body { margin:0;background:white }
+    #target { position:fixed;left:40px;top:70px;width:260px;height:160px;background:white;appearance:none;border:0 }
+    #echo { position:fixed;left:300px;top:80px;margin:0;color:red;z-index:1;font:${size}px/120px ${family} }
+    </style><input type=password value=AAAA hidden>
+    <button id=target aria-label="Review glyph crop">Review glyph crop</button><p id=echo>AAAA</p>`;
+  const browser = await fixtureBrowser(t, { '/mixed': page('Mixed', 16), '/large': page('Overhang', 96) }, [mockPort, ...scripts]);
+  for (const kind of ['mixed', 'large']) {
+    await browser.load('/' + kind);
+    await browser.evaluate('document.fonts.ready.then(() => true)');
+    const sample = { x: 40, y: 70, width: 260, height: 160, scale: 1 };
+    assert.equal(await screenshotHasRed(browser, sample), true, kind + ': private ink crosses the layout boundary');
+    const map = await browser.evaluate("readData({scope:'viewport'})", true);
+    const target = map.elements.find(entry => entry.name === 'Review glyph crop');
+    assert.ok(target);
+    const crop = { ref: target.ref, snapshot: map.id, rect: [40, 70, 300, 230] };
+    assert.equal(await browser.evaluate('lemmaPageCapture.begin()', true), null, kind);
+    assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null, kind);
+    assert.equal(await screenshotHasRed(browser, sample), true, 'refusal preserves authored pixels');
+    await browser.evaluate("document.getElementById('echo').style.font = '16px/40px sans-serif'");
+    const proof = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+    assert.ok(proof, kind + ': normal glyphs recover a safe crop');
+    assert.equal(await screenshotHasRed(browser, sample), false);
+    assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
+  }
 });
 
 test('glyph visibility is specific to the document that loads the font', { timeout: 30_000 }, async t => {
