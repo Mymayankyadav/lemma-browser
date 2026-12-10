@@ -135,6 +135,8 @@ internal class HistoryScreen(
 
     private fun render(scrollToTop: Boolean = false) {
         setSelectedCount(if (selecting) selected.size else null)
+        newer.setText(if (topics) R.string.library_history_previous else R.string.library_history_newer)
+        older.setText(if (topics) R.string.library_history_next else R.string.library_history_older)
         pageLabel.text = ui.getString(R.string.library_history_page, offset / HistoryStore.HISTORY_PAGE_SIZE + 1) +
             if (topics) " · ${ui.getString(R.string.library_history_page_topics)}" else ""
         val rows = buildList {

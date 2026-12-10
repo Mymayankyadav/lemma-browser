@@ -2,6 +2,8 @@
 <resources>
     <string name="library_history_newer">Newer visits</string>
     <string name="library_history_older">Older visits</string>
+    <string name="library_history_previous">Previous page</string>
+    <string name="library_history_next">Next page</string>
     <string name="library_history_page">History page %1$d</string>
     <string name="library_history_page_topics">Topics across history</string>
     <string name="library_back">Back</string>
