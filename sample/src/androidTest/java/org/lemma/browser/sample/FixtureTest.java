@@ -666,11 +666,11 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB31NarrationControlsUseTheB9ServiceWithTheScreenOff() throws Exception {
-        // Leave a singleTop host alive, as another fixture or browser window can do.
-        MainActivity existing = launchNarrationHost();
+        // Exercise the launch with a previous instance still at the top of a task.
+        Activity existing = launchNarrationHost();
         try {
-            awaitActivityFocus(existing, "open the existing browser window");
-            MainActivity activity = launchNarrationHost();
+            awaitActivityFocus(existing, "open the existing fixture window");
+            Activity activity = launchNarrationHost();
             try {
                 assertTrue("Narration must own a fresh task", existing.getTaskId() != activity.getTaskId());
                 verifyScreenOffNarration(activity);
@@ -682,18 +682,16 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
-    private MainActivity launchNarrationHost() {
+    private Activity launchNarrationHost() {
         var instrumentation = getInstrumentation();
         Context context = instrumentation.getTargetContext();
-        var intent = new Intent(Intent.ACTION_MAIN).setClass(context, MainActivity.class)
+        var intent = new Intent(context, B31NarrationHostActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
-                        | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
-                .putExtra(MainActivity.EXTRA_GECKO_FIXTURE_WINDOW, true);
-        // startActivitySync waits indefinitely for onCreate if Android routes a launch to onNewIntent.
-        var monitor = instrumentation.addMonitor(MainActivity.class.getName(), null, false);
+                        | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+        var monitor = instrumentation.addMonitor(B31NarrationHostActivity.class.getName(), null, false);
         try {
             context.startActivity(intent);
-            var activity = (MainActivity) monitor.waitForActivityWithTimeout(15_000);
+            Activity activity = monitor.waitForActivityWithTimeout(15_000);
             assertNotNull("Android did not launch the narration fixture window", activity);
             return activity;
         } finally {
@@ -701,7 +699,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
-    private void verifyScreenOffNarration(MainActivity activity) throws Exception {
+    private void verifyScreenOffNarration(Activity activity) throws Exception {
         awaitActivityFocus(activity, "start the Reader narration fixture");
         var privateService = activity.getPackageManager().getServiceInfo(
                 new ComponentName(activity, PrivateMediaPlaybackService.class), 0);
@@ -2562,7 +2560,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         fail("Strict fixture cleanup could not restore the catalogue window");
     }
 
-    private boolean activityHasFocus(MainActivity activity) {
+    private boolean activityHasFocus(Activity activity) {
         var focused = new AtomicBoolean();
         getInstrumentation().runOnMainSync(() -> focused.set(activity.hasWindowFocus()));
         return focused.get();
@@ -2577,15 +2575,15 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
                 + ", activeWindow=" + active;
     }
 
-    private void awaitActivityFocus(MainActivity activity, String stage) {
+    private void awaitActivityFocus(Activity activity, String stage) {
         awaitActivityFocus(activity, stage, 15_000);
     }
 
-    private void awaitActivityFocus(MainActivity activity, String stage, long timeoutMs) {
+    private void awaitActivityFocus(Activity activity, String stage, long timeoutMs) {
         awaitActivityWindowFocus(activity, true, stage + " did not reach the foreground catalogue window", timeoutMs);
     }
 
-    private void awaitActivityWindowFocus(MainActivity activity, boolean expected, String failure, long timeoutMs) {
+    private void awaitActivityWindowFocus(Activity activity, boolean expected, String failure, long timeoutMs) {
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
             if (activityHasFocus(activity) == expected) return;
