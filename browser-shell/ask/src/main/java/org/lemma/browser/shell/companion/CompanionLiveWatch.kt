@@ -35,8 +35,8 @@ internal class CompanionLiveWatch(
     var session: WatchSession? = null
         private set
 
-    private class Pending(val drafts: List<CaptureDraft>, val document: String)
-    private class SentElements(val document: String, val names: Map<String, String>)
+    private class Pending(val drafts: List<CaptureDraft>, val documentVersion: Long)
+    private class SentElements(val documentVersion: Long, val names: Map<String, String>)
     private var pending: Pending? = null
     private var sentElements: SentElements? = null
     private var bindingVersion = 0L
@@ -84,14 +84,13 @@ internal class CompanionLiveWatch(
     }
 
     /** Only an owner Send can resume BF4 and authorize a new collection of element IDs. */
-    fun prepareSend(drafts: List<CaptureDraft>) {
+    fun prepareSend(drafts: List<CaptureDraft>, documentVersion: Long) {
         pending = null
         val state = current()
-        val page = state.page ?: return
         if (state.approvalWaiting || liveId(state) == null) return
         sync()
         val watch = session ?: return
-        if (watch.hasDocument && watch.resumeFromOwner()) pending = Pending(drafts, page.documentId)
+        if (watch.hasDocument && watch.resumeFromOwner()) pending = Pending(drafts, documentVersion)
     }
 
     fun shared(sent: List<SentCapture>) {
@@ -103,7 +102,7 @@ internal class CompanionLiveWatch(
                     capture.draft.elementNames[id]?.takeIf(String::isNotBlank)?.let { put(id, it) }
                 }
             }
-            sentElements = SentElements(selected.document, names)
+            sentElements = SentElements(selected.documentVersion, names)
             bindingVersion++
             shared = null
             previousPage = null
@@ -112,7 +111,7 @@ internal class CompanionLiveWatch(
     }
 
     /** Bind against the visible page. A coherent empty binding lets the executor return its normal refusal. */
-    fun bindForStep(tools: B35PageTools): CompletableFuture<Boolean> {
+    fun bindForStep(tools: B35PageTools, documentVersion: Long): CompletableFuture<Boolean> {
         val version = ++bindingVersion
         shared = null
         previousPage = null
@@ -120,7 +119,7 @@ internal class CompanionLiveWatch(
         val state = current()
         val page = state.page ?: return CompletableFuture.completedFuture(true)
         val active = liveId(state) ?: return CompletableFuture.completedFuture(true)
-        if (state.sheetOpen || state.approvalWaiting || page.documentId != sent.document) return CompletableFuture.completedFuture(true)
+        if (state.sheetOpen || state.approvalWaiting || documentVersion != sent.documentVersion) return CompletableFuture.completedFuture(true)
         if (sent.names.isEmpty()) return CompletableFuture.completedFuture(true)
         return tools.readLiveWatchTargets().handle { cards, failure ->
             if (failure != null || cards == null || version != bindingVersion || sentElements !== sent ||

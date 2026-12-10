@@ -158,7 +158,7 @@ internal class CompanionPageMarks(
             }
         }
         val bindTargets = if (attachment.mode == ViewSessionMode.LIVE && step.optString("kind") in LIVE_OVERLAYS)
-            ({ live.bindForStep(tools) }) else null
+            ({ live.bindForStep(tools, projection.documentVersion) }) else null
         return projection.dispatchViewStep(tab, ::currentPermit, bindTargets) { tools.applyViewStep(step) }
     }
 
@@ -177,7 +177,14 @@ internal class CompanionPageMarks(
         if (attachment.mode != ViewSessionMode.LIVE) return CompletableFuture.completedFuture(Unit)
         val sharing = drafts.filter { it.sharesViewTargetsWith(tab) }
         if (sharing.isEmpty()) return CompletableFuture.completedFuture(Unit)
-        return projection.read(tab).thenApply { if (live.permit === consent) live.prepareSend(sharing) }
+        val version = projection.documentVersion
+        return projection.read(tab).thenApply {
+            // Closing the IME can invalidate geometry on this same document. The guarded effect
+            // reads its own current layout after the owner commits these IDs.
+            if (bridge.isReady && projection.documentVersion == version && live.permit === consent) {
+                live.prepareSend(sharing, version)
+            }
+        }
     }
 
     fun shared(attachment: CompanionAttachment, sent: List<SentCapture>) {
