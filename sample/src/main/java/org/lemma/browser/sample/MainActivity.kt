@@ -77,11 +77,8 @@ class MainActivity : ComponentActivity() {
             setContentView(FrameLayout(this))
             return
         }
-        val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        val privateEntry: (() -> Unit)? = if (privateAvailable) {
-            { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
-        } else null
-        val fixtureAvailable = privateAvailable && debuggable
+        val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
+        val fixtureAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && debuggable
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
             setText(R.string.open_private_fixture)
             isAllCaps = false

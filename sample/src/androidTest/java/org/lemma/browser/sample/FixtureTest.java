@@ -1225,6 +1225,22 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                 B29TabFixtures.privateLockLabelsAndLargeText(activity, getInstrumentation()));
     }
 
+    public void testPersonalSwitcherRoutesToPrivateOnEverySupportedApi() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enableSwitcherViewIds();
+            openTabTray();
+            var runner = getInstrumentation();
+            var monitor = runner.addMonitor(org.lemma.browser.shell.PrivateTabsActivity.class.getName(), null, true);
+            try {
+                clickActiveSwitcherView("tab_switcher_private", 0);
+                assertEquals("Private must reach the activity that owns the lock and runtime availability check",
+                        1, monitor.getHits());
+            } finally {
+                runner.removeMonitor(monitor);
+            }
+        });
+    }
+
     public void testB29PrivateDirectOpenRetainsTabsAlongsideNativeHome() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             var privateComponent = new ComponentName(activity, org.lemma.browser.shell.PrivateTabsActivity.class);
