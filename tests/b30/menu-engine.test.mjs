@@ -202,6 +202,10 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
     srcObject: null, isEncrypted: false, readyState: 2, duration: 60, currentTime: 12, textContent: 'Complete link text',
     paused: true, ended: false, seekable: { length: 1, start: () => 0, end: () => 60 },
     id: 'fixture-media',
+    getRequest: type => {
+      assert.equal(type, 0);
+      return { image: { width: node.naturalWidth, height: node.naturalHeight, type: 0 } };
+    },
     getAttribute: name => name === 'src' ? node.src || null : null,
     querySelectorAll: () => [],
     mozRequestDebugInfo: async () => ({ decoder: { containerType: type === 'audio' ? 'audio/wave' : 'video/mp4' } }),
@@ -268,7 +272,8 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
         return true;
       },
     }) } },
-    Ci: { nsILoadInfo: { SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1, SEC_COOKIES_INCLUDE: 2, SEC_COOKIES_OMIT: 4 },
+    Ci: { nsIImageLoadingContent: { CURRENT_REQUEST: 0 }, imgIContainer: { TYPE_RASTER: 0, TYPE_VECTOR: 1 },
+      nsILoadInfo: { SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1, SEC_COOKIES_INCLUDE: 2, SEC_COOKIES_OMIT: 4 },
       nsICryptoHash: { SHA256: 4 },
       nsIContentPolicy: { TYPE_SAVEAS_DOWNLOAD: 99, TYPE_IMAGE: 3 }, nsIHttpChannel: {}, nsIHttpChannelInternal: {},
       nsIDNSService: { RESOLVE_TYPE_DEFAULT: 0, RESOLVE_DEFAULT_FLAGS: 0 }, nsIDNSAddrRecord: {},
@@ -963,6 +968,65 @@ test('copy and share preserve full-size decoded SVG or AVIF pixels in lossless P
     assert.equal(results.at(-1).phase, 'end');
     assert.equal(results.at(-1).ok, true);
     assert.equal(e.channels.length, 0);
+  }
+});
+
+test('copy and share use decoded pixel dimensions for 2x srcset candidates', async () => {
+  for (const format of ['svg', 'avif']) {
+    const source = `https://fixture.invalid/picture.${format}`;
+    const e = engine('img', { currentSrc: source, srcset: source + ' 2x',
+      complete: true, naturalWidth: 2000, naturalHeight: 1000,
+      getRequest: type => {
+        assert.equal(type, 0);
+        return { image: { width: 4000, height: 2000, type: format === 'svg' ? 1 : 0 } };
+      } });
+    const drawings = [];
+    e.document.createElement = () => ({ getContext: () => ({ drawImage: (...args) => drawings.push(args) }),
+      toDataURL: () => 'data:image/png;base64,' + btoa('\x89PNG\r\n\x1a\nfixture') });
+    await e.press();
+    const results = await e.command('raster');
+    assert.deepEqual(drawings[0].slice(1), [0, 0, 4000, 2000]);
+    assert.equal(results[0].mime, 'image/png');
+    assert.equal(results[0].url, source);
+    await e.command('resource-ack');
+    assert.equal(results.at(-1).ok, true);
+    assert.equal(e.channels.length, 0);
+  }
+});
+
+test('density-corrected sizes cannot bypass the full-size image allocation bound', async () => {
+  const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.png',
+    complete: true, naturalWidth: 2000, naturalHeight: 2000,
+    getRequest: () => ({ image: { width: 10_000, height: 10_000, type: 0 } }) });
+  let created = 0;
+  e.document.createElement = () => {
+    created++;
+    return { getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/png;base64,ZmFrZQ==' };
+  };
+  await e.press();
+  assert.equal((await e.command('raster'))[0].ok, false);
+  assert.equal(created, 0);
+});
+
+test('SVGs with missing intrinsic dimensions retain their natural aspect-ratio fallback', async () => {
+  for (const [intrinsicWidth, intrinsicHeight, naturalWidth, naturalHeight, expected] of [
+    [null, null, 300, 150, [300, 150]],
+    [4000, null, 2000, 1000, [4000, 2000]],
+    [null, 2000, 2000, 1000, [4000, 2000]],
+  ]) {
+    const image = { type: 1,
+      get width() { if (intrinsicWidth === null) throw new Error('No intrinsic width'); return intrinsicWidth; },
+      get height() { if (intrinsicHeight === null) throw new Error('No intrinsic height'); return intrinsicHeight; } };
+    const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.svg', complete: true,
+      naturalWidth, naturalHeight, getRequest: () => ({ image }) });
+    const drawings = [];
+    e.document.createElement = () => ({ getContext: () => ({ drawImage: (...args) => drawings.push(args) }),
+      toDataURL: () => 'data:image/png;base64,ZmFrZQ==' });
+    await e.press();
+    const result = await e.command('raster');
+    assert.deepEqual(drawings[0].slice(3), expected);
+    await e.command('resource-ack');
+    assert.equal(result.at(-1).ok, true);
   }
 });
 

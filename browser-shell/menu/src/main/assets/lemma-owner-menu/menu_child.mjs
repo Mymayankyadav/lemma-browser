@@ -15,6 +15,26 @@ const STREAM_CONTAINERS = new Set(['application/vnd.apple.mpegurl', 'application
   'audio/x-mpegurl', 'audio/mpegurl', 'application/dash+xml', 'application/vnd.ms-sstr+xml']);
 const B36_FILE = /\.(?:mp4|webm|mp3|m4a)$/i;
 
+function imagePixelSize(node) {
+  // naturalWidth/Height include srcset density correction. The retained Gecko
+  // request exposes the selected resource's pixels without another fetch.
+  const image = node.getRequest(Ci.nsIImageLoadingContent.CURRENT_REQUEST)?.image;
+  if (!image) throw new Error('Image pixels unavailable');
+  const intrinsic = dimension => {
+    try { return image[dimension]; }
+    catch (error) {
+      if (image.type !== Ci.imgIContainer.TYPE_VECTOR) throw error;
+      return 0; // SVG may omit one or both dimensions; preserve its natural ratio.
+    }
+  };
+  const width = intrinsic('width');
+  const height = intrinsic('height');
+  return {
+    width: width || (height ? Math.round(height * node.naturalWidth / node.naturalHeight) : node.naturalWidth),
+    height: height || (width ? Math.round(width * node.naturalHeight / node.naturalWidth) : node.naturalHeight),
+  };
+}
+
 function mediaFile(value) {
   return web(value) && B36_FILE.test(Services.io.newURI(value).filePath);
 }
@@ -779,22 +799,25 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     this.cancelResource();
     const target = this.target;
     const { node, document } = target;
-    if (this.state(target)?.type !== 'image' || !node.complete || node.naturalWidth <= 0 || node.naturalHeight <= 0) {
+    if (this.state(target)?.type !== 'image' || !node.complete) {
       reply({ ok: false }); return;
     }
     // Firefox's context-menu actor uses this off-DOM canvas path for decoded images, including SVG/AVIF.
     // A system-principal caller can read cross-origin pixels; no page UI or DOM tree is changed.
     const provenance = command.operation === 'provenance-pixels';
-    if (!provenance && node.naturalWidth * node.naturalHeight > MAX_IMAGE_PIXELS) {
-      reply({ ok: false }); return;
-    }
     const mime = provenance ? 'image/jpeg' : 'image/png';
     let encoded;
     try {
+      const { width, height } = provenance
+        ? { width: node.naturalWidth, height: node.naturalHeight } : imagePixelSize(node);
+      if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0 ||
+          !provenance && width * height > MAX_IMAGE_PIXELS) {
+        reply({ ok: false }); return;
+      }
       const canvas = document.createElement('canvas');
-      const scale = provenance ? Math.min(1, 1600 / Math.max(node.naturalWidth, node.naturalHeight)) : 1;
-      canvas.width = Math.max(1, Math.round(node.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(node.naturalHeight * scale));
+      const scale = provenance ? Math.min(1, 1600 / Math.max(width, height)) : 1;
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
       canvas.getContext('2d').drawImage(node, 0, 0, canvas.width, canvas.height);
       encoded = canvas.toDataURL(mime, provenance ? 0.86 : undefined);
       if (provenance && encoded.length > 1_333_355) encoded = canvas.toDataURL(mime, 0.66);

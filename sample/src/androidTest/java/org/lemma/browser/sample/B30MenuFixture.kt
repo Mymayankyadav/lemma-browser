@@ -271,15 +271,16 @@ object B30MenuFixture {
     }
 
     @JvmStatic
-    fun imageCopyShare(activity: MainActivity, instrumentation: Instrumentation) =
+    fun imageCopyShare(activity: MainActivity, instrumentation: Instrumentation, density: Boolean) =
         Run(activity, instrumentation).use { run ->
+            val target = if (density) "transparent-density-image" else "transparent-image"
             // PNG sharing must not change the camera provider's existing JPEG contract.
             val provider = CameraCaptureProvider()
             check(provider.getType(Uri.parse("content://fixture/capture-1.jpg")) == "image/jpeg")
             check(provider.getType(Uri.parse("content://fixture/capture-1.png")) == "image/png")
             check(provider.getType(Uri.parse("content://fixture/other.png")) == null)
 
-            run.openContext("transparent-image", ContextElement.TYPE_IMAGE)
+            run.openContext(target, ContextElement.TYPE_IMAGE)
             val requests = run.assets.requests["b30-transparent.svg"]
             run.click("Copy image", ShellR.id.browser_menu_sheet)
             run.expectClipboardImage(fullSize = true)
@@ -295,7 +296,7 @@ object B30MenuFixture {
             instrumentation.addMonitor(observer)
             val blocker = instrumentation.addMonitor(IntentFilter(Intent.ACTION_CHOOSER), null, true)
             try {
-                run.openContext("transparent-image", ContextElement.TYPE_IMAGE, navigate = false)
+                run.openContext(target, ContextElement.TYPE_IMAGE, navigate = false)
                 run.click("Share image", ShellR.id.browser_menu_sheet)
                 val chooser = checkNotNull(choosers.poll(15, TimeUnit.SECONDS)) { "No image share chooser" }
                 @Suppress("DEPRECATION")

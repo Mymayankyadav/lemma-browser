@@ -433,7 +433,12 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
 
     public void testBB57ImageCopySharePreservesResolutionAndAlpha() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
-                B30MenuFixture.imageCopyShare(activity, getInstrumentation()));
+                B30MenuFixture.imageCopyShare(activity, getInstrumentation(), false));
+    }
+
+    public void testBB57SrcsetCopySharePreservesResolutionAndAlpha() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.imageCopyShare(activity, getInstrumentation(), true));
     }
 
     public void testB30OrdinaryAttachmentAndFixtureCookieScope() throws Exception {
