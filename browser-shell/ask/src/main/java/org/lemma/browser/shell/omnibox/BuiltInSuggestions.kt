@@ -106,18 +106,26 @@ internal class TabSuggestions(private val tabs: List<OmniboxTab>, private val pr
     override val id = "open-tabs"
     override val scope = SuggestionScope.TABS
 
-    override suspend fun suggest(query: String, limit: Int): List<Suggestion> = tabs.asSequence()
-        .filter { it.privateMode == privateMode }
-        .mapNotNull { tab ->
-            val address = tab.address?.takeUnless { it == NATIVE_NEW_TAB_ADDRESS }
-            if (address != null && webAddress(address) == null) return@mapNotNull null
-            val title = tab.title.ifBlank { address ?: return@mapNotNull null }
-            val score = localMatch(query, title, address.orEmpty()) ?: return@mapNotNull null
-            Suggestion(tab.id, title, SuggestionAction.SwitchTab(tab.id, address), address, score)
-        }
-        .sortedByDescending(Suggestion::score)
-        .take(limit.coerceAtLeast(0))
-        .toList()
+    override suspend fun suggest(query: String, limit: Int): List<Suggestion> {
+        val target = (addressBarInput(query) as? AddressBarInput.Web)?.address?.let(::tabMatchAddress)
+        return tabs.asSequence()
+            .filter { it.privateMode == privateMode }
+            .mapNotNull { tab ->
+                val address = tab.address?.takeUnless { it == NATIVE_NEW_TAB_ADDRESS }
+                if (address != null && webAddress(address) == null) return@mapNotNull null
+                val title = tab.title.ifBlank { address ?: return@mapNotNull null }
+                val match = localMatch(query, title, address.orEmpty())
+                val score = if (target != null && address?.let(::tabMatchAddress) == target) {
+                    maxOf(match ?: 0.0, 0.95)
+                } else {
+                    match ?: return@mapNotNull null
+                }
+                Suggestion(tab.id, title, SuggestionAction.SwitchTab(tab.id, address), address, score)
+            }
+            .sortedByDescending(Suggestion::score)
+            .take(limit.coerceAtLeast(0))
+            .toList()
+    }
 }
 
 internal class RoomSuggestions(private val history: HistoryStore, private val bookmarks: Boolean) : SuggestionProvider {
@@ -224,5 +232,8 @@ internal fun parseWebSuggestions(response: String, limit: Int): List<String> {
     val values = openSearch ?: result
     return (0 until values.length()).asSequence().mapNotNull { index ->
         if (openSearch != null) values.opt(index) as? String else values.optJSONObject(index)?.opt("phrase") as? String
-    }.take(limit.coerceAtLeast(0)).toList()
+    }.map(String::trim)
+        .filter { it.isNotEmpty() && addressBarInput(it) !is AddressBarInput.Invalid }
+        .distinct()
+        .take(limit.coerceAtLeast(0)).toList()
 }

@@ -27,6 +27,7 @@ import android.text.TextUtils
 import android.util.Base64
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -242,7 +243,13 @@ class ManualTabView private constructor(
     private val citedGroups = mutableMapOf<String, CitedPages>()
     private val popups = mutableListOf<Page>()
     private val viewport = GeckoPageFrame(activity)
-    private val revealToolbar = button(R.string.browser_show_toolbar) { setAutoHidden(false) }.apply {
+    private val revealToolbar = object : Button(activity) {
+        // Keep the accessibility/keyboard action without covering the page's touch targets.
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean = false
+    }.apply {
+        minimumWidth = dp(48)
+        minimumHeight = dp(48)
+        setOnClickListener { setAutoHidden(false) }
         setBackgroundResource(android.R.color.transparent)
         contentDescription = resources.getString(R.string.browser_show_toolbar)
         text = ""

@@ -97,19 +97,6 @@ class OmniboxInputTest {
         }
     }
 
-    @Test fun rootAddressesMatchWithOrWithoutSlashAndDefaultPort() {
-        for ((scheme, port) in listOf("https" to 443, "http" to 80)) {
-            val addresses = listOf("$scheme://orchids.invalid", "$scheme://orchids.invalid/",
-                "$scheme://orchids.invalid:$port", "$scheme://orchids.invalid:$port/")
-            for (open in addresses) for (typed in addresses) {
-                val action = SuggestionAction.SwitchTab("another-tab", open)
-                val groups = listOf(SuggestionSection(SuggestionGroup.TABS, listOf(Suggestion("tab", "Orchids", action))))
-                assertEquals("$typed should select $open", OmniboxSubmission.Open(action),
-                    submitOmnibox(omniboxQuery(typed), groups = groups, currentTabId = "current-tab"))
-            }
-        }
-    }
-
     @Test fun exactTabMatchSkipsTheCurrentTabEvenWhenItRanksFirst() {
         val address = "https://orchids.invalid/"
         val current = Suggestion("current", "Orchids", SuggestionAction.SwitchTab("current", address))

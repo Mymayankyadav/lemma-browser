@@ -163,6 +163,25 @@ class SuggestionEngineTest {
         assertEquals(SuggestionAction.SwitchTab("private", "https://orchids-private.invalid"), private.single().action)
     }
 
+    @Test fun rootAddressesMatchThroughTheProviderWithOrWithoutSlashAndDefaultPort() {
+        for ((scheme, port) in listOf("https" to 443, "http" to 80)) {
+            val addresses = listOf("$scheme://orchids.invalid", "$scheme://orchids.invalid/",
+                "$scheme://orchids.invalid:$port", "$scheme://orchids.invalid:$port/")
+            for (open in addresses) for (typed in addresses) {
+                val provider = TabSuggestions(listOf(
+                    OmniboxTab("private-tab", open, "Orchids", privateMode = true),
+                    OmniboxTab("current-tab", "https://elsewhere.invalid/", "Current"),
+                    OmniboxTab("another-tab", open, "Orchids"),
+                ), privateMode = false)
+                val rows = runImmediate { provider.suggest(typed, 6) }
+                assertEquals("$typed must offer the matching personal tab", listOf("another-tab"), rows.map(Suggestion::id))
+                val groups = listOf(SuggestionSection(SuggestionGroup.TABS, rows))
+                assertEquals("$typed should select $open", OmniboxSubmission.Open(SuggestionAction.SwitchTab("another-tab", open)),
+                    submitOmnibox(omniboxQuery(typed), groups = groups, currentTabId = "current-tab"))
+            }
+        }
+    }
+
     @Test fun groupedVerificationCodesNeverReachTheWebProvider() {
         val web = TestProvider(SuggestionScope.WEB)
         for (query in listOf("verification code 12 34 56", "pin 1-2-3-4", "code १२ ३४ ५६",

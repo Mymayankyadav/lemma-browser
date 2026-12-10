@@ -142,7 +142,7 @@ internal fun submitOmnibox(
     }
 }
 
-private fun tabMatchAddress(address: String) = webAddress(address)?.let { uri ->
+internal fun tabMatchAddress(address: String) = webAddress(address)?.let { uri ->
     val defaultPort = if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
     val authority = if (uri.port == defaultPort) uri.rawAuthority.substringBeforeLast(':') else uri.rawAuthority
     // HTTP(S) sends an empty path as /. Preserve raw path, query and fragment distinctions.

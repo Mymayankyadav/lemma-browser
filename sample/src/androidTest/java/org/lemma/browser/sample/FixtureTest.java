@@ -11,6 +11,8 @@ import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.ComponentName;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
@@ -1953,6 +1955,26 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         });
     }
 
+    private void pasteAddressInCurrentTab(MainActivity activity, String location) {
+        getInstrumentation().runOnMainSync(() -> {
+            ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+            ClipData previous = clipboard.getPrimaryClip();
+            try {
+                ManualTabView browser = personalBrowser(activity);
+                View overlay = activity.findViewById(org.lemma.browser.shell.R.id.omnibox_overlay);
+                if (overlay != null && overlay.isShown()) assertTrue(browser.handleBack());
+                clipboard.setPrimaryClip(ClipData.newPlainText("B7 duplicate address fixture", location));
+                browser.openOmnibox();
+                View paste = activity.findViewById(org.lemma.browser.shell.R.id.omnibox_paste_and_go);
+                assertTrue("Paste and go must be available for the synthetic address", paste.isShown());
+                assertTrue("Paste and go did not submit the address", paste.performClick());
+            } finally {
+                if (previous != null) clipboard.setPrimaryClip(previous);
+                else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) clipboard.clearPrimaryClip();
+            }
+        });
+    }
+
     private void awaitAddress(MainActivity activity, String expected) {
         AtomicReference<String> actual = new AtomicReference<>();
         long deadline = SystemClock.elapsedRealtime() + 10_000;
@@ -2005,7 +2027,8 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         String first = tabId(original.get(1));
 
         clickTabControl("New tab");
-        enterAddress(activity, CATALOGUE);
+        // Enter now switches to the first tab. Explicit Paste and go seeds this independent tab.
+        pasteAddressInCurrentTab(activity, CATALOGUE);
         awaitCatalogueTitle(activity);
         List<String> samePage = Files.readAllLines(snapshot.toPath(), StandardCharsets.UTF_8);
         assertEquals(3, samePage.size());
