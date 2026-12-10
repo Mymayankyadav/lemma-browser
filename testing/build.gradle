@@ -136,6 +136,13 @@ def paymentFixtureTest = tasks.register('paymentFixtureTest', Exec) {
     timeout.set(browserFixtureTimeout)
 }
 
+def passkeyDocumentationTest = tasks.register('passkeyDocumentationTest', Exec) {
+    group = 'verification'
+    description = 'Checks that B25 final-release evidence names existing JVM tests.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/b25/documentation.test.mjs'
+}
+
 def paymentLinksTest = tasks.register('paymentLinksTest', JavaExec) {
     group = 'verification'
     description = 'Checks payment URI validation and strips Android intent overrides.'
@@ -360,7 +367,7 @@ def b40Checks = [
 
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
-        recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
+        recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, passkeyDocumentationTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck, mediaInfoTest)
     dependsOn(companionPageMapTest, companionDrawingTest)
