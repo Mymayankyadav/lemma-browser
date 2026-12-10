@@ -222,16 +222,17 @@ test('adjacent search values join visible text in the credential and card screen
     '/': `<!doctype html><style>
       body { font:16px sans-serif } .row { display:flex;gap:12px;margin-bottom:16px }
       input[type=search] { font:16px sans-serif;width:180px;height:32px }
-      </style><input type=password value=482915 hidden>
+      </style><input type=password value=482915 hidden><input type=password value=PrivateEcho hidden>
       <div class=row><input type=search aria-label="Left query" value=482><input type=search aria-label="Right query" value=915></div>
       <div class=row><input type=search aria-label="First group" value=4111><input type=search aria-label="Last group" value=111111111111></div>
       <div class=row><span>482</span><input type=search aria-label="Mixed query" value=915></div>
+      <div class=row><input type=search aria-label="Echo left" value=PrivateEcho482><input type=search aria-label="Echo right" value=915PrivateEcho></div>
       <div class=row><input type=search aria-label="Public query" value="Library books"></div>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
   for (const scope of ['page', 'viewport']) {
     const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
-    for (const name of ['Left query', 'Right query', 'First group', 'Last group', 'Mixed query']) {
+    for (const name of ['Left query', 'Right query', 'First group', 'Last group', 'Mixed query', 'Echo left', 'Echo right']) {
       assert.equal(map.elements.find(entry => entry.name === name)?.value, '••••', name + ': ' + scope);
     }
     assert.equal(map.elements.find(entry => entry.name === 'Public query').value, 'Library books');
@@ -2908,6 +2909,66 @@ test('capture bounds include mixed contours and glyph overhang at the rendered s
     const proof = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
     assert.ok(proof, kind + ': normal glyphs recover a safe crop');
     assert.equal(await screenshotHasRed(browser, sample), false);
+    assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
+  }
+});
+
+test('formatting fonts and long private runs cannot escape screenshot or crop covers', { timeout: 30_000 }, async t => {
+  const page = (rule, content) => `<!doctype html><style>
+    @font-face { font-family:Mixed;src:url(data:font/ttf;base64,${mixedInkFont}) }
+    body { margin:0;background:white }
+    #target { position:fixed;left:40px;top:70px;width:260px;height:160px;background:white;appearance:none;border:0 }
+    #echo { position:fixed;left:300px;top:80px;margin:0;color:red;z-index:1;font:16px/120px sans-serif }
+    ${rule}</style><input type=password value=AAAA hidden>
+    <button id=target aria-label="Review glyph crop">Review glyph crop</button><p id=echo>${content}</p>`;
+  const browser = await fixtureBrowser(t, {
+    '/letter': page('#echo::first-letter { font-family:Mixed }', 'AAAA'),
+    '/line': page('#echo::first-line { font-family:Mixed }', 'AAAA'),
+    '/ancestor': page('#echo::first-line { font-family:Mixed }', '<span>AAAA</span>'),
+    '/long': page('#echo { font-family:Mixed }', ' '.repeat(8192) + 'AAAA'),
+  }, [mockPort, ...scripts]);
+  for (const kind of ['letter', 'line', 'ancestor', 'long']) {
+    await browser.load('/' + kind);
+    await browser.evaluate('document.fonts.ready.then(() => true)');
+    const sample = { x: 40, y: 70, width: 260, height: 160, scale: 1 };
+    assert.equal(await screenshotHasRed(browser, sample), true, kind + ': actual private ink reaches the crop');
+    const map = await browser.evaluate("readData({scope:'viewport'})", true);
+    const target = map.elements.find(entry => entry.name === 'Review glyph crop');
+    assert.ok(target);
+    const crop = { ref: target.ref, snapshot: map.id, rect: [40, 70, 300, 230] };
+    assert.equal(await browser.evaluate('lemmaPageCapture.begin()', true), null, kind);
+    assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null, kind);
+    assert.equal(await screenshotHasRed(browser, sample), true);
+    await browser.evaluate("document.getElementById('echo').remove()");
+    const proof = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+    assert.ok(proof, kind + ': an ordinary crop recovers after the unproved source leaves');
+    assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
+  }
+});
+
+test('public glyph overhang preserves full capture and an unrelated protected crop', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      @font-face { font-family:Overhang;src:url(data:font/ttf;base64,${overhangFont}) }
+      body { margin:0;background:white }
+      #public { position:fixed;left:40px;top:70px;margin:0;font:96px/120px Overhang;color:red }
+      #ordinary { position:fixed;left:400px;top:70px;font:italic 64px serif }
+      #target { position:fixed;left:40px;top:250px;width:220px;height:80px }
+      #secret { position:fixed;left:400px;top:250px }
+      </style><p id=public>AAAA</p><p id=ordinary>Public fJ</p>
+      <input id=secret type=password value=PrivateCredential>
+      <button id=target>Review public crop</button>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate('document.fonts.ready.then(() => true)');
+  assert.equal(await screenshotHasRed(browser, { x: 32, y: 70, width: 8, height: 120 }), true,
+    'public glyphs really overhang their declared advance');
+  const map = await browser.evaluate("readData({scope:'viewport'})", true);
+  const target = map.elements.find(entry => entry.name === 'Review public crop');
+  assert.ok(target);
+  for (const crop of [null, { ref: target.ref, snapshot: map.id, rect: [40, 250, 260, 330] }]) {
+    const proof = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+    assert.ok(proof, 'public overhang cannot withdraw the independent private-field mask');
     assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
   }
 });

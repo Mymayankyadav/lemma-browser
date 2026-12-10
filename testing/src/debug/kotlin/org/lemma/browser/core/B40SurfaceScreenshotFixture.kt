@@ -28,6 +28,7 @@ import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.driveKeyboardVisible
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.approval.ApprovalSummary
@@ -80,12 +81,16 @@ object B40SurfaceScreenshotFixture {
             minHeight = TOOLBAR_HEIGHT
         }
         var keyboardVisible = false
-        val page = object : View(phone) {
+        val page = object : FrameLayout(phone) {
+            override fun getWindowVisibleDisplayFrame(outRect: Rect) {
+                val occluded = if (keyboardVisible) (240 * resources.displayMetrics.density).toInt() else 0
+                outRect.set(0, 0, rootView.width, rootView.height - occluded)
+            }
             override fun getRootWindowInsets(): WindowInsets? = if (Build.VERSION.SDK_INT >= 30) {
                 WindowInsets.Builder().setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, if (keyboardVisible) 240 else 0))
                     .setVisible(WindowInsets.Type.ime(), keyboardVisible).build()
             } else super.getRootWindowInsets()
-        }
+        }.apply { addView(View(phone), FrameLayout.LayoutParams(-1, -1)) }
         chrome.setBrowserView(page)
         chrome.setToolbar(siteChip)
 
@@ -147,11 +152,13 @@ object B40SurfaceScreenshotFixture {
         val paymentGiveBack = chrome.landmark<View>(R.id.b40_payment_sheet).visibleButton("Give back")
         if (Build.VERSION.SDK_INT >= 30) {
             keyboardVisible = true
+            check(page.driveKeyboardVisible(useModernInsets = false)) { "The API 26–29 path must detect IME behind the payment wrapper" }
             chrome.viewTreeObserver.dispatchOnGlobalLayout()
             check(!paymentGiveBack.isEnabled)
             paymentGiveBack.performClick()
             check(handbacks == 1)
             keyboardVisible = false
+            check(!page.driveKeyboardVisible(useModernInsets = false))
             chrome.viewTreeObserver.dispatchOnGlobalLayout()
             check(paymentGiveBack.isEnabled)
         }

@@ -18,7 +18,6 @@ import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -30,7 +29,7 @@ import org.lemma.browser.agent.ApprovalChoice
 import org.lemma.browser.agent.ApprovalPreview
 import org.lemma.browser.agent.DriveApproval
 import org.lemma.browser.agent.DriveHandOff
-import org.lemma.browser.agent.DriveGeckoView
+import org.lemma.browser.agent.driveKeyboardVisible
 import org.lemma.browser.agent.DriveInputFrame
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
@@ -170,6 +169,18 @@ class DriveChrome(
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (handleModalTab(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
+        // Gecko's pre-IME hook reports owner input before ordinary key dispatch.
+        // Consuming here prevents the same physical key reaching the later phase.
+        if (handleModalTab(event)) return true
+        return super.dispatchKeyEventPreIme(event)
+    }
+
+    private fun handleModalTab(event: KeyEvent): Boolean {
         val overlay = sheet
         if (overlay != null && (state.approval != null || passkey != null) && event.keyCode == KeyEvent.KEYCODE_TAB &&
             !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
@@ -177,12 +188,17 @@ class DriveChrome(
             if (event.action == KeyEvent.ACTION_DOWN) {
                 val direction = if (event.isShiftPressed) FOCUS_BACKWARD else FOCUS_FORWARD
                 val focusable = ArrayList<View>()
-                overlay.addFocusables(focusable, direction, FOCUSABLES_ALL)
+                overlay.addFocusables(focusable, FOCUS_FORWARD, FOCUSABLES_ALL)
                 // The clickable scrim is itself auto-focusable. Modal Tab
                 // navigation belongs to its action buttons, never that scrim.
                 val controls = focusable.filterIsInstance<Button>().filter { it.isEnabled && it.isShown }
-                val next = overlay.findFocus()?.focusSearch(direction)?.takeIf { it in controls }
-                    ?: if (event.isShiftPressed) controls.lastOrNull() else controls.firstOrNull()
+                val current = controls.indexOf(overlay.findFocus())
+                val next = if (controls.isEmpty()) null else {
+                    val index = if (current < 0) {
+                        if (event.isShiftPressed) controls.lastIndex else 0
+                    } else (current + (if (event.isShiftPressed) -1 else 1) + controls.size) % controls.size
+                    controls[index]
+                }
                 next?.apply {
                     isFocusableInTouchMode = true
                     requestFocus(direction)
@@ -192,11 +208,10 @@ class DriveChrome(
             // pause path, including the matching key-up and focus wrapping.
             return true
         }
-        return super.dispatchKeyEvent(event)
+        return false
     }
 
-    private fun browserKeyboardVisible(): Boolean = (browserView as? DriveGeckoView)?.keyboardVisible()
-        ?: (Build.VERSION.SDK_INT >= 30 && browserView?.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true)
+    private fun browserKeyboardVisible(): Boolean = browserView?.driveKeyboardVisible() == true
 
     private fun refreshGiveBackButtons() {
         val enabled = !browserKeyboardVisible()

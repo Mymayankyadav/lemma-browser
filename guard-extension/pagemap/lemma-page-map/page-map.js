@@ -381,13 +381,43 @@ const lemmaPageMap = (() => {
     return !inked;
   }
 
+  function captureSourceText(value) {
+    const raw = String(value ?? '');
+    if (raw.length > 8192) return null;
+    const rendered = raw.replace(/[\t\r\n]/g, ' ');
+    // Display normalization is not a shaping proof. Preserve the actual run
+    // and refuse formatting/variation characters the probe cannot reproduce.
+    return /[\p{Cf}\p{Cc}\p{Variation_Selector}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0]/u.test(rendered)
+      ? null : rendered;
+  }
+
+  function formattingChangesFont(node, cache) {
+    const fontKeys = ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontStretch', 'fontSizeAdjust',
+      'fontVariantCaps', 'fontVariantLigatures', 'fontVariantPosition', 'fontVariantNumeric', 'fontVariantEastAsian',
+      'fontFeatureSettings', 'fontVariationSettings', 'fontKerning', 'letterSpacing', 'wordSpacing', 'writingMode'];
+    for (let element = node; element; element = parentOf(element)) {
+      if (!cache.has(element)) {
+        const win = pagePrivacy.ownerDocument(element).defaultView;
+        const normal = win.getComputedStyle(element);
+        cache.set(element, formattingPseudos.some(pseudo => {
+          const formatted = win.getComputedStyle(element, pseudo);
+          return fontKeys.some(key => formatted[key] !== normal[key]);
+        }));
+      }
+      if (cache.get(element)) return true;
+    }
+    return false;
+  }
+
   function inkHidden(doc, style, text, capture = false) {
     // Layout boxes come from advances, not from the glyphs a font draws. A
     // font can draw nothing, or draw its outlines far from the text's box.
     // Every distinct glyph must paint ink inside its own advance box; a face
     // the canvas cannot resolve counts as unproven.
-    const shown = pagePrivacy.plain(text).replace(/\s/gu, '');
-    if (!shown) return false;
+    const rendered = capture ? captureSourceText(text) : pagePrivacy.plain(text);
+    if (rendered === null) return true;
+    const shown = rendered.replace(/\s/gu, '');
+    if (!shown && !capture) return false;
     // Feature and variation settings can substitute glyphs the canvas cannot reproduce.
     if (style.fontFeatureSettings && style.fontFeatureSettings !== 'normal' ||
         style.fontVariationSettings && style.fontVariationSettings !== 'normal') return true;
@@ -415,7 +445,8 @@ const lemmaPageMap = (() => {
       context.direction = style.direction;
       context.textAlign = 'left';
       context.textBaseline = 'alphabetic';
-      if (!captureInkBoundsFit(context.measureText(pagePrivacy.plain(text)))) return true;
+      context.fontKerning = style.fontKerning || 'auto';
+      if (!captureInkBoundsFit(context.measureText(rendered))) return true;
     }
     const tolerance = capture ? 0 : 11, originX = 32, originY = 96;
     for (const glyph of characters) {
@@ -1164,7 +1195,8 @@ const lemmaPageMap = (() => {
       // neither implicates its neighbours nor separates a split value.
       const masked = items.map(item => item.alone ? pagePrivacy.clean(item.node.data, secrets, 8192) : item.node.data);
       const omitted = items.filter(item => !item.alone).map(item => item.node.data);
-      return [masked, omitted].some(fragments => fragments.length > 1 &&
+      const remaining = masked.map(fragment => fragment.split(pagePrivacy.MASK).join(''));
+      return [masked, omitted, remaining].some(fragments => fragments.length > 1 &&
         (redacts(fragments.join(''), secrets) || redacts(fragments.join(' '), secrets) ||
           redacts(fragments.reverse().join(''), secrets)));
     };
@@ -1237,7 +1269,8 @@ const lemmaPageMap = (() => {
     const flows = new WeakMap();
     const positioned = [];
     let run;
-    const mask = (entry) => {
+    const mask = (entry, joined = false) => {
+      if (joined) entry.joinedMask = true;
       if (entry.marked) return;
       entry.masked = true;
       entry.marked = true;
@@ -1269,7 +1302,7 @@ const lemmaPageMap = (() => {
         continue;
       }
       const data = text ? node.data : value;
-      const box = pixels ? clippedBounds(node, frames, false, true) : item.pageRect;
+      const box = pixels ? clippedBounds(node, frames, false, true) : text ? item.pageRect : visiblePageRect(node, frames);
       if (!box && pagePrivacy.plain(data)) continue;
       const flow = textFlow(node, flows);
       if (!text) {
@@ -1298,7 +1331,7 @@ const lemmaPageMap = (() => {
     }
     if (partial && run) run.masked = true;
     finish();
-    paintedLineMasks(positioned, secrets, mask);
+    paintedLineMasks(positioned, secrets, entry => mask(entry, true));
     return { byNode, maskedElements };
   }
 
@@ -1491,10 +1524,10 @@ const lemmaPageMap = (() => {
     if (sensitive) entry.value = pagePrivacy.MASK;
     else if (node.localName === 'input' && node.type === 'search') {
       const value = nativeInputValue(node);
-      if (value !== null) {
+      const run = runs.byNode.get(node);
+      if (value !== null && run) {
         const screened = pagePrivacy.clean(value, secrets, 300);
-        entry.value = runs.byNode.get(node)?.masked && screened === pagePrivacy.plain(value)
-          ? pagePrivacy.MASK : screened;
+        entry.value = run.joinedMask ? pagePrivacy.MASK : screened;
       }
     }
     if (node.localName === 'select' && !sensitive && usesNativeOptionLabels(node)) {
@@ -1854,6 +1887,7 @@ const lemmaPageMap = (() => {
     const reasons = [];
     const runs = renderedRuns(nodes, secrets, true);
     const inkEffects = new WeakMap();
+    const formattingFonts = new WeakMap();
     const transformsText = new WeakMap();
     const scrollFrames = new WeakMap();
     const scrollable = /^(auto|scroll|hidden|overlay)$/;
@@ -1932,6 +1966,9 @@ const lemmaPageMap = (() => {
     }
     for (const { node, frames, role, sensitive, privateInk } of nodes) {
       const text = node.nodeType === Node.TEXT_NODE;
+      // The text redactor has an 8192-character proof budget. Do not turn a
+      // checked prefix into a claim about every glyph in a longer painted run.
+      if (text && node.data.length > 8192) return null;
       const paint = !text && pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node);
       // Backdrop filters and SVG filter references can import private pixels.
       // Image masks and referenced clips can imprint a separate silhouette.
@@ -1948,24 +1985,25 @@ const lemmaPageMap = (() => {
       const unprovedText = text ? pagePrivacy.plain(node.data) && textCanDifferFromDom(parentOf(node)) :
         isNativeButtonInput(node) && textCanDifferFromDom(node);
       if (unprovedText) return null;
-      const glyphNode = text ? parentOf(node) : isNativeButtonInput(node) ? node : null;
-      if (glyphNode) {
-        const owner = pagePrivacy.ownerDocument(glyphNode);
-        // Mask rectangles describe layout advances. They cannot cover a font
-        // whose outlines paint elsewhere, even when those glyphs were omitted
-        // from the text map. Refuse both full captures and disjoint crops.
-        if (inkHidden(owner, owner.defaultView.getComputedStyle(glyphNode), text ? node.data : node.value, true)) return null;
-      }
       const reason = companion && !text ? companionFieldReason(node) : null;
       const disclosedMedia = companion?.media === node;
       const needsMask = privateInk || reason || (text
-        ? runs.byNode.get(node)?.masked
+        ? runs.byNode.get(node)?.masked || redacts(node.data, secrets)
         : sensitive || pagePrivacy.editable(node) ||
           !disclosedMedia && node.matches('iframe, frame, img, svg, canvas, video, object, embed, input[type="image" i]') ||
           companion && node.matches('[role="listbox"], [role="option"], datalist') ||
           node.localName.includes('-') || !node.shadowRoot && Boolean(pagePrivacy.shadowTree(node)) ||
           hasBorderImage(paint) || hasBackgroundImage(paint) || hasReplacementContent(paint) ||
           labelRedacts(node, role, secrets, runs));
+      const glyphNode = text ? parentOf(node) : isNativeButtonInput(node) ? node : null;
+      const unprovedRun = text && pagePrivacy.plain(node.data) && !runs.byNode.has(node);
+      if (glyphNode && (needsMask || unprovedRun)) {
+        const owner = pagePrivacy.ownerDocument(glyphNode);
+        // Only protected or otherwise unproved text needs a layout-cover
+        // containment proof. Ordinary public italic overhang is not a mask.
+        if (formattingChangesFont(glyphNode, formattingFonts) ||
+            inkHidden(owner, owner.defaultView.getComputedStyle(glyphNode), text ? node.data : node.value, true)) return null;
+      }
       // The document witness follows root scrolling. An inner APZ frame can still
       // move protected paint or previously clipped text into the capture between samples.
       if (companion && (needsMask || text && pagePrivacy.plain(node.data)) &&

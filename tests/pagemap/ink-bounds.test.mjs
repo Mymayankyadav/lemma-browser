@@ -5,15 +5,18 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const source = await readFile(new URL('../../guard-extension/pagemap/lemma-page-map/page-map.js', import.meta.url), 'utf8');
+const privacySource = await readFile(new URL('../../guard-extension/pagemap/lemma-page-map/privacy.js', import.meta.url), 'utf8');
+class Node { get ownerDocument() { return this.document; } }
+class Element {}
+const privacy = runInNewContext(privacySource + '\npagePrivacy', { Node, Element, URL });
 const start = source.includes('  function captureInkBoundsFit(') ? '  function captureInkBoundsFit(' : '  function glyphInkHidden(';
 const production = source.slice(source.indexOf(start), source.indexOf('  function glyphColor('));
-const checkInk = runInNewContext(`
-  const pagePrivacy = { plain: value => String(value).trim() };
+const { checkInk, checkFormatting } = runInNewContext(`
   const inkContexts = new WeakMap(), glyphInk = new Map();
   let inkContextSequence = 0;
   ${production}
-  inkHidden;
-`);
+  ({ checkInk: inkHidden, checkFormatting: typeof formattingChangesFont === 'function' ? formattingChangesFont : () => false });
+`, { pagePrivacy: privacy, parentOf: node => node.parent, formattingPseudos: ['::first-line', '::first-letter'] });
 
 function fixture(outline) {
   const canvas = { width: 128, height: 160 };
@@ -59,4 +62,29 @@ test('capture checks shaped-run bounds as well as its individual glyphs', () => 
 test('ordinary contained glyphs pass while unavailable outline bounds refuse capture', () => {
   assert.equal(checkInk(fixture(() => ({})), style, 'AA', true), false);
   assert.equal(checkInk(fixture(() => ({ actualBoundingBoxLeft: undefined })), style, 'AA', true), true);
+});
+
+test('capture refuses ink after the redaction prefix and unsupported variation shaping', () => {
+  assert.equal(checkInk(fixture(() => ({})), style, ' '.repeat(8192) + 'A', true), true);
+  assert.equal(checkInk(fixture(() => ({})), style, 'A\ufe0f', true), true);
+});
+
+test('capture measures the actual whitespace run instead of display-normalizing it', () => {
+  const observed = [];
+  const doc = fixture((_size, text) => { observed.push(text); return {}; });
+  assert.equal(checkInk(doc, style, ' A  A ', true), false);
+  assert.ok(observed.includes(' A  A '));
+});
+
+test('capture refuses an ancestor formatting font even when the text parent font is ordinary', () => {
+  const ancestor = { parent: null }, child = { parent: ancestor };
+  const document = { defaultView: { getComputedStyle: (node, pseudo) =>
+    ({ ...style, fontFamily: node === ancestor && pseudo === '::first-line' ? 'Displaced' : 'Ordinary' }) } };
+  ancestor.document = child.document = document;
+  assert.equal(checkFormatting(child, new WeakMap()), true);
+});
+
+test('unchanged formatting fonts preserve the ordinary capture path', () => {
+  const node = { parent: null, document: { defaultView: { getComputedStyle: () => style } } };
+  assert.equal(checkFormatting(node, new WeakMap()), false);
 });

@@ -338,7 +338,8 @@ def bf2MapRegressionTest = tasks.register('bf2MapRegressionTest', Exec) {
     workingDir rootProject.projectDir
     commandLine 'node', '--test', '--test-name-pattern=' +
         'credential assertions exclude|a form control named form|ordinary search values|adjacent search values|same-color text stays|' +
-        'spaced flex groups|displaced private glyph ink|capture bounds include mixed', 'tests/pagemap/page-map.test.mjs'
+        'spaced flex groups|displaced private glyph ink|capture bounds include mixed|' +
+        'formatting fonts and long|public glyph overhang', 'tests/pagemap/page-map.test.mjs'
     timeout.set(browserFixtureTimeout)
 }
 

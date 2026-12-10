@@ -59,11 +59,18 @@ internal object Bf2ApprovalFixture {
                 CompletableFuture.completedFuture(targetBounds.takeIf { captionPublic })
             }, refreshApproval = { freshApproval })
             val page = object : View(activity) {
+                override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+                    ownerKeys++
+                    return super.onKeyPreIme(keyCode, event)
+                }
                 override fun getRootWindowInsets(): WindowInsets? = if (Build.VERSION.SDK_INT >= 30) {
                     WindowInsets.Builder().setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, if (keyboardVisible) 240 else 0))
                         .setVisible(WindowInsets.Type.ime(), keyboardVisible).build()
                 } else super.getRootWindowInsets()
-            }.apply { setBackgroundColor(palette.surfacePage.toInt()) }
+            }.apply {
+                setBackgroundColor(palette.surfacePage.toInt())
+                isFocusableInTouchMode = true
+            }
             chrome.setBrowserView(page)
             val toolbar = Button(activity).apply {
                 text = "Fixture toolbar"
@@ -108,13 +115,19 @@ internal object Bf2ApprovalFixture {
             captionPublic = true
 
             freshApproval = CompletableFuture()
-            check(toolbar.requestFocus())
+            check(page.requestFocus())
             chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, sessionEnd)
             screenshotHas(chrome, palette.surfaceOverlay, palette.statusDangerMenu)
             check(chrome.text("Checking the preview") != null && chrome.text("Tap Add to cart") == null)
             check(chrome.text(destination.toString()) == null && chrome.accessible("quantity, 2") == null)
             check(chrome.accessible("Preview of Add to cart") == null && chrome.accessible("Allow this step once") == null)
             check(approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser && previewRequests == 0)
+            val preImeDown = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)
+            val preImeHandled = chrome.dispatchKeyEventPreIme(preImeDown)
+            if (!preImeHandled) chrome.dispatchKeyEvent(preImeDown)
+            check(preImeHandled && ownerKeys == 0 && approvalStop(chrome).hasFocus())
+            check(chrome.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB)))
+            check(toolbar.requestFocus())
             check(chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)))
             check(chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB)))
             check(ownerKeys == 0 && approvalStop(chrome).hasFocus())
@@ -150,12 +163,18 @@ internal object Bf2ApprovalFixture {
             clock.advance(1)
             check(allow.isEnabled && block.isEnabled && allowSite.isEnabled)
             check(stop.requestFocus())
+            val readyPreIme = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)
+            if (!chrome.dispatchKeyEventPreIme(readyPreIme)) chrome.dispatchKeyEvent(readyPreIme)
+            check(chrome.findFocus() !== stop && chrome.findFocus() in listOf(block, allow, allowSite) && ownerKeys == 0)
+            check(chrome.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB)))
+            check(stop.requestFocus())
             val visited = mutableListOf<View>()
             repeat(4) {
                 check(chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)))
                 visited.add(checkNotNull(chrome.findFocus()))
             }
             check(visited.toSet() == setOf(stop, block, allow, allowSite) && visited.last() === stop)
+            val forward = visited.toList()
             visited.clear()
             repeat(4) {
                 check(chrome.dispatchKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0,
@@ -163,6 +182,7 @@ internal object Bf2ApprovalFixture {
                 visited.add(checkNotNull(chrome.findFocus()))
             }
             check(visited.toSet() == setOf(stop, block, allow, allowSite) && visited.last() === stop && ownerKeys == 0)
+            check(visited == forward.dropLast(1).reversed() + stop)
             allow.performClick()
             block.performClick()
             check(decisions == listOf(ApprovalChoice.ALLOW_ONCE, ApprovalChoice.BLOCK))

@@ -222,15 +222,17 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
         return dispatch(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY) && dispatch(MotionEvent.ACTION_UP, 0)
     }
 
-    internal fun keyboardVisible(): Boolean {
-        val insets = rootWindowInsets ?: return false
-        if (Build.VERSION.SDK_INT >= 30) return insets.isVisible(WindowInsets.Type.ime())
-        val visible = Rect()
-        getWindowVisibleDisplayFrame(visible)
-        val root = rootView
-        return root.height - visible.height() - insets.stableInsetTop - insets.stableInsetBottom >
-            100 * resources.displayMetrics.density
-    }
+    internal fun keyboardVisible(): Boolean = driveKeyboardVisible()
+}
+
+/** Works for Gecko itself and the payment boundary that wraps it. */
+internal fun View.driveKeyboardVisible(useModernInsets: Boolean = Build.VERSION.SDK_INT >= 30): Boolean {
+    val insets = rootWindowInsets ?: return false
+    if (Build.VERSION.SDK_INT >= 30 && useModernInsets) return insets.isVisible(WindowInsets.Type.ime())
+    val visible = Rect()
+    getWindowVisibleDisplayFrame(visible)
+    return rootView.height - visible.height() - insets.stableInsetTop - insets.stableInsetBottom >
+        100 * resources.displayMetrics.density
 }
 
 /** Routes input aimed at owner chrome through the same gate as input aimed at Gecko. */

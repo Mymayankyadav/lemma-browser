@@ -15,6 +15,7 @@ const privacy = runInNewContext(privacySource + '\npagePrivacy', { Node, Element
 const renderedRuns = runInNewContext(mapSource.slice(mapSource.indexOf('  function redacts('),
   mapSource.indexOf('  function* mappedItems(')) + '\nrenderedRuns;', {
   Node, pagePrivacy: privacy, nativeInputValue: node => node.value,
+  visiblePageRect: node => node.rectangle,
   textFlow: node => node.parentNode, parentOf: node => node.parentNode,
 });
 
@@ -25,7 +26,9 @@ function row(values, top = 0) {
     Object.assign(node, { nodeType: typeof value === 'string' ? 1 : 3, localName: 'input', type: 'search',
       value: typeof value === 'string' ? value : undefined, data: typeof value === 'string' ? undefined : value.text,
       parentNode: parent, document: { defaultView: { getComputedStyle: () => ({ display: 'inline-block' }) } } });
-    return { node, frames: [], sensitive: false, pageRect: [index * 200, top, index * 200 + 180, top + 32] };
+    node.rectangle = [index * 200, top, index * 200 + 180, top + 32];
+    // scan() supplies pageRect for text nodes only, never for an input element.
+    return { node, frames: [], sensitive: false, ...(node.nodeType === 3 && { pageRect: node.rectangle }) };
   });
 }
 
@@ -54,4 +57,16 @@ test('an individually private query does not mask an unrelated neighboring query
   const runs = renderedRuns(nodes, ['PrivateQuery']);
   assert.equal(runs.byNode.get(nodes[0].node)?.masked, true);
   assert.equal(runs.byNode.get(nodes[1].node)?.masked, false);
+});
+
+test('partial individual masks cannot hide a second credential split across search values', () => {
+  const nodes = row(['PrivateEcho482', '915PrivateEcho']);
+  const runs = renderedRuns(nodes, ['PrivateEcho', '482915']);
+  for (const { node } of nodes) assert.equal(runs.byNode.get(node)?.joinedMask, true);
+});
+
+test('a search value without mapped geometry has no publishable run', () => {
+  const nodes = row(['Library books']);
+  nodes[0].node.rectangle = null;
+  assert.equal(renderedRuns(nodes, []).byNode.has(nodes[0].node), false);
 });
