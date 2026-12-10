@@ -6,6 +6,8 @@ B34 adds the Companion's Live and Hand-off modes. B35 connects drawing attachmen
 
 Agent: `chat-325337#82g0`.
 
+Status: **not Ready**. The three requested device cases are green; the full suite is blocked by an emulator-host segmentation fault, documented below.
+
 The source for this round is `eb1ef3276fbc06c3a7884fda0a569fd557403444`, which already contains BF5's main merge. Every existing test and fixture is preserved byte for byte. No deadline, assertion, filter implementation, workflow, dependency or protected path changed.
 
 The [attempt-2 instrumentation log](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48497275667/job/148985027429) and archived XML distinguish the three reported failures. The browser-core APK completed eight cases successfully. The sample expected 211 cases and recorded 110 before the emulator process segfaulted; its runner reported 109 completed cases plus the interrupted B39 case. B18 and B35 have assertion traces, while B39 has an empty failure element. The [APK budget job](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48497275667/job/148985028053) passed.
@@ -24,7 +26,20 @@ Two independent code reviews of the follow-up found no blocking issue. They chec
 
 Local checks passed: the wrapper checksum; 21 gate and merge-bot cases; seven mini boundary/download cases; 24 Watch transport/guard cases; seven SQLite Library cases; 12 Java Library cases; and the production fixture-server contract. The canonical unit-lint command was attempted but could not download the pinned Gradle 8.13 distribution. This environment has no Android SDK, KVM or usable Chromium binary, so Android builds, JVM Gradle suites and device verification depend on CI.
 
-Nothing left to implement for the three reported cases. The unfiltered full run remains the final verification gate. Its exact head and result are recorded under Current verification on [PR #50](https://github.com/Mymayankyadav/lemma-browser/pull/50). Ready requires that full run to finish green on the current head; no code or test change is bundled with this verification note.
+### Full-run blocker
+
+The [unfiltered full run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48518363817/job/149055277977) checked out `2a21bdc516323e3fbed4105320e6782973b60e9d` with an empty test filter and failed on attempt 1. Browser-core passed all eight cases. The sample completed 106 passing cases, including B18 in 4.548 seconds and B35 in 26.820 seconds, before the emulator disappeared. Its XML has 107 entries: 106 passes and an empty failure for `testB39MiniBrowserRequestsNoOverlayPermission`, with zero errors and skips. The runner reported 211 expected cases and 106 completed results. It did not reach B39's download case.
+
+At 15:40:06 IST on 10 December 2026 (10:10:06 UTC in the log), the shell reported `Segmentation fault (core dumped)` for host emulator PID 4063, followed by ADB device loss. The emulator was version 37.3.10.0, build 16970787, using gfxstream and SwiftShader. Artifact `16393286015` retains the device XML and emulator log. Neither that artifact nor the original interrupted run archives a native backtrace, guest logcat, OOM report or resource trend that identifies the underlying native fault.
+
+The repeated missing-ColorBuffer and invalid-texture messages do not establish the crash's cause. The [completed BF5 run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48466362394) and [completed earlier BF6 run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48406828235) used the same emulator version and launch configuration, logged the same warnings and shut down normally. The completed runs logged 228 and 159 warning pairs; the interrupted runs logged 148 and 166. Those warnings alone cannot distinguish the underlying fault.
+
+The newly interrupted B39 case only queries installed manifest permissions. Independent source audits found no concrete ownership defect in Activity/Companion shutdown, mini hand-back, Gecko view/session closure, screenshot recycling or drawing-frame release. There is no evidence-backed production repair to apply for the host crash.
+
+The [arm64 APK job](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48518363817/job/149055278220) passed on the same head: 220,238,926 bytes against a 238,261,788-byte budget. The 71 local host checks and fixture-server contract also passed again on that exact head, using a fresh checkout after the local executor reset.
+
+**Remaining gap:** the unfiltered API 35 suite has not finished green. Control must obtain native emulator crash diagnostics and resolve the host failure before another full verification can establish Ready. BF6 explicitly excludes `.github/**`, `ci/**` and `scripts/ci/**`; none changed here. No unchanged-head retry, test skip, assertion/deadline change or speculative app workaround was requested. No Ready label or comment was posted. This blocker note is the only change after the full-run head.
+
 
 ## Integration with BF5
 
