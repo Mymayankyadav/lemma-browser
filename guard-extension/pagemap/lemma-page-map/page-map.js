@@ -122,6 +122,8 @@ const lemmaPageMap = (() => {
 
   function scan(root, frames, limit = MAX_INSPECTED, pixels = false) {
     const nodes = [];
+    // Siblings share ancestors. Reuse their foreground style checks only during this synchronous scan.
+    const ordinaryForeground = new WeakSet();
     const stack = [{ children: [root][Symbol.iterator](), frames, textOwner: false, privateInk: false }];
     let hiddenTextRemoved = 0;
     let inspected = 0;
@@ -136,7 +138,7 @@ const lemmaPageMap = (() => {
       const node = next.value;
       if (node.nodeType === Node.TEXT_NODE) {
         const hasText = !pixels && pagePrivacy.plain(node.data);
-        const pageRect = hasText ? visiblePageRect(node, branch.frames) : null;
+        const pageRect = hasText ? visiblePageRect(node, branch.frames, nodeRect(node, false, ordinaryForeground)) : null;
         if (hasText && !pageRect) {
           hiddenTextRemoved++;
           continue;
@@ -270,22 +272,22 @@ const lemmaPageMap = (() => {
     return range;
   }
 
-  function boundsFor(node, pixels) {
+  function boundsFor(node, pixels, ordinaryForeground) {
     if (node.nodeType === Node.ELEMENT_NODE) return node.getBoundingClientRect();
     const parent = parentOf(node);
     if (!parent) return null;
     const range = textRange(node, pixels);
-    if (!pixels && /\S/u.test(node.data) && hiddenTextPaint(parent, range.getClientRects(), node)) return null;
+    if (!pixels && /\S/u.test(node.data) && hiddenTextPaint(parent, range.getClientRects(), node, ordinaryForeground)) return null;
     return range.getBoundingClientRect();
   }
 
-  function hiddenTextPaint(parent, fragments, text) {
+  function hiddenTextPaint(parent, fragments, text, ordinaryForeground) {
     const doc = pagePrivacy.ownerDocument(parent);
     const win = doc.defaultView;
     const style = win.getComputedStyle(parent);
     if (style.fontSize === '0px') return true;
     const color = glyphColor(parent, style);
-    if (color?.alpha !== 255 || foregroundEffect(parent, win)) return true;
+    if (color?.alpha !== 255 || foregroundEffect(parent, win, ordinaryForeground)) return true;
     const glyphs = text ? text.data : isNativeButtonInput(parent) ? parent.value : '';
     if (inkHidden(doc, style, glyphs)) return true;
     // A wrapped line can start beside a control and finish underneath it. Its
@@ -472,8 +474,9 @@ const lemmaPageMap = (() => {
       right - Math.max(radius, parseFloat(style.borderRightWidth)), bottom - Math.max(radius, parseFloat(style.borderBottomWidth))];
   }
 
-  function foregroundEffect(node, win) {
+  function foregroundEffect(node, win, ordinaryForeground) {
     for (let element = node; element; element = parentOf(element)) {
+      if (ordinaryForeground?.has(element)) continue;
       const style = win.getComputedStyle(element);
       if (pagePrivacy.masksText(style) || hasReplacementContent(style) || style.opacity !== '1' || style.filter !== 'none' ||
           style.mixBlendMode !== 'normal' || Number(style.zIndex) < 0 ||
@@ -486,6 +489,7 @@ const lemmaPageMap = (() => {
             pseudo.fontSize === '0px' || pagePrivacy.masksText(pseudo) || pseudo.backgroundImage !== 'none' ||
             paintColor(pseudo.backgroundColor)?.alpha !== 0) return true;
       }
+      ordinaryForeground?.add(element);
     }
     return false;
   }
@@ -791,8 +795,8 @@ const lemmaPageMap = (() => {
     return result[0] < result[2] && result[1] < result[3] ? result : null;
   }
 
-  function nodeRect(node, pixels) {
-    const box = boundsFor(node, pixels);
+  function nodeRect(node, pixels, ordinaryForeground) {
+    const box = boundsFor(node, pixels, ordinaryForeground);
     return box && box.width > 0 && box.height > 0 ? [box.left, box.top, box.right, box.bottom] : null;
   }
 
