@@ -169,6 +169,27 @@ test('an asynchronous page map still identifies and prepares secure fields', asy
   assert.equal((await op('prepare', await ref('#explicit'))).boxes, 1);
 });
 
+test('a masked OTP classification change appears in sinceLast with the full-read label', async t => {
+  const { browser, isolated, ref, read } = await fixture(t, { '/': html }, true);
+  const target = await ref('#masked-english');
+  assert.equal(target.kind, 'code');
+  let sinceLast = target.snapshot;
+  for (const [mode, name] of [['text', 'Password field'], ['numeric', 'One-time code']]) {
+    await browser.evaluate(`document.querySelector('#masked-english').inputMode = ${JSON.stringify(mode)}`);
+    const options = { scope: 'page', secureFill: true, sinceLast };
+    const delta = await isolated(`lemmaPageMap.read(${JSON.stringify(options)})`);
+    assert.equal(delta.sinceLast, sinceLast);
+    const changed = delta.elements.find(entry => entry.ref === target.ref);
+    assert.ok(changed, 'the reclassified field must appear in the delta');
+    assert.equal(changed.name, name);
+    assert.equal(changed.value, '••••');
+    assert.deepEqual(changed, (await read()).elements.find(entry => entry.ref === target.ref));
+    const unchanged = await isolated(`lemmaPageMap.read(${JSON.stringify({ ...options, sinceLast: delta.id })})`);
+    assert.ok(!unchanged.elements.some(entry => entry.ref === target.ref));
+    sinceLast = unchanged.id;
+  }
+});
+
 test('labelled split codes fill through field wrappers in document order', async t => {
   const labelBoxes = type => Array.from({ length: 6 }, (_, index) =>
     `<label><span>Digit ${index + 1}</span><input maxlength="1" type="${type}"></label>`).join('');

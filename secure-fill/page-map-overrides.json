@@ -8,6 +8,8 @@
     "    const { action, method, encoding } = pagePrivacy.formDetails(form, node);": "    const { action, method, encoding } = pagePrivacy.formDetails(form, allowField ? undefined : node);"
   },
   "page-map.js": {
+    "snapshot, semanticOnly = false": "snapshot, semanticOnly = false, secureFill = false",
+    "      if (entry.role === 'text' && !entry.name) continue;": "      // Classify before token accounting and snapshot serialization so deltas use the published label.\n      if (secureFill === true && entry.value === pagePrivacy.MASK) {\n        const field = lemmaFillFields.find(item.node);\n        if (field) entry.name = field.kind === 'code' ? 'One-time code' : 'Password field';\n      }\n      if (entry.role === 'text' && !entry.name) continue;",
     "  function credentialState(paint, nativePicker) {\n": "  function credentialState(paint, nativePicker) {\n    const transient = lemmaFillFields.redactionState();\n    if (!transient) return null;\n",
     "          if (!secret) continue;\n          secrets.add(secret);": "          if (!secret) continue;\n          if (lemmaFillFields.isTransientSecret(node, secret, transient)) continue;\n          secrets.add(secret);",
     "secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision": "secrets: [...new Set([...knownSecrets, ...transient.values])].sort((a, b) => b.length - a.length),\n      historyRevision: `${knownSecrets.size}/${transient.revision}`, liveRevision",

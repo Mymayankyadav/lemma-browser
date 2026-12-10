@@ -15,13 +15,6 @@
     if (options?.secureFill === true) lemmaFillFields.enableDetection();
     const result = await originalRead(options);
     if (!lemmaFillFields.hasProof()) throw new Error('secure-field-redaction-unavailable');
-    if (options?.secureFill !== true) return result;
-    for (const entry of result.elements) {
-      if (entry.value !== pagePrivacy.MASK) continue;
-      const item = map.currentTarget(entry.ref, result.id);
-      const field = item && lemmaFillFields.find(item.node);
-      if (field) entry.name = field.kind === 'code' ? 'One-time code' : 'Password field';
-    }
     return result;
   };
 

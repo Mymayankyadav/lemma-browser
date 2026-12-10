@@ -98,7 +98,13 @@ function renderer({ kind = 'password', pageInput = () => {}, pagePreEdit = () =>
     lemmaNativeRenderer: () => 'e1111111-b222-4333-a444-b55555555555',
     requestAnimationFrame: () => 1, cancelAnimationFrame() {}, queueMicrotask,
     MutationObserver: class { observe() {} disconnect() {} },
-    browser: { runtime: { connectNative: () => port, onMessage: { addListener() {} } } },
+    browser: { runtime: { connectNative(app) {
+      if (app === 'lemma.page_map') return port;
+      assert.equal(app, 'lemma.companion');
+      // BF6 opens a second native channel. Its listener must not replace the
+      // page-map receiver exercised by the secure-fill fixture.
+      return { onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, disconnect() {} };
+    }, onMessage: { addListener() {} } } },
     Cu: {
       unwaiveXrays: value => value,
       exportFunction(fn, sandbox, { defineAs }) { Object.defineProperty(sandbox, defineAs, { value: fn }); },
@@ -304,6 +310,55 @@ test('a fresh password approval renews the native Add identity without reviving 
   fixture.chrome.dispatch(input, true);
   await checkpoint();
   assert.equal(fixture.send('password-filled', { ticket: second })(), true);
+});
+
+test('separate sibling password approvals renew the consumed form-root callback', async () => {
+  const fixture = renderer();
+  const first = fixture.field;
+  const sibling = { ...first, name: 'sibling-password' };
+  const form = { elements: [first, sibling] };
+  first.form = sibling.form = form;
+  const { actor } = fixture;
+  actor._autofillInfos.set(sibling, { uuid: 'fixture-sibling-before' });
+  actor._autofillElements.set('fixture-sibling-before', { get: () => sibling });
+  let callback;
+  // Gecko caches sibling field identities, while Java consumes the Add callback
+  // at the shared form root. Every Add replaces that one-shot callback.
+  actor.addElement = async added => {
+    assert.equal(added, form);
+    const generation = ++actor.additions;
+    for (const field of added.elements) {
+      if (actor._autofillInfos.has(field)) continue;
+      const uuid = `fixture-form-${generation}-${field.name}`;
+      actor._autofillInfos.set(field, { uuid });
+      actor._autofillElements.set(uuid, { get: () => field });
+    }
+    let consumed = false;
+    callback = id => {
+      assert.equal(consumed, false, 'Gecko Add callbacks can be consumed only once');
+      consumed = true;
+      return actor._autofillElements.get(id)?.get() ?? null;
+    };
+  };
+  const reserve = fixture.evaluate('reserveAutofillTarget');
+  const firstRequest = reserve(actor, first, () => true, () => {}, () => {});
+  assert.ok(firstRequest);
+  const firstCallback = callback;
+  const siblingBefore = actor._autofillInfos.get(sibling).uuid;
+  assert.equal(firstCallback(firstRequest.uuid), first);
+  await checkpoint();
+  firstRequest.retire();
+
+  const secondRequest = reserve(actor, sibling, () => true, () => {}, () => {});
+  assert.ok(secondRequest);
+  assert.notEqual(callback, firstCallback);
+  assert.notEqual(secondRequest.uuid, siblingBefore);
+  assert.equal(actor.additions, 2);
+  assert.equal(actor._autofillElements.get(firstRequest.uuid).get(), null);
+  assert.equal(actor._autofillElements.get(siblingBefore).get(), null);
+  assert.equal(callback(secondRequest.uuid), sibling);
+  await checkpoint();
+  secondRequest.retire();
 });
 
 test('cancelling before any Android response retires that manager identity and its late dataset', async () => {

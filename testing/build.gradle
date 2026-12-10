@@ -200,6 +200,25 @@ def secureFillPageMapAssetsTest = tasks.register('secureFillPageMapAssetsTest') 
     }
 }
 
+def secureFillRegressionTest = tasks.register('secureFillRegressionTest', Exec) {
+    group = 'verification'
+    description = 'Checks secure-fill classification, native reservations and delivery retirement on the host.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/secure-fill/fill-fields.test.mjs',
+        'tests/secure-fill/native-autofill.test.mjs', 'tests/secure-fill/native-renderer.test.mjs',
+        'tests/secure-fill/target-metadata.test.mjs', 'tests/secure-fill/reconnect.test.mjs',
+        'tests/secure-fill/map-delta.test.mjs'
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def pageMapAssertionTest = tasks.register('pageMapAssertionTest', Exec) {
+    group = 'verification'
+    description = 'Checks that generated snapshot identities cannot cause false credential-leak failures.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', '--test-name-pattern=spaced-flex assertions', 'tests/pagemap/page-map.test.mjs'
+    timeout.set(Duration.ofSeconds(20))
+}
+
 def lookupGuardTest = tasks.register('lookupGuardTest', Exec) {
     group = 'verification'
     description = 'Checks the GET-only listener and closed lookup schema.'
@@ -361,6 +380,7 @@ def b40Checks = [
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
+        secureFillRegressionTest, pageMapAssertionTest,
         classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck, mediaInfoTest)
     dependsOn(companionPageMapTest, companionDrawingTest)
