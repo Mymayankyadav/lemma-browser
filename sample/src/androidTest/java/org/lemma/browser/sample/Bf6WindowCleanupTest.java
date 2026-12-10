@@ -3,7 +3,6 @@ package org.lemma.browser.sample;
 
 import android.os.Handler;
 import android.os.SystemClock;
-import android.test.ActivityInstrumentationTestCase2;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -29,11 +28,7 @@ import org.mozilla.geckoview.GeckoView;
 import org.mozilla.geckoview.WebExtensionController;
 
 @SuppressWarnings("deprecation")
-public final class Bf6WindowCleanupTest extends ActivityInstrumentationTestCase2<MainActivity> {
-    public Bf6WindowCleanupTest() {
-        super(MainActivity.class);
-    }
-
+public final class Bf6WindowCleanupTest extends GuardedBrowserFixtureTest {
     public void testCompanionDetachCancelsItsNextPoll() throws Throwable {
         MainActivity activity = getActivity();
         runTestOnUiThread(() -> {

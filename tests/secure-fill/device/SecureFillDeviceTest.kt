@@ -2,7 +2,6 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
@@ -40,8 +39,7 @@ class SecureFillDeviceTest : GuardedBrowserFixtureTest() {
 
     override fun setUp() {
         super.setUp()
-        setActivityIntent(Intent(instrumentation.targetContext, MainActivity::class.java)
-            .putExtra(MainActivity.EXTRA_GECKO_FIXTURE_WINDOW, true))
+        setActivityIntent(FixtureTest.geckoFixtureWindowIntent(instrumentation.targetContext))
     }
 
     fun testSecurePromptFocusAndCheckoutDepartureUseDistinctLifecyclePaths() {

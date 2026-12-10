@@ -6,9 +6,9 @@ B34 adds the Companion's Live and Hand-off modes. B35 connects drawing attachmen
 
 Agent: `chat-325337#82g0`.
 
-Status: **verification in progress, not Ready**. The three original device cases are green. After the full-run emulator crash, a deeper BF6 lifetime audit identified concrete retained-session, observer and polling defects. The production fixes and three additive regressions below require a new exact-head device check and full run.
+Verification checkpoint: **all six selected device cases passed on the resource-cleanup head**. The full-run crash prompted a deeper BF6 lifetime audit and fixes for retained sessions, observers and polling. The final integration below brings in current main and requires an unfiltered run before Ready; the PR records that run's exact head and final outcome.
 
-The source for this round is `eb1ef3276fbc06c3a7884fda0a569fd557403444`, which already contains BF5's main merge. Every existing test and fixture is preserved byte for byte. No existing deadline or assertion, workflow, dependency or protected path changed. The three new regression methods are registered in the ordinary device suite without removing or reordering its existing classes; explicit test selectors retain their existing handling.
+The source for this round is `eb1ef3276fbc06c3a7884fda0a569fd557403444`, which already contains BF5's main merge. The corrective commits through `54e270f06bb8d945e28b23fd7dcaa06d044d4353` preserve every existing test and fixture byte for byte. The subsequent merge of current main imports BB48's existing fixture-isolation changes and Control's workflow unchanged; conflict resolution preserves both branches' test methods, assertions and deadlines. The three named B18/B35/B39 method bodies remain byte-identical to the source. Three additive regression methods join the ordinary suite without removing or reordering existing classes.
 
 The [attempt-2 instrumentation log](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48497275667/job/148985027429) and archived XML distinguish the three reported failures. The browser-core APK completed eight cases successfully. The sample expected 211 cases and recorded 110 before the emulator process segfaulted; its runner reported 109 completed cases plus the interrupted B39 case. B18 and B35 have assertion traces, while B39 has an empty failure element. The [APK budget job](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48497275667/job/148985028053) passed.
 
@@ -39,6 +39,27 @@ The new `Bf6WindowCleanupTest` has three deterministic device regressions. `test
 
 Two independent reviews found no remaining blocking finding. The unchanged SecureFill reconnect/native-autofill tests passed 19/19, and the unchanged Watch transport/guard tests passed 24/24. JavaScript syntax and whitespace checks passed. The existing Chromium-backed Companion suite cannot start locally because the Chromium executable is absent. Android compilation and the new real-runtime regressions remain CI gates.
 
+### Verified cleanup and current main integration
+
+The [six-case API 35 run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48530560100/job/149098262824) passed on `54e270f06bb8d945e28b23fd7dcaa06d044d4353`, attempt 1. Artifact `16399811728` confirms the exact source and **six tests, zero failures, zero errors and zero skipped cases**:
+
+| Device case | Result |
+| --- | --- |
+| Original B18 fullscreen-answer case | Passed, 10.434 seconds |
+| Original B35 drawn-capture/redaction case | Passed, 33.462 seconds |
+| Original B39 mini download/picker/Library case | Passed, 15.034 seconds |
+| Closed Personal sessions release both pending Gecko channels | Passed, 3.195 seconds |
+| Companion detachment cancels polling on both handlers | Passed, 1.552 seconds |
+| Retired marks stop receiving the original window's draw callbacks | Passed, 1.144 seconds |
+
+The fixture server, sample and instrumentation APK compiled successfully. The archived runtime log contains no leaked-window exception, closed-session delegate exception, app fatal or native crash during this check. The emulator received a normal shutdown request. Generic ColorBuffer/texture warnings still appeared, so their presence alone remains insufficient evidence of the earlier crash's cause.
+
+While this check ran, main advanced to `3630e115e5d99501afcb761ca4cd8a9dca8b91e9`, incorporating BB48 and Control's crash diagnostics. The final merge retains BB48's synchronous foreground-scan cache, destruction-before-reset fixture cleanup, seeded authentication-page regression and shared empty-window intent. It also preserves BF6's catalogue-readiness check and all Companion/drawing cases. The protected workflow and CI paths match main exactly; BF6 contributes no workflow change.
+
+Both branches had independently used page-map version 1.18 for different assets. The combined extension uses 1.19 so an installed profile receives the updated bridge and scan code. The new cleanup class now inherits the same `GuardedBrowserFixtureTest` deadline and diagnostic runner as the existing suite. Its three method bodies and ten-second condition waits are unchanged from the passing selected run. The full sample count is 214, with eight browser-core cases.
+
+Two independent reviewers checked the resolved merge, target-method byte identity, full method sets, registration order, protected paths and member ancestry. On the integrated tree, all 19 SecureFill reconnect/native-autofill cases and all 24 Watch transport/guard cases passed without skips. JavaScript syntax and whitespace checks passed. The existing production Watch manifest and its exact version test remain unchanged.
+
 ### First full run after the assertion fixes
 
 The [unfiltered full run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48518363817/job/149055277977) checked out `2a21bdc516323e3fbed4105320e6782973b60e9d` with an empty test filter and failed on attempt 1. Browser-core passed all eight cases. The sample completed 106 passing cases, including B18 in 4.548 seconds and B35 in 26.820 seconds, before the emulator disappeared. Its XML has 107 entries: 106 passes and an empty failure for `testB39MiniBrowserRequestsNoOverlayPermission`, with zero errors and skips. The runner reported 211 expected cases and 106 completed results. It did not reach B39's download case.
@@ -51,7 +72,7 @@ The newly interrupted B39 case only queries installed manifest permissions. The 
 
 The [arm64 APK job](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48518363817/job/149055278220) passed on the same head: 220,238,926 bytes against a 238,261,788-byte budget. The 71 local host checks and fixture-server contract also passed again on that exact head, using a fresh checkout after the local executor reset.
 
-**Remaining verification:** run the original three cases plus the new lifecycle regression class on the corrected implementation, then run the unfiltered suite and APK budget on the final head. Ready requires that complete run to finish green on that exact head. BF6 excludes `.github/**`, `ci/**` and `scripts/ci/**`; none changed. No unchanged-head retry, existing-test skip/reorder, assertion/deadline change or speculative emulator setting is part of this repair. Current run links and the exact head are recorded on [PR #50](https://github.com/Mymayankyadav/lemma-browser/pull/50).
+**Final gate:** the original three cases and the three cleanup regressions passed together. Remove the selection line and run the complete device suite and APK budget on the integrated head. Ready requires that full run to finish green on that exact head. BF6 contributes no changes to `.github/**`, `ci/**` or `scripts/ci/**`; the merge inherits those paths exactly from main. No unchanged-head retry, skipped or reordered existing test, weakened assertion, longer deadline or emulator-setting workaround is part of this repair. [PR #50](https://github.com/Mymayankyadav/lemma-browser/pull/50) carries the final exact-head run and outcome.
 
 
 ## Integration with BF5
