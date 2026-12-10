@@ -4,10 +4,13 @@ package org.lemma.browser.sample
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
@@ -16,6 +19,7 @@ import android.widget.FrameLayout
 import org.lemma.browser.core.B40SurfaceScreenshotFixture
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R as BrowserR
+import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.features.B40BrowserFixtureActivity
 import org.lemma.browser.shell.features.B40MediaSurfaceFixture
 import org.lemma.browser.shell.features.BrowserHandoffDevice
@@ -82,7 +86,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
     fun testMemoryBackLeavesTheWebTabAtItsCurrentPage() = withBrowserFixture { activity ->
         val nextAddress = "http://127.0.0.1:8765/b9-links.html"
         val tabs = onMain {
-            val browser = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView
+            val browser = browser(activity)
             browser.openOmnibox()
             activity.findViewById<EditText>(BrowserR.id.browser_address).apply {
                 setText(nextAddress)
@@ -116,7 +120,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
 
     fun testFullscreenRotationWithThePersonalBrowser() = withBrowserFixture { activity ->
         val fullscreen = onMain { B40MediaSurfaceFixture.FullscreenCheck(activity) }
-        clickBrowserControl("Open fixture full screen")
+        clickBrowserControl("Open fixture full screen", fullscreen = fullscreen)
         await("The visible Gecko page did not lay out its fullscreen controls") {
             onMain { fullscreen.controlsAreVisible() }
         }
@@ -146,7 +150,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         val cancelled = BrowserHandoffDevice("fixture-cancelled", "First fixture device")
         val destination = BrowserHandoffDevice("fixture-destination", "Second fixture device")
         val handoff = onMain {
-            val tabs = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView
+            val tabs = browser(activity)
             SendToDevices(activity, tabs, sendToPhone = { device, address ->
                 deliveries.add(Triple(device, address, SystemClock.uptimeMillis()))
                 CompletableFuture.completedFuture(true)
@@ -171,6 +175,11 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         }
     }
 
+    private fun browser(activity: B40BrowserFixtureActivity): ManualTabView {
+        val root = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0)
+        return if (root is CompanionBrowser) root.browser else root as ManualTabView
+    }
+
     private fun withBrowserFixture(run: (B40BrowserFixtureActivity) -> Unit) {
         val runner = instrumentation
         val activity = runner.startActivitySync(
@@ -179,7 +188,7 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         try {
             await("The fixture browser did not load its media page") {
                 onMain {
-                    val browser = activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView
+                    val browser = browser(activity)
                     // The restored tab can supply its title before Gecko commits the first history entry.
                     activity.hasWindowFocus() && activity.title.toString() == "Fixture browser media" &&
                         browser.selectedPersonalTab()?.address == "http://127.0.0.1:8765/b9-media.html" &&
@@ -211,13 +220,18 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
         }
     }
 
-    private fun clickBrowserControl(label: String, inPageMenu: Boolean = false) {
+    private fun clickBrowserControl(label: String, inPageMenu: Boolean = false,
+                                   fullscreen: B40MediaSurfaceFixture.FullscreenCheck? = null) {
         val runner = instrumentation
         val packageName = runner.targetContext.packageName
         await("Could not click the browser control '$label'") {
             if (inPageMenu && B30MenuFixture.exposePageMenuItem(runner, label) == null) return@await false
+            if (fullscreen != null && Build.VERSION.SDK_INT >= 34) runner.uiAutomation.clearCache()
             val root = runner.uiAutomation.rootInActiveWindow ?: return@await false
             if (root.packageName?.toString() != packageName) return@await false
+            val pageBounds = fullscreen?.let { check ->
+                onMain { check.visiblePageBounds(root.windowId) } ?: return@await false
+            }
             val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
             // Traverse Gecko's virtual accessibility children as well as the native browser menu.
             repeat(192) {
@@ -228,7 +242,25 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
                         .firstOrNull {
                             it.isClickable || AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK in it.actionList
                         }
-                    if (control?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return@await true
+                    if (control != null && pageBounds != null && control.isEnabled) {
+                        val target = Rect().also(node::getBoundsInScreen)
+                        if (node.isVisibleToUser && target.intersect(pageBounds)) {
+                            val down = SystemClock.uptimeMillis()
+                            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                                    target.exactCenterX(), target.exactCenterY(), 0)
+                                try {
+                                    event.source = InputDevice.SOURCE_TOUCHSCREEN
+                                    runner.sendPointerSync(event)
+                                } finally {
+                                    event.recycle()
+                                }
+                            }
+                            return@await true
+                        }
+                    } else if (fullscreen == null && control?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                        return@await true
+                    }
                 }
                 repeat(minOf(node.childCount, 192 - queue.size)) { index ->
                     node.getChild(index)?.let(queue::addLast)

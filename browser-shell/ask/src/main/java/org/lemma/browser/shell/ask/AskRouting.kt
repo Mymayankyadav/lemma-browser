@@ -10,7 +10,16 @@ internal sealed interface AddressBarInput {
     data object Empty : AddressBarInput
     data object Invalid : AddressBarInput
     data class Web(val address: String) : AddressBarInput
-    data class Ask(val question: String) : AddressBarInput
+    data class Ask(val question: String, val companion: Boolean = false) : AddressBarInput
+}
+
+internal enum class AskAction { COMPANION, ATTACHED, PROVIDERS }
+
+internal fun askAction(input: AddressBarInput.Ask, attached: Boolean, installed: Boolean, canSend: Boolean): AskAction? = when {
+    input.companion -> AskAction.COMPANION.takeIf { installed }
+    attached -> AskAction.ATTACHED
+    installed && canSend -> AskAction.COMPANION
+    else -> AskAction.PROVIDERS
 }
 
 internal fun addressBarInput(
@@ -20,6 +29,12 @@ internal fun addressBarInput(
 ): AddressBarInput {
     val text = raw.trim()
     if (text.isEmpty()) return AddressBarInput.Empty
+    if (text.equals("@ask", true) || text.take(4).equals("@ask", true) && text.getOrNull(4)?.isWhitespace() == true) {
+        val question = text.drop(4).trim()
+        return if (question.length <= 2000 && !containsCredentialAddress(question) &&
+            question.none { it.isISOControl() && it !in "\r\n\t" }
+        ) AddressBarInput.Ask(text, companion = true) else AddressBarInput.Invalid
+    }
     val explicit = text.startsWith("https://", ignoreCase = true) || text.startsWith("http://", ignoreCase = true)
     val hasScheme = schemePrefix.containsMatchIn(text)
     val address = canonicalize(if (hasScheme) text else "https://$text")
@@ -43,7 +58,7 @@ internal fun addressBarInput(
 // Go accepts single-label hosts and keeps malformed addresses out of chat.
 internal fun addressBarSubmission(raw: String): AddressBarInput {
     val input = addressBarInput(raw, navigateSingleLabel = true)
-    if (input is AddressBarInput.Ask) {
+    if (input is AddressBarInput.Ask && !input.companion) {
         val prefix = input.question.takeWhile { !it.isWhitespace() }
         if (prefix.length < input.question.length && addressBarInput(prefix) is AddressBarInput.Web) {
             return AddressBarInput.Invalid

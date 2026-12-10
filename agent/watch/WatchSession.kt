@@ -3,9 +3,13 @@ package org.lemma.browser.agent.watch
 
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.Window
 import org.json.JSONObject
 import org.lemma.browser.agent.decodeGeckoPortMessage
 import org.lemma.browser.agent.requestPeerClose
+import org.lemma.browser.core.BrowserProfile
+import org.lemma.browser.core.BrowserRuntime
 import org.lemma.browser.guard.NetworkAudit
 import org.lemma.browser.guard.NetworkAuditPhase
 import org.lemma.browser.guard.NetworkDecision
@@ -14,8 +18,10 @@ import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
+import java.util.WeakHashMap
 import java.util.concurrent.CompletableFuture
 
 enum class WatchAuditPhase { ATTEMPT, RESULT }
@@ -31,12 +37,16 @@ fun interface WatchAudit {
 
 /** Attach to the owner's selected GeckoView after mounting its session. UI thread only. */
 class WatchSession internal constructor(
-    private val view: WatchGeckoView,
+    private val view: GeckoView,
     private val extension: WebExtension,
     private val isWatching: () -> Boolean,
     private val audit: WatchAudit,
     private val policy: WatchPolicy,
     private val originOf: (URI) -> Origin?,
+    ownerWindow: Window? = null,
+    companionPanel: View? = null,
+    companionMenuOpen: () -> Boolean = { false },
+    private val sharedInput: LiveWatchInput? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     constructor(view: WatchGeckoView, extension: WebExtension, isWatching: () -> Boolean, audit: WatchAudit, policy: WatchPolicy) :
         this(view, extension, isWatching, audit, policy, ::watchOrigin)
@@ -48,6 +58,7 @@ class WatchSession internal constructor(
         val completed: (Any) -> Unit,
         val failed: (Throwable) -> Unit,
         val canceled: () -> Boolean,
+        val stillAuthorized: () -> Boolean,
         val timeout: Runnable,
     )
     private val session: GeckoSession
@@ -58,13 +69,29 @@ class WatchSession internal constructor(
     private var sequence = 0L
     private var started = false
     private var closed = false
+    private var liveInput: LiveWatchInput? = sharedInput
+    private val liveLifecycle = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewDetachedFromWindow(v: View) = close()
+    }
 
     init {
         checkMainThread()
         require(extension.id == EXTENSION_ID)
         session = requireNotNull(view.session) { "Mount the selected Gecko session before attaching Watch" }
         require(!session.settings.usePrivateMode) { "Private tabs cannot attach to Watch" }
-        view.bindWatch(this)
+        require(sharedInput == null || sharedInput.observes(view))
+        if (view is WatchGeckoView) view.bindWatch(this)
+        else {
+            val window = requireNotNull(ownerWindow) { "Mount Live Watch with the owner window" }
+            require(view.isAttachedToWindow && view.windowToken == window.decorView.windowToken) {
+                "The selected GeckoView must be in the Live owner window"
+            }
+            check(liveMounts.put(view, Unit) == null) { "This GeckoView already has a Live Watch session" }
+            view.addOnAttachStateChangeListener(liveLifecycle)
+            liveInput = sharedInput ?: LiveWatchInput.attach(window, view, WatchInputState(), ::pauseFromView,
+                companionPanel, companionMenuOpen)
+        }
         try {
             session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
         } catch (error: RuntimeException) {
@@ -79,29 +106,43 @@ class WatchSession internal constructor(
         if (!available() || session.settings.usePrivateMode ||
             port != null && !permitted(WatchAction.READ)) return false
         started = true
-        val current = port ?: return true
-        val sent = send(current, JSONObject().put("type", "start"))
-        if (!sent) started = false
+        val current = port
+        val sent = current == null || send(current, JSONObject().put("type", "start"))
+        if (sent) liveInput?.state?.resumeFromOwner() else started = false
         return sent
     }
 
     fun pause() {
         checkMainThread()
+        liveInput?.state?.pause()
         started = false
         port?.let { send(it, JSONObject().put("type", "pause")) }
         failPending("Watch paused")
     }
 
     internal fun pauseFromView() {
+        liveInput?.state?.pause()
         if (started || pending != null) pause()
     }
 
     /** Returns B12 item refs and redacted names. Values are untrusted page content. */
     fun read(): CompletableFuture<JSONObject> = request(null) { it as JSONObject }
 
+    /** Local targets for an owner-authorized Live page map, bound to this exact BF4 snapshot. */
+    fun readViewTargets(): CompletableFuture<WatchViewTargets> =
+        request(null, readKind = "read-view-targets") { WatchViewTargets.decode(it as JSONObject) }
+
+    fun isMountedOn(candidate: GeckoView): Boolean = !closed && view === candidate && view.session === session
+
+    val hasDocument: Boolean get() = !closed && port != null
+
     fun apply(command: WatchCommand): CompletableFuture<Boolean> = request(command) { it == true }
 
     fun apply(raw: JSONObject): CompletableFuture<Boolean> = apply(WatchCommand.parse(raw))
+
+    /** Live adds Companion surface and attachment checks to Watch's own dispatch boundary. */
+    fun apply(command: WatchCommand, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> =
+        request(command, stillAuthorized) { it == true }
 
     override fun onConnect(candidate: WebExtension.Port) {
         val sender = candidate.sender
@@ -141,7 +182,9 @@ class WatchSession internal constructor(
         }
         val job = pending ?: return
         if (response.optLong("request", -1) != job.id) return
+        val settled = response.opt("type") == "guard-settled"
         val authorized = !job.canceled() && started && available() &&
+            (settled || runCatching(job.stillAuthorized).getOrDefault(false)) &&
             permitted(if (job.dispatch == null) WatchAction.READ else WatchAction.VIEW)
         if (!authorized) {
             pause()
@@ -152,7 +195,9 @@ class WatchSession internal constructor(
             when (response.opt("type")) {
                 "guard-armed" -> {
                     val sent = dispatch.arm(authorized) {
-                        pending === job && !job.canceled() && started && available() && permitted(WatchAction.VIEW) &&
+                        pending === job && !job.canceled() && started && available() &&
+                            runCatching(job.stillAuthorized).getOrDefault(false) &&
+                            permitted(WatchAction.VIEW) &&
                             send(candidate, JSONObject().put("type", "dispatch-view").put("request", job.id))
                     }
                     if (!sent && pending === job) pause()
@@ -193,7 +238,13 @@ class WatchSession internal constructor(
         if (closed) return
         closed = true
         started = false
-        view.unbindWatch(this)
+        if (view is WatchGeckoView) view.unbindWatch(this)
+        else {
+            liveMounts.remove(view)
+            view.removeOnAttachStateChangeListener(liveLifecycle)
+            if (sharedInput == null) liveInput?.close()
+            liveInput = null
+        }
         session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
         val old = port
         port = null
@@ -202,11 +253,17 @@ class WatchSession internal constructor(
         failPending("Watch closed")
     }
 
-    private fun <T> request(command: WatchCommand?, decode: (Any) -> T): CompletableFuture<T> {
+    private fun <T> request(
+        command: WatchCommand?,
+        stillAuthorized: () -> Boolean = { true },
+        readKind: String = "read",
+        decode: (Any) -> T,
+    ): CompletableFuture<T> {
         checkMainThread()
         val reply = CompletableFuture<T>()
         val current = port
         if (current == null || !started || !available() || pending != null ||
+            !runCatching(stillAuthorized).getOrDefault(false) ||
             !permitted(if (command == null) WatchAction.READ else WatchAction.VIEW)) {
             reply.completeExceptionally(IllegalStateException("Watch is unavailable"))
             return reply
@@ -216,12 +273,13 @@ class WatchSession internal constructor(
         val event = WatchAuditEvent(command?.operation, command?.items?.size ?: 0, applied = false)
         val dispatch = command?.let { WatchDispatch { audit.record(event.copy(phase = WatchAuditPhase.ATTEMPT)) } }
         pending = Pending(id, event, dispatch,
-            { reply.complete(decode(it)) }, { reply.completeExceptionally(it) }, { reply.isCancelled }, timeout)
+            { reply.complete(decode(it)) }, { reply.completeExceptionally(it) },
+            { reply.isCancelled }, stillAuthorized, timeout)
         reply.whenComplete { _, _ ->
             if (reply.isCancelled) handler.post { if (pending?.id == id) pause() }
         }
         handler.postDelayed(timeout, if (dispatch == null) 2_000 else 6_000)
-        val message = JSONObject().put("type", if (dispatch == null) "read" else "prepare-view").put("request", id)
+        val message = JSONObject().put("type", if (dispatch == null) readKind else "prepare-view").put("request", id)
         command?.let { message.put("command", it.toJson()) }
         if (!send(current, message)) pause()
         return reply
@@ -236,6 +294,7 @@ class WatchSession internal constructor(
     }
 
     private fun pauseControls() {
+        liveInput?.state?.pause()
         started = false
         failPending("Watch paused")
     }
@@ -244,7 +303,8 @@ class WatchSession internal constructor(
         runCatching { current.postMessage(message) }.isSuccess
 
     private fun available(): Boolean = !closed && view.session === session && session.isOpen &&
-        view.isAttachedToWindow && view.isShown && view.isEnabled && view.hasWindowFocus() && isWatching()
+        view.isAttachedToWindow && view.isShown && view.isEnabled && view.hasWindowFocus() &&
+        (view is WatchGeckoView || liveInput?.isCurrent() == true) && isWatching()
 
     private fun permitted(action: WatchAction): Boolean = policy.permits(documentOrigin, session.settings.usePrivateMode, action)
 
@@ -252,6 +312,34 @@ class WatchSession internal constructor(
         private const val EXTENSION_ID = "watch-view@lemma.invalid"
         private const val NATIVE_APP = "lemma.watch_view"
         private const val SETTINGS_APP = "lemma.watch_settings"
+        private val liveMounts = WeakHashMap<GeckoView, Unit>()
+        private val installations = WeakHashMap<GeckoRuntime, GeckoResult<WebExtension>>()
+
+        /** Reuse the personal runtime's installed filters, settings delegate and network audit sink. */
+        fun extensionForLive(view: GeckoView): GeckoResult<WebExtension> {
+            checkMainThread()
+            require(view.session?.settings?.usePrivateMode == false)
+            val runtime = BrowserRuntime.engine(view.context, BrowserProfile.Personal)
+            return installations[runtime] ?: install(runtime)
+        }
+
+        /**
+         * Mount the existing guarded Watch overlay actor on the Companion's selected GeckoView.
+         * The authenticated Live host supplies current listening and site policy and closes on Stop.
+         */
+        @JvmOverloads
+        fun attachLive(
+            view: GeckoView,
+            ownerWindow: Window,
+            extension: WebExtension,
+            isListening: () -> Boolean,
+            audit: WatchAudit,
+            policy: WatchPolicy,
+            companionPanel: View? = null,
+            companionMenuOpen: () -> Boolean = { false },
+            sharedInput: LiveWatchInput? = null,
+        ): WatchSession = WatchSession(view, extension, isListening, audit, policy, ::watchOrigin, ownerWindow,
+            companionPanel, companionMenuOpen, sharedInput)
 
         /** Installs runtime-wide saved filters. Ordinary tabs can read them without attaching Watch. */
         fun install(
@@ -268,6 +356,7 @@ class WatchSession internal constructor(
             val saved = filters.toList()
             val controller = runtime.webExtensionController
             val result = GeckoResult<WebExtension>()
+            installations[runtime] = result
             val main = Handler(Looper.getMainLooper())
             controller.ensureBuiltIn(asset, EXTENSION_ID).accept({ installed ->
                 main.post {
@@ -275,13 +364,17 @@ class WatchSession internal constructor(
                         val extension = checkNotNull(installed)
                         // Built-ins regain this permission on reload unless the manifest forbids it.
                         check(!extension.metaData.allowedInPrivateBrowsing) { "Watch must not run in private tabs" }
-                        extension.setMessageDelegate(SettingsDelegate(saved, networkAudit), SETTINGS_APP)
+                        if (installations[runtime] === result) {
+                            extension.setMessageDelegate(SettingsDelegate(saved, networkAudit), SETTINGS_APP)
+                        }
                         result.complete(extension)
                     } catch (failure: RuntimeException) {
+                        if (installations[runtime] === result) installations.remove(runtime)
                         result.completeExceptionally(failure)
                     }
                 }
             }, { failure ->
+                if (installations[runtime] === result) installations.remove(runtime)
                 result.completeExceptionally(failure ?: IllegalStateException("Watch extension installation failed"))
             })
             return result

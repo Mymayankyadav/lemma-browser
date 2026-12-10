@@ -1,13 +1,13 @@
 {
   "manifest_version": 2,
   "name": "Lemma Watch fixture",
-  "version": "1.6",
+  "version": "1.6.1",
   "incognito": "not_allowed",
   "browser_specific_settings": { "gecko": { "id": "watch-view@lemma.invalid" } },
   "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent", "webRequest", "webRequestBlocking", "<all_urls>"],
   "background": { "page": "background.html", "persistent": true },
   "content_scripts": [{
-    "matches": ["http://127.0.0.1/bf4-watch.html*"],
+    "matches": ["http://127.0.0.1/bf4-watch.html*", "https://bf4-passkey.localhost/b35-live-results.html"],
     "all_frames": false,
     "run_at": "document_start",
     "css_origin": "user",
