@@ -2,16 +2,11 @@
 package org.lemma.browser.sample;
 
 import android.app.Instrumentation;
-import android.test.ActivityInstrumentationTestCase2;
 import java.util.function.Consumer;
 
 /** Device entry points for the live site controls and Browser settings. */
 @SuppressWarnings("deprecation")
-public final class B32FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
-    public B32FixtureTest() {
-        super(MainActivity.class);
-    }
-
+public final class B32FixtureTest extends GuardedBrowserFixtureTest {
     public void testB32CameraSettingDeniesLiveFixture() throws Exception {
         withFreshTabs(B32BrowserFixture::verifyCamera);
     }

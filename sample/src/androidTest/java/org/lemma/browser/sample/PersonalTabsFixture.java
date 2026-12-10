@@ -51,21 +51,21 @@ final class PersonalTabsFixture {
         return new File(context.getNoBackupFilesDir(), "manual-personal-tabs.v1");
     }
 
-    static void withReaderTabs(Instrumentation instrumentation, Activity taskRoot, Check check) throws Exception {
+    static void withPageToolsCatalogue(Instrumentation instrumentation, Activity taskRoot, Check check) throws Exception {
         Context context = instrumentation.getTargetContext();
         var browser = new AtomicReference<MainActivity>();
         try (AutoCloseable cleanup = () -> {
             taskRoot.runOnUiThread(taskRoot::finishAndRemoveTask);
             // Both destruction callbacks must finish before we reset the Personal store.
-            awaitReaderWindow(taskRoot, () -> taskRoot.isDestroyed() &&
-                    (browser.get() == null || browser.get().isDestroyed()), "destroy the Reader fixture task");
+            awaitWindow(taskRoot, () -> taskRoot.isDestroyed() &&
+                    (browser.get() == null || browser.get().isDestroyed()), "destroy the page-tools catalogue task");
             reset(context);
         }) {
             reset(context);
             // The standard-launch root owns this task even if another singleTop browser survived
             // a font-scale change. Only this launch can satisfy our monitor.
-            awaitReaderWindow(taskRoot, taskRoot::hasWindowFocus, "focus the Reader fixture task");
-            String action = "org.lemma.browser.sample.READER_FIXTURE." + UUID.randomUUID();
+            awaitWindow(taskRoot, taskRoot::hasWindowFocus, "focus the page-tools fixture task");
+            String action = "org.lemma.browser.sample.PAGE_TOOLS_FIXTURE." + UUID.randomUUID();
             Intent intent = new Intent(action).setClass(taskRoot, MainActivity.class);
             var monitor = instrumentation.addMonitor(new IntentFilter(action), null, false);
             try {
@@ -77,14 +77,14 @@ final class PersonalTabsFixture {
                 instrumentation.removeMonitor(monitor);
             }
             MainActivity activity = browser.get();
-            assertNotNull("Android did not create the Reader fixture browser", activity);
-            assertEquals("The Reader browser must belong to the fixture task", taskRoot.getTaskId(), activity.getTaskId());
+            assertNotNull("Android did not create the page-tools catalogue browser", activity);
+            assertEquals("The catalogue must belong to the fixture task", taskRoot.getTaskId(), activity.getTaskId());
             awaitCatalogueTitle(instrumentation, activity);
             check.run(activity, context, snapshot(context));
         }
     }
 
-    private static void awaitReaderWindow(Activity taskRoot, BooleanSupplier condition, String stage) throws Exception {
+    static void awaitWindow(Activity taskRoot, BooleanSupplier condition, String stage) throws Exception {
         long deadline = SystemClock.elapsedRealtime() + 15_000;
         do {
             var state = new FutureTask<>(condition::getAsBoolean);
@@ -100,6 +100,8 @@ final class PersonalTabsFixture {
     }
 
     static void reset(Context context) throws IOException {
+        // A timed-out fixture can unwind after the runner has opened the next fixture's store.
+        if (FixtureDeadline.currentWorkerExpired()) return;
         // Both files belong to the disposable sample app. Room can restore the legacy snapshot.
         Files.deleteIfExists(snapshot(context).toPath());
         for (String suffix : new String[] {"", "-wal", "-shm", "-journal"}) {

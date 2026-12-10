@@ -30,7 +30,6 @@ import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.MediaStore;
-import android.test.ActivityInstrumentationTestCase2;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.InputDevice;
@@ -58,6 +57,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.ArrayDeque;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -84,14 +84,10 @@ import org.lemma.browser.shell.features.PrivateMediaPlaybackService;
 import org.lemma.browser.shell.pagetools.NarrationCommands;
 
 @SuppressWarnings("deprecation")
-public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
+public class FixtureTest extends GuardedBrowserFixtureTest {
     private static final String CATALOGUE = "http://127.0.0.1:8765/";
     private static final String COOKIES = CATALOGUE + "b6/";
     private static final String STRICT_PRIVATE_TITLE = "Strict private browsing";
-
-    public FixtureTest() {
-        super(MainActivity.class);
-    }
 
     public void testB38VisibleResearchPausesOnTouchBubbleLeaveAndLock() {
         B38ResearchFixture.run(getActivity(), getInstrumentation());
@@ -521,7 +517,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
 
     public void testB31ReaderFindZoomAndQrAccessibility() throws Exception {
         try (AutoCloseable fontScale = B30MenuFixture.largeText(getInstrumentation())) {
-            PersonalTabsFixture.withReaderTabs(getInstrumentation(), launchPageToolsHost(), (activity, context, snapshot) -> {
+            PersonalTabsFixture.withPageToolsCatalogue(getInstrumentation(), launchPageToolsHost(), (activity, context, snapshot) -> {
                 String article = CATALOGUE + "b31-reader.html";
                 enterAddress(activity, article);
                 awaitManualTitle(activity, "The library on the hill");
@@ -666,29 +662,87 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB31NarrationControlsUseTheB9ServiceWithTheScreenOff() throws Exception {
-        // Exercise the launch with a previous instance still at the top of a task.
-        Activity existing = launchPageToolsHost();
-        try {
-            awaitActivityFocus(existing, "open the existing fixture window");
-            Activity activity = launchPageToolsHost();
+        PersonalTabsFixture.withPageToolsCatalogue(getInstrumentation(), launchPageToolsHost(),
+                (catalogue, context, snapshot) -> withNarrationTasks(catalogue, this::verifyScreenOffNarration));
+    }
+
+    public void testB31NarrationFailureReturnsToTheCatalogue() throws Exception {
+        PersonalTabsFixture.withPageToolsCatalogue(getInstrumentation(), launchPageToolsHost(), (catalogue, context, snapshot) -> {
+            var windows = new ArrayList<Activity>();
+            var injected = new AssertionError("Injected narration fixture failure while asleep");
+            var power = catalogue.getSystemService(PowerManager.class);
             try {
-                assertTrue("Narration must own a fresh task", existing.getTaskId() != activity.getTaskId());
-                verifyScreenOffNarration(activity, existing);
-            } finally {
-                getInstrumentation().runOnMainSync(activity::finishAndRemoveTask);
+                withNarrationTasks(catalogue, (activity, existing) -> {
+                    windows.add(existing);
+                    windows.add(activity);
+                    setNarrationDisplay(power, false);
+                    throw injected;
+                });
+                fail("The original narration assertion must reach the caller");
+            } catch (AssertionError failure) {
+                if (failure != injected || failure.getSuppressed().length != 0) throw failure;
             }
-        } finally {
-            getInstrumentation().runOnMainSync(existing::finishAndRemoveTask);
+            assertEquals(2, windows.size());
+            for (Activity window : windows) {
+                assertTrue("Both narration windows must be destroyed", window.isDestroyed());
+            }
+            assertTrue("The fixture must wake the device after a failure", power.isInteractive());
+            assertFalse("The catalogue must be unlocked", catalogue.getSystemService(KeyguardManager.class).isKeyguardLocked());
+            if (!activityHasFocus(catalogue)) {
+                fail("The catalogue must have focus after a failure: " + fixtureWindowState(catalogue, getInstrumentation()));
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface NarrationCheck {
+        void run(Activity activity, Activity existing) throws Exception;
+    }
+
+    private void withNarrationTasks(MainActivity catalogue, NarrationCheck check) throws Exception {
+        // A failure in either narration window must still return to the real catalogue behind them.
+        try (AutoCloseable restoreCatalogue = () -> {
+            restoreNarrationWindow(catalogue, catalogue.getSystemService(PowerManager.class),
+                    "Restore the catalogue after closing both narration tasks");
+            PersonalTabsFixture.awaitCatalogueTitle(getInstrumentation(), catalogue);
+        }) {
+            Activity existing = launchPageToolsHost();
+            try (AutoCloseable closeExisting = () -> finishNarrationTask(existing)) {
+                assertTrue("The other narration window must own a separate task", catalogue.getTaskId() != existing.getTaskId());
+                awaitActivityFocus(existing, "open the existing fixture window");
+                Activity activity = launchPageToolsHost();
+                try (AutoCloseable closeActivity = () -> finishNarrationTask(activity)) {
+                    assertTrue("Narration must own a fresh task", existing.getTaskId() != activity.getTaskId());
+                    assertTrue("Narration must leave the catalogue in its own task", catalogue.getTaskId() != activity.getTaskId());
+                    awaitActivityFocus(activity, "start the Reader narration fixture");
+                    var display = activity.getSystemService(PowerManager.class);
+                    // The synthetic narrator has no audio device to keep the CPU running
+                    // during a screen-off pause or while recovering from an assertion.
+                    var controls = display.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lemma:ReaderNotificationFixture");
+                    controls.acquire();
+                    try (AutoCloseable release = controls::release;
+                         AutoCloseable restore = () -> restoreNarrationWindow(activity, display,
+                                 "Restore the browser window after screen-off narration")) {
+                        check.run(activity, existing);
+                    }
+                }
+            }
         }
+    }
+
+    private void finishNarrationTask(Activity activity) throws Exception {
+        activity.runOnUiThread(activity::finishAndRemoveTask);
+        PersonalTabsFixture.awaitWindow(activity, activity::isDestroyed, "finish a narration task");
     }
 
     private Activity launchPageToolsHost() {
         var instrumentation = getInstrumentation();
         Context context = instrumentation.getTargetContext();
-        var intent = new Intent(context, B31PageToolsHostActivity.class)
+        String action = "org.lemma.browser.sample.PAGE_TOOLS_HOST." + UUID.randomUUID();
+        var intent = new Intent(context, B31PageToolsHostActivity.class).setAction(action)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
                         | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
-        var monitor = instrumentation.addMonitor(B31PageToolsHostActivity.class.getName(), null, false);
+        var monitor = instrumentation.addMonitor(new IntentFilter(action), null, false);
         try {
             context.startActivity(intent);
             Activity activity = monitor.waitForActivityWithTimeout(15_000);
@@ -700,7 +754,6 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     private void verifyScreenOffNarration(Activity activity, Activity otherWindow) throws Exception {
-        awaitActivityFocus(activity, "start the Reader narration fixture");
         var privateService = activity.getPackageManager().getServiceInfo(
                 new ComponentName(activity, PrivateMediaPlaybackService.class), 0);
         assertFalse(privateService.exported);
@@ -714,13 +767,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             @Override public void stop() { notification.clear(this); operations.add("stop"); }
         };
         var display = activity.getSystemService(PowerManager.class);
-        // The synthetic narrator has no audio device. Keep the guest CPU running to send the next
-        // notification action even while playback is paused and the display remains asleep.
-        var controls = display.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lemma:ReaderNotificationFixture");
-        controls.acquire();
-        try (AutoCloseable release = controls::release;
-             AutoCloseable stop = () -> getInstrumentation().runOnMainSync(commands::stop);
-             AutoCloseable restore = () -> restoreNarrationWindow(activity, display)) {
+        try (AutoCloseable stop = () -> getInstrumentation().runOnMainSync(commands::stop)) {
             getInstrumentation().runOnMainSync(() -> notification.started(commands, title));
             awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
             // Waking the device unlocks whichever task was on top. Exercise the case
@@ -745,17 +792,19 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
-    private void restoreNarrationWindow(Activity activity, PowerManager display) throws IOException {
-        setNarrationDisplay(display, true);
+    private void restoreNarrationWindow(Activity activity, PowerManager display, String stage) throws IOException {
+        if (!display.isInteractive()) setNarrationDisplay(display, true);
         long deadline = SystemClock.elapsedRealtime() + 15_000;
         var keyguard = activity.getSystemService(KeyguardManager.class);
         try (var command = getInstrumentation().getUiAutomation().executeShellCommand("wm dismiss-keyguard")) {
             while (keyguard.isKeyguardLocked() && SystemClock.elapsedRealtime() < deadline) {
                 SystemClock.sleep(50);
             }
-            assertFalse("The browser must be unlocked after narration", keyguard.isKeyguardLocked());
+            if (keyguard.isKeyguardLocked()) {
+                fail(stage + ": keyguard remained locked (" + fixtureWindowState(activity, getInstrumentation()) + ")");
+            }
         }
-        focusNarrationTask(activity, deadline, "Restore the browser window after screen-off narration");
+        focusNarrationTask(activity, deadline, stage);
     }
 
     private void focusNarrationTask(Activity activity, long deadline, String stage) throws IOException {
@@ -2595,13 +2644,21 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         return focused.get();
     }
 
-    static String fixtureWindowState(Activity activity, Instrumentation instrumentation) {
-        var power = activity.getSystemService(PowerManager.class);
-        var keyguard = activity.getSystemService(KeyguardManager.class);
+    static String fixtureWindowState(Context context, Instrumentation instrumentation) {
+        return fixtureWindowState(context, instrumentation, ignored -> {});
+    }
+
+    static String fixtureWindowState(Context context, Instrumentation instrumentation,
+            java.util.function.Consumer<String> partial) {
+        var power = context.getSystemService(PowerManager.class);
+        var keyguard = context.getSystemService(KeyguardManager.class);
+        String display = "interactive=" + power.isInteractive();
+        partial.accept(display);
+        display += ", keyguardLocked=" + keyguard.isKeyguardLocked();
+        partial.accept(display + ", activeWindow=pending");
         var root = instrumentation.getUiAutomation().getRootInActiveWindow();
         String active = root == null ? "none" : root.getPackageName() + "/" + root.getClassName();
-        return "interactive=" + power.isInteractive() + ", keyguardLocked=" + keyguard.isKeyguardLocked()
-                + ", activeWindow=" + active;
+        return display + ", activeWindow=" + active;
     }
 
     private void awaitActivityFocus(Activity activity, String stage) {

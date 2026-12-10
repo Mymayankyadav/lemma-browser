@@ -8,6 +8,10 @@ The unfiltered run on `0253c5af` passed eight browser-core tests and the first 4
 
 On `872612fd`, the Hindi/PDF, screen-off narration and pinned-shortcut cases passed. The fourth case, `testB31ReaderFindZoomAndQrAccessibility`, stalled until CI interrupted the run. It now starts the real Personal browser in a fixture-owned Android task, confirms that task's identity, and waits for its destruction before resetting tab storage. The fixture waits for the persisted font scale and the applied configuration. Its menu and tab clicks still require the main queue to become idle, with a deadline that reports the selected control and the main thread's stack. [Four-case device result](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48449465721/job/148821703825)
 
+The narration fixture keeps a real Personal catalogue open behind its two temporary tasks. Unlocking can leave another task in front, so cleanup focuses the original task by ID, closes both temporary tasks, waits for their activities to be destroyed, and checks the catalogue's focus and Gecko page title. `testB31NarrationFailureReturnsToTheCatalogue` injects an assertion while the display is asleep and verifies that the original assertion reaches the caller after cleanup. Focus failures report the display, keyguard and active window.
+
+The four classes in the sample's automated fixture suite now have a four-minute deadline for setup and the test body, plus a separate 15-second deadline for teardown. A timeout reports the fixture and Android main-thread stacks. Window diagnostics have their own two-second deadline. The JVM regressions in `FixtureDeadlineTest` exercise an uninterruptible launch followed by another test, and a hung teardown after a primary assertion.
+
 | Member | PR | Member head |
 | --- | --- | --- |
 | BB42 · Payment handover race | #44 | 6b34def |
