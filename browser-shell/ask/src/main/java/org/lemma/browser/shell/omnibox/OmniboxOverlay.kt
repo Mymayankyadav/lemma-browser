@@ -36,7 +36,9 @@ import android.widget.TextView
 import android.widget.Toast
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.AddressBarInput
+import org.lemma.browser.shell.ask.CompanionEntry
 import org.lemma.browser.shell.ask.addressBarInput
+import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.features.geckoWebAddress
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.webAddress
@@ -71,6 +73,8 @@ internal class OmniboxOverlay(
     private var position = AddressBarPosition.BOTTOM
     private var chipScope = SuggestionScope.ALL
     private var hooks = OmniboxHostHooks()
+    private var companion: CompanionEntry? = null
+    private val openAsk: ((String) -> Unit)? get() = hooks.onAsk ?: companion?.open
     private var hostProviders = emptyList<SuggestionProvider>()
     private var currentAddress: String? = null
     private var returnFocus: View? = null
@@ -163,6 +167,7 @@ internal class OmniboxOverlay(
     }
     val view = FrameLayout(activity).apply {
         id = R.id.omnibox_overlay
+        setTag(R.id.companion_omnibox, this@OmniboxOverlay)
         visibility = View.GONE
         setBackgroundColor(0x66000000)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -288,6 +293,24 @@ internal class OmniboxOverlay(
         }
     }
 
+    fun setCompanion(entry: CompanionEntry?) {
+        if (closed || privateMode) return
+        companion = entry
+        askActions?.companionEntry = entry?.let { it.copy(open = { question -> openHook { it.open(question) } }) }
+        if (isShowing) {
+            updateControls()
+            refresh(typedText(), allowInline = false)
+        }
+    }
+
+    fun personalTabs(): List<OmniboxTab> = if (privateMode || closed) emptyList() else tabs().filterNot(OmniboxTab::privateMode)
+
+    fun selectPersonalTab(id: String): Boolean {
+        if (personalTabs().none { it.id == id }) return false
+        selectTab(id)
+        return true
+    }
+
     fun setSuggestionProviders(providers: List<SuggestionProvider>) {
         hostProviders = if (privateMode) emptyList() else providers.filter { it.scope in HOST_SCOPES }
         if (isShowing) {
@@ -327,7 +350,8 @@ internal class OmniboxOverlay(
             }
         }
         // B18's explicit Ask controls still classify their own draft. Scoped lookups keep text in their scope.
-        onQueryChanged(query.text.takeIf { !privateMode && query.scope in setOf(SuggestionScope.ALL, SuggestionScope.ASK) }.orEmpty())
+        val askText = if (query.scope == SuggestionScope.ASK && query.scopedByPrefix) raw else query.text
+        onQueryChanged(askText.takeIf { !privateMode && query.scope in setOf(SuggestionScope.ALL, SuggestionScope.ASK) }.orEmpty())
         sections = emptyList()
         rows.removeAllViews()
         results.resetPosition()
@@ -355,7 +379,7 @@ internal class OmniboxOverlay(
                 !privateMode && preferences.searchSuggestionsEnabled && preferences.searchEngine == selectedEngine
             }))
             addAll(hostProviders)
-            hooks.onAsk?.let { add(HostActionSuggestions(SuggestionScope.ASK, R.string.omnibox_ask, it)) }
+            openAsk?.let { add(HostActionSuggestions(SuggestionScope.ASK, R.string.omnibox_ask, it)) }
             hooks.onCommand?.let { add(HostActionSuggestions(SuggestionScope.COMMANDS, R.string.omnibox_run_command, it)) }
         }
     }
@@ -431,7 +455,7 @@ internal class OmniboxOverlay(
         val complete = completion?.takeIf { it.text == field.text.toString() }
         val input = complete?.text?.take(complete.suffixStart) ?: field.text.toString()
         val query = omniboxQuery(input, chipScope)
-        submit(submitOmnibox(query, complete, sections, allowPrefixedAsk = !privateMode && hooks.onAsk != null))
+        submit(submitOmnibox(query, complete, sections, allowPrefixedAsk = !privateMode && openAsk != null))
     }
 
     private fun submit(submission: OmniboxSubmission) = when (submission) {
@@ -455,7 +479,7 @@ internal class OmniboxOverlay(
                         ?: run { field.error = activity.getString(R.string.omnibox_search_engine_unavailable) }
                 }
             }
-            is SuggestionAction.Ask -> hooks.onAsk?.takeIf { !privateMode && addressBarInput(action.question) is AddressBarInput.Ask }
+            is SuggestionAction.Ask -> openAsk?.takeIf { !privateMode && addressBarInput(action.question) is AddressBarInput.Ask }
                 ?.let { openHook { it(action.question) } }
             SuggestionAction.SearchImage -> hooks.onSearchImage?.let(::openHook)
             is SuggestionAction.Host -> if (!privateMode) openHook(action.open)
@@ -519,7 +543,7 @@ internal class OmniboxOverlay(
         SuggestionScope.ALL, SuggestionScope.TABS -> true
         SuggestionScope.BOOKMARKS, SuggestionScope.HISTORY -> !privateMode
         SuggestionScope.LEMMA, SuggestionScope.MONEY -> !privateMode && hostProviders.any { it.scope == scope }
-        SuggestionScope.ASK -> !privateMode && hooks.onAsk != null
+        SuggestionScope.ASK -> !privateMode && openAsk != null
         else -> false
     }
 

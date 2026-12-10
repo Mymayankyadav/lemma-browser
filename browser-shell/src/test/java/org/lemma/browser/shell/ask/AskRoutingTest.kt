@@ -8,6 +8,26 @@ import org.lemma.browser.shell.features.geckoWebAddress
 import java.net.URI
 
 class AskRoutingTest {
+    @Test fun ordinaryQuestionsKeepBothProviderDraftsWithoutCompanionTransport() {
+        val input = AddressBarInput.Ask("Which plan costs less?")
+        assertEquals(AskAction.PROVIDERS, askAction(input, attached = false, installed = false, canSend = false))
+        assertEquals(AskAction.PROVIDERS, askAction(input, attached = false, installed = true, canSend = false))
+        assertEquals(AskAction.ATTACHED, askAction(input, attached = true, installed = true, canSend = true))
+        assertEquals(AskAction.COMPANION, askAction(input, attached = false, installed = true, canSend = true))
+        val explicit = input.copy(companion = true)
+        assertEquals(AskAction.COMPANION, askAction(explicit, attached = false, installed = true, canSend = false))
+        assertNull(askAction(explicit, attached = false, installed = false, canSend = false))
+    }
+
+    @Test fun explicitAtAskIsReservedForTheCompanion() {
+        val question = "@ask What does this say?"
+        val route = AddressBarInput.Ask(question, companion = true)
+        assertEquals(route, addressBarInput(question))
+        assertEquals(route, addressBarSubmission(question))
+        assertEquals(AddressBarInput.Ask("@ask", companion = true), addressBarSubmission("@ask"))
+        assertNull(ownerMessage("synthetic-watch", route))
+    }
+
     @Test fun webAddressesAndLocalDevHostsNavigate() {
         assertEquals(AddressBarInput.Web("https://example.invalid/a"), addressBarInput(" example.invalid/a "))
         assertEquals(AddressBarInput.Web("http://intranet"), addressBarInput("http://intranet"))

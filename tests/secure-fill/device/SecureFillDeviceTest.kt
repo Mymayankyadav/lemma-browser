@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.os.SystemClock
 import android.util.SparseArray
 import android.view.KeyEvent
+import android.view.WindowManager
 import android.view.autofill.AutofillValue
 import org.json.JSONObject
 import org.lemma.browser.agent.DriveGeckoView
@@ -259,8 +260,12 @@ class SecureFillDeviceTest : GuardedBrowserFixtureTest() {
     private fun withFixture(path: String, password: Boolean = false, verify: (GeckoDriveBrowser, URI, ElementRef) -> Unit) {
         val owner = activity
         val device = instrumentation
+        device.ui { owner.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        await("the SecureFill fixture window to receive focus") { device.ui(owner::hasWindowFocus) }
         val html = device.context.assets.open("fill.html").use { it.readBytes() }
+        val pageRequested = CountDownLatch(1)
         val fixture = SecureFillFixtureServer(html) { route ->
+            if (route == path) pageRequested.countDown()
             if (route.startsWith("/edit-done?private=")) {
                 editorRefusedPrivately.complete(route == "/edit-done?private=true")
             }
@@ -300,11 +305,18 @@ class SecureFillDeviceTest : GuardedBrowserFixtureTest() {
                 try {
                     var target: ElementRef? = null
                     val kind = if (password) "password" else "code"
-                    await("the mapped $kind field at $path") {
+                    var lastRead = "pending"
+                    await("the mapped $kind field at $path", {
+                        val available = device.ui(browser::isAvailable)
+                        " (requested=${pageRequested.count == 0L}, available=$available, lastRead=$lastRead)"
+                    }) {
                         val snapshot = runCatching {
                             device.ui { browser.read(PageRead(PageScope.PAGE)) }.get(4, TimeUnit.SECONDS).data
+                        }.onFailure { failure ->
+                            lastRead = (failure.cause ?: failure).javaClass.simpleName
                         }.getOrNull()
                         if (snapshot != null) {
+                            lastRead = "${snapshot.getJSONArray("elements").length()} elements"
                             val field = if (password) mappedField(snapshot, "name", "Password field")
                             else mappedField(snapshot, "autocomplete", "one-time-code")
                             if (field != null) target = ElementRef(snapshot.getString("id"), field.getString("ref"))
@@ -327,13 +339,13 @@ class SecureFillDeviceTest : GuardedBrowserFixtureTest() {
             .firstOrNull { it.optString("role") == "textbox" && it.optString(key) == value }
     }
 
-    private fun await(stage: String, ready: () -> Boolean) {
+    private fun await(stage: String, onTimeout: () -> String = { "" }, ready: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 20_000
         do {
             if (ready()) return
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
-        error("Timed out waiting for $stage")
+        error("Timed out waiting for $stage${onTimeout()}")
     }
 
     private fun Bitmap.readAndRecycle(): IntArray = try {

@@ -3,20 +3,26 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 package org.lemma.browser.sample
 
-import android.content.Intent
 import android.content.ActivityNotFoundException
-import android.content.res.Configuration
+import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lemma.browser.agent.watch.WatchAudit
+import org.lemma.browser.agent.watch.WatchPolicy
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuAction
@@ -24,23 +30,40 @@ import org.lemma.browser.shell.MenuGroup
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroup
-import org.lemma.browser.shell.settings.BrowserActivityActions
+import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.companion.CompanionDefault
+import org.lemma.browser.shell.companion.CompanionFilePicker
+import org.lemma.browser.shell.companion.CompanionHost
+import org.lemma.browser.shell.companion.CompanionProtectedSurfaces
 import org.lemma.browser.shell.media.MediaSaveAttachment
 import org.lemma.browser.shell.media.MediaSaveHooks
 import org.lemma.browser.shell.provenance.BrowserProvenance
 import org.lemma.browser.shell.provenance.ProvenanceActions
 import org.lemma.browser.shell.provenance.ProvenanceSelection
+import org.lemma.browser.shell.settings.AskSharing
+import org.lemma.browser.shell.settings.BrowserActivityActions
+import org.lemma.browser.shell.settings.BrowserPreferences
+import org.lemma.browser.shell.settings.BrowserSettingsHost
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
+internal const val COMPANION_DRAFTS_FIXTURE = "org.lemma.browser.sample.COMPANION_DRAFTS_FIXTURE"
 internal const val DRIVE_FIXTURE_WINDOW = "org.lemma.browser.sample.DRIVE_FIXTURE_WINDOW"
 
 class MainActivity : ComponentActivity() {
-    private lateinit var tray: ManualTabView
-    private var mediaSave: MediaSaveAttachment? = null
-    internal val mediaSaveHooks = MediaSaveHooks()
+    internal val tray: ManualTabView get() = companion.browser
+    internal lateinit var companion: CompanionBrowser
+        private set
+    internal var companionFixture: SampleCompanion? = null
+        private set
     private var aiFixture: AiFixturePanel? = null
     private var researchFixture: B38ResearchSamplePanel? = null
     internal val researchTabTray: ManualTabView get() = tray
+    private val aiSettings by lazy { getSharedPreferences("sample-browser-ai", MODE_PRIVATE) }
+    private var picked: ((Uri?) -> Unit)? = null
+    private val photo = registerForActivityResult(ActivityResultContracts.PickVisualMedia(), ::picked)
+    private val pdf = registerForActivityResult(ActivityResultContracts.OpenDocument(), ::picked)
+    private var mediaSave: MediaSaveAttachment? = null
+    internal val mediaSaveHooks = MediaSaveHooks()
     private var provenance: BrowserProvenance? = null
     private val chooseImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { provenance?.findSource(ProvenanceSelection.File(it)) }
@@ -56,22 +79,51 @@ class MainActivity : ComponentActivity() {
             setContentView(FrameLayout(this))
             return
         }
-        val privateAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
-        val fixtureAvailable = privateAvailable && debuggable
+        val fixtureAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && debuggable
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
             setText(R.string.open_private_fixture)
             isAllCaps = false
             setOnClickListener { openFixture("org.lemma.browser.core.PrivateBrowserFixtureActivity") }
         }) else emptyList()
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
-        val provenanceStore = if (fixtureAvailable) SampleProvenanceStore(this) else null
-        tray = ManualTabView.personal(this, CATALOGUE, privateEntry, b6Fixture + listOfNotNull(aiFixture))
+        companionFixture = if (fixtureAvailable && !intent.getBooleanExtra(COMPANION_DRAFTS_FIXTURE, false)) SampleCompanion() else null
+        val fixture = companionFixture
+        val preferences = BrowserPreferences.from(this)
+        val host = CompanionHost(
+            transport = fixture,
+            contextDefault = {
+                when (preferences[BrowserPreferences.AskShares]) {
+                    AskSharing.NOTHING -> CompanionDefault.NOTHING
+                    AskSharing.SELECTION -> CompanionDefault.SELECTION
+                    AskSharing.VISIBLE_TEXT -> CompanionDefault.VISIBLE_TEXT
+                    AskSharing.PAGE_MAP -> CompanionDefault.PAGE_MAP
+                }
+            },
+            askOffForSite = { fixture != null && Uri.parse(it).host == "localhost" },
+            pickFile = { kind, receive ->
+                picked = receive
+                if (kind == CompanionFilePicker.PHOTO) {
+                    photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                } else pdf.launch(arrayOf("application/pdf"))
+            },
+            openChat = { fixture?.openChat(it) == true },
+            makeCard = { tab, answer -> saveAnswer("cards", "Card saved", tab.address, answer) },
+            saveToNotes = { tab, answer -> saveAnswer("notes", "Note saved", tab.address, answer) },
+            watchPolicy = WatchPolicy { origin, _ ->
+                fixture != null && Uri.parse(origin.value).host?.endsWith(".localhost") == true
+            },
+            watchAudit = fixture?.let { fake -> WatchAudit { fake.watchAudit.add(it) } },
+            protectedSurfaces = { fixture?.protectedSurfaces ?: CompanionProtectedSurfaces() },
+        )
+        companion = CompanionBrowser.personal(this, CATALOGUE, host, privateEntry, b6Fixture + listOfNotNull(aiFixture))
+        tray.setBrowserSettingsHost(BrowserSettingsHost(askSharingAvailable = true))
         mediaSave = MediaSaveAttachment(this, tray, mediaSaveHooks)
         researchFixture = if (fixtureAvailable && intent.getBooleanExtra("org.lemma.browser.sample.RESEARCH_FIXTURE", false)) {
             B38ResearchSamplePanel(this, tray, ::showCitedGroup)
         } else null
-        setContentView(researchFixture ?: tray)
+        setContentView(researchFixture ?: companion)
+        val provenanceStore = if (fixtureAvailable) SampleProvenanceStore(this) else null
         provenance = provenanceStore?.let { store ->
             tray.menuRegistry.register(MenuTarget.PAGE, MenuAction("sample.provenance.pick", MenuGroup.WITH_CLAUDE,
                 getString(R.string.provenance_pick_image)) { chooseImage.launch("image/*") })
@@ -87,7 +139,7 @@ class MainActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (researchFixture?.isShown == true || !tray.onBackPressed()) {
+                if (researchFixture?.isShown == true || (!companion.back() && !tray.onBackPressed())) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
                     isEnabled = true
@@ -96,6 +148,15 @@ class MainActivity : ComponentActivity() {
         })
         if (savedInstanceState == null) openExternalLink(intent)
     }
+
+    // The tray stays inside its Companion when another screen temporarily replaces the browser.
+    private fun contentRoot(view: View?): View? =
+        if (::companion.isInitialized && view === tray && tray.parent === companion) companion else view
+
+    override fun setContentView(view: View?) = super.setContentView(contentRoot(view))
+
+    override fun setContentView(view: View?, params: ViewGroup.LayoutParams?) =
+        super.setContentView(contentRoot(view), params)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -111,23 +172,34 @@ class MainActivity : ComponentActivity() {
         else Toast.makeText(this, R.string.browser_link_unavailable, Toast.LENGTH_SHORT).show()
     }
 
-    private fun browserActivityActions(): BrowserActivityActions? {
-        if (!::tray.isInitialized) return null
-        val browser: View = tray
-        return browser as? BrowserActivityActions
-    }
+    private fun browserActivityActions(): BrowserActivityActions? =
+        if (::companion.isInitialized) tray else null
 
     override fun onResume() {
         super.onResume()
         researchFixture?.setForeground(true)
+        if (::companion.isInitialized) companion.setOwnerVisible(true)
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =
-        if (::tray.isInitialized) tray.selectedPersonalTab() else null
+        if (::companion.isInitialized) tray.selectedPersonalTab() else null
+
+    private fun picked(uri: Uri?) {
+        val receive = picked
+        picked = null
+        receive?.invoke(uri)
+    }
+
+    private fun saveAnswer(key: String, message: String, address: String, answer: String) {
+        val saved = JSONArray(aiSettings.getString(key, "[]"))
+        saved.put(JSONObject().put("page", address).put("text", answer))
+        aiSettings.edit().putString(key, saved.toString()).apply()
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
 
     private fun showCitedGroup(group: TabGroup, addresses: List<String>): Boolean {
         if (!tray.openTabGroupAddresses(group, addresses)) return false
-        setContentView(tray)
+        setContentView(companion)
         return true
     }
 
@@ -138,6 +210,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         researchFixture?.setForeground(false)
         aiFixture?.stop()
+        if (::companion.isInitialized) companion.setOwnerVisible(false)
         provenance?.stop()
         super.onPause()
     }
@@ -159,7 +232,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
-        if (::tray.isInitialized) tray.onPictureInPictureModeChanged(inPictureInPictureMode)
+        if (::companion.isInitialized) {
+            companion.setBubble(inPictureInPictureMode)
+            tray.onPictureInPictureModeChanged(inPictureInPictureMode)
+        }
         researchFixture?.setBubble(inPictureInPictureMode)
     }
 
@@ -167,7 +243,7 @@ class MainActivity : ComponentActivity() {
         mediaSave?.close()
         researchFixture?.close()
         provenance?.close()
-        if (::tray.isInitialized) tray.close()
+        if (::companion.isInitialized) companion.close()
         super.onDestroy()
     }
 

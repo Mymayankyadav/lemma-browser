@@ -54,6 +54,11 @@ const lemmaPageMap = (() => {
   let liveRevision = 0;
   let sequence = 0;
   let refSequence = 0;
+  const companionRefs = new Map();
+  const companionValues = new Set();
+  let companionValueOverflow = false;
+  const companionTags = new Set('h1 h2 h3 h4 h5 h6 p ul ol li table thead tbody tr th td a code pre figure figcaption img'.split(' '));
+  let recentCompanionSelection = null;
 
   function tokens(serialized) {
     // Charge punctuation and non-ASCII bytes separately. Text is charged in runs of at most three.
@@ -245,6 +250,42 @@ const lemmaPageMap = (() => {
 
   function redactionSecrets(paint) {
     return credentialState(paint)?.secrets ?? null;
+  }
+
+  function companionSecrets(paint, baseline = redactionSecrets(paint)) {
+    if (!baseline || companionValueOverflow || !pagePrivacy.canInspectShadows()) return null;
+    const pending = [[document.documentElement][Symbol.iterator]()];
+    let inspected = 0;
+    while (pending.length && inspected < MAX_CREDENTIAL_NODES) {
+      const next = pending.at(-1).next();
+      if (next.done) {
+        pending.pop();
+        continue;
+      }
+      inspected++;
+      const node = next.value;
+      if (pagePrivacy.editable(node) || companionFieldReason(node) || node.matches('input[type="hidden" i]')) {
+        for (const value of pagePrivacy.secretValues(node)) {
+          if (node.localName === 'select' && inspected++ >= MAX_CREDENTIAL_NODES) return null;
+          if (!value || companionValues.has(value)) continue;
+          if (companionValues.size === MAX_SECRET_VALUES) {
+            companionValueOverflow = true;
+            return null;
+          }
+          companionValues.add(value);
+        }
+      }
+      if (node.childElementCount) pending.push(node.children[Symbol.iterator]());
+      const shadow = pagePrivacy.shadowTree(node);
+      if (shadow?.childElementCount) pending.push(shadow.children[Symbol.iterator]());
+      if (node.localName === 'template' && node.content.childElementCount) {
+        pending.push(node.content.children[Symbol.iterator]());
+      }
+      const frame = node.matches('iframe,frame') && node.contentDocument;
+      if (frame?.documentElement) pending.push([frame.documentElement][Symbol.iterator]());
+    }
+    if (pending.length) return null;
+    return [...new Set([...baseline, ...companionValues])].sort((a, b) => b.length - a.length);
   }
 
   function roleOf(element) {
@@ -1550,7 +1591,7 @@ const lemmaPageMap = (() => {
     });
   }
 
-  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false } = {}) {
+  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false } = {}) {
     // Capture fresh glyph evidence even after an asynchronous visibility probe.
     glyphInk.clear();
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
@@ -1558,7 +1599,9 @@ const lemmaPageMap = (() => {
     if (scope === 'element' && !anchor) throw new Error('missing-element');
     const credentials = credentialState('map');
     if (!credentials) throw new Error('page-redaction-unavailable');
-    const { secrets, historyRevision, liveRevision } = credentials;
+    const { historyRevision, liveRevision } = credentials;
+    const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
+    if (!secrets) throw new Error('page-redaction-unavailable');
     const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, []);
     const subtree = anchor && scan(anchor.node, anchor.frames);
     const runs = renderedRuns(nodes, secrets, false, limited);
@@ -1689,6 +1732,9 @@ const lemmaPageMap = (() => {
     for (const kind of ['::before', '::after']) {
       const style = owner.getComputedStyle(node, kind);
       if (style.display === 'none' || style.opacity === '0' || !style.content || ['none', 'normal'].includes(style.content)) continue;
+      // Gecko reports its alt-text fallback even when a decoded HTML image replaces it.
+      if (kind === '::before' && style.content === '-moz-alt-content' &&
+          node.namespaceURI === HTML_NAMESPACE && node.localName === 'img' && node.complete && node.naturalWidth > 0) continue;
       // CSSOM does not prove the nested marker's paint from the generated
       // list item's style. It can have ink even with an empty content string.
       if (isListItem(style)) yield { kind: '::marker', style };
@@ -1736,24 +1782,44 @@ const lemmaPageMap = (() => {
       /^(?:(?:content|padding|border)-box(?: 0px)?|0px)$/.test(style.overflowClipMargin || '0px');
   }
 
-  function screenshotMask(crop, readSnapshot) {
+  function screenshotMask(crop, readSnapshot, companion) {
     const credentials = credentialState('pixels');
     if (!credentials || readSnapshot !== undefined && !matchesCredentialSnapshot(readSnapshot, credentials)) return null;
-    const { secrets } = credentials;
+    const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
+    if (!secrets) return null;
     const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
     if (limited) return null;
     const view = viewport();
     let clip;
-    if (crop) {
+    if (companion) {
+      clip = companion.rect;
+    } else if (crop) {
       const item = currentTarget(crop.ref, crop.snapshot);
       clip = item && viewportRect(item.node, item.frames, view);
       if (!clip || !Array.isArray(crop.rect) || clip.some((coordinate, index) =>
         Math.fround(coordinate) !== Math.fround(crop.rect[index]))) return null;
     }
     const rectangles = [];
+    const reasons = [];
     const runs = renderedRuns(nodes, secrets, true);
     const inkEffects = new WeakMap();
     const transformsText = new WeakMap();
+    const scrollFrames = new WeakMap();
+    const scrollable = /^(auto|scroll|hidden|overlay)$/;
+    const canScrollIndependently = start => {
+      for (let node = start; node; node = parentOf(node)) {
+        if (node === document.scrollingElement) continue;
+        if (!scrollFrames.has(node)) {
+          const owner = pagePrivacy.ownerDocument(node);
+          const style = owner.defaultView.getComputedStyle(node);
+          scrollFrames.set(node,
+            (node === owner.scrollingElement || scrollable.test(style.overflowX)) && node.scrollWidth > node.clientWidth ||
+            (node === owner.scrollingElement || scrollable.test(style.overflowY)) && node.scrollHeight > node.clientHeight);
+        }
+        if (scrollFrames.get(node)) return true;
+      }
+      return false;
+    };
     const textCanDifferFromDom = start => {
       for (let element = start; element; element = parentOf(element)) {
         if (!transformsText.has(element)) {
@@ -1787,6 +1853,7 @@ const lemmaPageMap = (() => {
       return false;
     };
     const animations = document.getAnimations().filter(animation => animation.pending || animation.playState === 'running');
+    if (companion && animations.length) return null;
     const moving = new Set(animations.map(animation => animation.effect?.target));
     for (const animation of animations) {
       const effect = animation.effect;
@@ -1830,25 +1897,294 @@ const lemmaPageMap = (() => {
       const unprovedText = text ? pagePrivacy.plain(node.data) && textCanDifferFromDom(parentOf(node)) :
         isNativeButtonInput(node) && textCanDifferFromDom(node);
       if (unprovedText) return null;
-      const needsMask = privateInk || (text
+      const reason = companion && !text ? companionFieldReason(node) : null;
+      const disclosedMedia = companion?.media === node;
+      const needsMask = privateInk || reason || (text
         ? runs.byNode.get(node)?.masked
         : sensitive || pagePrivacy.editable(node) ||
-          node.matches('iframe, frame, img, svg, canvas, video, object, embed, input[type="image" i]') ||
+          !disclosedMedia && node.matches('iframe, frame, img, svg, canvas, video, object, embed, input[type="image" i]') ||
+          companion && node.matches('[role="listbox"], [role="option"], datalist') ||
           node.localName.includes('-') || !node.shadowRoot && Boolean(pagePrivacy.shadowTree(node)) ||
           hasBorderImage(paint) || hasBackgroundImage(paint) || hasReplacementContent(paint) ||
           labelRedacts(node, role, secrets, runs));
+      // The document witness follows root scrolling. An inner APZ frame can still
+      // move protected paint or previously clipped text into the capture between samples.
+      if (companion && (needsMask || text && pagePrivacy.plain(node.data)) &&
+          (canScrollIndependently(parentOf(node)) ||
+          frames.some(frame => canScrollIndependently(parentOf(frame))))) return null;
       if (!needsMask) continue;
       // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
       if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;
       const rect = viewportRect(node, frames, view, true);
       const visible = rect && (clip ? intersect(rect, clip) : rect);
-      if (visible) rectangles.push(visible);
+      if (visible) {
+        rectangles.push(visible);
+        if (companion) reasons.push(reason || null);
+      }
     }
-    return { view, rectangles, ...(clip && { clip }) };
+    return { view, rectangles, ...(companion && { reasons }), ...(clip && { clip }) };
+  }
+
+  function companionFieldReason(node) {
+    if (!pagePrivacy.editable(node) && !node.matches('[role="listbox"], [role="option"]')) return null;
+    const tokens = pagePrivacy.declaredAutocomplete(node);
+    const labels = ['name', 'id', 'placeholder', 'title', 'aria-label'].map(name => node.getAttribute(name));
+    for (const label of [...(node.labels ?? []), ...pagePrivacy.referencedLabels(node)]) labels.push(label.textContent);
+    const words = labels.map(value => pagePrivacy.plain(value)).join(' ').replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
+    if (/\b(?:pin|पिन)\b/i.test(words)) return 'pin';
+    if (tokens.some(token => token.startsWith('cc-')) ||
+        /\b(?:card (?:number|no|holder|expiry|expiration|security code)|credit card|debit card|cvv|cvc|csc|pan)\b/i.test(words)) return 'card';
+    if (tokens.includes('transaction-amount') ||
+        /\b(?:payment|transaction|upi|vpa)\b/i.test(words)) return 'payment';
+    const field = typeof lemmaFillFields === 'undefined' ? null : lemmaFillFields.find(node);
+    if (field?.kind === 'code' || tokens.includes('one-time-code') ||
+        /\b(?:otp|one time|verification code|auth(?:entication)? code|security code)\b/i.test(words)) return 'otp';
+    if (field?.kind === 'password' || node.type === 'password' ||
+        tokens.some(token => token.endsWith('-password'))) return 'password';
+    return null;
+  }
+
+  function rememberCompanion(item) {
+    const id = 'pm:' + documentId + ':' + refFor(item.node);
+    if (companionRefs.size >= 6000 && !companionRefs.has(id)) companionRefs.delete(companionRefs.keys().next().value);
+    companionRefs.set(id, item);
+    return id;
+  }
+
+  function companionTarget(id, allowFrames = false) {
+    const item = companionRefs.get(id);
+    if (!item?.node.isConnected || !allowFrames && item.frames.length) return null;
+    let owner = document;
+    for (const frame of item.frames) {
+      if (!frame.isConnected || pagePrivacy.ownerDocument(frame) !== owner || hiddenAncestry(frame)) return null;
+      owner = frame.contentDocument;
+      if (!owner || owner.location?.origin !== document.location.origin) return null;
+    }
+    if (pagePrivacy.ownerDocument(item.node) !== owner) return null;
+    const element = item.node.nodeType === Node.TEXT_NODE ? parentOf(item.node) : item.node;
+    if (!element || hiddenAncestry(element) || pagePrivacy.editable(element) ||
+        companionFieldReason(element) || pagePrivacy.sensitive(element)) return null;
+    return { ...item, element };
+  }
+
+  function companionLabels(secrets) {
+    return {
+      url: pagePrivacy.safeUrl(location.href, null, secrets),
+      title: pagePrivacy.clean(document.title, secrets, 300),
+    };
+  }
+
+  function safeSelectionRange(range) {
+    if (!range || range.collapsed || range.startContainer.getRootNode() !== document ||
+        range.endContainer.getRootNode() !== document) return false;
+    for (const point of [range.startContainer, range.endContainer]) {
+      for (let node = point.nodeType === Node.ELEMENT_NODE ? point : parentOf(point); node; node = parentOf(node)) {
+        if (pagePrivacy.editable(node) || pagePrivacy.sensitive(node) || companionFieldReason(node)) return false;
+      }
+    }
+    return true;
+  }
+
+  function currentCompanionSelection() {
+    const selection = document.getSelection();
+    const range = selection?.rangeCount === 1 ? selection.getRangeAt(0) : null;
+    return safeSelectionRange(range) ? range : null;
+  }
+
+  function rememberCompanionSelection() {
+    const range = currentCompanionSelection();
+    if (range) recentCompanionSelection = { range: range.cloneRange(), at: performance.now() };
+  }
+
+  function companionSelection(raw) {
+    const secrets = companionSecrets();
+    if (!secrets || document.activeElement?.matches('iframe,frame')) return null;
+    const current = currentCompanionSelection();
+    const cached = typeof raw === 'string' && recentCompanionSelection &&
+      performance.now() - recentCompanionSelection.at < 1500 ? recentCompanionSelection.range : null;
+    const range = current ?? cached;
+    if (!safeSelectionRange(range)) return null;
+    if (typeof raw === 'string' && !pagePrivacy.plain(range.toString(), 16004).startsWith(pagePrivacy.plain(raw, 16004))) return null;
+    const position = range.startContainer;
+    const { nodes, limited } = scan(document.documentElement, []);
+    const runs = renderedRuns(nodes, secrets, false, limited);
+    const parts = [];
+    let length = 0;
+    for (const item of nodes) {
+      const { node, frames, pageRect } = item;
+      if (frames.length || !pageRect || node.nodeType !== Node.TEXT_NODE || !range.intersectsNode(node)) continue;
+      const start = node === range.startContainer ? range.startOffset : 0;
+      const end = node === range.endContainer ? range.endOffset : node.length;
+      const run = runs.byNode.get(node);
+      if (!run || end <= start) continue;
+      const part = run.masked ? pagePrivacy.MASK : node.data.slice(start, end);
+      parts.push(part);
+      length += part.length;
+      if (length > 16002) break;
+    }
+    const text = pagePrivacy.clean(parts.join(' '), secrets, 16002, 16004);
+    if (!text) return null;
+    const heading = position && [...document.querySelectorAll('h1,h2,h3,h4,h5,h6')].slice(0, 400).reverse().find(node =>
+      !hiddenAncestry(node) && node.compareDocumentPosition(position) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const headingMap = heading && scan(heading, []);
+    const headingRuns = headingMap && renderedRuns(headingMap.nodes, secrets, false, headingMap.limited);
+    return { ...companionLabels(secrets), text, cut: length > 16002 || Array.from(text).length > 8000,
+      heading: headingRuns ? pagePrivacy.clean(visibleLabel(heading, headingRuns), secrets) : '' };
+  }
+
+  async function companionMap(visibleOnly) {
+    const scope = visibleOnly ? 'viewport' : 'page';
+    const data = await lemmaPageMap.read({ scope, secureFill: true, companion: true });
+    if (!validateRead(data.id)) return null;
+    const snapshot = snapshots.get(data.id);
+    const entries = data.elements.map(({ ref, role, name, href, form }) => {
+      const item = snapshot.targets.get(ref);
+      if (!item) return null;
+      const node = item.node;
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.localName === 'option' || isNativeButtonInput(node)) return null;
+        if (pagePrivacy.editable(node) || companionFieldReason(node)) return name ? { role: 'field-label', name } : null;
+      }
+      return { id: rememberCompanion(item), role, name, ...(href && { href }), ...(form && { form }) };
+    }).filter(Boolean);
+    return { url: data.url, title: data.title, entries, truncated: data.truncated };
+  }
+
+  function companionPicker(kind, contextSource) {
+    const secrets = companionSecrets('map');
+    const view = viewport();
+    if (!secrets) return null;
+    const { nodes, limited } = scan(document.documentElement, []);
+    const runs = renderedRuns(nodes, secrets, false, limited);
+    const entries = [];
+    for (const item of nodes) {
+      if (entries.length >= 180) break;
+      const { node, frames } = item;
+      if (frames.length || node.nodeType !== Node.ELEMENT_NODE || pagePrivacy.sensitive(node) ||
+          pagePrivacy.editable(node) || companionFieldReason(node)) continue;
+      const tag = node.localName;
+      if (kind === 'image' ? tag !== 'img' : kind === 'video' ? !['video','audio'].includes(tag) :
+        kind === 'link' ? tag !== 'a' : !companionTags.has(tag) && !node.matches('article,section,figure,[role="table"]')) continue;
+      const source = kind === 'link' ? node.href : node.currentSrc || node.src;
+      if (typeof contextSource === 'string' && contextSource !== source) continue;
+      const rect = viewportRect(node, frames, view);
+      if (!rect && !(kind === 'video' && tag === 'audio' && contextSource)) continue;
+      entries.push({ id: rememberCompanion(item), rect,
+        name: nameOf(node, item.role, false, secrets, runs) || pagePrivacy.clean(visibleLabel(node, runs), secrets) || tag });
+    }
+    return { width: view.width, height: view.height, entries };
+  }
+
+  function companionDetails(id, mediaMode) {
+    const target = companionTarget(id);
+    const secrets = companionSecrets('map');
+    if (!target || !secrets) return null;
+    const { node } = target;
+    const { nodes, limited } = scan(document.documentElement, []);
+    const runs = renderedRuns(nodes, secrets, false, limited);
+    const shown = new Set(nodes.map(item => item.node));
+    let remaining = 1200;
+    let budget = 16_384;
+    function outline(current, depth) {
+      if (!shown.has(current) || depth > 48 || --remaining < 0 || budget <= 0) return null;
+      if (current.nodeType === Node.TEXT_NODE) {
+        const run = runs.byNode.get(current);
+        if (!run) return null;
+        const text = (run.masked ? pagePrivacy.MASK : pagePrivacy.clean(current.data, secrets, 8000)).slice(0, budget);
+        budget -= text.length;
+        return text;
+      }
+      const tag = current.localName;
+      if (current.matches('script,style,template,noscript,input,textarea,select,option,button,iframe,frame') ||
+          pagePrivacy.editable(current) || companionFieldReason(current)) return null;
+      budget -= tag.length * 2 + 5;
+      const childNodes = [];
+      for (const child of children(current, false)) {
+        if (remaining <= 0 || budget <= 0) break;
+        const projected = outline(child, depth + 1);
+        if (projected !== null) childNodes.push(projected);
+      }
+      return { tag: companionTags.has(tag) ? tag : 'group', children: childNodes,
+        ...(tag === 'a' && { href: pagePrivacy.safeUrl(current.href, current.baseURI, secrets) }),
+        ...(tag === 'img' && { alt: pagePrivacy.clean(current.alt, secrets) }) };
+    }
+    const result = { ...companionLabels(secrets), outline: outline(node, 0),
+      text: pagePrivacy.clean(visibleLabel(node, runs) || nameOf(node, target.role, false, secrets, runs), secrets, 8000) };
+    if (mediaMode === 'image') {
+      if (node.localName !== 'img') return null;
+      const figure = node.closest('figure');
+      const caption = figure?.querySelector('figcaption');
+      result.text = [result.text, caption && pagePrivacy.clean(visibleLabel(caption, runs), secrets)].filter(Boolean).join('\n');
+      // No additional request is made to establish which images are public.
+    } else if (mediaMode === 'video') {
+      if (!['video','audio'].includes(node.localName) || node.mediaKeys || !Number.isFinite(node.currentTime) ||
+          node.currentTime < 0 || node.currentTime > 2147483647) return null;
+      const time = Math.floor(node.currentTime);
+      const captions = [];
+      for (const track of node.textTracks) {
+        if (!['captions','subtitles'].includes(track.kind) || !track.cues) continue;
+        // Cue text is data, and is never interpreted as markup.
+        for (const cue of Array.from(track.cues).slice(0, 20_000)) {
+          if (captions.length >= 60) break;
+          if (cue.endTime >= time - 30 && cue.startTime <= time + 30 && cue.startTime >= 0 && typeof cue.text === 'string') {
+            captions.push({ t: Math.floor(cue.startTime), text: pagePrivacy.clean(cue.text, secrets, 300) });
+          }
+        }
+      }
+      result.video = { time_s: time, captions };
+      if (Number.isFinite(node.duration) && node.duration >= 0 && node.duration <= 2147483647) {
+        result.video.duration_s = Math.floor(node.duration);
+      }
+      result.audio = node.localName === 'audio';
+    }
+    return result;
+  }
+
+  function companionPlan(options) {
+    const view = viewport();
+    const anchor = options.id && companionTarget(options.id);
+    if (options.id && !anchor) return null;
+    let rect = anchor && viewportRect(anchor.node, anchor.frames, view, true);
+    if (anchor && !rect) return null;
+    if (options.area) {
+      const area = options.area;
+      if (!Array.isArray(area) || area.length !== 4 || area.some(n => !Number.isFinite(n) || n < 0 || n > 1) ||
+          area[2] <= area[0] || area[3] <= area[1]) return null;
+      rect = area.map((value, index) => value * (index % 2 === 0 ? view.width : view.height));
+    }
+    const media = options.media && anchor?.node;
+    if (options.media === 'image' && media?.localName !== 'img' ||
+        options.media === 'video' && (media?.localName !== 'video' || media.mediaKeys)) return null;
+    // Native dropdowns have no dependable DOM box. If an editable control still owns
+    // focus, cover the entire frame. Android's window overlays are outside capturePixels.
+    let focus = document.activeElement;
+    for (let depth = 0; focus && depth < 24; depth++) {
+      if (pagePrivacy.editable(focus) || companionFieldReason(focus)) {
+        return { view, rectangles: [[0, 0, view.width, view.height]], reasons: [companionFieldReason(focus)],
+          ...(rect && { clip: rect }) };
+      }
+      focus = pagePrivacy.shadowTree(focus)?.activeElement ?? focus.contentDocument?.activeElement;
+    }
+    const plan = screenshotMask(null, undefined, { rect, media });
+    return plan && plan.rectangles.length <= 1024 ? plan : null;
+  }
+
+  async function companionReveal(id) {
+    const item = companionTarget(id, true);
+    if (!item) return null;
+    for (const frame of item.frames) frame.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    item.element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const current = companionTarget(id, true);
+    const view = viewport();
+    const rect = current && viewportRect(current.node, current.frames, view);
+    return rect && { width: view.width, height: view.height, rect };
   }
 
   function retire() {
     snapshots.clear();
+    companionRefs.clear();
+    recentCompanionSelection = null;
     // The back-forward cache can restore this same document and its credential history.
     liveSecrets.clear();
   }
@@ -2025,5 +2361,6 @@ const lemmaPageMap = (() => {
   const review = () => read({ scope: 'page', semanticOnly: true });
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget,
     viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
+    companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();
