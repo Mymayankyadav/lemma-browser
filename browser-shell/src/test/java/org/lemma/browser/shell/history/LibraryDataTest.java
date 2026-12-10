@@ -418,9 +418,68 @@ public class LibraryDataTest {
         assertFalse(last.hasMore);
     }
 
+    @Test public void historyCandidateFilterPreservesPhraseWordAndHostGroups() throws Exception {
+        List<HistoryEntry> visits = new ArrayList<>();
+        for (int i = 0; i < 205; i++) {
+            visits.add(new HistoryEntry("other-" + i, "https://other-" + i + ".invalid/", "", i));
+        }
+        visits.add(new HistoryEntry("phrase-a", "https://garden-a.invalid/", "Orchid care", 400));
+        visits.add(new HistoryEntry("phrase-b", "https://garden-b.invalid/", "Orchid care", 1));
+        visits.add(new HistoryEntry("word-a", "https://nebula-a.invalid/", "Nebula", 399));
+        visits.add(new HistoryEntry("word-b", "https://nebula-b.invalid/", "Nebula observation", 2));
+        visits.add(new HistoryEntry("word-c", "https://nebula-c.invalid/", "Detailed nebula", 3));
+        visits.add(new HistoryEntry("host-a", "https://www.journal.invalid/a", "Complete overview", 398));
+        visits.add(new HistoryEntry("host-b", "https://journal.invalid/b", "Evening review", 4));
+        List<HistoryTopic> expected = HistoryTopic.group(visits);
+        assertEquals(List.of("Orchid care", "Nebula", "journal.invalid"),
+                expected.subList(0, 3).stream().map(topic -> topic.title).toList());
+        assertEquals(List.of(2, 3, 2), expected.subList(0, 3).stream().map(topic -> topic.pageCount).toList());
+        HistoryDao dao = topicDao(visits);
+        List<String> actual = new ArrayList<>();
+        for (int offset = 0; offset < visits.size(); offset += 200) {
+            HistoryTopic.Page page = dao.libraryHistoryTopicPage("", 200, offset);
+            int rows = 0;
+            for (HistoryTopic topic : page.topics) {
+                for (HistoryEntry row : topic.entries) {
+                    actual.add(row.id + ":" + topic.title + ":" + topic.pageCount);
+                    rows++;
+                }
+            }
+            assertTrue(rows <= 200);
+            assertEquals(offset + rows < visits.size(), page.hasMore);
+        }
+        assertEquals(expected.stream().flatMap(topic -> topic.entries.stream()
+                .map(row -> row.id + ":" + topic.title + ":" + topic.pageCount)).toList(), actual);
+    }
+
     @Test public void historyTopicScanKeepsFortyThousandLongUrlsPaged() throws Exception {
         String prefix = "https://fixture.invalid/" + "a".repeat(4096);
         IntFunction<HistoryEntry> row = i -> new HistoryEntry("visit-" + i, prefix + "/" + i, "Large history", i);
+        HistoryTopic.Page page = largeTopicPage(row);
+        assertEquals(1, page.topics.size());
+        assertEquals("Large history", page.topics.get(0).title);
+        assertEquals(40_000, page.topics.get(0).pageCount);
+        assertEquals(200, page.topics.get(0).entries.size());
+        assertEquals("visit-39799", page.topics.get(0).entries.get(0).id);
+        assertTrue(page.topics.get(0).entries.get(0).address.startsWith(prefix));
+        assertTrue(page.hasMore);
+    }
+
+    @Test public void historyTopicIndexHandlesFortyThousandVariedTitles() throws Exception {
+        HistoryTopic.Page page = largeTopicPage(i -> {
+            Random random = new Random(0x5a17L * i + 9);
+            StringBuilder title = new StringBuilder("Large history");
+            for (int word = 0; word < 12; word++) title.append(" term").append(random.nextInt(4096));
+            return new HistoryEntry("visit-" + i, "https://fixture.invalid/" + i, title.toString(), i);
+        });
+        assertEquals(1, page.topics.size());
+        assertEquals("Large history", page.topics.get(0).title);
+        assertEquals(40_000, page.topics.get(0).pageCount);
+        assertEquals(200, page.topics.get(0).entries.size());
+        assertTrue(page.hasMore);
+    }
+
+    private static HistoryTopic.Page largeTopicPage(IntFunction<HistoryEntry> row) throws Exception {
         var lookup = MethodHandles.privateLookupIn(HistoryDao.class, MethodHandles.lookup());
         int[] scanned = {0};
         HistoryDao dao = (HistoryDao) Proxy.newProxyInstance(HistoryDao.class.getClassLoader(),
@@ -448,14 +507,8 @@ public class LibraryDataTest {
                     };
                 });
         HistoryTopic.Page page = dao.libraryHistoryTopicPage("", 200, 200);
-        assertEquals(40_000, scanned[0]);
-        assertEquals(1, page.topics.size());
-        assertEquals("Large history", page.topics.get(0).title);
-        assertEquals(40_000, page.topics.get(0).pageCount);
-        assertEquals(200, page.topics.get(0).entries.size());
-        assertEquals("visit-39799", page.topics.get(0).entries.get(0).id);
-        assertTrue(page.topics.get(0).entries.get(0).address.startsWith(prefix));
-        assertTrue(page.hasMore);
+        assertEquals(80_000, scanned[0]);
+        return page;
     }
 
     private static HistoryDao topicDao(List<HistoryEntry> visits) throws IllegalAccessException {

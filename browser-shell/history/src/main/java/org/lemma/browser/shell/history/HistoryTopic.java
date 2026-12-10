@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -73,15 +74,14 @@ public final class HistoryTopic {
 
     static Page page(HistoryDao dao, String text, int limit, int offset) {
         if (limit < 1 || limit > 200) throw new IllegalArgumentException("Invalid history page size");
-        Index index = new Index();
-        // Do not retain full URLs or titles from the scan: large histories can exceed the app heap.
         List<HistoryEntry> batch = dao.libraryHistoryPage(text, 200, 0);
-        while (true) {
-            for (HistoryEntry entry : batch) index.add(entry);
-            if (batch.size() < 200) break;
-            HistoryEntry last = batch.get(batch.size() - 1);
-            batch = dao.libraryHistoryAfter(text, 200, last.visitedAt, last.id);
+        Index index = new Index(batch.size() < 200 ? null : new CandidateCounts());
+        if (index.counts != null) {
+            scan(dao, text, batch, index.counts::record);
+            batch = dao.libraryHistoryPage(text, 200, 0);
         }
+        // Do not retain full URLs or titles from the scan: large histories can exceed the app heap.
+        scan(dao, text, batch, index::add);
         List<Group> groups = index.groups();
         int skip = Math.max(0, offset);
         int remaining = limit;
@@ -103,6 +103,15 @@ public final class HistoryTopic {
             skip = 0;
         }
         return new Page(topics, (long) Math.max(0, offset) + limit < index.ordered.size());
+    }
+
+    private static void scan(HistoryDao dao, String text, List<HistoryEntry> batch, Consumer<HistoryEntry> receive) {
+        while (true) {
+            for (HistoryEntry entry : batch) receive.accept(entry);
+            if (batch.size() < 200) return;
+            HistoryEntry last = batch.get(batch.size() - 1);
+            batch = dao.libraryHistoryAfter(text, 200, last.visitedAt, last.id);
+        }
     }
 
     private static HistoryTopic materialize(Group group, List<Visit> visits, Map<String, HistoryEntry> rows) {
@@ -143,8 +152,14 @@ public final class HistoryTopic {
         final Map<String, List<Visit>> words = new LinkedHashMap<>();
         final Map<String, List<Visit>> hosts = new LinkedHashMap<>();
         final MessageDigest digest;
+        CandidateCounts counts;
 
         Index() {
+            this(null);
+        }
+
+        Index(CandidateCounts counts) {
+            this.counts = counts;
             try {
                 digest = MessageDigest.getInstance("SHA-256");
             } catch (NoSuchAlgorithmException unavailable) {
@@ -155,21 +170,23 @@ public final class HistoryTopic {
         void add(HistoryEntry entry) {
             Visit visit = new Visit(entry, digest);
             ordered.add(visit);
-            List<String> tokens = titleWords(entry.title);
-            Set<String> pairs = new LinkedHashSet<>();
-            for (int i = 1; i < tokens.size(); i++) pairs.add(tokens.get(i - 1) + " " + tokens.get(i));
-            for (String phrase : pairs) addTo(phrases, sentenceCase(phrase), visit);
-            for (String word : new LinkedHashSet<>(tokens)) addTo(words, sentenceCase(word), visit);
-            String host = host(entry.address);
-            if (host != null) addTo(hosts, host, visit);
+            candidates(entry, (kind, key) -> {
+                if (counts == null || counts.eligible(kind, key)) {
+                    addTo(kind == 0 ? phrases : kind == 1 ? words : hosts, key, visit);
+                }
+            });
         }
 
         List<Group> groups() {
+            counts = null;
             Set<String> assigned = new HashSet<>();
             List<Group> topics = new ArrayList<>();
             collect(phrases, 2, assigned, topics);
-            collect(words, 3, assigned, topics);
-            collect(hosts, 2, assigned, topics);
+            phrases.clear();
+            if (assigned.size() < ordered.size()) collect(words, 3, assigned, topics);
+            words.clear();
+            if (assigned.size() < ordered.size()) collect(hosts, 2, assigned, topics);
+            hosts.clear();
             topics.sort(Comparator.comparing((Group group) -> group.visits.get(0),
                     Comparator.comparingLong((Visit visit) -> visit.visitedAt).reversed().thenComparing(visit -> visit.id)));
             List<Visit> ungrouped = new ArrayList<>();
@@ -181,16 +198,71 @@ public final class HistoryTopic {
         }
     }
 
+    private interface CandidateSink {
+        void add(int kind, String key);
+    }
+
+    private static void candidates(HistoryEntry entry, CandidateSink sink) {
+        List<String> tokens = titleWords(entry.title);
+        Set<String> pairs = new LinkedHashSet<>();
+        for (int i = 1; i < tokens.size(); i++) pairs.add(tokens.get(i - 1) + " " + tokens.get(i));
+        for (String phrase : pairs) sink.add(0, sentenceCase(phrase));
+        for (String word : new LinkedHashSet<>(tokens)) sink.add(1, sentenceCase(word));
+        String host = host(entry.address);
+        if (host != null) sink.add(2, host);
+    }
+
+    /**
+     * A fixed-size counting filter avoids retaining every one-off phrase in a large history.
+     * Collisions only over-count, so every potentially eligible candidate survives the first
+     * pass. Exact distinct-address counts and assignment still decide groups in the second.
+     */
+    private static final class CandidateCounts {
+        private static final int MASK = (1 << 22) - 1;
+        private final byte[][] buckets = new byte[3][MASK + 1];
+
+        void record(HistoryEntry entry) {
+            candidates(entry, (kind, key) -> count(kind, key, true));
+        }
+
+        boolean eligible(int kind, String key) {
+            return count(kind, key, false) >= (kind == 1 ? 3 : 2);
+        }
+
+        private int count(int kind, String key, boolean add) {
+            long hash = 0xcbf29ce484222325L ^ kind;
+            for (int i = 0; i < key.length(); i++) {
+                hash = (hash ^ key.charAt(i)) * 0x100000001b3L;
+            }
+            hash ^= hash >>> 33;
+            hash *= 0xff51afd7ed558ccdL;
+            hash ^= hash >>> 33;
+            int start = (int) hash;
+            int step = (int) (hash >>> 32) | 1;
+            int minimum = 3;
+            for (int i = 0; i < buckets.length; i++) {
+                int slot = (start + i * step) & MASK;
+                if (add && buckets[i][slot] < 3) buckets[i][slot]++;
+                minimum = Math.min(minimum, buckets[i][slot]);
+            }
+            return minimum;
+        }
+    }
+
     private static void collect(
         Map<String, List<Visit>> candidates, int minimumPages, Set<String> assigned, List<Group> topics
     ) {
         List<Group> eligible = new ArrayList<>();
         for (Map.Entry<String, List<Visit>> candidate : candidates.entrySet()) {
             if (candidate.getValue().size() < minimumPages) continue;
-            List<Visit> available = new ArrayList<>();
-            for (Visit entry : candidate.getValue()) {
-                if (!assigned.contains(entry.id)) available.add(entry);
+            List<Visit> available = candidate.getValue();
+            if (!assigned.isEmpty()) {
+                available = new ArrayList<>();
+                for (Visit entry : candidate.getValue()) {
+                    if (!assigned.contains(entry.id)) available.add(entry);
+                }
             }
+            if (available.size() < minimumPages) continue;
             Group topic = new Group(candidate.getKey(), available);
             if (topic.pageCount >= minimumPages) eligible.add(topic);
         }
@@ -200,6 +272,7 @@ public final class HistoryTopic {
             for (Visit entry : candidate.visits) {
                 if (!assigned.contains(entry.id)) available.add(entry);
             }
+            if (available.size() < minimumPages) continue;
             Group topic = new Group(candidate.title, available);
             if (topic.pageCount < minimumPages) continue;
             topics.add(topic);
