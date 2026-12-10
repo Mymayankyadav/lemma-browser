@@ -313,6 +313,31 @@ test('a Watch dim command applies over a saved highlight and pause restores it',
   assert.deepEqual(await browser.evaluate(resultPaint('first')), highlighted);
 });
 
+test('Live Watch references use bounded cards and refuse a changed layout before applying', { timeout: 15_000 }, async t => {
+  const browser = await fixtureBrowser(t, fixtures, watchScripts);
+  await browser.load('/amazon');
+  const run = (type, command) => browser.evaluate(`watch(${JSON.stringify({ type, request: 1, command })})`, true);
+  await browser.evaluate(`document.querySelector('#third').insertAdjacentHTML('beforeend',
+    '<input type="password" value="fixture">')`);
+  await browser.evaluate('provide([]); watch({ type: "start" })', true);
+  const snapshot = await run('read-view-targets');
+  assert.ok(snapshot.items.every(item => item.name !== 'Third result'));
+  const first = snapshot.items.find(item => item.name === 'First result');
+  assert.ok(first);
+  const [left, top, right, bottom] = first.bounds;
+  const view = snapshot.view_bounds;
+  assert.ok(view[0] <= left && view[1] <= top && right <= view[2] && bottom <= view[3]);
+  const hide = { op: 'hide', snapshot: snapshot.snapshot, items: [first.ref] };
+  await browser.evaluate('document.querySelector("#first").style.marginLeft = "28px"');
+  assert.equal(await run('apply', hide), false);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'block');
+  const current = await run('read-view-targets');
+  const now = current.items.find(item => item.name === 'First result');
+  assert.notDeepEqual(first.bounds, now.bounds);
+  assert.equal(await run('apply', { ...hide, snapshot: current.snapshot, items: [now.ref] }), true);
+  assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
+});
+
 test('saved filters also apply to results beyond the Watch snapshot limit', { timeout: 15_000 }, async t => {
   const earlierResults = Array.from({ length: 500 }, (_, i) => card('amazon', 'earlier-' + i, 'Other result')).join('');
   const html = fixtures['/amazon'].replace(structures.amazon[0], structures.amazon[0] + earlierResults);
