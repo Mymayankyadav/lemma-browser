@@ -24,6 +24,8 @@ All five B31 cases passed together on `54b8ff11`, including the six real zoom me
 - Forward from native home uses the committed page and Gecko’s back-navigation signal when an indexed history update lags behind the location change. The regression exercises empty and stale history snapshots, including duplicate URLs.
 - The media fixture traverses native and virtual accessibility children to find the labeled controls, including the page’s seek button. Its Save options assertion now identifies the media page, operation and visible controls if the sheet does not appear.
 
+On `30dcbe5a`, the fullscreen answer, Hindi/PDF, authenticated download retry, notification-denied Library controls and native-home history cases all passed together on API 35, with zero skips. The run exercises the PDF Save before the two B33 cases on the same installation. [Five API 35 cases](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48465249220/job/148875551165)
+
 | Member | PR | Member head |
 | --- | --- | --- |
 | BB42 · Payment handover race | #44 | 6b34def |
