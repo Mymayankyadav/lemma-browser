@@ -1,6 +1,12 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <activity android:name=".B31PageToolsHostActivity" android:exported="false" />
+        <activity
+            android:name="org.lemma.browser.shell.features.B40BrowserFixtureActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:exported="false"
+            android:supportsPictureInPicture="true" />
         <service android:name="org.lemma.browser.guard.ResearchCookieFixtureService"
             android:exported="false" android:process=":lemma_research_cookie_fixture" />
         <activity

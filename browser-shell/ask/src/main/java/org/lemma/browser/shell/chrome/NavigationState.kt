@@ -11,7 +11,12 @@ internal class NavigationState {
     var currentIndex = -1
     var hasNativeHome = false
     var atNativeHome = false
-    var hasWebPage = false
+    private var firstCommittedAddress: String? = null
+    val hasWebPage get() = firstCommittedAddress != null
+
+    fun recordLocation(address: String) {
+        if (firstCommittedAddress == null) firstCommittedAddress = address
+    }
 
     fun canMove(back: Boolean): Boolean = when {
         atNativeHome -> !back && hasWebPage
@@ -30,14 +35,21 @@ internal class NavigationState {
         }
     }
 
-    fun firstForwardEntryFromHome(): Entry? = entries.firstOrNull().takeIf { atNativeHome }
+    fun forwardJumpFromHome(liveAddress: String?): Entry? {
+        if (!atNativeHome) return null
+        val first = entries.firstOrNull() ?: firstCommittedAddress?.let { Entry(0, it, "") } ?: return null
+        // Gecko reports Back availability with the live location. The indexed history snapshot
+        // can still describe the previous document, including a previous visit to the same URL.
+        val sameIndex = currentIndex == -1 || first.index == currentIndex
+        return first.takeUnless { !canGoBack && sameIndex && it.address == liveAddress }
+    }
 
     fun resetWebHistory() {
         entries = emptyList()
         currentIndex = -1
         canGoBack = false
         canGoForward = false
-        hasWebPage = false
+        firstCommittedAddress = null
     }
 }
 

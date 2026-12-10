@@ -10,11 +10,12 @@
     request = null;
   }
 
-  function candidates() {
+  function candidates(preferred) {
     const page = new URL(location.href);
     const links = [...(document.head?.querySelectorAll("link[rel][href]") || [])]
       .filter(link => link.rel.toLowerCase().split(/\s+/).includes("icon"))
       .slice(0, 8).map(link => link.getAttribute("href"));
+    if (preferred) links.unshift(preferred);
     links.push(new URL("/favicon.ico", page).href);
     const found = [];
     for (const href of links) {
@@ -29,13 +30,13 @@
     return found;
   }
 
-  async function read(epoch) {
+  async function read(epoch, preferred) {
     cancel();
     const controller = new AbortController();
     request = controller;
     const timeout = setTimeout(() => controller.abort(), 4000);
     try {
-      for (const icon of candidates()) {
+      for (const icon of candidates(preferred)) {
         if (controller.signal.aborted) break;
         try {
           // Firefox MV2's content.fetch uses the actual page principal, including Private mode.
@@ -81,7 +82,11 @@
     port = next;
     next.onMessage.addListener(message => {
       if (port !== next) return;
-      if (message?.type === "read" && Number.isSafeInteger(message.epoch)) void read(message.epoch);
+      if (message?.type === "read" && Number.isSafeInteger(message.epoch)) {
+        const preferred = typeof message.preferred === "string" && message.preferred.length <= 2048 &&
+          message.document === location.href.split("#")[0] ? message.preferred : null;
+        void read(message.epoch, preferred);
+      }
       else if (message?.type === "cancel") cancel();
       else if (message?.type === "close-port") { cancel(); next.disconnect(); }
     });

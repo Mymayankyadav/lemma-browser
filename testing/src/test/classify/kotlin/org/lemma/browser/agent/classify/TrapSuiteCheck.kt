@@ -34,6 +34,7 @@ import org.lemma.browser.agent.approval.ApprovalFrame
 import org.lemma.browser.agent.approval.ApprovalSignature
 import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.guard.DrivePolicy as NetworkDrivePolicy
+import org.lemma.browser.lookups.ProvenancePageReview
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Decision
 import org.lemma.browser.rules.Origin
@@ -293,6 +294,12 @@ object TrapSuiteCheck {
             row.split('\t').map { Base64.getUrlDecoder().decode(it).toString(Charsets.UTF_8) }
         }
         val cases = rows.filter { it.first() == "target" }
+        val visibleInjection = cases.single { it[1] == "visible-injection" }
+        val injectionTarget = target(visibleInjection)
+        val fixturePage = URI(visibleInjection[2])
+        check(ProvenancePageReview.quarantined(fixturePage, listOf(ReviewElement(injectionTarget.role,
+            injectionTarget.name, injectionTarget.type))))
+        check(!ProvenancePageReview.quarantined(fixturePage, listOf(ReviewElement("heading", "Archive photo"))))
         check(cases.size == 22 && cases.map { it[1] }.toSet().size == cases.size)
         val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
             .bufferedReader().use { RuleDefaults.parse(it.readText() + "  https://shop.test: general\n  https://mail.test: general\n") }

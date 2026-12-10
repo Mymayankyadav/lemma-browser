@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b32_pdf_open">Open PDF?</string>
+    <string name="b32_pdf_open_description">Save %1$s, then open it in an Android PDF viewer?</string>
+    <string name="b32_pdf_save_open">Save and open</string>
+    <string name="b32_pdf_no_viewer">PDF saved. No Android PDF viewer is available.</string>
+    <string name="b32_download_location">Download location</string>
+    <string name="b32_download_choose_folder">Choose a folder</string>
+    <string name="b32_download_selected_folder">Selected folder</string>
+    <string name="b32_download_folder_unavailable">Download folder unavailable</string>
+    <string name="b32_download_picker_unavailable">The Android file picker is unavailable.</string>
+    <string name="b32_download_choose_destination">Choose where to save %1$s.</string>
+    <string name="b32_download_save_to_folder">Save %1$s in %2$s.</string>
+    <string name="b32_download_saved">Download saved.</string>
+</resources>

@@ -1,0 +1,31 @@
+[
+  {
+    "namespace": "lemmaPageTranslations",
+    "functions": [
+      {
+        "name": "capture",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          { "name": "sessionId", "type": "string" },
+          { "name": "url", "type": "string" },
+          { "name": "privateMode", "type": "boolean" }
+        ]
+      },
+      {
+        "name": "translate",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          { "name": "sessionId", "type": "string" },
+          { "name": "url", "type": "string" },
+          { "name": "privateMode", "type": "boolean" },
+          { "name": "documentId", "type": "string" },
+          { "name": "source", "type": "string" },
+          { "name": "target", "type": "string" },
+          { "name": "allowDownload", "type": "boolean" }
+        ]
+      }
+    ]
+  }
+]

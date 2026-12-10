@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B36 direct Off loading</title>
+<video id="fixture-media" title="Synthetic lecture" width="240" controls preload="auto" src="direct.mp4"></video>
+<a download href="direct.mp4">Download the lecture</a>
+<script>
+  document.getElementById("fixture-media").addEventListener("loadedmetadata", () => {
+    document.title = "B36 direct Off";
+  }, { once: true });
+</script>
+</html>

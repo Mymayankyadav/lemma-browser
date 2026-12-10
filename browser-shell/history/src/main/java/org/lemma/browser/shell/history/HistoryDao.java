@@ -90,6 +90,20 @@ public interface HistoryDao {
             + "OR (targetAddress IS NULL AND address = :address) ORDER BY savedAt DESC, bookmarks.address LIMIT 1")
     @Nullable Bookmark bookmarkByAddress(String address);
 
+    /** Apply the star the menu displayed. A save returns the row its Edit action owns. */
+    @Transaction
+    @Nullable
+    default Bookmark applyBookmarkStar(Bookmark candidate, boolean displayedSaved) {
+        if (displayedSaved) {
+            removeBookmark(candidate.address);
+            return null;
+        }
+        Bookmark existing = bookmarkByAddress(candidate.address);
+        if (existing != null) return existing;
+        bookmark(candidate);
+        return candidate;
+    }
+
     @Query("UPDATE bookmarks SET folderId = :folderId WHERE address IN (:ids)")
     void moveBookmarks(List<String> ids, String folderId);
 
@@ -103,6 +117,13 @@ public interface HistoryDao {
 
     @Query("UPDATE bookmarks SET title = :title, targetAddress = :targetAddress WHERE address = :id")
     void editBookmark(String id, String title, String targetAddress);
+
+    @Query("UPDATE bookmarks SET title = :title WHERE address = :id")
+    int updateBookmarkTitle(String id, String title);
+
+    default boolean renameSavedBookmark(Bookmark saved, String title) {
+        return updateBookmarkTitle(saved.id, title) != 0;
+    }
 
     @Query("UPDATE bookmarks SET lastOpenedAt = :openedAt WHERE address = :id")
     void markBookmarkOpened(String id, long openedAt);

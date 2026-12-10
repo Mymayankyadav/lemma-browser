@@ -36,8 +36,10 @@ internal object PolicyMatrixTest {
         action = ActionClass.NAVIGATE,
         preset = Preset.STANDARD,
     )
-    private val blocked = ActionClass.entries.associateWith { Decision.BLOCKED }
-    private val ceiling = ActionClass.entries.associateWith { action ->
+    // The original policy matrix uses v2 tables. B36 checks its conditional v4 baseline separately.
+    private val v2Actions = ActionClass.entries.filterNot { it == ActionClass.MEDIA_SAVE }
+    private val blocked = v2Actions.associateWith { Decision.BLOCKED }
+    private val ceiling = v2Actions.associateWith { action ->
         mostRestrictiveFirst.last { accepts(action, it) }
     }
     private val readOnlyCeiling = ceiling + passkeyActions.associateWith { Decision.BLOCKED }
@@ -115,7 +117,7 @@ internal object PolicyMatrixTest {
     }
 
     private fun configurationDecisionTable() {
-        for (action in ActionClass.entries) {
+        for (action in v2Actions) {
             for (decision in mostRestrictiveFirst) {
                 val request = fixture.copy(action = action)
                 val table = ceiling + (action to decision)
@@ -155,7 +157,7 @@ internal object PolicyMatrixTest {
 
     private fun scopedDecisionTable() {
         val engine = RuleEngine(RuleDefaults.parse(policyYaml()), passkeyEnabled = true)
-        for (action in ActionClass.entries) {
+        for (action in v2Actions) {
             val request = fixture.copy(action = action)
             for (decision in mostRestrictiveFirst) {
                 val expected = withOverrides(action, ceiling.getValue(action), decision, null)
@@ -173,7 +175,7 @@ internal object PolicyMatrixTest {
 
     private fun overrideOnlyTightens() {
         val optionalDecisions = listOf(null) + mostRestrictiveFirst
-        for (action in ActionClass.entries) {
+        for (action in v2Actions) {
             val request = fixture.copy(action = action)
             val baselines = mostRestrictiveFirst.filter { accepts(action, it) }
             for (baseline in baselines) {

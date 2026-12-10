@@ -153,6 +153,14 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
         return page to endpoint
     }
 
+    fun registerMediaResource(path: String): URI {
+        require(Regex("b36/[a-z0-9-]+[.][a-z0-9]+").matches(path))
+        val upstream = URI("http://127.0.0.1:8765/$path")
+        val resource = origin.resolve(upstream.rawPath)
+        check(pages.putIfAbsent(resource.target(), upstream) == null)
+        return resource
+    }
+
     fun receipts(endpoint: URI): List<Receipt> {
         check(error.get() == null) { "Passkey fixture server failed: ${diagnostics()}" }
         return writes.getValue(endpoint.target()).toList()
@@ -267,9 +275,11 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
                 upstream.readTimeout = 3_000
                 check(upstream.responseCode == 200)
                 val body = upstream.inputStream.use { it.readBytes() }
-                respond(connection, "200 OK", body,
-                    "Content-Type: ${upstream.contentType}\r\nCache-Control: no-store\r\n" +
-                        "Content-Security-Policy: ${upstream.getHeaderField("Content-Security-Policy")}\r\n")
+                val csp = upstream.getHeaderField("Content-Security-Policy")?.let { "Content-Security-Policy: $it\r\n" }.orEmpty()
+                val responseHeaders = "Content-Type: ${upstream.contentType}\r\nCache-Control: no-store\r\n$csp"
+                if (target.startsWith("/b36/") && target.endsWith(".mp4")) {
+                    respondMedia(connection, body, responseHeaders, headers["range"])
+                } else respond(connection, "200 OK", body, responseHeaders)
                 mark("page-served")
             } finally {
                 upstream.disconnect()
@@ -281,6 +291,21 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
             receipts.add(Receipt(method, headers["content-type"].orEmpty().substringBefore(';'), body))
             respond(connection, "204 No Content")
         } else respond(connection, "404 Not Found")
+    }
+
+    private fun respondMedia(connection: Socket, body: ByteArray, headers: String, range: String?) {
+        val advertised = headers + "Accept-Ranges: bytes\r\n"
+        if (range == null) {
+            respond(connection, "200 OK", body, advertised)
+            return
+        }
+        val match = Regex("bytes=([0-9]+)-([0-9]*)").matchEntire(range)
+        val start = match?.groupValues?.get(1)?.toIntOrNull()
+        val end = minOf(match?.groupValues?.get(2)?.toIntOrNull() ?: body.lastIndex, body.lastIndex)
+        if (start == null || start !in 0..end) {
+            respond(connection, "416 Range Not Satisfiable", headers = advertised + "Content-Range: bytes */${body.size}\r\n")
+        } else respond(connection, "206 Partial Content", body.copyOfRange(start, end + 1),
+            advertised + "Content-Range: bytes $start-$end/${body.size}\r\n")
     }
 
     private fun respond(connection: Socket, status: String, body: ByteArray = byteArrayOf(), headers: String = "") {

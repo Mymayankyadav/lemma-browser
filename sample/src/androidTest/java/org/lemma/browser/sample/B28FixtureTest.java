@@ -4,16 +4,11 @@ package org.lemma.browser.sample;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
-import android.test.ActivityInstrumentationTestCase2;
 import java.util.function.BiConsumer;
 
 /** Device entry points for the native toolbar, omnibox, and new tab page. */
 @SuppressWarnings("deprecation")
-public final class B28FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> {
-    public B28FixtureTest() {
-        super(MainActivity.class);
-    }
-
+public final class B28FixtureTest extends GuardedBrowserFixtureTest {
     public void testB28OmniboxKeyboardTopBottomAndLabels() throws Exception {
         withFreshTabs(B28ToolbarFixtures::overlay);
     }

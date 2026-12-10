@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent
 
+import org.lemma.browser.agent.media.MediaSource
+
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.approval.ApprovalRequestCommitment
@@ -371,6 +373,7 @@ class StepRunner(
     }
 
     private fun valid(step: DriveStep): Boolean = when (step) {
+        DriveStep.MediaInfo -> false // Media reads publish only through the guarded read API.
         is DriveStep.Type -> step.text.isNotEmpty() && step.text.length <= 300 &&
             step.text.none { it.isISOControl() }
         is DriveStep.Select -> step.target.snapshotId == step.option.snapshotId
@@ -576,7 +579,10 @@ class StepRunner(
     private fun timeout(batch: Batch) {
         batch.deadline?.close()
         batch.deadline = scheduler.after(STEP_TIMEOUT_MS) {
-            if (active === batch) finishUnpreparedStep(batch, StepOutcome.FAILED)
+            if (active === batch) {
+                if (batch.prepared?.context?.step is DriveStep.Download && browser.hasDownloadProgress()) timeout(batch)
+                else finishUnpreparedStep(batch, StepOutcome.FAILED)
+            }
         }
     }
 
@@ -1036,7 +1042,10 @@ class StepRunner(
                 } else prepared?.auditOrigin
                 it == current
             }
-            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, audited, step.action,
+            val mediaSave = step is DriveStep.Download &&
+                prepared?.context?.destination?.let { MediaSource.mayBeDownload(it) } == true
+            audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, audited,
+                if (mediaSave) "media.save" else step.action,
                 secureFillEvidence = secureEvidence, approval = auditApproval))
         } catch (failure: RuntimeException) {
             try {

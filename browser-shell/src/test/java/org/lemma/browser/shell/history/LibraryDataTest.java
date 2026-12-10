@@ -14,6 +14,7 @@ import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
@@ -80,6 +81,112 @@ public class LibraryDataTest {
         assertEquals(a.lastOpenedAt, saved.lastOpenedAt);
         assertEquals(300, saved.savedAt);
         assertEquals(100, a.savedAt);
+    }
+
+    @Test public void staleStarsApplyTheDisplayedIntent() throws Exception {
+        try (BookmarkDatabase database = new BookmarkDatabase()) {
+            HistoryDao dao = database.dao;
+            String url = "https://fixture.invalid/shared";
+            Bookmark first = new Bookmark("a", "Window A", 10, "mobile", null, url);
+            Bookmark second = new Bookmark("b", "Window B", 20, "mobile", null, url);
+
+            boolean firstStar = dao.bookmarkByAddress(url) != null;
+            boolean secondStar = dao.bookmarkByAddress(url) != null;
+            assertEquals(first.id, dao.applyBookmarkStar(first, firstStar).id);
+            Bookmark savedAgain = dao.applyBookmarkStar(second, secondStar);
+            assertTrue(savedAgain != null);
+            assertEquals(first.id, savedAgain.id);
+            assertEquals(first.title, dao.bookmarkByAddress(url).title);
+            assertEquals(null, database.byId(second.id));
+
+            firstStar = dao.bookmarkByAddress(url) != null;
+            secondStar = dao.bookmarkByAddress(url) != null;
+            assertEquals(null, dao.applyBookmarkStar(first, firstStar));
+            assertEquals(null, dao.applyBookmarkStar(second, secondStar));
+            assertEquals(null, dao.bookmarkByAddress(url));
+        }
+    }
+
+    @Test public void snackbarEditTargetsTheSavedRow() throws Exception {
+        try (BookmarkDatabase database = new BookmarkDatabase()) {
+            HistoryDao dao = database.dao;
+            String x = "https://fixture.invalid/x";
+            String y = "https://fixture.invalid/y";
+            Bookmark saved = dao.applyBookmarkStar(new Bookmark("a", "Window A", 10, "mobile", null, x), false);
+            Bookmark newer = dao.applyBookmarkStar(new Bookmark("b", "Window B", 20, "mobile", null, y), false);
+            dao.editBookmark(newer.id, newer.title, x);
+            assertEquals(newer.id, dao.bookmarkByAddress(x).id);
+
+            assertTrue(dao.renameSavedBookmark(saved, "Edited in A"));
+            assertEquals("Edited in A", database.byId(saved.id).title);
+            assertEquals(newer.title, database.byId(newer.id).title);
+
+            dao.editBookmark(saved.id, "Edited in A", y);
+            assertTrue(dao.renameSavedBookmark(saved, "New title"));
+            assertEquals(y, database.byId(saved.id).address);
+
+            dao.deleteBookmarksById(List.of(saved.id));
+            assertFalse(dao.renameSavedBookmark(saved, "Stale edit"));
+            assertEquals(null, database.byId(saved.id));
+            assertEquals(newer.title, database.byId(newer.id).title);
+        }
+    }
+
+    /** Run the production DAO's default methods on its exported schema and SQL, using host SQLite. */
+    private static final class BookmarkDatabase implements AutoCloseable {
+        private final Path file = Files.createTempFile("menu-bookmarks-", ".db");
+        private final Path fixtures = Files.isDirectory(Path.of("tests/library"))
+                ? Path.of("tests/library") : Path.of("../tests/library");
+        private final MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(HistoryDao.class, MethodHandles.lookup());
+        final HistoryDao dao = (HistoryDao) Proxy.newProxyInstance(HistoryDao.class.getClassLoader(),
+                new Class<?>[]{HistoryDao.class}, (proxy, method, args) -> {
+                    if (method.isDefault()) {
+                        return lookup.unreflectSpecial(method, HistoryDao.class).bindTo(proxy).invokeWithArguments(args);
+                    }
+                    String name = method.getName();
+                    return switch (name) {
+                        case "bookmarkByAddress" -> row(run(name, (String) args[0]));
+                        case "bookmark" -> {
+                            Bookmark b = (Bookmark) args[0];
+                            run(name, b.id, b.title, Long.toString(b.savedAt), b.folderId,
+                                    b.lastOpenedAt == null ? "" : b.lastOpenedAt.toString(), b.targetAddress);
+                            yield null;
+                        }
+                        case "removeBookmark" -> run(name, (String) args[0]);
+                        case "editBookmark" -> run(name, (String) args[0], (String) args[1], (String) args[2]);
+                        case "updateBookmarkTitle" -> Integer.parseInt(run(name, (String) args[0], (String) args[1]));
+                        case "deleteBookmarksById" -> run(name, (String) ((List<?>) args[0]).get(0));
+                        default -> throw new AssertionError("Unexpected bookmark DAO operation " + name);
+                    };
+                });
+
+        BookmarkDatabase() throws IOException, InterruptedException, IllegalAccessException {
+            run("create");
+        }
+
+        Bookmark byId(String id) throws IOException, InterruptedException {
+            return row(run("bookmarksById", id));
+        }
+
+        private static Bookmark row(String output) {
+            if (output.isEmpty()) return null;
+            String[] fields = output.split("\\t", -1);
+            return new Bookmark(fields[0], fields[1], Long.parseLong(fields[2]), fields[3],
+                    fields[4].isEmpty() ? null : Long.parseLong(fields[4]), fields[5].isEmpty() ? null : fields[5]);
+        }
+
+        private String run(String method, String... arguments) throws IOException, InterruptedException {
+            var command = new ArrayList<>(List.of("python3", "-B", "bookmark_dao_fixture.py", file.toString(), method));
+            Collections.addAll(command, arguments);
+            Process process = new ProcessBuilder(command).directory(fixtures.toFile()).redirectErrorStream(true).start();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            if (process.waitFor() != 0) throw new AssertionError(output);
+            return output.endsWith("\n") ? output.substring(0, output.length() - 1) : output;
+        }
+
+        @Override public void close() throws IOException {
+            Files.deleteIfExists(file);
+        }
     }
 
     @Test public void legacyDownloadDeletionRejectsAReplacementAtTheSameName() throws IOException {
