@@ -19,7 +19,7 @@ internal class ManualPageFeatures(activity: Activity, privateMode: Boolean,
     val prompts = BrowserPrompts(activity, owner)
     val permissions = BrowserPermissions(activity, owner)
     val links = AppLinks(activity, owner)
-    private val downloads = BrowserDownloads(activity, owner, privateMode, sourceSession, navigationRules)
+    val downloads = BrowserDownloads(activity, owner, privateMode, sourceSession, navigationRules)
 
     fun download(response: WebResponse) = downloads.offer(response)
 

@@ -2,16 +2,27 @@
 package org.lemma.browser.sample;
 
 import static junit.framework.Assert.assertEquals;
+import static junit.framework.Assert.assertNotNull;
+import static junit.framework.Assert.assertTrue;
 
+import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
+import java.util.UUID;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Isolates the Personal stores used by the instrumented tab and chrome fixtures. */
@@ -42,7 +53,63 @@ final class PersonalTabsFixture {
         return new File(context.getNoBackupFilesDir(), "manual-personal-tabs.v1");
     }
 
+    static void withPageToolsCatalogue(Instrumentation instrumentation, Activity taskRoot, Check check) throws Exception {
+        Context context = instrumentation.getTargetContext();
+        var browser = new AtomicReference<MainActivity>();
+        try (AutoCloseable cleanup = () -> {
+            // Both destruction callbacks must finish before we reset the Personal store.
+            finishTask(taskRoot, browser.get(), "destroy the page-tools catalogue task");
+            reset(context);
+        }) {
+            reset(context);
+            // ActivityMonitor can return at onCreate while the previous browser task still owns focus.
+            int taskId = taskRoot.getTaskId();
+            assertTrue("The page-tools fixture host must own a live task", taskId >= 0);
+            try (var focus = instrumentation.getUiAutomation().executeShellCommand("am task focus " + taskId)) {
+                awaitWindow(taskRoot, taskRoot::hasWindowFocus, "focus the page-tools fixture task " + taskId);
+            }
+            String action = "org.lemma.browser.sample.PAGE_TOOLS_FIXTURE." + UUID.randomUUID();
+            Intent intent = new Intent(action).setClass(taskRoot, MainActivity.class);
+            var monitor = instrumentation.addMonitor(new IntentFilter(action), null, false);
+            try {
+                var launch = new FutureTask<Void>(() -> taskRoot.startActivity(intent), null);
+                taskRoot.runOnUiThread(launch);
+                launch.get(15, TimeUnit.SECONDS);
+                browser.set((MainActivity) monitor.waitForActivityWithTimeout(15_000));
+            } finally {
+                instrumentation.removeMonitor(monitor);
+            }
+            MainActivity activity = browser.get();
+            assertNotNull("Android did not create the page-tools catalogue browser", activity);
+            assertEquals("The catalogue must belong to the fixture task", taskRoot.getTaskId(), activity.getTaskId());
+            awaitCatalogueTitle(instrumentation, activity);
+            check.run(activity, context, snapshot(context));
+        }
+    }
+
+    static void finishTask(Activity root, Activity child, String stage) throws Exception {
+        root.runOnUiThread(root::finishAndRemoveTask);
+        awaitWindow(root, () -> root.isDestroyed() && (child == null || child.isDestroyed()), stage);
+    }
+
+    static void awaitWindow(Activity taskRoot, BooleanSupplier condition, String stage) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            var state = new FutureTask<>(condition::getAsBoolean);
+            taskRoot.runOnUiThread(state);
+            try {
+                if (state.get(Math.max(1, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS)) return;
+            } catch (TimeoutException blocked) {
+                throw new AssertionError("Android's main thread did not " + stage, blocked);
+            }
+            SystemClock.sleep(50);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("Android did not " + stage);
+    }
+
     static void reset(Context context) throws IOException {
+        // A timed-out fixture can unwind after the runner has opened the next fixture's store.
+        if (FixtureDeadline.currentWorkerExpired()) return;
         // Both files belong to the disposable sample app. Room can restore the legacy snapshot.
         Files.deleteIfExists(snapshot(context).toPath());
         for (String suffix : new String[] {"", "-wal", "-shm", "-journal"}) {
@@ -64,6 +131,13 @@ final class PersonalTabsFixture {
     static boolean findControl(Instrumentation instrumentation, String label, boolean click, long timeoutMs,
             Class<?> controlType) {
         String samplePackage = instrumentation.getTargetContext().getPackageName();
+        return findControl(instrumentation, label, timeoutMs, controlType,
+                node -> !click || activateFixtureControl(node, samplePackage));
+    }
+
+    static boolean findControl(Instrumentation instrumentation, String label, long timeoutMs,
+            Class<?> controlType, Predicate<AccessibilityNodeInfo> accept) {
+        String samplePackage = instrumentation.getTargetContext().getPackageName();
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
             AccessibilityNodeInfo root = instrumentation.getUiAutomation().getRootInActiveWindow();
@@ -76,8 +150,9 @@ final class PersonalTabsFixture {
                     if (node.isVisibleToUser()
                             && (controlType == null || controlType.getName().equals(String.valueOf(node.getClassName())))
                             && (label.equals(String.valueOf(node.getText()))
-                            || label.equals(String.valueOf(node.getContentDescription())))) {
-                        if (!click || activateFixtureControl(node, samplePackage)) return true;
+                            || label.equals(String.valueOf(node.getContentDescription())))
+                            && accept.test(node)) {
+                        return true;
                     }
                     int children = Math.min(node.getChildCount(), 192 - queue.size());
                     for (int i = 0; i < children; i++) {

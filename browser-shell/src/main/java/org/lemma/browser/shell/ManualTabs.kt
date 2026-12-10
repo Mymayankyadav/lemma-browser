@@ -15,6 +15,21 @@ internal fun manualTabStartAddress(tab: ManualTab, startPage: String): String? =
     if (tab.address == NATIVE_NEW_TAB_ADDRESS) null
     else (tab.address ?: startPage).takeUnless { it == "about:blank" }
 
+/** A new Gecko page loads its constructor URI immediately, before site policy can be installed. */
+internal fun <P> openManualTabPage(
+    privateMode: Boolean,
+    initialAddress: String,
+    openPrivate: (String) -> P,
+    openPersonal: (String) -> P,
+    configure: (P) -> Unit,
+    navigate: (P, String) -> Unit,
+): P {
+    val page = if (privateMode) openPrivate("about:blank") else openPersonal("about:blank")
+    configure(page)
+    if (initialAddress != "about:blank") navigate(page, initialAddress)
+    return page
+}
+
 internal data class ManualTab(
     val id: String,
     val address: String? = null,

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="license" href="https://creativecommons.org/licenses/by/4.0/">
+<title>B36 EME</title>
+<video id="fixture-media" width="240" controls preload="auto"></video>
+<a download href="protected.mp4">Download the lecture</a>
+<script>
+  const video = document.getElementById("fixture-media");
+  video.addEventListener("encrypted", event => {
+    if (event.isTrusted && event.initDataType === "cenc" && event.initData?.byteLength) {
+      document.title = "B36 EME encrypted";
+    }
+  });
+  // Gecko consumes encrypted media through MSE. The fragment carries a Common System PSSH.
+  const media = new MediaSource();
+  media.addEventListener("sourceopen", async () => {
+    const buffer = media.addSourceBuffer('video/mp4; codecs="avc1.42c00a"');
+    const response = await fetch("protected.mp4");
+    if (!response.ok) throw new Error("Encrypted fixture request failed: " + response.status);
+    buffer.appendBuffer(await response.arrayBuffer());
+  }, { once: true });
+  video.src = URL.createObjectURL(media);
+</script>
+</html>

@@ -39,11 +39,13 @@ enum class ActionClass(
     ACCOUNT_CHANGE("account.change", requiresPasskey = true),
     SECRET_FILL_CODE("secret.fill.code", requiresPasskey = true),
     SECRET_FILL_PASSWORD("secret.fill.password", requiresPasskey = true),
+    MEDIA_SAVE("media.save"),
     ;
 
     internal fun accepts(decision: Decision): Boolean = when {
         permanentlyBlocked -> decision == Decision.BLOCKED
         requiresPasskey -> decision == Decision.BLOCKED || decision == Decision.PASSKEY
+        this == MEDIA_SAVE -> decision in setOf(Decision.BLOCKED, Decision.ASK_EVERY_TIME, Decision.ALLOW)
         else -> true
     }
 }
@@ -169,6 +171,43 @@ class RuleEngine(
      */
     fun requestable(origin: Origin): Boolean = defaults.requestable(origin)
 
+    /** D31 installs these engines for a read-only public image search. Their other actions use ordinary policy. */
+    fun evaluateImageProviderRead(
+        request: RuleRequest,
+        siteRule: ScopedRule? = null,
+        sessionRule: ScopedRule? = null,
+        relaxation: SignedRelaxation? = null,
+    ): Decision {
+        if (!request.isValid() || request.preset != Preset.READ_ONLY || request.action != ActionClass.READ ||
+            request.origin.value !in imageProviderOrigins || !requestable(request.origin)
+        ) return Decision.BLOCKED
+        val group = defaults.groupFor(request.origin) ?: SiteGroup.REFERENCE
+        return evaluateGroup(request, null, group, siteRule, sessionRule, relaxation,
+            lazy(LazyThreadSafetyMode.NONE) { clock.instant().epochSecond }).decision
+    }
+
+    /**
+     * The owner-selected Lens JPEG upload is a separate, per-tap operation outside unattended lookup.
+     * Its caller binds that tap to one POST and enforces this decision again at network release.
+     */
+    fun evaluateLensUploadAfterTap(
+        request: RuleRequest,
+        siteRule: ScopedRule? = null,
+        sessionRule: ScopedRule? = null,
+    ): Decision {
+        if (!request.isValid() || request.preset != Preset.STANDARD || request.action != ActionClass.UPLOAD ||
+            request.origin.value != LENS_ORIGIN || !requestable(request.origin) ||
+            siteRule?.appliesTo(request, RuleScope.SITE) == false ||
+            sessionRule?.appliesTo(request, RuleScope.SESSION) == false
+        ) return Decision.BLOCKED
+        val group = defaults.groupFor(request.origin) ?: SiteGroup.GENERAL
+        return Decision.ASK_EVERY_TIME
+            .tighten(defaults.presetDecision(request.preset, request.action))
+            .tighten(defaults.groupDecision(group, request.action))
+            .tighten(siteRule?.decision ?: Decision.ALLOW)
+            .tighten(sessionRule?.decision ?: Decision.ALLOW)
+    }
+
     /** Existing callers without an exact step summary fail closed on a passkey requirement. */
     fun evaluate(
         request: RuleRequest?,
@@ -177,7 +216,9 @@ class RuleEngine(
         relaxation: SignedRelaxation? = null,
         grants: List<SignedSiteGrant> = emptyList(),
         revokedGrantIds: Set<String> = emptySet(),
-    ): Decision = evaluateStep(request, null, siteRule, sessionRule, relaxation, grants, revokedGrantIds).decision
+        hasMediaLicenceHint: Boolean = false,
+    ): Decision = evaluateStep(request, null, siteRule, sessionRule, relaxation, grants, revokedGrantIds,
+        hasMediaLicenceHint).decision
 
     /** The trusted host supplies the canonical, redacted bytes for the step it will display. */
     fun evaluateStep(
@@ -188,15 +229,38 @@ class RuleEngine(
         relaxation: SignedRelaxation? = null,
         grants: List<SignedSiteGrant> = emptyList(),
         revokedGrantIds: Set<String> = emptySet(),
+        hasMediaLicenceHint: Boolean = false,
     ): RuleEvaluation {
         if (request == null || !request.isValid() || request.action.permanentlyBlocked) {
             return RuleEvaluation(Decision.BLOCKED)
         }
         val now = lazy(LazyThreadSafetyMode.NONE) { clock.instant().epochSecond }
+        val candidates by lazy(LazyThreadSafetyMode.NONE) { grants.filter { it.statement.origin == request.origin } }
+        fun verifiedGrant() = candidates.firstOrNull {
+            it.statement.grantId !in revokedGrantIds &&
+                phoneAuthority?.verifies(it, request, defaults.revision, now.value) == true
+        }
         // Installed policy is independent of grant requestability. Never use the
         // never-ask list as a navigation filter, including for installed transaction
         // sites. B24's owner-only handover is outside this AI policy API.
         val installedGroup = defaults.groupFor(request.origin)
+        if (request.action == ActionClass.MEDIA_SAVE) {
+            if (!defaults.supportsMediaSave) return RuleEvaluation(Decision.BLOCKED)
+            if (!requestable(request.origin)) {
+                return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NEVER_ASK)
+            }
+            val baseline = if (hasMediaLicenceHint || RuleDefaults.isMediaArchiveHost(request.origin.host)) {
+                defaults.classDecision(ActionClass.MEDIA_SAVE).tighten(Decision.ASK_EVERY_TIME)
+            } else Decision.BLOCKED
+            // The owner can save a licensed file from an ordinary, unlisted site. This action
+            // does not grant that site to Drive or change any other action's origin policy.
+            val group = installedGroup ?: if (candidates.isEmpty()) SiteGroup.GENERAL else {
+                verifiedGrant()?.statement?.group
+                    ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
+            }
+            return RuleEvaluation(decide(request, group,
+                siteRule, sessionRule, relaxation, now, baseline))
+        }
         if (installedGroup != null) {
             return evaluateGroup(request, canonicalStepSummary, installedGroup, siteRule, sessionRule, relaxation, now)
         }
@@ -205,14 +269,10 @@ class RuleEngine(
         if (!requestable(request.origin)) {
             return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NEVER_ASK)
         }
-        val candidates = grants.filter { it.statement.origin == request.origin }
         if (candidates.isEmpty()) {
             return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.NOT_LISTED)
         }
-        val grant = candidates.firstOrNull {
-            it.statement.grantId !in revokedGrantIds &&
-                phoneAuthority?.verifies(it, request, defaults.revision, now.value) == true
-        } ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
+        val grant = verifiedGrant() ?: return RuleEvaluation(Decision.BLOCKED, blockedReason = UnlistedOriginBlockReason.GRANT_INVALID)
         return evaluateGroup(request, canonicalStepSummary, grant.statement.group, siteRule, sessionRule, relaxation, now)
     }
 
@@ -241,13 +301,13 @@ class RuleEngine(
         sessionRule: ScopedRule?,
         relaxation: SignedRelaxation?,
         now: Lazy<Long>,
+        baseline: Decision = defaults.classDecision(request.action),
     ): Decision {
         val action = request.action
         if (siteRule?.appliesTo(request, RuleScope.SITE) == false ||
             sessionRule?.appliesTo(request, RuleScope.SESSION) == false
         ) return Decision.BLOCKED
 
-        val baseline = defaults.classDecision(action)
         val permittedBaseline = if (relaxation == null) {
             baseline
         } else {
@@ -262,5 +322,12 @@ class RuleEngine(
             .tighten(defaults.groupDecision(group, action))
             .tighten(siteRule?.decision ?: Decision.ALLOW)
             .tighten(sessionRule?.decision ?: Decision.ALLOW)
+    }
+
+    private companion object {
+        const val LENS_ORIGIN = "https://lens.google.com"
+        val imageProviderOrigins = setOf(
+            LENS_ORIGIN, "https://www.google.com", "https://www.bing.com", "https://tineye.com", "https://yandex.com",
+        )
     }
 }

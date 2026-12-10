@@ -59,6 +59,9 @@ public final class FixtureServerTest {
             var tools = get(client, port, "/b7-tools.html");
             require(tools.statusCode() == 200 && tools.body().contains("Orchid flower"), "B7 toolbar route");
 
+            requirePackagedFixture(client, port, "/b31-hindi.html");
+            requirePackagedFixture(client, port, "/b31-reader.html");
+            requirePackagedFixture(client, port, "/b31-zoom.html");
             requirePackagedFixture(client, port, "/bf4-review.html");
             requirePackagedFixture(client, port, "/bf4-watch.html");
             for (String fixture : List.of("upi", "redirect", "hosted")) {

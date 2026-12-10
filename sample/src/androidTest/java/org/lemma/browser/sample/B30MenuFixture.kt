@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.Settings
 import android.system.Os
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -114,7 +115,7 @@ object B30MenuFixture {
             check(image.altText == "Synthetic orange swatch" && image.srcUri == run.assets.swatchUrl)
             check(run.node("Image", ShellR.id.browser_menu_sheet).isHeading)
             run.rowsInOrder("Open image in new tab", "Download image", "Copy image", "Share image", "Search with…")
-            run.noRows("Ask about this image", "Find where this image comes from", "Save to Lemma")
+            run.noRows("Save to Lemma")
             run.click("Search with…", ShellR.id.browser_menu_sheet)
             run.node("Google Lens", ShellR.id.browser_menu_sheet)
             run.rowsInOrder("Google Lens", "Bing", "TinEye", "Yandex")
@@ -162,19 +163,27 @@ object B30MenuFixture {
             check(audio.srcUri == TONE)
             check(run.node("Audio", ShellR.id.browser_menu_sheet).isHeading)
             run.noRows("Ask about this moment")
-            run.rowsInOrder("Save this moment", "Copy media address", "Loop", "Show controls")
+            run.rowsInOrder("Save this moment", "Save options…", "Copy media address", "Loop", "Show controls")
             run.click("Copy media address", ShellR.id.browser_menu_sheet)
             run.expectClipboard(TONE)
 
+            run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
+            run.expectSaveOptions("Save options…", ShellR.id.browser_menu_sheet)
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             run.click("Loop", ShellR.id.browser_menu_sheet)
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(run.expose("Loop", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
             run.expectPlayback(playing = false)
+            run.expectSaveOptions("Save options", ShellR.id.browser_media_controls_panel)
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
             run.click("Show controls", ShellR.id.browser_menu_sheet)
+            // Gecko rechecks the media target before the shell removes the native controls.
+            await("the media controls panel to close") {
+                instrumentation.onUi { run.tray.findViewById<View>(ShellR.id.browser_media_controls_panel) == null }
+                    .takeIf { it && !run.hasNode("Hide controls") }
+            }
             check(!run.hasNode("Hide controls"))
             run.openContext("audio", ContextElement.TYPE_AUDIO, navigate = false)
             check(!run.expose("Show controls", ShellR.id.browser_menu_sheet).isChecked)
@@ -199,7 +208,8 @@ object B30MenuFixture {
                     check(source.isNullOrEmpty() || source.startsWith("blob:"))
                     run.node("127.0.0.1", ShellR.id.browser_menu_sheet)
                 }
-                run.noRows("Copy media address", "Save options…")
+                run.noRows("Copy media address")
+                run.rowsInOrder("Save this moment", "Save options…")
                 run.click("Ask about this moment", ShellR.id.browser_menu_sheet)
                 val result = run.mediaActions.poll(10, TimeUnit.SECONDS)
                 check(result != null && result.context.url == run.url(target) && result.context.mediaPositionSeconds != null)
@@ -214,6 +224,46 @@ object B30MenuFixture {
             run.enableInputLogging()
             checkRepeatedImageContext(run)
         }
+
+    @JvmStatic
+    fun imageProvenance(activity: MainActivity, instrumentation: Instrumentation) =
+        Run(activity, instrumentation).use { run ->
+            val previous = instrumentation.onUi {
+                val host = run.tray.menuHost
+                val find = checkNotNull(host.findImageSource) { "Canary did not install the B30 image hook" }
+                host.askAbout.also {
+                    host.askAbout = { request -> B37ImageFixture.showEntries(activity) { find(request.context) } }
+                }
+            }
+            try {
+                checkImageProvenancePrompts(run)
+            } finally {
+                instrumentation.onUi { run.tray.menuHost.askAbout = previous }
+            }
+        }
+
+    private fun checkImageProvenancePrompts(run: Run) {
+        run.openContext("image", ContextElement.TYPE_IMAGE)
+        run.click("Find where this image comes from", ShellR.id.browser_menu_sheet)
+        run.node("Search with Google Lens? This uploads the image to Google.")
+        run.click("Skip upload")
+        run.node("Original source unconfirmed")
+        run.click("Close")
+
+        run.openContext("svg-image", ContextElement.TYPE_IMAGE)
+        run.click("Ask about this image", ShellR.id.browser_menu_sheet)
+        run.click("Where is this from")
+        run.node("Search with Google Lens? This uploads the image to Google.")
+        run.click("Skip upload")
+        run.click("Close")
+
+        run.openContext("avif-image", ContextElement.TYPE_IMAGE)
+        run.click("Ask about this image", ShellR.id.browser_menu_sheet)
+        run.click("Image")
+        run.node("Search with Google Lens? This uploads the image to Google.")
+        run.click("Skip upload")
+        run.click("Close")
+    }
 
     @JvmStatic
     fun repeatedImageContext(activity: MainActivity, instrumentation: Instrumentation) =
@@ -487,6 +537,12 @@ object B30MenuFixture {
         }
 
     @JvmStatic
+    fun visibleControlLabels(instrumentation: Instrumentation): List<String> =
+        instrumentation.uiAutomation.rootInActiveWindow?.descendants()?.take(192)
+            ?.filter { it.isVisibleToUser && it.isClickable }?.map { it.spokenLabel() }
+            ?.filter(String::isNotBlank)?.distinct()?.take(16)?.toList().orEmpty()
+
+    @JvmStatic
     fun clickPageMenuItem(instrumentation: Instrumentation, label: String) {
         await("the native menu row $label") { exposePageMenuItem(instrumentation, label) }
         val node = await("the visible menu row $label") {
@@ -494,7 +550,7 @@ object B30MenuFixture {
                 ?.firstOrNull { it.isVisibleToUser && it.spokenLabel() == label }
         }
         check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate $label" }
-        instrumentation.waitForIdleSync()
+        FixtureTest.awaitFixtureIdle(instrumentation, "select menu item $label")
     }
 
     internal fun exposePageMenuItem(instrumentation: Instrumentation, label: String): View? = instrumentation.onUi {
@@ -503,26 +559,36 @@ object B30MenuFixture {
         }
     }
 
+    internal fun clickDialogButton(instrumentation: Instrumentation, label: String) {
+        val button = await("the Android dialog button $label") {
+            instrumentation.uiAutomation.rootInActiveWindow?.descendants()?.firstOrNull {
+                it.isVisibleToUser && it.className?.toString() == Button::class.java.name &&
+                    it.text?.toString()?.equals(label, ignoreCase = true) == true
+            }
+        }
+        check(button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate dialog button $label" }
+        instrumentation.waitForIdleSync()
+    }
+
     @JvmStatic
     fun largeText(instrumentation: Instrumentation): AutoCloseable {
-        val prior = shell(instrumentation, "settings get system font_scale").toFloatOrNull()
-        val restore = AutoCloseable {
-            val command = if (prior == null) "settings delete system font_scale" else "settings put system font_scale $prior"
-            shell(instrumentation, command)
-            await("restoring the emulator font scale") {
-                val scale = instrumentation.onUi { instrumentation.targetContext.resources.configuration.fontScale }
-                scale.takeIf { it == (prior ?: 1f) }
+        val context = instrumentation.targetContext
+        val prior = Settings.System.getString(context.contentResolver, Settings.System.FONT_SCALE)?.toFloatOrNull()
+        fun applyScale(value: Float?) {
+            val command = if (value == null) "settings delete system font_scale" else "settings put system font_scale $value"
+            instrumentation.uiAutomation.executeShellCommand(command).use {
+                await("Android font scale " + (value ?: 1f)) {
+                    val saved = Settings.System.getString(context.contentResolver, Settings.System.FONT_SCALE)?.toFloatOrNull()
+                    val scale = context.resources.configuration.fontScale
+                    scale.takeIf { saved == value && it == (value ?: 1f) }
+                }
             }
-            Unit
         }
+        val restore = AutoCloseable { applyScale(prior) }
         try {
-            shell(instrumentation, "settings put system font_scale 2.0")
-            await("Android font scale 200%") {
-                val scale = instrumentation.onUi { instrumentation.targetContext.resources.configuration.fontScale }
-                scale.takeIf { it == 2f }
-            }
+            applyScale(2f)
         } catch (error: Throwable) {
-            restore.close()
+            runCatching(restore::close).exceptionOrNull()?.let(error::addSuppressed)
             throw error
         }
         return restore
@@ -974,6 +1040,39 @@ object B30MenuFixture {
         fun click(label: String, panel: Int? = null) {
             val control = if (panel == null) node(label) else expose(label, panel)
             check(control.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not activate $label through Android accessibility" }
+        }
+
+        fun expectSaveOptions(label: String, panel: Int) {
+            click(label, panel)
+            try {
+                await("B36's Save options dialog after $label from ${activity.resources.getResourceEntryName(panel)}") {
+                    val root = automation.rootInActiveWindow ?: return@await null
+                    // The underlying B30 sheet can briefly still expose its own Save this moment row.
+                    if (root.findAccessibilityNodeInfosByViewId("android:id/button2").none { it.isVisibleToUser }) return@await null
+                    root.descendants().firstOrNull { it.isVisibleToUser && it.spokenLabel() == "Save this moment" }
+                }
+            } catch (failure: IllegalStateException) {
+                val state = instrumentation.onUi {
+                    fun field(owner: Any?, name: String) = owner?.let {
+                        it.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(it)
+                    }
+                    val attachment = field(activity, "mediaSave")
+                    val session = gecko().session
+                    val connection = (field(attachment, "connections") as? Map<*, *>)?.get(session)
+                    val documents = (field(connection, "documents") as? Map<*, *>)?.values.orEmpty()
+                    val address = tray.selectedPersonalTab()?.address
+                    val matchingRoots = documents.count {
+                        val port = field(it, "port") as? org.mozilla.geckoview.WebExtension.Port
+                        port?.sender?.isTopLevel == true && field(it, "address") == address && field(it, "hasMedia") == true
+                    }
+                    "selectedSession=${session != null && field(attachment, "active") === session}, " +
+                        "connection=${connection != null}, documents=${documents.size}, matchingMediaRoots=$matchingRoots"
+                }
+                val labels = automation.rootInActiveWindow?.descendants()?.filter { it.isVisibleToUser }
+                    ?.map { it.spokenLabel() }?.filter { it.isNotBlank() }?.take(12)?.toList()
+                throw IllegalStateException("${failure.message}; $state; active window labels=$labels", failure)
+            }
+            clickDialogButton(instrumentation, activity.getString(android.R.string.cancel))
         }
 
         fun privateMenuLabels(): Set<String> {

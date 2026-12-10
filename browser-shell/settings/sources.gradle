@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MPL-2.0
+
+def shell = project(':browser-shell')
+if (shell.extensions.extraProperties.has('b32SourcesConfigured')) return
+shell.extensions.extraProperties.set('b32SourcesConfigured', true)
+
+def featureRoots = ['settings', 'siteinfo'].collect { shell.file(it) }
+def javaRoots = featureRoots.collect { new File(it, 'src/main/java') }
+def assetRoots = featureRoots.collect { new File(it, 'src/main/assets') }
+
+shell.plugins.withId('com.android.library') {
+    def main = shell.android.sourceSets.getByName('main')
+    javaRoots.each { main.java.srcDir(it) }
+    assetRoots.each { main.assets.srcDir(it) }
+    // Permission mapping and delegate tests use the same pinned Gecko interfaces as the Kit.
+    def engineClasspath = shell.configurations.compileOnly
+    shell.configurations.testImplementation.extendsFrom(engineClasspath)
+
+    def verifyB32Sources = shell.tasks.register('verifyB32Sources') {
+        doLast {
+            assert main.java.srcDirs.containsAll(javaRoots): 'B32 Java and Kotlin must ship in the shell'
+            assert main.assets.srcDirs.containsAll(assetRoots): 'B32 extensions must ship in the shell'
+            assert javaRoots.every { it.isDirectory() }
+            assert assetRoots.every { it.isDirectory() }
+            ['debugUnitTestCompileClasspath', 'debugUnitTestRuntimeClasspath'].each { name ->
+                assert shell.configurations.getByName(name).hierarchy.contains(engineClasspath)
+            }
+        }
+    }
+    shell.tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn verifyB32Sources }
+}

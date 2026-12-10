@@ -9,6 +9,26 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ManualTabsTest {
+    @Test fun standalonePagesInstallSitePolicyBeforeTheirOnlyExternalNavigation() {
+        for (privateMode in listOf(true, false)) {
+            for (start in listOf(BOOK, "about:blank")) {
+                val loads = mutableListOf<String>()
+                val profile = if (privateMode) "Private" else "Personal"
+                val page = openManualTabPage(
+                    privateMode, start,
+                    openPrivate = { loads.add("Private loads $it"); "Private" },
+                    openPersonal = { loads.add("Personal loads $it"); "Personal" },
+                    configure = { loads.add("Configure $it") },
+                    navigate = { owner, url -> loads.add("$owner loads $url") },
+                )
+                assertEquals(profile, page)
+                val expected = mutableListOf("$profile loads about:blank", "Configure $profile")
+                if (start == BOOK) expected.add("$profile loads $BOOK")
+                assertEquals(expected, loads)
+            }
+        }
+    }
+
     @Test fun adjacentOpenAndSameAddressHaveDistinctIds() {
         val tray = ManualTabs(retainLastTab = true, newId = (1..5).map(Int::toString).iterator()::next)
         tray.open()

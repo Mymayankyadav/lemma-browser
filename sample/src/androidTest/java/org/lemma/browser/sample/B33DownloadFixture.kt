@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
@@ -103,6 +104,7 @@ object B33DownloadFixture {
                 }
                 control(activity, instrumentation, if (blob) "Download blob fixture" else "Download throttled fixture", click = true)
                 control(activity, instrumentation, "Download file?")
+                prepareFirstNotificationRequest(activity, instrumentation)
                 control(activity, instrumentation, "Save", click = true)
                 allowNotificationsIfRequested(activity, instrumentation)
                 await("The synthetic first read failed") { row()?.state == DownloadState.FAILED }
@@ -384,6 +386,7 @@ object B33DownloadFixture {
                     navigate(activity, instrumentation, server.address)
                     control(activity, instrumentation, "Download throttled fixture", click = true)
                     control(activity, instrumentation, "Download file?")
+                    prepareFirstNotificationRequest(activity, instrumentation)
                     control(activity, instrumentation, "Save", click = true)
                     if (!permissionGranted) {
                         respondToNotificationRequest(instrumentation, allow = false)
@@ -502,6 +505,19 @@ object B33DownloadFixture {
         }
     }
 
+    /** Model the first Save on a fresh install when another fixture left the sample permission denied. */
+    @JvmStatic fun prepareFirstNotificationRequest(activity: MainActivity, instrumentation: Instrumentation) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            activity.checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val command = "pm clear-permission-flags --user current ${activity.packageName} $POST_NOTIFICATIONS user-set user-fixed"
+        val output = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText().trim() }
+        check(output.isEmpty()) { "Could not reset the sample notification decision: $output" }
+        instrumentation.runOnMainSync {
+            B33DownloadTestHooks.resetNotificationRequest(DownloadController.forContext(activity))
+        }
+    }
+
     @JvmStatic fun allowNotificationsIfRequested(activity: MainActivity, instrumentation: Instrumentation) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             activity.checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
@@ -556,9 +572,21 @@ object B33DownloadFixture {
         return denials
     }
 
-    private fun openDownloads(activity: MainActivity, instrumentation: Instrumentation) {
+    internal fun openDownloads(activity: MainActivity, instrumentation: Instrumentation) {
         control(activity, instrumentation, "Menu", click = true)
         B30MenuFixture.clickPageMenuItem(instrumentation, activity.getString(R.string.library_downloads))
+    }
+
+    fun verifyLibraryRow(activity: MainActivity, instrumentation: Instrumentation, name: String) {
+        val complete = activity.getString(R.string.library_complete)
+        await("Tap the completed Library download: $name") {
+            val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
+            root.packageName?.toString() == activity.packageName && root.findAccessibilityNodeInfosByText(name).any { row ->
+                val summary = row.contentDescription?.toString()?.lines().orEmpty()
+                row.isVisibleToUser && row.isClickable && summary.firstOrNull() == name && summary.lastOrNull() == complete &&
+                    row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+        }
     }
 
     fun control(activity: MainActivity, instrumentation: Instrumentation, label: String, click: Boolean = false,

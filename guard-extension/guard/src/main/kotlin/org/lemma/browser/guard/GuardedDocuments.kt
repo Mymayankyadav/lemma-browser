@@ -13,9 +13,12 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
+import java.net.URI
 import java.util.concurrent.CompletableFuture
 import org.json.JSONObject
 import org.lemma.browser.lookups.MAX_RECIPE_RESULT_CHARS
+import org.lemma.browser.lookups.isRecipeDocumentUrl
+import org.lemma.browser.rules.Decision
 import org.mozilla.geckoview.GeckoResult
 
 /** One-shot client for the host package's non-exported, isolated reader service. */
@@ -23,8 +26,13 @@ internal class GuardedDocuments(context: Context, audit: AuditDestination) {
     private val app = context.applicationContext
     private val auditEndpoint = audit.endpoint(app)
 
-    fun read(profileId: String, document: String, extraction: JSONObject): CompletableFuture<JSONObject> =
-        Request(app, auditEndpoint, profileId, document, extraction.toString()).start()
+    fun read(
+        profileId: String, document: String, extraction: JSONObject,
+        redirectRoute: String? = null, omitCookies: Boolean = false,
+        allowRedirect: (String) -> Boolean = { false },
+    ): CompletableFuture<JSONObject> = Request(
+        app, auditEndpoint, profileId, document, extraction.toString(), redirectRoute, omitCookies, allowRedirect,
+    ).start()
 
     private class Request(
         private val app: Context,
@@ -32,6 +40,9 @@ internal class GuardedDocuments(context: Context, audit: AuditDestination) {
         private val profile: String,
         private val document: String,
         private val extraction: String,
+        private val redirectRoute: String?,
+        private val omitCookies: Boolean,
+        private val allowRedirect: (String) -> Boolean,
     ) : ServiceConnection {
         private val result = CompletableFuture<JSONObject>()
         private val handler = Handler(Looper.getMainLooper(), ::receive)
@@ -70,7 +81,17 @@ internal class GuardedDocuments(context: Context, audit: AuditDestination) {
                         putString("profile", profile)
                         putString("document", document)
                         putString("extraction", extraction)
+                        putBoolean("omitCookies", omitCookies)
                         putBundle("audit", auditEndpoint)
+                        if (redirectRoute != null) {
+                            putString("redirectRoute", redirectRoute)
+                            putBinder("redirectRule", GuardChannel { code, request ->
+                                val target = request.getString("document")
+                                if (code != GuardChannel.EVALUATE || target == null) null else Bundle().apply {
+                                    putBoolean("allow", !result.isDone && allowRedirect(target) && !result.isDone)
+                                }
+                            })
+                        }
                     }
                 })
             } catch (_: RemoteException) {
@@ -122,6 +143,40 @@ internal class GuardedDocuments(context: Context, audit: AuditDestination) {
                 }
             }
         }
+    }
+}
+
+/** A single GET redirect with a host-declared origin/path and a live owner rule at release. */
+internal class DocumentRedirect(val route: String, private val rule: IBinder) {
+    init {
+        require(isRecipeDocumentUrl(route) && '?' !in route && URI(route).rawPath.isNotEmpty())
+    }
+
+    private var attempted = false
+    private var authorized: Pair<String, String>? = null
+    var releasedDocument: String? = null
+        private set
+
+    fun matches(document: String) = isRecipeDocumentUrl(document) && document.substringBefore('?') == route
+
+    fun evaluate(id: String, document: String): GeckoResult<Decision> {
+        if (attempted || !matches(document)) return GeckoResult.fromValue(Decision.BLOCKED)
+        attempted = true
+        val request = Bundle().apply { putString("document", document) }
+        return GuardChannel.call(rule, GuardChannel.EVALUATE, request).map { reply ->
+            if (reply?.getBoolean("allow") == true) {
+                authorized = id to document
+                Decision.ALLOW
+            } else Decision.BLOCKED
+        }
+    }
+
+    /** Called only after the durable pre-release audit for this exact admission. */
+    fun release(id: String): Boolean {
+        val (_, document) = authorized?.takeIf { it.first == id } ?: return false
+        authorized = null
+        releasedDocument = document
+        return true
     }
 }
 

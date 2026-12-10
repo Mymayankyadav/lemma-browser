@@ -49,6 +49,14 @@ The menu extension ships in the shell’s `assets/lemma-owner-menu/` directory. 
 
 The actor uses native decoder container type, encryption state and current-source checks. Gecko confirms fullscreen for the selected element before Android PiP. Context downloads preserve the originating document principal, cookie jar and tracking protection. A bounded prefix check runs before disk staging, and the owner confirms the download. The same check guards the initial attachment from a menu-opened tab. Ordinary attachment navigations use the existing owner confirmation directly. Transfer cancellation is scoped to its native request, and replacement settles the older request immediately. Copy and Share rasterize the already-decoded image without refetching it.
 
-Reverse-image search makes an anonymous headers-only probe in the originating Gecko profile. Every DNS answer must be globally public, and the HTTPS peer must match those answers. Redirects, cache, cookies and authentication prompts are disallowed. A blocked or unverifiable probe cannot open a provider. The module does not expose cookies, authorization headers or network-address evidence.
+B30's “Search with…” action makes an anonymous headers-only probe in the originating Gecko profile. Every DNS answer must be globally public, and the HTTPS peer must match those answers. Redirects, cache, cookies and authentication prompts are disallowed. A blocked or unverifiable probe cannot open a provider. The module does not expose cookies, authorization headers or network-address evidence.
 
 `tests/b30/menu-engine.test.mjs` exercises the packaged actor. The device fixtures cover real callbacks, cookie-protected image and link actions, ordinary gzip attachments, direct WAV without a fixture classifier, blocked encrypted downloads, inline playback and looping, PiP, Private exclusions and accessibility.
+
+## Image provenance
+
+Canary hosts install `BrowserProvenance` with the owner's live rule binding, an audit destination, and actions for opening a source and saving a note. The B30 `FindImageSource` hook calls `findSource(ProvenanceSelection.Page(context))`. The selected page supplies the retained image address and local context. The `ai:public` run checks that address before sending it to an engine.
+
+Other owner-visible entries can call the same `findSource` method with a page selection or a `ProvenanceSelection.File(uri)` from the system picker. B37 presents the Lens upload prompt for each local image run. Hosts call `stop` when the owner-visible surface pauses and `close` on removal. `ProvenanceImages.forChat` re-encodes selected pixels as a size-bounded JPEG.
+
+The canary declares `org.lemma.browser.core.ProvenanceService` as a non-exported service in the `:lemma_provenance` process. Embedding hosts that install this feature need the same declaration for public-image checks, publisher reads and the consented upload.

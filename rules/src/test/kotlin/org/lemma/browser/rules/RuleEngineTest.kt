@@ -13,6 +13,9 @@ import java.util.Base64
 internal fun String.withoutNeverAskSection(): String =
     replaceFirst(Regex("""(?m)^neverAsk:\n(?:  - [^\n]+\n)+"""), "")
 
+internal fun String.withoutMediaSave(): String =
+    replaceFirst("version: 4\n", "version: 3\n").replace(Regex("""(?m)^ +media\.save: [^\n]+\n"""), "")
+
 object RuleEngineTest {
     private const val NOW = 1_700_000_000L
     private const val APPROVAL_KEY_ID = "approval-one"
@@ -33,6 +36,7 @@ object RuleEngineTest {
         PolicyMatrixTest.run()
         stepBoundPasskey()
         scopeAndRequestRefusals()
+        imageProvenancePermissions()
         malformedConfiguration()
         bundledDefaultsAcceptAppendedSites()
         configurationBounds()
@@ -41,7 +45,35 @@ object RuleEngineTest {
         passkeyRelaxations()
         A5B11InteropTest.run()
         SiteGrantTest.run()
+        mediaSave()
         println("Policy matrix, tightening, step binding, defaults and dual-signature tests passed")
+    }
+
+    private fun imageProvenancePermissions() {
+        val lookup = fixture.copy(action = ActionClass.READ, preset = Preset.READ_ONLY)
+        for (host in listOf("lens.google.com", "www.google.com", "www.bing.com", "tineye.com", "yandex.com")) {
+            val read = lookup.copy(origin = origin("https://$host"))
+            check(engine.evaluate(read) == Decision.BLOCKED)
+            check(engine.evaluateImageProviderRead(read) == Decision.SESSION_ONLY)
+            check(engine.evaluateImageProviderRead(read, override(read, RuleScope.SITE, Decision.BLOCKED)) == Decision.BLOCKED)
+            check(engine.evaluateImageProviderRead(read, sessionRule = override(read, RuleScope.SESSION, Decision.BLOCKED)) == Decision.BLOCKED)
+            check(engine.evaluateImageProviderRead(read.copy(preset = Preset.STANDARD)) == Decision.BLOCKED)
+            check(engine.evaluateImageProviderRead(read.copy(action = ActionClass.UPLOAD)) == Decision.BLOCKED)
+        }
+        for (host in listOf("other.example.com", "lens.google.com.example.com", "facecheck.id")) {
+            check(engine.evaluateImageProviderRead(lookup.copy(origin = origin("https://$host"))) == Decision.BLOCKED)
+        }
+        val tap = fixture.copy(action = ActionClass.UPLOAD, origin = origin("https://lens.google.com"))
+        check(engine.evaluate(tap) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap) == Decision.ASK_EVERY_TIME)
+        check(engine.evaluateLensUploadAfterTap(tap, override(tap, RuleScope.SITE, Decision.BLOCKED)) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap, sessionRule = override(tap, RuleScope.SESSION, Decision.BLOCKED)) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap.copy(preset = Preset.READ_ONLY)) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap.copy(origin = origin("https://www.google.com"))) == Decision.BLOCKED)
+        check(engine.evaluateLensUploadAfterTap(tap.copy(action = ActionClass.READ)) == Decision.BLOCKED)
+        val denied = RuleEngine(RuleDefaults.parse(bundledYaml.replace("neverAsk:\n", "neverAsk:\n  - google.com\n")))
+        check(denied.evaluateImageProviderRead(tap.copy(action = ActionClass.READ, preset = Preset.READ_ONLY)) == Decision.BLOCKED)
+        check(denied.evaluateLensUploadAfterTap(tap) == Decision.BLOCKED)
     }
 
     private fun stepBoundPasskey() {
@@ -140,9 +172,10 @@ object RuleEngineTest {
         check(RuleDefaults.parse(yaml).revision == defaults.revision)
         for (invalid in listOf(
             "",
-            yaml.replaceFirst("version: 3", "version: 4"),
-            yaml.replaceFirst("version: 3", "version: 03"),
-            yaml.replaceFirst("version: 3", "version: 1"),
+            yaml.replaceFirst("version: 4", "version: 5"),
+            yaml.replaceFirst("version: 4", "version: 04"),
+            yaml.replaceFirst("version: 4", "version: 3"),
+            yaml.replaceFirst("version: 4", "version: 1"),
             yaml.substringBefore("sites:\n"),
             yaml.replace("classDefaults:\n", "classDefaults:\nclassDefaults:\n"),
             yaml.replace("  read: session-only\n", ""),
@@ -210,11 +243,82 @@ object RuleEngineTest {
         check(runCatching { RuleDefaults.parse(sitesSection + siteEntries.joinToString("")) }
             .exceptionOrNull() is IllegalArgumentException)
 
-        val version2 = bundledYaml.withoutNeverAskSection().replaceFirst("version: 3", "version: 2")
+        val version2 = bundledYaml.withoutMediaSave().withoutNeverAskSection().replaceFirst("version: 3", "version: 2")
         val commentPrefix = version2 + "# "
         val maxSize = commentPrefix + "x".repeat(16_384 - commentPrefix.length)
         check(RuleDefaults.parse(maxSize).groupFor(general) == SiteGroup.GENERAL)
         check(runCatching { RuleDefaults.parse(maxSize + "x") }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    private fun mediaSave() {
+        val request = fixture.copy(action = ActionClass.MEDIA_SAVE)
+        for (hostname in listOf("archive.org", "ia600000.us.archive.org", "commons.wikimedia.org",
+            "nptel.ac.in", "ocw.mit.edu", "arxiv.org")) {
+            check(engine.evaluate(request.copy(origin = origin("https://$hostname"))) == Decision.ASK_EVERY_TIME)
+        }
+        for (hostname in listOf("archive.org.example.invalid", "notarchive.org", "mit.edu", "media.example.invalid")) {
+            val ordinary = request.copy(origin = origin("https://$hostname"))
+            check(engine.evaluate(ordinary) == Decision.BLOCKED)
+            check(engine.evaluate(ordinary, hasMediaLicenceHint = true) == Decision.ASK_EVERY_TIME)
+        }
+        val siteAllow = override(request, RuleScope.SITE, Decision.ALLOW)
+        val sessionOff = override(request, RuleScope.SESSION, Decision.BLOCKED)
+        val sessionAsk = override(request, RuleScope.SESSION, Decision.ASK_EVERY_TIME)
+        check(engine.evaluate(request, siteRule = siteAllow) == Decision.BLOCKED)
+        check(engine.evaluate(request, siteRule = siteAllow, hasMediaLicenceHint = true) == Decision.ASK_EVERY_TIME)
+        check(engine.evaluate(request, siteRule = siteAllow.copy(decision = Decision.SESSION_ONLY),
+            hasMediaLicenceHint = true) == Decision.BLOCKED)
+        check(engine.evaluate(request, siteRule = siteAllow.copy(decision = Decision.PASSKEY),
+            hasMediaLicenceHint = true) == Decision.BLOCKED)
+
+        val phone = syntheticKey()
+        val enrolled = checkNotNull(PhoneAuthority.fromPinnedKey(request.ownerId, request.phoneId, "key-one", phone.public.encoded))
+        val unlocked = checkNotNull(enrolled.withPinnedPasskey(APPROVAL_KEY_ID, approvalKey.public.encoded))
+        val signedEngine = RuleEngine(defaults, unlocked, clock)
+        val statement = RelaxationStatement("key-one", request, defaults.revision,
+            Decision.BLOCKED, Decision.ALLOW, NOW - 1, NOW + 15)
+        val proof = sign(statement, phone)
+        check(signedEngine.evaluate(request, siteRule = siteAllow, relaxation = proof) == Decision.ALLOW)
+        check(signedEngine.evaluate(request, siteRule = siteAllow, relaxation = proof.copy(passkeySignatureBase64 = null)) ==
+            Decision.BLOCKED)
+        check(signedEngine.evaluate(request, siteRule = siteAllow, sessionRule = sessionOff, relaxation = proof) ==
+            Decision.BLOCKED)
+        check(signedEngine.evaluate(request, siteRule = siteAllow, sessionRule = sessionAsk, relaxation = proof) ==
+            Decision.ASK_EVERY_TIME)
+        val askProof = sign(statement.copy(from = Decision.ASK_EVERY_TIME), phone)
+        check(signedEngine.evaluate(request, relaxation = askProof, hasMediaLicenceHint = true) == Decision.ALLOW)
+        val readOnly = request.copy(preset = Preset.READ_ONLY)
+        check(signedEngine.evaluate(readOnly, relaxation = sign(statement.copy(request = readOnly), phone)) == Decision.BLOCKED)
+        val neverAsk = request.copy(origin = origin("https://sub.never-ask.fixture.invalid"))
+        val neverAskProof = sign(statement.copy(request = neverAsk, from = Decision.ASK_EVERY_TIME), phone)
+        check(signedEngine.evaluateStep(neverAsk, null, relaxation = neverAskProof, hasMediaLicenceHint = true).blockedReason ==
+            UnlistedOriginBlockReason.NEVER_ASK)
+        val installedNeverAsk = RuleDefaults.parse(bundledYaml + "  ${neverAsk.origin.value}: general\n")
+        check(RuleEngine(installedNeverAsk).evaluate(neverAsk, hasMediaLicenceHint = true) == Decision.BLOCKED)
+        val v3 = bundledYaml.withoutMediaSave()
+        val archive = request.copy(origin = origin("https://archive.org"))
+        val v2 = v3.withoutNeverAskSection().replaceFirst("version: 3", "version: 2")
+        val v1 = checkNotNull(RuleEngineTest::class.java.getResource("/site-rules-v1.fixture.yaml")).readText()
+        for (legacy in listOf(v1, v2, v3)) {
+            check(RuleEngine(RuleDefaults.parse(legacy)).evaluate(archive, hasMediaLicenceHint = true) == Decision.BLOCKED)
+        }
+        val restricted = RuleDefaults.parse(bundledYaml.replaceFirst("    media.save: allow", "    media.save: blocked"))
+        val unlisted = request.copy(origin = origin("https://unlisted.fixture.invalid"))
+        val grant = SiteGrant("media-grant", unlisted.ownerId, unlisted.phoneId, unlisted.origin, SiteGroup.REFERENCE,
+            SiteGrantDuration.Session(unlisted.sessionId), NOW - 1, NOW + 15, restricted.revision)
+        val signedGrant = SignedSiteGrant(grant, signature(phone, grant.signingBytes()),
+            signature(approvalKey, grant.approvalSigningBytes(APPROVAL_KEY_ID)))
+        val granting = RuleEngine(restricted, unlocked, clock)
+        check(granting.evaluate(unlisted, hasMediaLicenceHint = true) == Decision.ASK_EVERY_TIME)
+        check(granting.evaluate(unlisted, grants = listOf(signedGrant), hasMediaLicenceHint = true) == Decision.BLOCKED)
+        check(granting.evaluateStep(unlisted, null, grants = listOf(signedGrant), revokedGrantIds = setOf(grant.grantId),
+            hasMediaLicenceHint = true).blockedReason == UnlistedOriginBlockReason.GRANT_INVALID)
+        for (invalid in listOf(
+            bundledYaml.replaceFirst("media.save: ask-every-time", "media.save: session-only"),
+            bundledYaml.replaceFirst("  media.save: ask-every-time\n", ""),
+            bundledYaml.replace("    media.save: blocked", "    media.save: allow"),
+        )) check(runCatching { RuleDefaults.parse(invalid) }.exceptionOrNull() is IllegalArgumentException)
+        println("B36 media-save defaults, scope, locked relaxation, and legacy revisions passed")
     }
 
     private fun phoneSignatures() {

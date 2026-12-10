@@ -1,0 +1,1 @@
+[{"namespace":"lemmaRuntimePolicy","functions":[{"name":"synchronizeDoh","type":"function","async":true,"parameters":[{"name":"automatic","type":"boolean"}]}]}]

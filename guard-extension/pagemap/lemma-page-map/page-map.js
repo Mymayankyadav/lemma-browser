@@ -2185,8 +2185,178 @@ const lemmaPageMap = (() => {
     liveSecrets.clear();
   }
 
+  function mediaNodes() {
+    const media = [];
+    const roots = [document];
+    let inspected = 0;
+    for (const root of roots) {
+      for (const node of root.querySelectorAll('*')) {
+        if (node.shadowRoot) roots.push(node.shadowRoot);
+        if (node.localName === 'iframe') {
+          if (node.contentDocument) roots.push(node.contentDocument);
+        } else if (['video', 'audio'].includes(node.localName)) {
+          media.push(node);
+        }
+        if (++inspected >= MAX_INSPECTED || media.length === 64) return media;
+      }
+    }
+    return media;
+  }
+
+  function mediaText(value, secrets, limit = 160) {
+    // Even a page-authored title/track label cannot smuggle an address into the media result.
+    return pagePrivacy.clean(value, secrets, limit).replace(
+      /(?:\b(?:https?|blob|data|magnet):[^\s<>]+|(?:\S*\/)?[^\s<>]+\.(?:mp4|webm|mp3|m4a|m3u8?|mpd)(?:[?#][^\s<>]*)?)/gi, ''
+    ).trim();
+  }
+
+  function mediaAddress(value, base) {
+    if (typeof value !== 'string' || !value || value.length > 8192) return null;
+    try {
+      const url = new URL(value, base);
+      return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url : null;
+    } catch { return null; }
+  }
+
+  function mediaSelection(node) {
+    return JSON.stringify([node.getAttribute('src'), ...[...node.querySelectorAll('source[src]')].slice(0, 32)
+      .map(source => source.getAttribute('src'))]);
+  }
+
+  function mediaLicence(doc, secrets, rawSource) {
+    const links = [...doc.querySelectorAll('[rel~="license"],[itemprop~="license"],a[href*="creativecommons.org/"]')].slice(0, 16);
+    const candidates = links.map(link => link.getAttribute('href') || link.getAttribute('content'));
+    for (const json of [...doc.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8)) {
+      if (json.textContent.length > 65_536) continue;
+      try {
+        const item = JSON.parse(json.textContent);
+        const graph = Array.isArray(item?.['@graph']) ? item['@graph'].slice(0, 16) : [];
+        for (const object of [...(Array.isArray(item) ? item.slice(0, 16) : [item]), ...graph]) {
+          candidates.push(typeof object?.license === 'string' ? object.license : object?.license?.['@id']);
+        }
+      } catch { /* A malformed schema.org entry is no licence hint. */ }
+    }
+    let generic = false;
+    for (const value of candidates) {
+      const url = mediaAddress(value, doc.baseURI);
+      if (!url || url.href === rawSource || /\.(?:mp4|webm|mp3|m4a|m3u8?|mpd)$/i.test(url.pathname)) continue;
+      if (['creativecommons.org', 'www.creativecommons.org'].includes(url.hostname)) {
+        const publicDomain = /^\/publicdomain\/(?:zero|mark)\//i.test(url.pathname);
+        if (!publicDomain && !/^\/licenses\/[a-z-]+\/\d+\.\d+(?:\/(?:deed(?:\.[a-z-]+)?)?)?$/i.test(url.pathname)) continue;
+        return { kind: publicDomain ? 'public_domain' : 'cc', label: publicDomain ? 'Public domain' : 'Creative Commons',
+          url: pagePrivacy.safeUrl(url.origin + url.pathname, null, secrets) || undefined };
+      }
+      generic = true;
+    }
+    for (const badge of [...doc.querySelectorAll('img[alt*="creative commons" i][src]')].slice(0, 8)) {
+      const url = mediaAddress(badge.src);
+      if (url && ['i.creativecommons.org', 'licensebuttons.net'].includes(url.hostname) &&
+          /^\/l\/[a-z-]+\/\d+\.\d+\//i.test(url.pathname)) return { kind: 'cc', label: 'Creative Commons' };
+    }
+    if (generic) return { kind: 'none', label: 'Site licence' };
+    const host = mediaAddress(doc.URL)?.hostname;
+    if (host && ['archive.org', 'commons.wikimedia.org', 'nptel.ac.in', 'ocw.mit.edu', 'arxiv.org']
+      .some(archive => host === archive || host.endsWith('.' + archive))) return { kind: 'archive_host' };
+    return { kind: 'none' };
+  }
+
+  async function mediaSource(node, address) {
+    let engine;
+    if (typeof globalThis.lemmaNativeMediaEvidence === 'function') {
+      let timeout;
+      try {
+        engine = await Promise.race([
+          new Promise(resolve => globalThis.lemmaNativeMediaEvidence(node, address, resolve)),
+          new Promise(resolve => { timeout = setTimeout(() => resolve(null), 1_000); }),
+        ]);
+      } finally { clearTimeout(timeout); }
+    }
+    if ((node.currentSrc || node.src || '') !== address || !node.isConnected) return 'unknown';
+    if (engine === 'protected' || node.mediaKeys) return 'protected';
+    const path = mediaAddress(address)?.pathname ?? '';
+    if (engine === 'stream' || node.srcObject || /^blob:/i.test(address) || /\.(?:m3u8?|mpd|m4s|cmfa|cmfv|ts|ism|isml)$/i.test(path)) {
+      return 'stream';
+    }
+    return engine === 'direct' && /\.(?:mp4|webm|mp3|m4a)$/i.test(path) ? 'direct' : 'unknown';
+  }
+
+  function mediaElementId(node) {
+    return 'pm:' + documentId + ':' + refFor(node);
+  }
+
+  function siteMediaDownload(link) {
+    if (hiddenAncestry(link) || link.disabled ||
+        !(link.hasAttribute('download') || /^download(?:\s|$)/i.test(link.textContent.trim()))) return false;
+    let address;
+    if (link.localName === 'a') address = mediaAddress(link.href);
+    else {
+      const form = link.form;
+      const target = link.getAttribute('formtarget') ?? form?.target;
+      if (link.type !== 'submit' || link.name || form?.elements.length !== 1 ||
+          (link.getAttribute('formmethod') ?? form.method).toLowerCase() !== 'get' || target && target !== '_self'
+      ) return false;
+      address = mediaAddress(link.hasAttribute('formaction') ? link.formAction : form.action);
+      if (address?.search || address?.hash) return false;
+    }
+    return Boolean(address) && !/\.(?:m3u8?|mpd|m4s|cmfa|cmfv|ts|ism|isml)$/i.test(address.pathname);
+  }
+
+  async function mediaInfo() {
+    const root = document.documentElement;
+    const address = location.href;
+    if (!root) throw new Error('media-page-unavailable');
+    const list = await Promise.all(mediaNodes().map(async node => {
+      const selected = node.currentSrc || node.src || '';
+      const declaration = mediaSelection(node);
+      return { node, selected, declaration, source: await mediaSource(node, selected) };
+    }));
+    const credentials = credentialState('map');
+    if (!credentials || document.documentElement !== root || location.href !== address) throw new Error('media-page-changed');
+    const { secrets, historyRevision, liveRevision } = credentials;
+    const seconds = value => Number.isFinite(value) && value >= 0 && value <= 2147483647 ? Math.floor(value) : undefined;
+    const media = [];
+    for (const { node, selected, declaration, source } of list) {
+      if (!node.isConnected || (node.currentSrc || node.src || '') !== selected || mediaSelection(node) !== declaration) continue;
+      const doc = node.ownerDocument;
+      const licence = mediaLicence(doc, secrets, selected);
+      const mediaRoot = node.getRootNode();
+      const linkRoots = mediaRoot === doc ? [doc] : [mediaRoot, doc];
+      const links = source === 'direct' ? linkRoots.flatMap(root => [...root.querySelectorAll('a[href],button')]).filter(siteMediaDownload)
+        .slice(0, 8).map(link => ({ element_id: mediaElementId(link), text: 'Download' })) : [];
+      const captions = [...node.querySelectorAll('track[src]')].filter(track =>
+        ['captions', 'subtitles'].includes(track.kind) && mediaAddress(track.src)
+      ).slice(0, 16).map(track => ({ lang: mediaText(track.srclang, secrets, 32) || 'und', kind: track.kind }));
+      media.push({ element_id: mediaElementId(node), kind: node.localName,
+        title: mediaText(node.title || doc.title, secrets) || undefined,
+        duration_s: seconds(node.duration), current_s: seconds(node.currentTime), source,
+        site_download_links: links, licence, captions, app_link: false });
+    }
+    const id = documentId + ':' + (++sequence);
+    snapshots.set(id, { root, url: address, historyRevision, liveRevision, targets: new Map() });
+    if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
+    return { id, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)), media };
+  }
+
+  async function mediaDownloadProof(destination) {
+    const root = document.documentElement;
+    const address = location.href;
+    const url = mediaAddress(destination);
+    if (!url) return null;
+    const element = mediaNodes().find(node => mediaAddress(node.currentSrc || node.src)?.href === url.href);
+    if (!element || typeof globalThis.lemmaNativeMediaDownloadCheck !== 'function') return null;
+    const source = element.currentSrc || element.src;
+    const declaration = mediaSelection(element);
+    if (await mediaSource(element, source) !== 'direct' ||
+        !await new Promise(resolve => globalThis.lemmaNativeMediaDownloadCheck(element, source, resolve)) ||
+        mediaSelection(element) !== declaration || (element.currentSrc || element.src) !== source ||
+        document.documentElement !== root || location.href !== address) return null;
+    const licence = mediaLicence(element.ownerDocument, [], url.href);
+    return { direct: true, licenceHint: licence.kind !== 'none' || licence.label === 'Site licence' };
+  }
+
   const review = () => read({ scope: 'page', semanticOnly: true });
-  return { read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget, viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
+  return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget,
+    viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();

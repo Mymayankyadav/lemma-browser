@@ -3,10 +3,10 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 package org.lemma.browser.sample
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.app.AlertDialog
-import android.content.res.Configuration
 import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,23 +17,31 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lemma.browser.agent.watch.WatchAudit
+import org.lemma.browser.agent.watch.WatchPolicy
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.ManualTabView
-import org.lemma.browser.shell.MenuIds
+import org.lemma.browser.shell.MenuAction
+import org.lemma.browser.shell.MenuGroup
+import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroup
-import org.lemma.browser.shell.R as ShellR
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.companion.CompanionDefault
 import org.lemma.browser.shell.companion.CompanionFilePicker
 import org.lemma.browser.shell.companion.CompanionHost
 import org.lemma.browser.shell.companion.CompanionProtectedSurfaces
-import org.lemma.browser.agent.watch.WatchAudit
-import org.lemma.browser.agent.watch.WatchPolicy
-import org.lemma.browser.shell.omnibox.BrowserChromePreferences
-import org.lemma.browser.shell.omnibox.ToolbarShortcut
-import org.json.JSONArray
-import org.json.JSONObject
+import org.lemma.browser.shell.media.MediaSaveAttachment
+import org.lemma.browser.shell.media.MediaSaveHooks
+import org.lemma.browser.shell.provenance.BrowserProvenance
+import org.lemma.browser.shell.provenance.ProvenanceActions
+import org.lemma.browser.shell.provenance.ProvenanceSelection
+import org.lemma.browser.shell.settings.AskSharing
+import org.lemma.browser.shell.settings.BrowserActivityActions
+import org.lemma.browser.shell.settings.BrowserPreferences
+import org.lemma.browser.shell.settings.BrowserSettingsHost
 
 internal const val CATALOGUE = "http://127.0.0.1:8765/"
 internal const val COMPANION_DRAFTS_FIXTURE = "org.lemma.browser.sample.COMPANION_DRAFTS_FIXTURE"
@@ -52,6 +60,12 @@ class MainActivity : ComponentActivity() {
     private var picked: ((Uri?) -> Unit)? = null
     private val photo = registerForActivityResult(ActivityResultContracts.PickVisualMedia(), ::picked)
     private val pdf = registerForActivityResult(ActivityResultContracts.OpenDocument(), ::picked)
+    private var mediaSave: MediaSaveAttachment? = null
+    internal val mediaSaveHooks = MediaSaveHooks()
+    private var provenance: BrowserProvenance? = null
+    private val chooseImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let { provenance?.findSource(ProvenanceSelection.File(it)) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,11 +90,16 @@ class MainActivity : ComponentActivity() {
         aiFixture = if (fixtureAvailable) AiFixturePanel(this, ::selectedPersonalTab) else null
         companionFixture = if (fixtureAvailable && !intent.getBooleanExtra(COMPANION_DRAFTS_FIXTURE, false)) SampleCompanion() else null
         val fixture = companionFixture
+        val preferences = BrowserPreferences.from(this)
         val host = CompanionHost(
             transport = fixture,
             contextDefault = {
-                CompanionDefault.entries.firstOrNull { it.name == aiSettings.getString("default", null) }
-                    ?: CompanionDefault.NOTHING
+                when (preferences[BrowserPreferences.AskShares]) {
+                    AskSharing.NOTHING -> CompanionDefault.NOTHING
+                    AskSharing.SELECTION -> CompanionDefault.SELECTION
+                    AskSharing.VISIBLE_TEXT -> CompanionDefault.VISIBLE_TEXT
+                    AskSharing.PAGE_MAP -> CompanionDefault.PAGE_MAP
+                }
             },
             askOffForSite = { fixture != null && Uri.parse(it).host == "localhost" },
             pickFile = { kind, receive ->
@@ -99,11 +118,26 @@ class MainActivity : ComponentActivity() {
             protectedSurfaces = { fixture?.protectedSurfaces ?: CompanionProtectedSurfaces() },
         )
         companion = CompanionBrowser.personal(this, CATALOGUE, host, privateEntry, b6Fixture + listOfNotNull(aiFixture))
-        tray.menuRegistry.register(MenuIds.Settings) { showAiSettings() }
+        tray.setBrowserSettingsHost(BrowserSettingsHost(askSharingAvailable = true))
+        mediaSave = MediaSaveAttachment(this, tray, mediaSaveHooks)
         researchFixture = if (fixtureAvailable && intent.getBooleanExtra("org.lemma.browser.sample.RESEARCH_FIXTURE", false)) {
             B38ResearchSamplePanel(this, tray, ::showCitedGroup)
         } else null
         setContentView(researchFixture ?: companion)
+        val provenanceStore = if (fixtureAvailable) SampleProvenanceStore(this) else null
+        provenance = provenanceStore?.let { store ->
+            tray.menuRegistry.register(MenuTarget.PAGE, MenuAction("sample.provenance.pick", MenuGroup.WITH_CLAUDE,
+                getString(R.string.provenance_pick_image)) { chooseImage.launch("image/*") })
+            tray.menuRegistry.register(MenuTarget.PAGE, MenuAction("sample.provenance.notes", MenuGroup.LEMMA,
+                getString(R.string.provenance_notes)) { store.showNotes() })
+            BrowserProvenance.install(this, tray, store.audit, ProvenanceActions(openSource = { source ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.toASCIIString())))
+                } catch (_: ActivityNotFoundException) {
+                    android.widget.Toast.makeText(this, R.string.provenance_source_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }, saveToNotes = store::save), ownerRules = store::ownerRules)
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (researchFixture?.isShown == true || (!companion.back() && !tray.onBackPressed())) {
@@ -113,7 +147,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
         })
+        if (savedInstanceState == null) openExternalLink(intent)
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openExternalLink(intent)
+    }
+
+    private fun openExternalLink(request: Intent?) {
+        if (request?.action != Intent.ACTION_VIEW) return
+        val address = request.dataString ?: return
+        val actions = browserActivityActions()
+        if (actions != null) actions.openExternalAddress(address)
+        else Toast.makeText(this, R.string.browser_link_unavailable, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun browserActivityActions(): BrowserActivityActions? =
+        if (::companion.isInitialized) tray else null
 
     override fun onResume() {
         super.onResume()
@@ -128,35 +180,6 @@ class MainActivity : ComponentActivity() {
         val receive = picked
         picked = null
         receive?.invoke(uri)
-    }
-
-    private fun showAiSettings() {
-        val defaults = CompanionDefault.entries
-        val selected = defaults.indexOfFirst { it.name == aiSettings.getString("default", CompanionDefault.NOTHING.name) }
-        AlertDialog.Builder(this).setTitle("AI in the browser · What Ask shares by default")
-            .setSingleChoiceItems(arrayOf("Nothing", "Selection", "Visible text", "Page map"), selected) { dialog, which ->
-                aiSettings.edit().putString("default", defaults[which].name).apply()
-                dialog.dismiss()
-            }.setNeutralButton(ShellR.string.b35_toolbar_shortcut) { _, _ -> showToolbarShortcuts() }
-            .setNegativeButton(android.R.string.cancel, null).show()
-    }
-
-    private fun showToolbarShortcuts() {
-        val preferences = BrowserChromePreferences(this)
-        val choices = mapOf(
-            ToolbarShortcut.FORWARD to ShellR.string.browser_forward,
-            ToolbarShortcut.NEW_TAB to ShellR.string.new_tab,
-            ToolbarShortcut.SHARE to ShellR.string.share_page,
-            ToolbarShortcut.BOOKMARK to ShellR.string.history_save_bookmark,
-            ToolbarShortcut.DRAW_TO_ASK to ShellR.string.b35_draw,
-        )
-        val shortcuts = choices.keys.toList()
-        AlertDialog.Builder(this).setTitle(ShellR.string.b35_toolbar_shortcut)
-            .setSingleChoiceItems(choices.values.map(::getString).toTypedArray(),
-                shortcuts.indexOf(preferences.toolbarShortcut)) { dialog, which ->
-                preferences.toolbarShortcut = shortcuts[which]
-                dialog.dismiss()
-            }.setNegativeButton(android.R.string.cancel, null).show()
     }
 
     private fun saveAnswer(key: String, message: String, address: String, answer: String) {
@@ -180,7 +203,23 @@ class MainActivity : ComponentActivity() {
         researchFixture?.setForeground(false)
         aiFixture?.stop()
         if (::companion.isInitialized) companion.setOwnerVisible(false)
+        provenance?.stop()
         super.onPause()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        browserActivityActions()?.onUserLeaveHint()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        mediaSave?.setForeground(true)
+    }
+
+    override fun onStop() {
+        mediaSave?.setForeground(false)
+        super.onStop()
     }
 
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -193,7 +232,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        mediaSave?.close()
         researchFixture?.close()
+        provenance?.close()
         if (::companion.isInitialized) companion.close()
         super.onDestroy()
     }

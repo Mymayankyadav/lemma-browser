@@ -27,13 +27,14 @@ sourceSets {
         kotlin.srcDir('guard/kotlin')
     }
     recipeTest {
+        kotlin.srcDir(rootProject.file('sample/src/main/kotlin'))
         kotlin.srcDir(rootProject.file('guard-extension/guard/src/policy/kotlin'))
         kotlin.srcDir(rootProject.file('lookups/src/recipes/kotlin'))
         kotlin.srcDir('src/test/recipe/kotlin')
     }
     agentTest {
         kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
-            rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('approvals-ui'),
+            rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('approvals-ui'), rootProject.file('lookups/src/main/kotlin'),
             rootProject.file('browser-shell/features/src/main/java'), rootProject.file('memory-signals/src/main/java'),
             'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin', 'src/test/presentation/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
@@ -41,6 +42,7 @@ sourceSets {
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
             'classify/ReviewReferences.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
+            'media/MediaSource.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
             'org/lemma/browser/agent/watch/**',
             'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt',
@@ -48,13 +50,14 @@ sourceSets {
             'org/lemma/browser/shell/features/SendToDevicesState.kt', 'org/lemma/browser/shell/features/BrowserMediaSurfaceState.kt',
             'org/lemma/browser/shell/features/B40SendToDevicesCheck.kt', 'org/lemma/browser/shell/features/B40MediaSurfaceCheck.kt',
             'org/lemma/browser/shell/memory/BrowsingMemory.kt', 'org/lemma/browser/shell/memory/MemoryInbox.kt',
-            'org/lemma/browser/shell/memory/B40MemoryUndoCheck.kt'
+            'org/lemma/browser/shell/memory/B40MemoryUndoCheck.kt',
+            'org/lemma/browser/lookups/ProvenancePageReview.kt'
     }
     paymentTest {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
         kotlin.include('DriveStep.kt', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
             'payment/PaymentProvenance.kt', 'payment/PendingGatewayNotices.kt',
-            'approval/**', '**/PaymentLinksCheck.kt')
+            'approval/**', 'media/MediaSource.kt', '**/PaymentLinksCheck.kt')
     }
 }
 
@@ -157,8 +160,8 @@ pageMapAssets.configure {
             if (source.count(marker) != 1) throw new GradleException("Update the drawing hook in ${name}")
             script.setText(source.replace(marker, replacement), 'UTF-8')
         }
-        def exports = '  return { read, review, validateRead,'
-        addHook('page-map.js', exports, drawingGeometry.getText('UTF-8') + '\n  return { drawingGeometry, read, review, validateRead,')
+        def exports = '  return { mediaInfo, mediaDownloadProof,'
+        addHook('page-map.js', exports, drawingGeometry.getText('UTF-8') + '\n  return { drawingGeometry, mediaInfo, mediaDownloadProof,')
         // Only the internal geometry call requests placement. Every screenshot keeps B34's media masks.
         addHook('page-map.js', 'function companionPlan(options) {', 'function companionPlan(options, forViewPlacement = false) {')
         addHook('page-map.js', 'screenshotMask(null, undefined, { rect, media })',
@@ -211,6 +214,30 @@ def recipeRuntimeTest = tasks.register('recipeRuntimeTest', JavaExec) {
     classpath = sourceSets.recipeTest.runtimeClasspath
     mainClass.set('org.lemma.browser.lookups.RecipeRuntimeCheck')
     timeout.set(Duration.ofSeconds(20))
+}
+
+def provenanceJvmTest = tasks.register('provenanceJvmTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks image provenance, evidence, consent and EXIF boundaries.'
+    classpath = sourceSets.recipeTest.runtimeClasspath
+    mainClass.set('org.lemma.browser.lookups.ProvenanceCheck')
+    args file('provenance/fixtures/synthetic-gps.jpg').absolutePath, file('traps/pages.mjs').absolutePath
+    timeout.set(Duration.ofSeconds(20))
+}
+
+def provenanceFixtureTest = tasks.register('provenanceFixtureTest', Exec) {
+    group = 'verification'
+    description = 'Checks the shipped provenance reader and the owner image bridge.'
+    dependsOn sourceSets.recipeTest.runtimeClasspath
+    // When the AAR and APKs are built in the same invocation, let their workers finish before starting Chromium.
+    mustRunAfter ':browser-core:assembleDebug', ':sample:assembleDebug', ':sample:assembleDebugAndroidTest'
+    doFirst {
+        environment 'PROVENANCE_REPORT_CLASSPATH', sourceSets.recipeTest.runtimeClasspath.asPath
+        environment 'PROVENANCE_REPORT_JAVA', javaToolchains.launcherFor(java.toolchain).get().executablePath.asFile
+    }
+    commandLine 'node', '--test', 'provenance/provenance.test.mjs', 'provenance/lens-upload.test.mjs',
+        'provenance/peer.test.mjs'
+    timeout.set(browserFixtureTimeout)
 }
 
 def guardRuleTest = tasks.register('guardRuleTest', JavaExec) {
@@ -309,6 +336,14 @@ def collectorCheck = tasks.register('collectorCheck', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def mediaInfoTest = tasks.register('mediaInfoTest', Exec) {
+    group = 'verification'
+    description = 'Checks the media_info page map and its S-7 fixtures in Chromium.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/b36/media-info.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
 def b40Checks = [
     b40DrivePresentationTest: 'org.lemma.browser.approvals.B40DrivePresentationCheck',
     b40SendToDevicesTest: 'org.lemma.browser.shell.features.B40SendToDevicesCheck',
@@ -327,8 +362,15 @@ tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
-    dependsOn(watchViewTest, watchAccessTest, collectorCheck, companionPageMapTest, companionDrawingTest)
+    dependsOn(watchViewTest, watchAccessTest, collectorCheck, mediaInfoTest)
+    dependsOn(companionPageMapTest, companionDrawingTest)
     dependsOn(b40Checks)
+    dependsOn(provenanceJvmTest, provenanceFixtureTest)
+}
+
+// full-e2e builds the fixture server JAR before it runs the Android fixture APK.
+tasks.named('jar') {
+    dependsOn(provenanceJvmTest, provenanceFixtureTest)
 }
 
 def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')
@@ -365,6 +407,7 @@ def watchFixtureAssets = tasks.register('watchFixtureAssets', Sync) {
 project(':browser-core').plugins.withId('com.android.library') {
     project(':browser-core').android.sourceSets.main {
         java.srcDirs(rootProject.file('agent'), rootProject.file('sanitiser'), rootProject.file('approvals-ui'))
+        java.srcDir(rootProject.file('browser-shell/provenance/src/engine/kotlin'))
         res.srcDir(rootProject.file('approvals-ui/res'))
         assets.srcDir(rootProject.file('approvals-ui/assets'))
         assets.srcDir(rootProject.file('guard-extension/pagemap'))
@@ -378,14 +421,20 @@ project(':browser-core').plugins.withId('com.android.library') {
     project(':browser-core').tasks.matching { it.name == 'preDebugBuild' }.configureEach { dependsOn(watchFixtureAssets) }
 }
 
+project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.main.java.srcDir(
+        rootProject.file('browser-shell/provenance/src/main/kotlin'))
+}
+
 project(':browser-core').dependencies {
     api project(':rules')
 }
 
+// Register the separate feature root alongside the existing browser kit source roots.
 project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.main.java.srcDir(rootProject.file('browser-shell/media/src/main/java'))
     project(':browser-shell').android.sourceSets.debug {
         java.srcDir(file('src/shellDebug/kotlin'))
-        manifest.srcFile(file('src/shellDebug/AndroidManifest.xml'))
     }
 }
 

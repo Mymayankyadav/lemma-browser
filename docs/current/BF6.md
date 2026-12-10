@@ -2,6 +2,14 @@
 
 B34 adds the Companion's Live and Hand-off modes. B35 connects drawing attachments and read-only marks to the Companion. The landing branch merges B34 at `3425e0a` and B35 at `33d695e`, in order, from main at `84d1985`.
 
+## Integration with BF5
+
+BF5 landed on main at `1f0e94c0`. The continuation merged that commit into the B34/B35 branch. The [B34 verification table](B34.md) and [B35 verification table](B35.md) map the individual Done criteria to their production paths and tests.
+
+- `MainActivity.kt` gives Companion, media saves, provenance and external intents the same Personal tab view. Browser Settings supplies the four Ask context defaults. `B29TabView.kt` retains the Draw to ask shortcut and the saved address of an unopened background tab, alongside BF5's native-home handling. The B32 settings, B34 background-tab, B35 drawing, B36 media and B39 mini-browser fixtures exercise these paths.
+- `native-editor-child.sys.mjs` installs the capture shield and both media callbacks. `page-map.js` exposes the Companion and media operations. `testing/build.gradle` adds drawing geometry to those combined exports when assembling the extension and runs all three suites. The eight Companion page-map cases, four media cases, four packaged geometry cases and the Gecko paint regression passed locally.
+- `Bf4PasskeyTlsFixture.kt` serves both Companion HTTPS pages and ranged media requests through the pinned fixture. `FixtureTest.java` retains all 158 distinct JUnit 3 tests from its two parents. Its B18 fullscreen test checks the delayed Send acknowledgement before tapping the mounted Gecko page. The B31 and B32 tests and six B32/B36/B39 Kotlin fixtures access the Personal shell inside the Companion wrapper. The original assertions still run.
+
 ## Merge resolutions
 
 - `FixtureTest.java` retains the B38 research tests and all B35 drawing, capture and mark entry points.

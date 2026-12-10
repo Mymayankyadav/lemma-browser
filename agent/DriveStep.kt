@@ -14,7 +14,9 @@ import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 
-enum class StepKind { NAVIGATE, BACK, FORWARD, RELOAD, TAB_OPEN, TAB_SWITCH, TAB_CLOSE, CLICK, TYPE, SELECT, CHECK, SCROLL, DOWNLOAD, READ_MAP }
+enum class StepKind {
+    NAVIGATE, BACK, FORWARD, RELOAD, TAB_OPEN, TAB_SWITCH, TAB_CLOSE, CLICK, TYPE, SELECT, CHECK, SCROLL, DOWNLOAD, READ_MAP,
+}
 
 data class ElementRef(val snapshotId: String, val ref: String) {
     init {
@@ -27,6 +29,7 @@ enum class ScrollDirection { UP, DOWN }
 
 sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowercase(Locale.ROOT)) {
     internal data object ReadMap : DriveStep(StepKind.READ_MAP)
+    internal data object MediaInfo : DriveStep(StepKind.READ_MAP, "media_info")
     data class Navigate(val uri: URI) : DriveStep(StepKind.NAVIGATE)
     data object Back : DriveStep(StepKind.BACK)
     data object Forward : DriveStep(StepKind.FORWARD)
@@ -98,7 +101,12 @@ data class StepContext(
     val approvalRequestBinder: ApprovalRequestCommitment.Binder? = null,
     /** Set by the runner after the browser has suspended and screened a discovered write. */
     val capturedScriptWrite: Boolean = false,
+    /** Decoder-backed proof from this live page. Null means that the target is unproven or ordinary. */
+    val mediaDownload: MediaDownloadEvidence? = null,
 )
+
+@ConsistentCopyVisibility
+data class MediaDownloadEvidence internal constructor(val hasLicenceHint: Boolean)
 
 internal fun RequestEndpoint.matchesGetLink(context: StepContext): Boolean {
     val click = context.step as? DriveStep.Click ?: return false
@@ -129,6 +137,7 @@ interface DriveBrowser {
     fun onDriveModeChanged(mode: DriveMode) = Unit
     fun tabs(): List<DriveTab>
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
+    fun hasDownloadProgress(): Boolean = false
     /** Complete with [SensitiveEditorRefusal] if a live editor no longer allows safe typing. */
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
     fun holdRequest(

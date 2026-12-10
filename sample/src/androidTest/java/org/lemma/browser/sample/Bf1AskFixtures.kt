@@ -24,18 +24,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 object Bf1AskFixtures {
-    class FakeChat : AskChatTransport {
+    class FakeChat(private val deferAcknowledgement: Boolean = false) : AskChatTransport {
         override val sessionId = "synthetic-watch-session"
         private val sent = LinkedBlockingQueue<AskOwnerMessage>()
+        private val acknowledgements = LinkedBlockingQueue<(Boolean) -> Unit>()
         private var receive: ((AskSayAnswer) -> Unit)? = null
         val closed = AtomicInteger()
         val acceptMessages = AtomicBoolean(true)
         val failNextSubscription = AtomicBoolean(false)
 
         override fun sendOwnerMessage(event: AskOwnerMessage, complete: (Boolean) -> Unit) {
+            if (deferAcknowledgement) acknowledgements.add(complete)
             sent.add(event)
-            complete(acceptMessages.get())
+            if (!deferAcknowledgement) complete(acceptMessages.get())
         }
+
+        fun acknowledgeMessage() = checkNotNull(acknowledgements.poll())(acceptMessages.get())
 
         override fun observeSay(receive: (AskSayAnswer) -> Unit): AutoCloseable {
             check(!failNextSubscription.getAndSet(false)) { "Synthetic subscription failure" }
