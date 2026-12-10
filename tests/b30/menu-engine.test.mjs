@@ -539,6 +539,66 @@ test('untrusted page events cannot establish an owner target or native commands'
   assert.deepEqual(e.notifications, []);
 });
 
+function menuExperiment(top) {
+  const registrations = new Set();
+  const aliases = new Map();
+  const closers = [];
+  let next = 0;
+  const env = { ExtensionAPI: class {}, Ci: { nsISubstitutingProtocolHandler: {} },
+    Services: { uuid: { generateUUID: () => `{${++next}}` }, io: { getProtocolHandler: () => ({
+      QueryInterface: () => ({ setSubstitution: (id, uri) => uri ? aliases.set(id, uri) : aliases.delete(id) }),
+    }) } },
+    ChromeUtils: {
+      registerWindowActor(name) { assert.ok(!registrations.has(name)); registrations.add(name); },
+      unregisterWindowActor(name) { assert.ok(registrations.delete(name)); },
+    },
+  };
+  vm.runInNewContext(readFileSync(new URL('menu_api.js', menuAssets), 'utf8'), env);
+  const extension = { id: 'owner-menu@lemma.invalid', rootURI: 'resource://android/assets/lemma-owner-menu/',
+    callOnClose: closer => closers.push(closer),
+    tabManager: { get: id => { assert.equal(id, 7); return { browser: { browsingContext: top } }; } },
+  };
+  return { registrations, aliases, closers, extension,
+    api: () => new env.lemmaOwnerMenu(extension).getAPI({ extension }).lemmaOwnerMenu };
+}
+
+test('an owner request can bind a paused player before registration and share its lifetime with later API callers', async () => {
+  const doc = startBridge(mediaBridge, { media: true });
+  delete doc.sandbox.lemmaOwnerMediaCommand;
+  const e = engine('video', {}, true, doc.sandbox);
+  const host = menuExperiment({ currentWindowGlobal: { getActor(name) {
+    assert.ok(host.registrations.has(name));
+    return { sendQuery: (name, data) => e.actor.receiveMessage({ name, data }) };
+  } } });
+  const freshApi = host.api();
+  doc.sandbox.browser.runtime.sendMessage = () => freshApi.bindMedia(7, 0);
+  const [port] = doc.ports;
+  await port.receive({ operation: 'b36-release' });
+  assert.equal(host.registrations.size, 0);
+  await port.receive({ operation: 'b36-list', request: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+  const reply = JSON.parse(port.messages.at(-1));
+  assert.equal(reply.ok, true);
+  assert.deepEqual(reply.media.map(media => media.source), [e.node.currentSrc]);
+  assert.equal(reply.media[0].playing, false);
+
+  const secondApi = host.api();
+  secondApi.initialize();
+  assert.equal(await secondApi.bindMedia(7, 0), true);
+  e.document.nodePrincipal.originAttributes.privateBrowsingId = 1;
+  assert.equal(await secondApi.bindMedia(7, 0), false);
+  assert.equal(host.closers.length, 1);
+  assert.equal(host.aliases.size, 1);
+  host.closers[0].close();
+  assert.equal(host.registrations.size, 0);
+  assert.equal(host.aliases.size, 0);
+  secondApi.initialize();
+  host.closers[0].close();
+  assert.equal(host.registrations.size, 1);
+  assert.equal(host.aliases.size, 1);
+  host.closers[1].close();
+});
+
 test('only the reporting media frame and its own top document participate', async () => {
   for (const topAlreadyParsed of [false, true]) {
     const top = startBridge('');
@@ -553,13 +613,8 @@ test('only the reporting media frame and its own top document participate', asyn
     }
     const frame = { id: 31, currentWindowGlobal: geckoWindow(child) };
     const tab = { currentWindowGlobal: geckoWindow(top), getAllBrowsingContextsInSubtree: () => [tab, frame] };
-    const api = { ExtensionAPI: class {} };
-    vm.runInNewContext(readFileSync(new URL('menu_api.js', menuAssets), 'utf8'), api);
-    const experiment = new api.lemmaOwnerMenu();
-    experiment.registered = true;
-    experiment.extension = { id: 'owner-menu@lemma.invalid',
-      tabManager: { get: id => { assert.equal(id, 7); return { browser: { browsingContext: tab } }; } } };
-    const { lemmaOwnerMenu } = experiment.getAPI();
+    const experiment = menuExperiment(tab);
+    const lemmaOwnerMenu = experiment.api();
     let handle;
     let connect;
     const runtime = {

@@ -253,44 +253,34 @@ function imagePageMap(node, document) {
 
 export class LemmaOwnerMenuChild extends JSWindowActorChild {
   receiveMessage({ name, data }) {
-    const trace = data?.trace === true;
-    if (trace) data = data.extension;
-    const result = (bound, stage) => trace ? { bound, stage } : bound;
-    if (data !== EXTENSION) return result(false, 'wrong-child-extension');
-    if ((name !== 'BindMedia' && name !== 'MediaFrame') || (trace && name !== 'BindMedia')) {
-      return result(false, 'wrong-child-request');
-    }
+    if (data !== EXTENSION || (name !== 'BindMedia' && name !== 'MediaFrame')) return false;
     const extension = ExtensionProcessScript.getExtensionChild(EXTENSION);
-    return extension ? this.bindMedia(extension, name === 'MediaFrame', result) : result(false, 'missing-extension-child');
+    return Boolean(extension && this.bindMedia(extension, name === 'MediaFrame'));
   }
 
-  bindMedia(extension, mediaFrame = false, result = bound => bound) {
+  bindMedia(extension, mediaFrame = false) {
     const window = this.contentWindow;
     const document = window?.document;
-    if (!document) return result(false, 'missing-child-document');
-    if (document.nodePrincipal?.originAttributes?.privateBrowsingId !== 0) return result(false, 'private-document-guard');
+    if (document?.nodePrincipal?.originAttributes?.privateBrowsingId !== 0) return false;
     const context = extension.getContext(window);
-    if (!context) return result(false, 'missing-content-context');
-    if (!context.sandbox) return result(false, 'missing-content-sandbox');
+    if (!context?.sandbox) return false;
     const sandbox = Cu.waiveXrays(context.sandbox);
     if (mediaFrame) {
-      if (window !== window.top) return result(false, 'not-top-document');
+      if (window !== window.top) return false;
       // The child may discover media before the top document's content script has run.
       sandbox.lemmaOwnerMediaRootNeeded = true;
       sandbox.lemmaOwnerMediaRootReady?.();
-      return result(true, 'bound');
+      return true;
     }
     if (!Object.hasOwn(sandbox, 'lemmaOwnerMediaCommand')) {
       Cu.exportFunction((json, callback) => {
         let command;
         try { command = JSON.parse(json); } catch { return; }
         const reply = result => callback(JSON.stringify({ type: 'reply', request: command.request, ...result }));
-        this.mediaCommand(document, command, reply).catch(error => reply(command.operation === 'b36-list'
-          ? { ok: false, reason: 'actor-exception', error: error?.name, line: error?.lineNumber }
-          : { ok: false }));
+        this.mediaCommand(document, command, reply).catch(() => reply({ ok: false }));
       }, sandbox, { defineAs: 'lemmaOwnerMediaCommand' });
     }
-    return result(true, 'bound');
+    return true;
   }
 
   handleEvent(event) {
@@ -464,16 +454,11 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       return;
     }
     if (!Number.isSafeInteger(request) || this.contentWindow.document !== document ||
-        document.nodePrincipal.originAttributes.privateBrowsingId !== 0) {
-      const reason = !Number.isSafeInteger(request) ? 'invalid-request' :
-        this.contentWindow.document !== document ? 'stale-document' : 'private-document';
-      reply(operation === 'b36-list' ? { ok: false, reason } : { ok: false });
-      return;
-    }
+        document.nodePrincipal.originAttributes.privateBrowsingId !== 0) { reply({ ok: false }); return; }
     if (operation === 'b36-list') {
       const target = command.token ? this.target : null;
       if (command.token && (this.state(target)?.token !== command.token ||
-          !['video', 'audio'].includes(target.node.localName))) { reply({ ok: false, reason: 'missing-target' }); return; }
+          !['video', 'audio'].includes(target.node.localName))) { reply({ ok: false }); return; }
       const nodes = target ? [target.node] : pageMedia(document).slice(0, 16);
       const entries = new Map();
       this.mediaEntries = entries;
@@ -483,7 +468,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
           frame: node.ownerDocument.URL, source: node.currentSrc || node.src || '', declaration: mediaSelection(node) });
       }
       const media = (await Promise.all([...entries.values()].map(entry => this.inspectMedia(entry)))).filter(Boolean);
-      if (this.mediaEntries !== entries) { reply({ ok: false, reason: 'replaced-list' }); return; }
+      if (this.mediaEntries !== entries) { reply({ ok: false }); return; }
       media.sort((first, second) => Number(second.playing) - Number(first.playing));
       reply({ ok: true, media });
       return;

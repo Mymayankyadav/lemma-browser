@@ -28,6 +28,8 @@ On `30dcbe5a`, the fullscreen answer, Hindi/PDF, authenticated download retry, n
 
 On `a7ae9170`, the full suite ran all 199 device cases with zero skips. The five earlier fullscreen, Reader, download and history failures passed. Only `testB36MediaSaveOptions` failed, on the first paused direct MP4. A focused trace confirmed the real page retained its session, address and navigation revision. Its native port received the request, then reported that Gecko declined to bind the media command. [Full device results](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48466362394/job/148879350717) · [Native reply](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48469371309/job/148889453419)
 
+The API 35 trace on `9ef30abe` identified the exact refusal: the extension API instance handling the request had no registered window actor. The owner-menu extension now owns the registration across API instances. Both startup and a media bind ensure the actor exists. Closing the extension unregisters it and releases its resource alias. Version 1.5 makes the updated built-in extension available to existing profiles. The host regression starts with no actor registered, sends an owner media request and checks that repeated initialization and stale cleanup preserve the active registration. The 49 owner-menu and media tests passed, and Firefox exercised all six media pages with startup registration deliberately omitted. [Android registration failure](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48470992789/job/148894943602)
+
 | Member | PR | Member head |
 | --- | --- | --- |
 | BB42 · Payment handover race | #44 | 6b34def |
