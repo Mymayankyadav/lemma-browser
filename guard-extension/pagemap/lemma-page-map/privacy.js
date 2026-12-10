@@ -30,9 +30,9 @@ const pagePrivacy = (() => {
   const numberGroups = /\p{N}[\p{N} \p{Dash}]*/gu;
   const numericSecret = /^\p{N}(?:[\p{N} \p{Dash}]*\p{N})?$/u;
 
-  function plain(value) {
+  function plain(value, limit = 8192) {
     // Keep whitespace that separates words. Strip formatting and bidi controls entirely.
-    return String(value ?? '').slice(0, 8192).replace(/[\t\r\n]/g, ' ')
+    return String(value ?? '').slice(0, limit).replace(/[\t\r\n]/g, ' ')
       .replace(invisible, '').replace(/\s+/gu, ' ').trim();
   }
 
@@ -161,8 +161,8 @@ const pagePrivacy = (() => {
     }
   }
 
-  function clean(value, secrets = [], limit = 160) {
-    const text = plain(value);
+  function clean(value, secrets = [], limit = 160, inputLimit = 8192) {
+    const text = plain(value, inputLimit);
     let ends;
     const cover = (start, end) => {
       ends ??= new Uint16Array(text.length);

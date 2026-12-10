@@ -857,6 +857,7 @@ class MiniBrowserView(
             selectTab = { request.selectTab(it) },
             share = ::share,
             onDismiss = request.dismiss,
+            currentTabId = { selectedId },
         )
         host.askFromOmnibox?.let { overlay.setHostHooks(OmniboxHostHooks(onAsk = it)) }
         addressSlot.addView(overlay.view, LayoutParams(MATCH_PARENT, MATCH_PARENT))

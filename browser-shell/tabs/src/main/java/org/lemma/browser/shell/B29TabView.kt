@@ -57,6 +57,7 @@ import org.lemma.browser.shell.ask.AskControls
 import org.lemma.browser.shell.ask.AttachedAskPanel
 import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
+import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.chrome.BrowserError
 import org.lemma.browser.shell.chrome.BrowserFailure
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
@@ -345,6 +346,7 @@ class ManualTabView private constructor(
         onDismiss = ::afterOmniboxDismissed,
         askActions = ask?.actions,
         onQueryChanged = { query -> ask?.update(addressBarInput(query)) },
+        currentTabId = { attached?.tabId },
     )
 
     data class SelectedTab(val id: String, val address: String)
@@ -469,7 +471,12 @@ class ManualTabView private constructor(
             attached?.siteInformation ?: pages.values.firstNotNullOfOrNull { it.siteInformation }
         }
         val host = pageTools.registerSettings(settingsHost).copy(
-            toolbarShortcuts = setOf(ToolbarShortcut.NEW_TAB, ToolbarShortcut.SHARE, ToolbarShortcut.BOOKMARK),
+            toolbarShortcuts = buildSet {
+                addAll(listOf(ToolbarShortcut.NEW_TAB, ToolbarShortcut.SHARE, ToolbarShortcut.BOOKMARK))
+                if (!privateMode && findViewById<View>(R.id.browser_ask)?.companionEntry != null) {
+                    add(ToolbarShortcut.DRAW_TO_ASK)
+                }
+            },
             newTabShortcutsAvailable = !privateMode,
             tabSettings = TabSetting.entries.toSet(),
             privateMode = privateMode,
@@ -1199,7 +1206,8 @@ class ManualTabView private constructor(
     }
 
     private fun omniboxTabs(): List<OmniboxTab> = tabs.snapshot.tabs.mapIndexed { index, row ->
-        val page = pages[row.id]
+        // Open in new tab stores the address before the background tab gets a Gecko session.
+        val page = pages[row.id]?.takeUnless { it !== attached && it.awaitingFirstWebLoad }
         val address = if (page == null) tabStartAddress(row) else page.actionAddress
         val web = address?.let { webAddress(it)?.toASCIIString() }
         val title = when {
@@ -2384,6 +2392,8 @@ class ManualTabView private constructor(
             get() = failure?.address ?: if (navigation.atNativeHome) null else pendingAddress ?: location
         val actionAddress: String?
             get() = location?.takeIf { !navigation.atNativeHome && failure == null && !it.startsWith("file:") }
+        val awaitingFirstWebLoad: Boolean
+            get() = browser == null && location == null && failure == null && !navigation.atNativeHome
         val isLoading get() = loadStarted != null && failure == null && !navigation.atNativeHome
         val isSlow get() = loadStarted?.let { isLoading && SystemClock.elapsedRealtime() - it >= SLOW_LOAD_MS } == true
         val canReload get() = failure?.let { it.isRetryable() && it.address != null }
