@@ -1525,6 +1525,29 @@ test('browser-serialized forms keep repeated names and complete decoded values',
   assert.deepEqual(await held, { cancel: true });
 });
 
+test('grouped form data cannot attest the original interleaving of repeated names', async t => {
+  const grouped = entries => entries.reduce((result, [name, value]) => {
+    (result[name] ??= []).push(value);
+    return result;
+  }, {});
+  const first = [['item', 'lab'], ['quantity', '2'], ['item', 'a=b']];
+  const second = [['item', 'lab'], ['item', 'a=b'], ['quantity', '2']];
+  assert.deepEqual(grouped(first), grouped(second), 'the browser representation has erased the distinguishing order');
+  const { request, arm, dispatch, click, preview, events, port } = fixture(t);
+  const endpoint = 'http://127.0.0.1:8765/bf2-approval/form';
+  await arm('POST', endpoint, true);
+  dispatch();
+  click();
+  const details = request({ url: endpoint, type: 'main_frame',
+    requestHeaders: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }],
+    requestBody: { formData: { item: ['lab', 'a=b'], quantity: ['2'] } } });
+  assert.equal(events.before(details), undefined);
+  const held = events.headers(details);
+  assert.deepEqual((await preview()).fields, second.map(([name, value]) => [name, value, 'form']));
+  port.disconnect();
+  assert.deepEqual(await held, { cancel: true });
+});
+
 test('known credentials in an assembled body and query are masked and cannot be released', async t => {
   const secret = 'Fixture "secret"';
   const { request, arm, dispatch, click, preview, events } = fixture(t, fields => {

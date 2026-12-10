@@ -18,6 +18,7 @@ import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -122,6 +123,7 @@ class DriveChrome(
     private var approvalRing: ApprovalRing? = null
     private var blockChoice: Button? = null
     private var approvalButtons: List<Button> = emptyList()
+    private val giveBackButtons = mutableListOf<Button>()
     private var cropReady = false
     private var locating = false
     private var legacyPalette = colors
@@ -149,6 +151,7 @@ class DriveChrome(
         tabTray.addView(trayColumn, LayoutParams(MATCH, MATCH))
         addView(tabTray, LayoutParams(MATCH, MATCH))
         addView(toastLayer, LayoutParams(MATCH, MATCH))
+        viewTreeObserver.addOnGlobalLayoutListener(::refreshGiveBackButtons)
         render()
     }
 
@@ -165,6 +168,46 @@ class DriveChrome(
         toolbar.removeAllViews()
         if (view != null) toolbar.addView(view, LayoutParams(MATCH, WRAP))
     }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val overlay = sheet
+        if (overlay != null && event.keyCode == KeyEvent.KEYCODE_TAB &&
+            !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val direction = if (event.isShiftPressed) FOCUS_BACKWARD else FOCUS_FORWARD
+                val focusable = ArrayList<View>()
+                overlay.addFocusables(focusable, direction, FOCUSABLES_ALL)
+                val controls = focusable.filter { it.isEnabled && it.isShown }
+                val next = overlay.findFocus()?.focusSearch(direction)?.takeIf { it in controls }
+                    ?: if (event.isShiftPressed) controls.lastOrNull() else controls.firstOrNull()
+                next?.apply {
+                    isFocusableInTouchMode = true
+                    requestFocus(direction)
+                }
+            }
+            // Keep modal navigation out of the underlying browser's owner-input
+            // pause path, including the matching key-up and focus wrapping.
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun browserKeyboardVisible(): Boolean = (browserView as? DriveGeckoView)?.keyboardVisible()
+        ?: (Build.VERSION.SDK_INT >= 30 && browserView?.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true)
+
+    private fun refreshGiveBackButtons() {
+        val enabled = !browserKeyboardVisible()
+        giveBackButtons.forEach { it.isEnabled = enabled }
+    }
+
+    private fun giveBackButton(text: String, description: String, primary: Boolean = false) =
+        button(text, description, primary = primary) {
+            if (!browserKeyboardVisible()) giveBack()
+        }.also {
+            giveBackButtons.add(it)
+            it.isEnabled = !browserKeyboardVisible()
+        }
 
     /** B34 may mount the owner-handoff reason in its Companion strip. Null uses the
      * native strip above the toolbar; this content never follows a page target. */
@@ -418,6 +461,7 @@ class DriveChrome(
         clearSheet()
         band.removeAllViews()
         handOff.removeAllViews()
+        giveBackButtons.clear()
         bandDetail = null
         v8Band = null
         locating = false
@@ -512,10 +556,10 @@ class DriveChrome(
         val payment = paymentPrompt
         val action = when {
             payment != null && paymentCheckoutVisible ->
-                button(if (paymentLaunch.reported) "Done, I paid" else "Give back",
-                    "Give back to $client after your payment handover", primary = true, press = giveBack)
+                giveBackButton(if (paymentLaunch.reported) "Done, I paid" else "Give back",
+                    "Give back to $client after your payment handover", primary = true)
             presentation.action == DriveBandAction.TAKE_OVER -> button("Take over", "Take over browsing", press = takeOver)
-            presentation.action == DriveBandAction.GIVE_BACK -> button("Give back", "Give back to $client", press = giveBack)
+            presentation.action == DriveBandAction.GIVE_BACK -> giveBackButton("Give back", "Give back to $client")
             else -> null
         }
         val stopDescription = if (payment == null) "Stop $client's drive session" else "Cancel payment handover and stop Drive"
@@ -627,7 +671,7 @@ class DriveChrome(
         if (payment.canRetry) band.addView(button("Continue checkout", "Continue checkout", press = retryPayment))
         band.addView(horizontal().apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            addView(button("Give back to Claude", "Confirm payment finished and give back to Claude", press = giveBack))
+            addView(giveBackButton("Give back to Claude", "Confirm payment finished and give back to Claude"))
             val stopButton = button("Stop", "Cancel payment handover and stop Drive", danger = true, press = stop)
             bandStop = stopButton
             addView(stopButton)
@@ -670,7 +714,7 @@ class DriveChrome(
         if (state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU) {
             row.addView(button("Take over", "Take over browsing", press = takeOver))
         } else if (state.mode == DriveMode.YOU_ARE_DRIVING) {
-            row.addView(button("Give back", "Give back to $client", press = giveBack))
+            row.addView(giveBackButton("Give back", "Give back to $client"))
         }
         val stopButton = button("Stop", "Stop $client's drive session", danger = true, press = stop)
         bandStop = stopButton
@@ -720,13 +764,13 @@ class DriveChrome(
         handOff.id = R.id.b40_your_turn_reason
         handOffOverlay.visibility = if (usesV8Surfaces || info.target == null) VISIBLE else INVISIBLE
         companionStrip.visibility = if (usesV8Surfaces && companionStripHost == null) VISIBLE else GONE
-        val radius = if (usesV8Surfaces) LemmaTokens.Shape.radius3 else 0f
-        handOff.background = round(palette.surfaceRaised, radius, palette.borderSubtle)
+        val border = if (usesV8Surfaces) palette.borderSubtle else palette.trustYours
+        handOff.background = round(palette.surfaceRaised, LemmaTokens.Shape.radius3, border)
         handOff.setPadding(dp(16), dp(10), dp(16), dp(12))
         handOff.addView(heading(if (usesV8Surfaces) info.prompt else "Your turn: ${info.prompt.replaceFirstChar { it.lowercase() }}"))
         handOff.addView(label(info.explanation, LemmaTokens.Type.supporting, palette.textSecondary))
         handOff.addView(horizontal().apply {
-            addView(button("Give back to $client", "Give back to $client", press = giveBack))
+            addView(giveBackButton("Give back to $client", "Give back to $client"))
             if (!usesV8Surfaces) addView(button("Stop", "Stop $client's drive session", danger = true, press = stop))
         })
         placeHandOff(null)
@@ -938,7 +982,11 @@ class DriveChrome(
             val description = "$action, ${sites.joinToString(", ")}"
             button(action, description) {
                 choose(ApprovalChoice.ALLOW_FOR_SESSION)
-            }.apply { isEnabled = false }.also { footer.addView(it, LinearLayout.LayoutParams(0, WRAP, 1f)) }
+            }.apply {
+                isEnabled = false
+                paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+                background = RippleDrawable(ColorStateList.valueOf(palette.statePressed.toInt()), null, null)
+            }.also { footer.addView(it, LinearLayout.LayoutParams(0, WRAP, 1f)) }
         } else null
         if (approval.allowForSession) {
             content.addView(label(approval.sessionOrigins.joinToString(" · "), LemmaTokens.Type.caption, palette.textSecondary, mono = true))
@@ -961,6 +1009,7 @@ class DriveChrome(
 
     private fun tick(version: Long) {
         if (rev != version) return
+        refreshGiveBackButtons()
         val now = scheduler.nowMillis()
         if (usesV8Surfaces) {
             if (yourTurnTimeout.expired(now)) {

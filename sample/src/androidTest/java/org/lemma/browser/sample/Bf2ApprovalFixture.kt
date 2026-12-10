@@ -4,9 +4,16 @@ package org.lemma.browser.sample
 import android.app.Instrumentation
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Insets
+import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Build
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
@@ -28,6 +35,9 @@ internal object Bf2ApprovalFixture {
             val clock = Clock()
             val decisions = mutableListOf<ApprovalChoice>()
             var stops = 0
+            var resumed = 0
+            var ownerKeys = 0
+            var keyboardVisible = false
             var targetBounds = RectF(70f, 95f, 260f, 150f)
             var captionPublic = true
             var freshApproval = CompletableFuture.completedFuture<ApprovalPreview?>(null)
@@ -35,7 +45,7 @@ internal object Bf2ApprovalFixture {
             fun previewBitmap() = Bitmap.createBitmap(128, 48, Bitmap.Config.ARGB_8888).apply {
                 eraseColor(palette.statusSuccess.toInt())
             }
-            val chrome = DriveChrome(activity, palette, clock, {}, {}, { stops++ }, { id, choice ->
+            val chrome = DriveChrome(activity, palette, clock, {}, { resumed++ }, { stops++ }, { id, choice ->
                 check(id == 17L)
                 decisions.add(choice)
                 true
@@ -43,11 +53,23 @@ internal object Bf2ApprovalFixture {
                 check(target.name == "Add to cart")
                 previewRequests++
                 CompletableFuture.completedFuture(previewBitmap())
-            }, { CompletableFuture.completedFuture(targetBounds) }, locateForDisplay = {
+            }, { CompletableFuture.completedFuture(targetBounds) }, ownerInput = {
+                if (it == PauseReason.KEY) ownerKeys++
+            }, locateForDisplay = {
                 CompletableFuture.completedFuture(targetBounds.takeIf { captionPublic })
             }, refreshApproval = { freshApproval })
-            val page = View(activity).apply { setBackgroundColor(palette.surfacePage.toInt()) }
+            val page = object : View(activity) {
+                override fun getRootWindowInsets(): WindowInsets? = if (Build.VERSION.SDK_INT >= 30) {
+                    WindowInsets.Builder().setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, if (keyboardVisible) 240 else 0))
+                        .setVisible(WindowInsets.Type.ime(), keyboardVisible).build()
+                } else super.getRootWindowInsets()
+            }.apply { setBackgroundColor(palette.surfacePage.toInt()) }
             chrome.setBrowserView(page)
+            val toolbar = Button(activity).apply {
+                text = "Fixture toolbar"
+                isFocusableInTouchMode = true
+            }
+            chrome.setToolbar(toolbar)
             activity.setContentView(chrome)
             val sessionEnd = 1_800_000L
             val task = "Compare fixture catalogue entries"
@@ -86,12 +108,16 @@ internal object Bf2ApprovalFixture {
             captionPublic = true
 
             freshApproval = CompletableFuture()
+            check(toolbar.requestFocus())
             chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, sessionEnd)
             screenshotHas(chrome, palette.surfaceOverlay, palette.statusDangerMenu)
             check(chrome.text("Checking the preview") != null && chrome.text("Tap Add to cart") == null)
             check(chrome.text(destination.toString()) == null && chrome.accessible("quantity, 2") == null)
             check(chrome.accessible("Preview of Add to cart") == null && chrome.accessible("Allow this step once") == null)
             check(approvalStop(chrome).createAccessibilityNodeInfo().isVisibleToUser && previewRequests == 0)
+            check(chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)))
+            check(chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB)))
+            check(ownerKeys == 0 && approvalStop(chrome).hasFocus())
             clock.advance(173)
             freshApproval.complete(ApprovalPreview(previewBitmap()))
             screenshotHas(chrome, palette.surfaceOverlay, palette.statusSuccess, palette.actionBg, palette.statusDangerMenu)
@@ -100,6 +126,9 @@ internal object Bf2ApprovalFixture {
             val block = chrome.control("Block this step")
             val allow = chrome.control("Allow this step once")
             val allowSite = chrome.control("Allow on this site for this session, $origin")
+            check(allowSite.paintFlags and Paint.UNDERLINE_TEXT_FLAG != 0)
+            check((allowSite.background as RippleDrawable).numberOfLayers == 0)
+            check(allowSite.minimumHeight >= (chrome.resources.displayMetrics.density * 48).roundToInt())
             check(chrome.accessible("quantity, 2") != null)
             check(chrome.accessible("session, sensitive value masked") != null)
             check(chrome.accessible("Preview of Add to cart") != null)
@@ -120,6 +149,13 @@ internal object Bf2ApprovalFixture {
             check(decisions.isEmpty() && !allow.isEnabled && !block.isEnabled)
             clock.advance(1)
             check(allow.isEnabled && block.isEnabled && allowSite.isEnabled)
+            repeat(6) {
+                check(chrome.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)))
+                check(chrome.findFocus() in listOf(stop, block, allow, allowSite))
+            }
+            check(chrome.dispatchKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0,
+                KeyEvent.META_SHIFT_ON)))
+            check(chrome.findFocus() in listOf(stop, block, allow, allowSite) && ownerKeys == 0)
             allow.performClick()
             block.performClick()
             check(decisions == listOf(ApprovalChoice.ALLOW_ONCE, ApprovalChoice.BLOCK))
@@ -182,6 +218,28 @@ internal object Bf2ApprovalFixture {
             screenshotHas(chrome, palette.trustYoursSubtle, palette.trustYours)
             check(chrome.text("Your turn: place the order yourself") != null)
             check(chrome.control("Give back to Claude").createAccessibilityNodeInfo().isClickable)
+            val card = chrome.findViewById<View>(org.lemma.browser.core.R.id.b40_your_turn_reason)
+            check((card.background as GradientDrawable).cornerRadius > 0)
+            val cardBitmap = Bitmap.createBitmap(card.width, card.height, Bitmap.Config.ARGB_8888)
+            try {
+                card.draw(Canvas(cardBitmap))
+                val pixels = IntArray(card.width * card.height)
+                cardBitmap.getPixels(pixels, 0, card.width, 0, 0, card.width, card.height)
+                check(pixels.count { it == palette.trustYours.toInt() } >= 12)
+            } finally { cardBitmap.recycle() }
+            if (Build.VERSION.SDK_INT >= 30) {
+                keyboardVisible = true
+                clock.advance(100)
+                val giveBack = chrome.control("Give back to Claude")
+                check(!giveBack.isEnabled)
+                giveBack.performClick()
+                check(resumed == 0)
+                keyboardVisible = false
+                clock.advance(100)
+                check(giveBack.isEnabled)
+                giveBack.performClick()
+                check(resumed == 1)
+            }
 
             targetBounds = RectF(0f, 0f, page.width.toFloat(), page.height.toFloat())
             chrome.update(DriveState(DriveMode.YOUR_TURN,

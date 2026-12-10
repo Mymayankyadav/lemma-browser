@@ -78,6 +78,12 @@ test('overlapping exact credentials are fully masked in either discovery order',
   assert.equal(privacy.clean('Public catalogue', ['']), 'Public catalogue');
 });
 
+test('short known credentials remain masked inside labels until a different disclosure policy is approved', () => {
+  assert.equal(privacy.clean('Catalogue', ['a']), 'C••••t••••logue');
+  assert.equal(privacy.containsCredential('Catalogue', ['a']), true);
+  assert.equal(privacy.clean('Public list', ['a']), 'Public list');
+});
+
 test('variation selectors disappear from public text and cannot split a known credential', () => {
   const secrets = ['Forest-Key', '381642'];
   for (const selector of ['\u180b', '\u180c', '\u180d', '\u180f', '\ufe00', '\ufe0f', '\u{e0100}', '\u{e01ef}']) {

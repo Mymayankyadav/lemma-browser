@@ -399,8 +399,10 @@ const lemmaPageInput = (() => {
       }
       if (hit !== frame || !frame.contentDocument) return false;
       const bounds = frame.getBoundingClientRect();
-      x = (x - bounds.left) * frame.offsetWidth / bounds.width - frame.clientLeft;
-      y = (y - bounds.top) * frame.offsetHeight / bounds.height - frame.clientTop;
+      const style = pagePrivacy.ownerDocument(frame).defaultView.getComputedStyle(frame);
+      // The child viewport starts at the content edge, as in the map's projection.
+      x = (x - bounds.left) * frame.offsetWidth / bounds.width - frame.clientLeft - parseFloat(style.paddingLeft);
+      y = (y - bounds.top) * frame.offsetHeight / bounds.height - frame.clientTop - parseFloat(style.paddingTop);
       root = frame.contentDocument;
     }
     let hit = root.elementFromPoint(x, y);

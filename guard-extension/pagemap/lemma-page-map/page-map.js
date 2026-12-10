@@ -327,7 +327,7 @@ const lemmaPageMap = (() => {
     if (style.fontSize === '0px') return true;
     const color = glyphColor(parent, style);
     if (color?.alpha !== 255 || foregroundEffect(parent, win)) return true;
-    const glyphs = text ? text.data : isNativeButtonInput(parent) ? parent.value : '';
+    const glyphs = text ? text.data : parent.localName === 'input' ? parent.value : '';
     if (inkHidden(doc, style, glyphs)) return true;
     // A wrapped line can start beside a control and finish underneath it. Its
     // enclosing rectangle includes the control even when every glyph is clear.
@@ -471,12 +471,18 @@ const lemmaPageMap = (() => {
 
   function aboveFlow(face, layers, win) {
     const doc = win.document;
-    if (face.parentNode !== doc.body || win.getComputedStyle(face).position !== 'fixed' ||
+    const style = win.getComputedStyle(face);
+    const fixed = style.position === 'fixed';
+    const inline = style.position === 'static' && style.display === 'inline-block';
+    if (face.parentNode !== doc.body || !fixed && !inline ||
         !plainBackdropAncestors(face, win)) return false;
     // A viewport-fixed control paints after ordinary in-flow backgrounds,
     // including a replaced iframe. Positioned and isolated paint need a witness.
     return layers.every(layer => {
       if (layer.unknown || layer.generated || layer.decoration || layer.node.getRootNode() !== doc) return false;
+      // An in-flow native face paints atomically after earlier ordinary siblings.
+      // Later or positioned paint still needs the native visibility witness.
+      if (inline && !(layer.node.compareDocumentPosition(face) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
       for (let node = layer.node; node; node = parentOf(node)) {
         const style = win.getComputedStyle(node);
         if (style.position !== 'static' || style.zIndex !== 'auto' || style.isolation !== 'auto' ||
@@ -1351,9 +1357,13 @@ const lemmaPageMap = (() => {
 
   function inputButtonLabel(node, pixels = false) {
     if (!isNativeButtonInput(node)) return '';
+    return nativeInputValue(node, pixels) ?? '';
+  }
+
+  function nativeInputValue(node, pixels = false) {
     if (!pixels) {
       const style = pagePrivacy.ownerDocument(node).defaultView.getComputedStyle(node);
-      if (style.textIndent !== '0px') return '';
+      if (style.textIndent !== '0px' || node.scrollLeft !== 0) return null;
       const box = node.getBoundingClientRect();
       const left = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
       const top = box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
@@ -1361,7 +1371,7 @@ const lemmaPageMap = (() => {
       const bottom = box.bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
       const frames = embeddingFrames(node);
       if (right <= left || bottom <= top || !frames || !visiblePageRect(node, frames, [left, top, right, bottom], true) ||
-          hiddenTextPaint(node, [{ left, top, right, bottom }]) || !captionFits(node.value, style, right - left, bottom - top)) return '';
+          hiddenTextPaint(node, [{ left, top, right, bottom }]) || !captionFits(node.value, style, right - left, bottom - top)) return null;
     }
     return node.value;
   }
@@ -1443,6 +1453,10 @@ const lemmaPageMap = (() => {
     if (autocomplete) entry.autocomplete = autocomplete;
     if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
     if (sensitive) entry.value = pagePrivacy.MASK;
+    else if (node.localName === 'input' && node.type === 'search') {
+      const value = nativeInputValue(node);
+      if (value !== null) entry.value = pagePrivacy.clean(value, secrets, 300);
+    }
     if (node.localName === 'select' && !sensitive && usesNativeOptionLabels(node)) {
       entry.options = visibleOptions(node).map(option => ({
         ref: refFor(option), name: pagePrivacy.clean(option.label, secrets, 80),
@@ -1451,7 +1465,8 @@ const lemmaPageMap = (() => {
     }
     if (role === 'link') entry.href = pagePrivacy.safeUrl(node.href, node.baseURI, secrets);
     if (node.localName === 'iframe') entry.opaque = !node.contentDocument;
-    const form = node.form || (node.localName === 'form' ? node : null);
+    // A form can expose its control named "form" through this property.
+    const form = node.localName === 'form' ? node : node.form;
     if (form) {
       const { action, method } = pagePrivacy.formDetails(form, node);
       entry.form = { action: pagePrivacy.safeUrl(action, node.baseURI, secrets), method };
@@ -1893,6 +1908,14 @@ const lemmaPageMap = (() => {
       const unprovedText = text ? pagePrivacy.plain(node.data) && textCanDifferFromDom(parentOf(node)) :
         isNativeButtonInput(node) && textCanDifferFromDom(node);
       if (unprovedText) return null;
+      const glyphNode = text ? parentOf(node) : isNativeButtonInput(node) ? node : null;
+      if (glyphNode) {
+        const owner = pagePrivacy.ownerDocument(glyphNode);
+        // Mask rectangles describe layout advances. They cannot cover a font
+        // whose outlines paint elsewhere, even when those glyphs were omitted
+        // from the text map. Refuse both full captures and disjoint crops.
+        if (inkHidden(owner, owner.defaultView.getComputedStyle(glyphNode), text ? node.data : node.value)) return null;
+      }
       const reason = companion && !text ? companionFieldReason(node) : null;
       const disclosedMedia = companion?.media === node;
       const needsMask = privateInk || reason || (text

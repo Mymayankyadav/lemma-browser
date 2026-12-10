@@ -319,6 +319,38 @@ test('clearing an expired held-input ticket removes its fence and preserves a ne
   assert.equal(leases.size, 0);
 });
 
+test('a padded frame projects the verified target center to its child content coordinates', () => {
+  const location = new URL('https://fixture.test/');
+  const hits = [];
+  const document = { location, addEventListener() {} };
+  const child = { location, addEventListener() {} };
+  const node = { localName: 'button', baseURI: location.href, matches: () => false, getAttribute: () => null,
+    getRootNode: () => child, ownerDocument: child };
+  const frame = { ownerDocument: document, contentDocument: child, clientLeft: 3, clientTop: 5,
+    offsetWidth: 220, offsetHeight: 170,
+    getBoundingClientRect: () => ({ left: 20, top: 30, width: 220, height: 170 }) };
+  document.defaultView = { getComputedStyle: () => ({ paddingLeft: '64px', paddingTop: '48px' }) };
+  document.elementFromPoint = () => frame;
+  child.elementFromPoint = (x, y) => { hits.push([x, y]); return x === 10 && y === 12 ? node : null; };
+  const input = runInNewContext(scripts.at(-1) + '\nlemmaPageInput', {
+    document, location, AbortController, crypto: webcrypto, setTimeout: () => 1, clearTimeout() {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    lemmaPageMap: {
+      currentTarget: () => ({ node, frames: [frame] }), viewport: () => ({ left: 0, top: 0 }),
+      viewportRect: () => [92, 90, 102, 100], roleOf: () => 'button', redactionSecrets: () => [],
+      liveNames: () => () => 'Padded frame control', parentOf: () => null,
+    },
+    pagePrivacy: { ownerDocument: node => node.ownerDocument, sensitive: () => false, safeUrl: address => address },
+  });
+  const prepared = input.handle('input-prepare', { action: 'click', ref: 'button', snapshot: 'page' });
+  assert.ok(prepared?.eligible);
+  assert.deepEqual(hits, [[10, 12]]);
+  input.handle('input-clear', { ticket: prepared.ticket });
+  document.elementFromPoint = () => ({});
+  assert.equal(input.handle('input-prepare', { action: 'click', ref: 'button', snapshot: 'page' }), null,
+    'an overlapping parent surface still refuses the framed target');
+});
+
 test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, { '/': html }, [...scripts, 'const editorEvents = [];']);
   await browser.load('/');

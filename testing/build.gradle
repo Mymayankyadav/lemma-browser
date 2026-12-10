@@ -303,6 +303,54 @@ def companionPageMapTest = tasks.register('companionPageMapTest', Exec) {
     timeout.set(browserFixtureTimeout)
 }
 
+def bf2DriveHostTest = tasks.register('bf2DriveHostTest', Exec) {
+    group = 'verification'
+    description = 'Checks BF2 credential screening, exact request previews and native editor rollback.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/drive/privacy.test.mjs', 'tests/drive/owned-request.test.mjs',
+        'tests/drive/native-editor.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def bf2InputHostTest = tasks.register('bf2InputHostTest', Exec) {
+    group = 'verification'
+    description = 'Checks native input boundaries and padded-frame hit projection without a browser.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', '--test-name-pattern=' +
+        'a Companion shield|a tab input lease|the privileged WindowRoot|the privileged actor|clearing an expired|a padded frame projects',
+        'tests/drive/page-input.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def bf2PaintRegressionTest = tasks.register('bf2PaintRegressionTest', Exec) {
+    group = 'verification'
+    description = 'Exercises the BF2 Harden backdrop, top-layer, highlight and capture-retirement fixtures.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', '--test-name-pattern=' +
+        'backdrop filters cannot|a top-layer cover|selected text and custom|a screenshot proof retires',
+        'tests/pagemap/page-map.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def bf2MapRegressionTest = tasks.register('bf2MapRegressionTest', Exec) {
+    group = 'verification'
+    description = 'Exercises BF2 Harden form, search, glyph and map-redaction regressions.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', '--test-name-pattern=' +
+        'credential assertions exclude|a form control named form|ordinary search values|same-color text stays|' +
+        'spaced flex groups|displaced private glyph ink', 'tests/pagemap/page-map.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def bf2GeckoFixtureTest = tasks.register('bf2GeckoFixtureTest', Exec) {
+    group = 'verification'
+    description = 'Checks that the Firefox credential fixture selects its textbox, never its label.'
+    workingDir rootProject.projectDir
+    environment 'PYTHONDONTWRITEBYTECODE', '1'
+    commandLine 'python3', 'tests/drive/gecko-editor.test.py', 'FixtureSelectionTest'
+    timeout.set(browserFixtureTimeout)
+}
+
 def companionDrawingTest = tasks.register('companionDrawingTest', Exec) {
     group = 'verification'
     description = 'Checks the packaged drawing geometry, field classification, scroll and reflow.'
@@ -364,6 +412,7 @@ tasks.named('check') {
         classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck, mediaInfoTest)
     dependsOn(companionPageMapTest, companionDrawingTest)
+    dependsOn(bf2DriveHostTest, bf2InputHostTest, bf2PaintRegressionTest, bf2MapRegressionTest, bf2GeckoFixtureTest)
     dependsOn(b40Checks)
     dependsOn(provenanceJvmTest, provenanceFixtureTest)
 }
@@ -371,6 +420,7 @@ tasks.named('check') {
 // full-e2e builds the fixture server JAR before it runs the Android fixture APK.
 tasks.named('jar') {
     dependsOn(provenanceJvmTest, provenanceFixtureTest)
+    dependsOn(bf2DriveHostTest, bf2InputHostTest, bf2PaintRegressionTest, bf2MapRegressionTest, bf2GeckoFixtureTest)
 }
 
 def watchAssetsDirectory = layout.buildDirectory.dir('watch-assets')

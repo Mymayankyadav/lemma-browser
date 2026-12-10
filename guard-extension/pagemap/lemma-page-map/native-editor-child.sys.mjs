@@ -311,6 +311,12 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
         const stillUsable = () => live() ? usable() : 'sensitive';
         const ready = stillUsable();
         if (ready !== true) return ready;
+        const native = node.localName === 'textarea' ? owner.defaultView.HTMLTextAreaElement.prototype
+          : owner.defaultView.HTMLInputElement.prototype;
+        const value = Object.getOwnPropertyDescriptor(native, 'value');
+        const original = value.get.call(node);
+        const selection = [node.selectionStart, node.selectionEnd, node.selectionDirection];
+        let restoreReadOnly;
         let refusal;
         const finish = event => {
           if (!event.isTrusted) return;
@@ -324,6 +330,13 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
           if (allowed === true) return;
           if (refusal !== 'sensitive') refusal = allowed === false ? false : 'sensitive';
           event.preventDefault();
+          if (!event.cancelable && restoreReadOnly === undefined) {
+            // preventDefault cannot stop this event. Lock the editor for the
+            // remainder of the native transaction and restore its prior value
+            // below even if the platform still applies the non-cancelable edit.
+            restoreReadOnly = node.readOnly;
+            node.readOnly = true;
+          }
         };
         // The chrome target outlives document.open(). Its system capture runs
         // after content handlers, including passive ones that stop propagation.
@@ -333,6 +346,14 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
           return refusal ?? applied;
         } finally {
           for (const type of EDIT_EVENTS) root.removeEventListener(type, finish, SYSTEM_CAPTURE);
+          if (restoreReadOnly !== undefined) {
+            try {
+              if (value.get.call(node) !== original) value.set.call(node, original);
+              native.setSelectionRange.call(node, ...selection);
+            } finally {
+              node.readOnly = restoreReadOnly;
+            }
+          }
         }
       } catch {
         return 'sensitive';

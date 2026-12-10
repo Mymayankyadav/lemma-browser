@@ -40,6 +40,21 @@ const mockPort = `
 `;
 const fixture = await readFile(new URL('./fixture.html', import.meta.url), 'utf8');
 
+function mapContentText({ id, url, ...content }) {
+  // Snapshot IDs and loopback ports are transport metadata, not page text.
+  return JSON.stringify(content, (key, value) =>
+    ['href', 'action'].includes(key) && typeof value === 'string' ? new URL(value).pathname : value);
+}
+
+test('credential assertions exclude random transport metadata but retain every published field', () => {
+  const metadata = { id: '4111-482-915', url: 'http://127.0.0.1:4111/' };
+  assert.equal(mapContentText({ ...metadata, elements: [{ ref: 'e1', name: 'Public', value: '••••' }] })
+    .includes('4111'), false);
+  for (const field of ['name', 'value', 'text']) {
+    assert.match(mapContentText({ ...metadata, elements: [{ [field]: '4111' }] }), /4111/);
+  }
+});
+
 test('closing a mapper port revokes its messages before a queued disconnect', async t => {
   const browser = await fixtureBrowser(t, { '/': '<!doctype html><title>Original document</title>' }, [mockPort, ...scripts]);
   await browser.load('/');
@@ -106,10 +121,8 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   assert.equal(map.untrusted, true);
   assert.equal(map.title, 'Catalogue map');
   assert.match(map.url, /^http:\/\/127\.0\.0\.1:/);
-  const { id, url, ...content } = map;
   // Entry names and values own the credential assertions. IDs and the loopback port are random.
-  const text = JSON.stringify(content, (key, value) =>
-    ['href', 'action'].includes(key) && typeof value === 'string' ? new URL(value).pathname : value);
+  const text = mapContentText(map);
 
   for (const secret of ['HiddenSecret', 'DisplaySecret', 'InvisibleSecret', 'TransparentSecret', 'AriaSecret',
     'ClippedSecret', 'OverflowSecret', 'FixturePass', 'Fix ture Pass', 'FixtureRevealed', 'FixtureToken', 'FrameSecret',
@@ -152,6 +165,56 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   })`);
   for (const [x, y] of echoes) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
     left <= x && top <= y && right >= x && bottom >= y), 'masked painted control or label');
+});
+
+test('a form control named form cannot shadow the form used by the map or approval', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><form action="/submit" method="post">
+      <input name="form" value="ordinary"><input name="action" value="catalogue">
+      <input name="method" value="standard"><input name="elements" value="selected">
+      <button>Review named form</button></form>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  assert.equal(await browser.evaluate("document.querySelector('form').form.localName"), 'input');
+  for (const scope of ['page', 'viewport']) {
+    const result = await browser.evaluate(`callAsync('read', {scope:'${scope}'})`, true);
+    assert.equal(result.ok, true, 'native form getters must receive the form itself');
+    const form = result.data.elements.find(entry => entry.role === 'form');
+    assert.match(form.form.action, /\/submit$/);
+    assert.equal(form.form.method, 'post');
+    const target = result.data.elements.find(entry => entry.role === 'button');
+    const prepared = await browser.evaluate(`call('input-prepare', ${JSON.stringify({
+      action: 'click', ref: target.ref, snapshot: result.data.id,
+    })}).data`, true);
+    assert.ok(prepared?.eligible);
+    assert.deepEqual(prepared.form.fields.map(({ name, value }) => [name, value]),
+      [['form', 'ordinary'], ['action', 'catalogue'], ['method', 'standard'], ['elements', 'selected']]);
+  }
+});
+
+test('ordinary search values are displayed while credentials and unrelated editors stay private', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input type="search" aria-label="Catalogue search" value="Library books">
+      <input type="text" aria-label="Draft" value="Unpublished draft">
+      <input type="password" value="SearchCredential" hidden>
+      <input type="search" aria-label="Echo search" value="Find SearchCredential">
+      <input type="search" aria-label="Concealed search" value="UnpaintedQuery" style="color:transparent">
+      <input type="search" aria-label="Displaced search" value="DisplacedQuery" style="text-indent:1000px">
+      <input type="search" autocomplete="one-time-code" value="730561">`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  for (const scope of ['page', 'viewport']) {
+    const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
+    const search = map.elements.find(entry => entry.name === 'Catalogue search');
+    assert.equal(search.value, 'Library books');
+    assert.equal(search.states.filled, true);
+    assert.equal(map.elements.find(entry => entry.name === 'Echo search').value, 'Find ••••');
+    assert.equal(map.elements.find(entry => entry.name === 'Draft').value, undefined);
+    assert.equal(map.elements.find(entry => entry.name === 'Concealed search').value, undefined);
+    assert.equal(map.elements.find(entry => entry.name === 'Displaced search').value, undefined);
+    assert.equal(map.elements.find(entry => entry.autocomplete === 'one-time-code').value, '••••');
+    assert.doesNotMatch(mapContentText(map), /SearchCredential|730561|Unpublished draft|UnpaintedQuery|DisplacedQuery/);
+  }
 });
 
 test('semantic review includes offscreen markers beyond a capped ordinary map', { timeout: 30_000 }, async t => {
@@ -754,8 +817,29 @@ test('credential discovery includes hidden subtrees and outlasts the visible tra
   assert.equal(exhausted.ok, false);
 });
 
+async function screenshotSample(browser, clip) {
+  // Capture the viewport before sampling it. Clipping the compositor capture
+  // itself can remove the off-sample backdrop or glyph source we are testing.
+  await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const { data } = await browser.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  if (!clip) return data;
+  return browser.evaluate(`(async () => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,${data}';
+    await image.decode();
+    const clip = ${JSON.stringify(clip)};
+    const scaleX = image.width / visualViewport.width, scaleY = image.height / visualViewport.height;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(clip.width * scaleX);
+    canvas.height = Math.round(clip.height * scaleY);
+    canvas.getContext('2d').drawImage(image, clip.x * scaleX, clip.y * scaleY,
+      canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png').split(',')[1];
+  })()`);
+}
+
 async function screenshotHasRed(browser, clip) {
-  const { data } = await browser.command('Page.captureScreenshot', { format: 'png', clip });
+  const data = await screenshotSample(browser, clip);
   return browser.evaluate(`(async () => {
     const image = new Image();
     image.src = 'data:image/png;base64,${data}';
@@ -784,7 +868,7 @@ test('backdrop filters cannot reproduce private pixels outside their screenshot 
   assert.ok(target);
   const crop = { ref: target.ref, snapshot: map.id, rect: [220, 80, 620, 180] };
   const sample = { x: 221, y: 100, width: 22, height: 44, scale: 1 };
-  const pixels = async () => (await browser.command('Page.captureScreenshot', { format: 'png', clip: sample })).data;
+  const pixels = () => screenshotSample(browser, sample);
   const begin = options => browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(options)})`, true);
   const end = proof => browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true);
   const plain = await pixels();
@@ -1268,9 +1352,7 @@ test('a top-layer cover prevents covered captions and derived names from being p
   }, [mockPort, ...scripts]);
   await browser.load('/');
   const read = scope => browser.evaluate(`callAsync('read', {scope:'${scope}'})`, true);
-  const picture = async () => (await browser.command('Page.captureScreenshot', {
-    format: 'png', clip: { x: 0, y: 0, width: 360, height: 64, scale: 1 },
-  })).data;
+  const picture = () => screenshotSample(browser, { x: 0, y: 0, width: 360, height: 64, scale: 1 });
   async function verify(visible) {
     const withCaption = await picture();
     await browser.evaluate("document.getElementById('caption').style.visibility = 'hidden'");
@@ -1306,7 +1388,16 @@ test('a top-layer cover prevents covered captions and derived names from being p
     })()`);
     assert.deepEqual(pending, { open: false, overlay: 'auto' });
     await verify(false);
-    await browser.evaluate("document.getElementById('cover').style.removeProperty('transition')");
+    await browser.evaluate(`(async () => {
+      const cover = document.getElementById('cover');
+      // Finish the discrete exit before removing its transition declaration.
+      // Removing the declaration alone need not retire the top-layer paint in
+      // the same rendering update that starts the caption comparison.
+      for (const animation of cover.getAnimations()) animation.finish();
+      cover.style.removeProperty('transition');
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    })()`);
+    assert.equal(await browser.evaluate("getComputedStyle(document.getElementById('cover')).overlay"), 'none');
     await verify(true);
   }
 });
@@ -1323,6 +1414,7 @@ test('selected text and custom highlights cannot carry private paint into an app
       <p id="echo">FixtureHighlight</p><button>Review fixture</button>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
+  await browser.command('Emulation.setFocusEmulationEnabled', { enabled: true });
   const { elements, id } = await browser.evaluate("readData({scope:'viewport'})", true);
   const target = elements.find(element => element.role === 'button');
   assert.ok(target);
@@ -1488,7 +1580,9 @@ test('formatting pseudo shadows cannot carry credentials beyond screenshot cover
 test('a screenshot proof retires when the painted document changes', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><input id="private" type="password" value="FixtureOnly">
-      <div><p id="echo">FixtureOnly</p></div><button id="crop-target">Crop target</button><div id="closed-host"></div>
+      <div><p id="echo">FixtureOnly</p></div>
+      <button id="crop-target" style="position:fixed;left:500px;top:80px;width:200px;height:80px">Crop target</button>
+      <div id="closed-host"></div>
       <p id="generated" data-value="FixtureOnly"></p>
       <div contenteditable style="width:40px;height:24px;position:relative;overflow:visible">
         <div id="editable-overflow" style="position:absolute;left:180px;top:12px;width:56px;height:30px;background:#ff00ff"></div>
@@ -1551,11 +1645,13 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   assert.equal(await start(), null);
   const map = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
   const target = map.elements.find(entry => entry.name === 'Crop target');
+  assert.ok(target, 'the ordinary crop target remains visible beside generated ink');
   const crop = { ref: target.ref, snapshot: map.id, rect: await browser.evaluate(`(() => {
     const box = document.querySelector('#crop-target').getBoundingClientRect();
     return [box.left, box.top, box.right, box.bottom];
   })()`) };
   const scoped = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  assert.ok(scoped, 'a stable disjoint crop must obtain a proof after generated ink is suppressed');
   assert.deepEqual(scoped.clip, crop.rect);
   assert.equal(await painted(scoped), true);
   assert.equal(await end(scoped.id), true);
@@ -1567,6 +1663,7 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   }`);
   assert.equal(await start(), null);
   const disjoint = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  assert.ok(disjoint, 'paint-contained generated ink outside the crop must preserve its proof');
   assert.deepEqual(disjoint.clip, crop.rect);
   assert.equal(await painted(disjoint), true);
   assert.equal(await end(disjoint.id), true);
@@ -1579,6 +1676,7 @@ test('a screenshot proof retires when the painted document changes', { timeout: 
   }`);
   assert.equal(await start(), null);
   const animated = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  assert.ok(animated, 'animation contained outside the crop must preserve its proof');
   assert.deepEqual(animated.clip, crop.rect);
   assert.equal(await painted(animated), true);
   assert.equal(await end(animated.id), true);
@@ -2655,11 +2753,12 @@ test('spaced flex groups of a card number or known code are masked across the ga
       <input type="password" value="DecoyPass">
       <div style="display:flex;gap:14px"><span>482</span><span>DecoyPass</span><span>915</span></div>
       <div style="display:flex;gap:40px"><span>Qty 2</span><span>Price 15</span></div></body>`,
-  }, [mockPort, ...scripts]);
+  }, [mockPort, "Object.defineProperty(crypto, 'getRandomValues', { value: array => array.fill(4111482915) });", ...scripts]);
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
     const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
-    const text = JSON.stringify(map);
+    assert.match(map.id, /4111482915/, 'deterministic metadata collides with the short credential fragments');
+    const text = mapContentText(map);
     for (const group of ['4111', '1111', '482', '915', 'DecoyPass']) assert.doesNotMatch(text, new RegExp(group), scope + ' ' + group);
     const singles = map.elements.filter(entry => /^[0-9]$/.test(entry.name ?? '') || /^[0-9]$/.test(entry.text ?? ''));
     assert.equal(singles.length, 0, scope + ': per-digit code boxes');
@@ -2727,6 +2826,35 @@ test('text drawn with empty or displaced glyphs stays out of the map', { timeout
     assert.match(text, /REAL WEB FONT PARAGRAPH/, scope);
     assert.match(text, /Ordinary paragraph/, scope);
   }
+});
+
+test('displaced private glyph ink refuses full and cropped capture before any pixels can be published', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>
+      @font-face { font-family:Shifted;src:url(data:font/ttf;base64,${shiftedFont}) }
+      body { margin:0;background:white }
+      #target { position:fixed;left:40px;top:70px;width:220px;height:80px;background:white;appearance:none;border:0 }
+      #echo { position:fixed;left:300px;top:80px;margin:0;color:red;z-index:1;font:16px/40px Shifted }
+      </style><input type="password" value="AAAA" hidden>
+      <button id="target" aria-label="Review glyph crop">Review glyph crop</button><p id="echo">AAAA</p>`,
+  }, [mockPort, ...scripts]);
+  await browser.load('/');
+  await browser.evaluate('document.fonts.ready.then(() => true)');
+  const sample = { x: 40, y: 70, width: 220, height: 80, scale: 1 };
+  assert.equal(await screenshotHasRed(browser, sample), true, 'the font paints secret ink outside its declared layout');
+  assert.ok(await browser.evaluate("document.getElementById('echo').getBoundingClientRect().left >= 300"));
+  const map = await browser.evaluate("readData({scope:'viewport'})", true);
+  assert.doesNotMatch(mapContentText(map), /AAAA/);
+  const target = map.elements.find(entry => entry.name === 'Review glyph crop');
+  const crop = { ref: target.ref, snapshot: map.id, rect: [40, 70, 260, 150] };
+  assert.equal(await browser.evaluate('lemmaPageCapture.begin()', true), null);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true), null);
+  assert.equal(await screenshotHasRed(browser, sample), true, 'refusal does not change the page font');
+  await browser.evaluate("document.getElementById('echo').style.fontFamily = 'sans-serif'");
+  const proof = await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify(crop)})`, true);
+  assert.ok(proof, 'ordinary glyph geometry still permits a disjoint crop');
+  assert.equal(await screenshotHasRed(browser, sample), false);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.end(${JSON.stringify(proof.id)})`, true), true);
 });
 
 test('glyph visibility is specific to the document that loads the font', { timeout: 30_000 }, async t => {

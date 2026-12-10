@@ -219,6 +219,23 @@ class FixtureServer(BaseHTTPRequestHandler):
         pass
 
 
+def textbox_entry(snapshot, name):
+    return next(entry for entry in snapshot["elements"]
+                if entry["name"] == name and entry["role"] == "textbox")
+
+
+class FixtureSelectionTest(unittest.TestCase):
+    def test_shared_label_selects_the_textbox_in_either_map_order(self):
+        label = {"name": "Plain editor", "role": "text", "ref": "label"}
+        editor = {"name": "Plain editor", "role": "textbox", "ref": "editor"}
+        for entries in ([label, editor], [editor, label]):
+            self.assertIs(textbox_entry({"elements": entries}, "Plain editor"), editor)
+
+    def test_a_label_alone_is_not_an_editor(self):
+        with self.assertRaises(StopIteration):
+            textbox_entry({"elements": [{"name": "Plain editor", "role": "text"}]}, "Plain editor")
+
+
 class GeckoEditorTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -782,7 +799,7 @@ class GeckoEditorTest(unittest.TestCase):
     def test_known_page_credential_text_prepares_a_sensitivity_refusal(self):
         self.load("/ordinary.html")
         snapshot = self.call("read", scope="page")
-        editor = next(entry for entry in snapshot["elements"] if entry["name"] == "Plain editor")
+        editor = textbox_entry(snapshot, "Plain editor")
         self.execute("""
           const credentials = document.createElement('div');
           credentials.hidden = true;
@@ -794,6 +811,7 @@ class GeckoEditorTest(unittest.TestCase):
         for secret in ("FixtureKnownPassword", "730561"):
             with self.subTest(secret=secret):
                 prepared = self.call("input-prepare", text=f"Search {secret}", **options)
+                self.assertIsNotNone(prepared, "The textbox, rather than its label, must prepare")
                 self.assertTrue(prepared["sensitive"])
                 self.assertFalse(prepared["eligible"])
                 self.assertNotIn(secret, json.dumps(prepared))
