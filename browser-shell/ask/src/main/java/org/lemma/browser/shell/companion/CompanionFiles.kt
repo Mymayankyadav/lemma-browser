@@ -42,11 +42,27 @@ internal object CompanionFiles {
                 }
             } ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
             return if (mime == "application/pdf") pdf(file, tab, slots)
-                else listOf(CaptureDraft(tab, CaptureKind.FILE, safeTitle = "Photo", jpeg = image(file)))
+                else listOf(photo(file, tab))
         } finally {
             file.delete()
         }
     }
+
+    /** Shared photos use the picker's pixel decode, metadata stripping and output size rules. */
+    fun preparePhoto(context: Context, tab: CompanionTab, jpeg: ByteArray, access: CompanionAccess): CaptureDraft {
+        access.captureRefusal(tab)?.let { throw CaptureRefused(it) }
+        if (!handoffJpegInput(jpeg)) throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
+        val file = File.createTempFile("companion-", ".jpeg", context.cacheDir)
+        try {
+            file.writeBytes(jpeg)
+            return photo(file, tab, jpegOnly = true)
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun photo(file: File, tab: CompanionTab, jpegOnly: Boolean = false): CaptureDraft =
+        CaptureDraft(tab, CaptureKind.FILE, safeTitle = "Photo", jpeg = image(file, jpegOnly))
 
     // OS-L46 accepts up to 12 JPEG attachments per turn. Fit every PDF page into that slot budget.
     private fun pdf(file: File, tab: CompanionTab, slots: Int): List<CaptureDraft> {
@@ -107,19 +123,23 @@ internal object CompanionFiles {
             bitmap.recycle()
         }
     }
-    private fun image(file: File): CompanionJpeg {
+    private fun image(file: File, jpegOnly: Boolean = false): CompanionJpeg {
         val bitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                if (jpegOnly && info.mimeType != "image/jpeg") throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
                 val width = info.size.width
                 val height = info.size.height
                 val scale = minOf(1f, CompanionPixels.MAX_EDGE.toFloat() / maxOf(width, height))
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setOnPartialImageListener { false }
                 decoder.setTargetSize((width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1))
             }
         } else {
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, options)
-            if (options.outWidth <= 0 || options.outHeight <= 0) throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
+            if (options.outWidth <= 0 || options.outHeight <= 0 || (jpegOnly && options.outMimeType != "image/jpeg")) {
+                throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
+            }
             options.inJustDecodeBounds = false
             options.inSampleSize = 1
             while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 2600) options.inSampleSize *= 2

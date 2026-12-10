@@ -58,6 +58,8 @@ import org.lemma.browser.shell.ask.AttachedAskPanel
 import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.lemma.browser.shell.ask.companionEntry
+import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.companion.CompanionHandoff
 import org.lemma.browser.shell.chrome.BrowserError
 import org.lemma.browser.shell.chrome.BrowserFailure
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
@@ -359,6 +361,12 @@ class ManualTabView private constructor(
 
     internal fun selectedPersonalSession(tab: SelectedTab): GeckoSession? =
         attached?.session?.takeIf { selectedPersonalTab() == tab && it.isOpen && !it.settings.usePrivateMode }
+
+    /** Stage a new shared-text/photo Hand-off on the UI thread. Only the owner's Send transmits it. */
+    fun openCompanionHandoff(text: String, jpeg: ByteArray): Boolean = CompanionHandoff.open(
+        (parent as? CompanionBrowser)?.takeIf { it.browser === this && !closed }?.handoff,
+        privateMode, text, jpeg,
+    )
 
     /** Lends a rendered Personal tab to the mini host. The full shell retains ownership. */
     fun personalTabForMini(id: String): MiniPersonalTab<GeckoSession>? {

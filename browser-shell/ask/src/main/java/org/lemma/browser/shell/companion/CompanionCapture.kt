@@ -52,8 +52,23 @@ internal class CompanionDrafts(private val sender: CompanionSender?) {
     val chips: Map<CompanionChip, List<CaptureDraft>> get() = selected
     var open = false
         private set
+    private var handOffThread: CompanionThread? = null
+    val handOff: Boolean get() = handOffThread != null
 
     fun openSheet() { open = true }
+
+    fun openHandOff(thread: CompanionThread, text: String, photo: CaptureDraft) {
+        clear()
+        openSheet()
+        handOffThread = thread
+        thread.draft = text
+        selected[CompanionChip.FILE] = listOf(photo)
+    }
+
+    fun question(text: String): String = if (handOff) text else text.trim()
+
+    fun attachment(presence: CompanionPresence): CompanionAttachment? =
+        if (handOff) null else (presence as? CompanionPresence.Listening)?.attachment
 
     fun stage(chip: CompanionChip, drafts: List<CaptureDraft>): Boolean {
         if (!open || selected.filterKeys { it != chip }.values.sumOf { it.size } + drafts.size > COMPANION_MAX_ATTACHMENTS) return false
@@ -66,8 +81,11 @@ internal class CompanionDrafts(private val sender: CompanionSender?) {
         sender?.forget()
     }
 
-    fun clear() {
+    fun clear(discardQuestion: Boolean = true) {
         selected.clear()
+        // A shared question and photo are one draft. Discard cannot leave its text in a Live composer.
+        if (discardQuestion) handOffThread?.draft = ""
+        handOffThread = null
         sender?.forget()
     }
 
@@ -82,7 +100,7 @@ internal class CompanionDrafts(private val sender: CompanionSender?) {
     fun send(
         page: CompanionTab, question: String, attachment: CompanionAttachment?, label: PageLabel,
         onCapturesSent: ((List<SentCapture>) -> Unit)?, stillAllowed: () -> Boolean,
-    ) = checkNotNull(sender).send(page, question, selected.values.flatten(), attachment, label, onCapturesSent) {
+    ) = checkNotNull(sender).send(page, question, selected.values.flatten(), if (handOff) null else attachment, label, onCapturesSent) {
         open && stillAllowed()
     }
 }

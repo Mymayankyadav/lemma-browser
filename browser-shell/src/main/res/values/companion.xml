@@ -1,5 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
+    <item name="companion_photo_chip" type="id" />
+    <item name="companion_photo_thumbnail" type="id" />
+    <item name="companion_photo_preview" type="id" />
+    <string name="companion_shared_handoff">Claude · Hand-off draft</string>
+    <string name="companion_preview_photo">Preview photo to send</string>
     <item name="companion_action" type="id" />
     <item name="companion_entry" type="id" />
     <item name="companion_omnibox" type="id" />
