@@ -3,6 +3,7 @@ package org.lemma.browser.sample;
 
 import static junit.framework.Assert.assertEquals;
 import static junit.framework.Assert.assertNotNull;
+import static junit.framework.Assert.assertTrue;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -56,16 +57,17 @@ final class PersonalTabsFixture {
         Context context = instrumentation.getTargetContext();
         var browser = new AtomicReference<MainActivity>();
         try (AutoCloseable cleanup = () -> {
-            taskRoot.runOnUiThread(taskRoot::finishAndRemoveTask);
             // Both destruction callbacks must finish before we reset the Personal store.
-            awaitWindow(taskRoot, () -> taskRoot.isDestroyed() &&
-                    (browser.get() == null || browser.get().isDestroyed()), "destroy the page-tools catalogue task");
+            finishTask(taskRoot, browser.get(), "destroy the page-tools catalogue task");
             reset(context);
         }) {
             reset(context);
-            // The standard-launch root owns this task even if another singleTop browser survived
-            // a font-scale change. Only this launch can satisfy our monitor.
-            awaitWindow(taskRoot, taskRoot::hasWindowFocus, "focus the page-tools fixture task");
+            // ActivityMonitor can return at onCreate while the previous browser task still owns focus.
+            int taskId = taskRoot.getTaskId();
+            assertTrue("The page-tools fixture host must own a live task", taskId >= 0);
+            try (var focus = instrumentation.getUiAutomation().executeShellCommand("am task focus " + taskId)) {
+                awaitWindow(taskRoot, taskRoot::hasWindowFocus, "focus the page-tools fixture task " + taskId);
+            }
             String action = "org.lemma.browser.sample.PAGE_TOOLS_FIXTURE." + UUID.randomUUID();
             Intent intent = new Intent(action).setClass(taskRoot, MainActivity.class);
             var monitor = instrumentation.addMonitor(new IntentFilter(action), null, false);
@@ -83,6 +85,11 @@ final class PersonalTabsFixture {
             awaitCatalogueTitle(instrumentation, activity);
             check.run(activity, context, snapshot(context));
         }
+    }
+
+    static void finishTask(Activity root, Activity child, String stage) throws Exception {
+        root.runOnUiThread(root::finishAndRemoveTask);
+        awaitWindow(root, () -> root.isDestroyed() && (child == null || child.isDestroyed()), stage);
     }
 
     static void awaitWindow(Activity taskRoot, BooleanSupplier condition, String stage) throws Exception {

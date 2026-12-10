@@ -895,12 +895,15 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
 
         // A launcher opens the production shortcut from its own foreground task.
         Activity launcher = launchPageToolsHost();
-        try {
+        var opened = new AtomicReference<Activity>();
+        try (AutoCloseable cleanup = () ->
+                PersonalTabsFixture.finishTask(launcher, opened.get(), "destroy the pinned shortcut task")) {
             awaitActivityFocus(launcher, "open the pinned shortcut window");
             var monitor = getInstrumentation().addMonitor(component.getClassName(), null, false);
             try {
                 getInstrumentation().runOnMainSync(() -> launcher.startActivity(site));
                 Activity shortcut = monitor.waitForActivityWithTimeout(10_000);
+                opened.set(shortcut);
                 assertNotNull("A pinned link should start Lemma’s Gecko shortcut window", shortcut);
                 assertEquals("The shortcut must open above its launcher", launcher.getTaskId(), shortcut.getTaskId());
                 awaitActivityFocus(shortcut, "display the pinned site");
@@ -909,8 +912,6 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             } finally {
                 getInstrumentation().removeMonitor(monitor);
             }
-        } finally {
-            getInstrumentation().runOnMainSync(launcher::finishAndRemoveTask);
         }
     }
 
@@ -944,7 +945,10 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             clickTabControl("Save as PDF");
             assertTrue(tabControl("Download file?", false, 10_000));
             assertEquals(previous, b31PdfDownloads(context));
+            B33DownloadFixture.prepareFirstNotificationRequest(activity, getInstrumentation());
             clickDialogButton("SAVE");
+            // This may be the process's first Save. Finish its one-time system prompt before closing the activity.
+            B33DownloadFixture.allowNotificationsIfRequested(activity, getInstrumentation());
             var resolver = context.getContentResolver();
             long deadline = SystemClock.elapsedRealtime() + 15_000;
             do {
@@ -1612,14 +1616,29 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         withFreshPersonalTabs((activity, context, snapshot) -> {
             enterAddress(activity, CATALOGUE + "b9-media.html");
             awaitManualTitle(activity, "Fixture browser media");
-            var chat = new Bf1AskFixtures.FakeChat();
+            String fullscreen = "Open fixture full screen";
+            assertTrue("The media document must expose its fullscreen button before Ask opens",
+                    tabControl(fullscreen, false, 10_000));
+            var chat = new Bf1AskFixtures.FakeChat(true);
             getInstrumentation().runOnMainSync(() -> {
                 Bf1AskFixtures.attach(activity, chat);
                 Bf1AskFixtures.edit(activity, "Which orchid is blue?");
             });
             clickTabControl("Ask attached chat");
             assertEquals("Which orchid is blue?", chat.takeMessage().getPayload().getText());
-            clickTabControl("Open fixture full screen");
+            // Receipt alone leaves the omnibox covering the page. Acceptance dismisses it and
+            // starts an asynchronous IME transition before the owner can use the Gecko button.
+            int overlayId = org.lemma.browser.shell.R.id.omnibox_overlay;
+            getInstrumentation().runOnMainSync(() -> assertTrue("Ask must wait for acknowledgement",
+                    activity.findViewById(overlayId).isShown()));
+            chat.acknowledgeMessage();
+            PersonalTabsFixture.awaitWindow(activity, () -> {
+                var insets = activity.getWindow().getDecorView().getRootWindowInsets();
+                boolean imeClosed = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                        || (insets != null && !insets.isVisible(android.view.WindowInsets.Type.ime()));
+                return activity.hasWindowFocus() && !activity.findViewById(overlayId).isShown() && imeClosed;
+            }, "return to the media document after Ask acceptance");
+            clickTabControl(fullscreen);
             assertTrue("The page did not enter full screen", tabControl("Exit full screen", false, 10_000));
 
             String title = "Fixture answer received in full screen";

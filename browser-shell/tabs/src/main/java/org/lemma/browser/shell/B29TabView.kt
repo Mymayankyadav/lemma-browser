@@ -3166,9 +3166,9 @@ class ManualTabView private constructor(
             if (!navigation.canMove(back)) return false
             when {
                 navigation.atNativeHome -> {
-                    val first = navigation.firstForwardEntryFromHome()
+                    val first = navigation.forwardJumpFromHome(location)
                     navigation.atNativeHome = false
-                    if (first != null && first.index != navigation.currentIndex) {
+                    if (first != null) {
                         pendingAddress = first.address
                         gecko?.jump(first.index)
                     } else {
@@ -3306,7 +3306,7 @@ class ManualTabView private constructor(
             this.location = address
             bindPageTools()?.location(address)
             pendingAddress = null
-            if (address != null) navigation.hasWebPage = true
+            if (address != null) navigation.recordLocation(address)
             if (changed) {
                 invalidatePreview()
                 clearFavicon()
