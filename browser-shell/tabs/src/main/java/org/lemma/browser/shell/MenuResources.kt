@@ -2,7 +2,6 @@
 package org.lemma.browser.shell
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
@@ -119,11 +118,11 @@ internal fun menuDisplayText(value: String): String = BidiFormatter.getInstance(
 internal fun menuPort(origin: URI): Int = origin.port.takeIf { it >= 0 }
     ?: if (origin.scheme.equals("https", ignoreCase = true)) 443 else 80
 
-/** Stage a bounded raster for Android's clipboard or share chooser. */
+/** Preserve the actor's full-size lossless raster for Android's clipboard or share chooser. */
 internal fun stageMenuImage(context: Context, response: WebResponse): File {
     val data = (response.body ?: throw IOException("Missing image")).use { input ->
-        if (response.headers["Content-Type"]?.startsWith("image/", ignoreCase = true) != true) {
-            throw IOException("The resource is not an image")
+        if (!response.headers["Content-Type"].equals("image/png", ignoreCase = true)) {
+            throw IOException("The resource is not a lossless raster")
         }
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
@@ -137,24 +136,16 @@ internal fun stageMenuImage(context: Context, response: WebResponse): File {
     }
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(data, 0, data.size, options)
-    if (options.outWidth <= 0 || options.outHeight <= 0) throw IOException("Image format is unavailable")
-    options.inJustDecodeBounds = false
-    options.inSampleSize = 1
-    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 2048) options.inSampleSize *= 2
-    val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: throw IOException("Could not decode image")
+    if (options.outMimeType != "image/png" || options.outWidth <= 0 || options.outHeight <= 0) {
+        throw IOException("Image format is unavailable")
+    }
+    val file = CameraCaptureProvider.createPng(context)
     return try {
-        val file = CameraCaptureProvider.create(context)
-        try {
-            file.outputStream().use {
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it)) throw IOException("Could not encode image")
-            }
-            file
-        } catch (error: Exception) {
-            deleteMenuImage(file)
-            throw error
-        }
-    } finally {
-        bitmap.recycle()
+        file.outputStream().use { it.write(data) }
+        file
+    } catch (error: Exception) {
+        deleteMenuImage(file)
+        throw error
     }
 }
 

@@ -11,11 +11,9 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
 import org.lemma.browser.shell.features.DownloadState
@@ -56,8 +54,7 @@ internal object B39MiniDownloadFixture {
             return intent
         }
         val (session, source) = instrumentation.onUi {
-            val root = activity.findViewById<ViewGroup>(android.R.id.content)
-            val shell = root.getChildAt(0) as ManualTabView
+            val shell = activity.tray
             val selected = checkNotNull(shell.selectedPersonalTab())
             val tab = checkNotNull(shell.personalTabForMini(selected.id))
             tab.session to URI(selected.address).resolve("/b9/download").toString()
