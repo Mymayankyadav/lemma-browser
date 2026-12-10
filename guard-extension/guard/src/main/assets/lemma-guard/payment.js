@@ -155,9 +155,11 @@
       || fieldText.test(names.filter(Boolean).join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' '));
   }
 
-  function visibleAmounts(text) {
+  function visibleAmounts(text, visibleText = text) {
     const values = new Map();
-    for (const [raw] of text.matchAll(currency)) {
+    for (const match of text.matchAll(currency)) {
+      const raw = match[0];
+      if (visibleText.slice(match.index, match.index + raw.length) !== raw) continue;
       const amount = raw.replace(/\u00a0/g, ' ').replace(/^(₹|[$€£]) +/, '$1').replace(/ +/g, ' ').toUpperCase()
         .replace(/^RS\.? /, 'Rs. ');
       const digits = amount.search(/[0-9]/);
@@ -217,17 +219,20 @@
       const bounds = range.getBoundingClientRect();
       if (bounds.width <= 0 || bounds.height <= 0 ||
           !hasAmountText(parent, style, bounds) || !insideAmountClip(bounds, parent, false)) continue;
-      const inView = insideAmountClip(bounds, parent);
+      // Keep character offsets aligned while withholding every offscreen currency character.
+      const visibleText = insideAmountClip(bounds, parent) ? node.data : node.data.replace(/\S/g, '\ufffc');
       let block = parent;
       while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
       if (block === previousBlock) {
         lines[lines.length - 1].text += node.data;
-        lines[lines.length - 1].inView &&= inView;
-      } else lines.push({ text: node.data, inView });
+        lines[lines.length - 1].visibleText += visibleText;
+      } else lines.push({ text: node.data, visibleText });
       previousBlock = block;
     }
-    // Preserve offscreen labels as context, but never use their amounts.
-    return lines.map(line => ({ ...line, text: line.text.replace(/\s+/g, ' ').trim() }));
+    // Preserve labels and empty-root boundaries as context, without exposing hidden amounts.
+    if (lines.length === 0) lines.push({ text: '', visibleText: '' });
+    return lines.map(line => ({ text: line.text.replace(/\s+/g, ' ').trim(),
+      visibleText: line.visibleText.replace(/\s+/g, ' ').trim() }));
   }
 
   function insideAmountClip(bounds, element, checkViewport = true) {
@@ -272,7 +277,7 @@
       if (mode && !observedRoots.has(observed)) {
         observedRoots.add(observed);
         observer.observe(observed, mutationOptions);
-        observed.addEventListener('scroll', scheduleReport, { capture: true, passive: true });
+        watchGeometry(observed);
         watchViewport(observed.defaultView);
         revision++;
       }
@@ -335,18 +340,26 @@
       const inlineValue = line.text.slice(prefix.length);
       const amountLine = inlineValue ? line : lines[index + 1];
       const value = inlineValue || amountLine?.text;
-      return amountLine?.inView && value && leadingCurrency.test(value) ? [value] : [];
+      return value && leadingCurrency.test(value) ? [{ text: value,
+        visibleText: inlineValue ? line.visibleText.slice(prefix.length) : amountLine.visibleText }] : [];
     });
     const paymentLabels = payButtons.map(element => {
-      if (element.localName !== 'input') return renderedLines(element).filter(line => line.inView).map(line => line.text).join('\n');
+      if (element.localName !== 'input') {
+        const lines = renderedLines(element);
+        return { text: lines.map(line => line.text).join('\n'), visibleText: lines.map(line => line.visibleText).join('\n') };
+      }
       const bounds = element.getBoundingClientRect();
-      return hasAmountText(element, getComputedStyle(element), bounds) && insideAmountClip(bounds, element) ? element.value : '';
+      const value = hasAmountText(element, getComputedStyle(element), bounds) && insideAmountClip(bounds, element) ? element.value : '';
+      return { text: value, visibleText: value };
     });
-    const amounts = frameShown ? visibleAmounts([...totals, ...paymentLabels].join(' ')) : [];
+    const candidates = [...totals, ...paymentLabels];
+    const amounts = frameShown ? visibleAmounts(candidates.map(line => line.text).join(' '),
+      candidates.map(line => line.visibleText).join(' ')) : [];
     if ((checkout || gatewayCheckout) && amounts.length === 0) {
       const standalone = lines.filter((line, index) =>
-        line.inView && standaloneCurrency.test(line.text) && !otherTotals.test(lines[index - 1]?.text ?? ''));
-      amounts.push(...visibleAmounts(standalone.map(line => line.text).join(' ')));
+        standaloneCurrency.test(line.text) && !otherTotals.test(lines[index - 1]?.text ?? ''));
+      amounts.push(...visibleAmounts(standalone.map(line => line.text).join(' '),
+        standalone.map(line => line.visibleText).join(' ')));
     }
     return { payment, amount: amounts.length === 1 ? amounts[0] : null, ambiguous: amounts.length > 1, private: true, receipt };
   }
@@ -433,9 +446,15 @@
     observer.observe(document, mutationOptions);
   }
 
+  function watchGeometry(target) {
+    for (const type of ['scroll', 'animationend', 'animationcancel', 'transitionend', 'transitioncancel']) {
+      target.addEventListener(type, scheduleReport, { capture: true, passive: true });
+    }
+  }
+
   function watchViewport(view) {
     if (!view) return;
-    view.addEventListener('scroll', scheduleReport, { capture: true, passive: true });
+    watchGeometry(view);
     view.addEventListener('resize', scheduleReport);
     view.visualViewport?.addEventListener('scroll', scheduleReport);
     view.visualViewport?.addEventListener('resize', scheduleReport);
