@@ -118,11 +118,13 @@ internal fun menuDisplayText(value: String): String = BidiFormatter.getInstance(
 internal fun menuPort(origin: URI): Int = origin.port.takeIf { it >= 0 }
     ?: if (origin.scheme.equals("https", ignoreCase = true)) 443 else 80
 
-/** Preserve the actor's full-size lossless raster for Android's clipboard or share chooser. */
+/** Preserve the actor's full-size raster for Android's clipboard or share chooser. */
 internal fun stageMenuImage(context: Context, response: WebResponse): File {
+    val png = response.headers["Content-Type"].equals("image/png", ignoreCase = true)
+    val mime = if (png) "image/png" else "image/jpeg"
     val data = (response.body ?: throw IOException("Missing image")).use { input ->
-        if (!response.headers["Content-Type"].equals("image/png", ignoreCase = true)) {
-            throw IOException("The resource is not a lossless raster")
+        if (!response.headers["Content-Type"].equals(mime, ignoreCase = true)) {
+            throw IOException("The resource is not a supported raster")
         }
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
@@ -136,10 +138,10 @@ internal fun stageMenuImage(context: Context, response: WebResponse): File {
     }
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(data, 0, data.size, options)
-    if (options.outMimeType != "image/png" || options.outWidth <= 0 || options.outHeight <= 0) {
+    if (options.outMimeType != mime || options.outWidth <= 0 || options.outHeight <= 0) {
         throw IOException("Image format is unavailable")
     }
-    val file = CameraCaptureProvider.createPng(context)
+    val file = if (png) CameraCaptureProvider.createPng(context) else CameraCaptureProvider.create(context)
     return try {
         file.outputStream().use { it.write(data) }
         file

@@ -222,6 +222,8 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
   const dnsQueries = [];
   const dnsState = { addresses: ['8.8.8.8'], status: 0 };
   const safeBrowsing = { checked: [], status: 0 };
+  const imageEncodings = [];
+  let imageEncoder = () => { throw new Error('Native image decoder unavailable'); };
   const loadContext = { useTrackingProtection: true };
   let serial = 0;
   const imports = {
@@ -239,7 +241,7 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
         channels.push(channel);
         return channel;
       },
-      readInputStreamToString: input => input,
+      readInputStreamToString: (input, count) => typeof input === 'string' ? input : input.read(count),
     },
     setTimeout: (fn, delay) => delay === 900 ? setTimeout(fn, 0) : 1,
     clearTimeout: timer => { if (typeof timer === 'object') clearTimeout(timer); },
@@ -265,7 +267,12 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
     Cc: { '@mozilla.org/security/hash;1': { createInstance: () => {
       const hash = createHash('sha256');
       return { init() {}, update(bytes) { hash.update(bytes); }, finish() { return hash.digest('base64'); } };
-    } }, '@mozilla.org/url-classifier/dbservice;1': { getService: () => ({
+    } }, '@mozilla.org/image/tools;1': { getService: () => ({
+      encodeScaledImage(image, mime, width, height, options) {
+        imageEncodings.push({ image, mime, width, height, options });
+        return imageEncoder(image, mime, width, height, options);
+      },
+    }) }, '@mozilla.org/url-classifier/dbservice;1': { getService: () => ({
       classify(uri, complete) {
         safeBrowsing.checked.push(uri.spec);
         complete(safeBrowsing.status);
@@ -273,6 +280,7 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
       },
     }) } },
     Ci: { nsIImageLoadingContent: { CURRENT_REQUEST: 0 }, imgIContainer: { TYPE_RASTER: 0, TYPE_VECTOR: 1 },
+      imgITools: {}, imgIRequest: { STATUS_DECODE_COMPLETE: 0x10, STATUS_HAS_TRANSPARENCY: 0x40 },
       nsILoadInfo: { SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1, SEC_COOKIES_INCLUDE: 2, SEC_COOKIES_OMIT: 4 },
       nsICryptoHash: { SHA256: 4 },
       nsIContentPolicy: { TYPE_SAVEAS_DOWNLOAD: 99, TYPE_IMAGE: 3 }, nsIHttpChannel: {}, nsIHttpChannelInternal: {},
@@ -311,7 +319,8 @@ function engine(type = 'video', fields = {}, hasContext = true, contentSandbox) 
     return replies;
   }
   return { actor, node, document, notifications, calls, listeners, channels, press, command, touch, synthesized,
-    dnsQueries, dnsState, loadContext, interfaces: context.Ci, media, safeBrowsing };
+    dnsQueries, dnsState, loadContext, interfaces: context.Ci, media, safeBrowsing, imageEncodings,
+    setImageEncoder: encode => { imageEncoder = encode; } };
 }
 
 test('a trusted media context restores the paused player’s native port and lists only that player', async () => {
@@ -994,6 +1003,58 @@ test('copy and share use decoded pixel dimensions for 2x srcset candidates', asy
   }
 });
 
+test('an opaque photo that fit as JPEG still copies at full resolution when PNG exceeds the byte limit', async () => {
+  // Deterministic 2,000 x 2,000 photo measured by the independent review:
+  // source JPEG 3,585,979 bytes, quality-92 JPEG 3,665,611, PNG 11,993,478.
+  for (const request of [{ imageStatus: 0x10 }, { imageStatus: 0, mimeType: 'image/jpeg' }]) {
+    const e = engine('img', { currentSrc: 'https://fixture.invalid/photo.jpg',
+      complete: true, naturalWidth: 2000, naturalHeight: 2000,
+      getRequest: () => ({ ...request, image: { width: 2000, height: 2000, type: 0 } }) });
+    const formats = [];
+    const drawings = [];
+    const jpeg = Buffer.alloc(3_665_611, 1);
+    jpeg.set([0xff, 0xd8, 0xff]);
+    e.document.createElement = () => ({ getContext: () => ({ drawImage: (...args) => drawings.push(args) }),
+      toDataURL: (mime, quality) => {
+        formats.push([mime, quality]);
+        return mime === 'image/png' ? 'data:image/png;base64,' + 'A'.repeat(15_991_304) :
+          'data:image/jpeg;base64,' + jpeg.toString('base64');
+      } });
+    await e.press();
+    const result = await e.command('raster');
+    assert.deepEqual(drawings[0].slice(1), [0, 0, 2000, 2000]);
+    assert.equal(result[0].mime, 'image/jpeg');
+    assert.deepEqual(formats, [['image/png', undefined], ['image/jpeg', 0.92]]);
+    while (e.actor.resource) await e.command('resource-ack');
+    assert.equal(result.at(-1).ok, true);
+    const encoded = result.filter(item => item.phase === 'chunk').map(item => item.data).join('');
+    assert.deepEqual(Buffer.from(encoded, 'base64'), jpeg);
+    assert.equal(e.channels.length, 0);
+  }
+});
+
+test('a compact 4,200 x 4,000 transparent PNG copies without an extra full-size canvas', async () => {
+  const image = { width: 4200, height: 4000, type: 0 };
+  const e = engine('img', { currentSrc: 'https://fixture.invalid/large-transparent.png',
+    complete: true, naturalWidth: 4200, naturalHeight: 4000,
+    getRequest: () => ({ imageStatus: 0x50, image }) });
+  const png = '\x89PNG\r\n\x1a\n' + 'x'.repeat(74_291 - 8);
+  let closed = false;
+  e.setImageEncoder(() => ({ available: () => png.length,
+    read: count => { assert.equal(count, png.length); return png; }, close: () => { closed = true; } }));
+  e.document.createElement = () => { throw new Error('Must not allocate another large canvas'); };
+  await e.press();
+  const result = await e.command('raster');
+  assert.equal(result[0].mime, 'image/png');
+  while (e.actor.resource) await e.command('resource-ack');
+  assert.equal(result.at(-1).ok, true);
+  assert.deepEqual(e.imageEncodings, [{ image, mime: 'image/png', width: 4200, height: 4000, options: '' }]);
+  const encoded = result.filter(item => item.phase === 'chunk').map(item => item.data).join('');
+  assert.equal(Buffer.from(encoded, 'base64').toString('latin1'), png);
+  assert.equal(closed, true);
+  assert.equal(e.channels.length, 0);
+});
+
 test('density-corrected sizes cannot bypass the full-size image allocation bound', async () => {
   const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.png',
     complete: true, naturalWidth: 2000, naturalHeight: 2000,
@@ -1006,6 +1067,37 @@ test('density-corrected sizes cannot bypass the full-size image allocation bound
   await e.press();
   assert.equal((await e.command('raster'))[0].ok, false);
   assert.equal(created, 0);
+  assert.deepEqual(e.imageEncodings.map(({ width, height }) => [width, height]), [[10_000, 10_000]]);
+});
+
+test('large-image encoding closes oversized streams before reading and preserves the alpha boundary', async () => {
+  for (const imageStatus of [0, 0x40, 0x50, 0x10]) {
+    const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.png', complete: true,
+      naturalWidth: 4200, naturalHeight: 4000,
+      getRequest: () => ({ imageStatus, image: { width: 4200, height: 4000, type: 0 } }) });
+    let closed = 0;
+    e.setImageEncoder((_image, mime) => ({
+      available: () => mime === 'image/png' ? 8 * 1024 * 1024 + 1 : 3,
+      read: count => { assert.equal(mime, 'image/jpeg'); assert.equal(count, 3); return '\xff\xd8\xff'; },
+      close: () => { closed++; },
+    }));
+    e.document.createElement = () => { throw new Error('Must not allocate a large canvas'); };
+    await e.press();
+    const result = await e.command('raster');
+    if (imageStatus === 0x10) {
+      assert.equal(result[0].mime, 'image/jpeg');
+      assert.deepEqual(e.imageEncodings.map(({ mime, options }) => [mime, options]),
+        [['image/png', ''], ['image/jpeg', 'quality=92']]);
+      await e.command('resource-ack');
+      assert.equal(result.at(-1).ok, true);
+      assert.equal(closed, 2);
+    } else {
+      assert.equal(result[0].ok, false);
+      assert.equal(e.imageEncodings.length, 1);
+      assert.equal(closed, 1);
+    }
+    assert.equal(e.channels.length, 0);
+  }
 });
 
 test('SVGs with missing intrinsic dimensions retain their natural aspect-ratio fallback', async () => {
@@ -1030,23 +1122,26 @@ test('SVGs with missing intrinsic dimensions retain their natural aspect-ratio f
   }
 });
 
-test('copy and share refuse oversized PNGs and failed canvas exports without a lossy fallback', async () => {
-  for (const result of ['data:image/png;base64,' + 'A'.repeat(11_184_840), 'data:,',
-    'data:image/jpeg;base64,/9j/', new Error('Canvas unavailable')]) {
-    const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.png',
-      complete: true, naturalWidth: 4000, naturalHeight: 2000 });
-    const formats = [];
-    e.document.createElement = () => ({ getContext: () => ({ drawImage() {} }), toDataURL: mime => {
-      formats.push(mime);
-      if (result instanceof Error) throw result;
-      return result;
-    } });
-    await e.press();
-    const replies = await e.command('raster');
-    assert.deepEqual(formats, ['image/png']);
-    assert.equal(replies.length, 1);
-    assert.equal(replies[0].ok, false);
-    assert.ok(!e.actor.resource);
+test('copy and share refuse oversized transparent or unknown PNGs and failed canvas exports', async () => {
+  for (const imageStatus of [0, 0x40, 0x50]) {
+    for (const result of ['data:image/png;base64,' + 'A'.repeat(11_184_840), 'data:,',
+      'data:image/jpeg;base64,/9j/', new Error('Canvas unavailable')]) {
+      const e = engine('img', { currentSrc: 'https://fixture.invalid/picture.png',
+        complete: true, naturalWidth: 4000, naturalHeight: 2000,
+        getRequest: () => ({ imageStatus, image: { width: 4000, height: 2000, type: 0 } }) });
+      const formats = [];
+      e.document.createElement = () => ({ getContext: () => ({ drawImage() {} }), toDataURL: mime => {
+        formats.push(mime);
+        if (result instanceof Error) throw result;
+        return result;
+      } });
+      await e.press();
+      const replies = await e.command('raster');
+      assert.deepEqual(formats, ['image/png']);
+      assert.equal(replies.length, 1);
+      assert.equal(replies[0].ok, false);
+      assert.ok(!e.actor.resource);
+    }
   }
 });
 

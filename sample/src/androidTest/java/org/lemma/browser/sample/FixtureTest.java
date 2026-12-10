@@ -433,12 +433,22 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
 
     public void testBB57ImageCopySharePreservesResolutionAndAlpha() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
-                B30MenuFixture.imageCopyShare(activity, getInstrumentation(), false));
+                B30MenuFixture.imageCopyShare(activity, getInstrumentation(), "transparent-image"));
     }
 
     public void testBB57SrcsetCopySharePreservesResolutionAndAlpha() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
-                B30MenuFixture.imageCopyShare(activity, getInstrumentation(), true));
+                B30MenuFixture.imageCopyShare(activity, getInstrumentation(), "transparent-density-image"));
+    }
+
+    public void testBB57OpaquePhotoCopyShareWithinByteLimit() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.imageCopyShare(activity, getInstrumentation(), "opaque-photo"));
+    }
+
+    public void testBB57LargeTransparentPngCopyShare() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.imageCopyShare(activity, getInstrumentation(), "compact-png"));
     }
 
     public void testB30OrdinaryAttachmentAndFixtureCookieScope() throws Exception {

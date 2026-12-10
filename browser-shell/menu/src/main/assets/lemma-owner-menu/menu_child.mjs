@@ -5,7 +5,9 @@ const { setTimeout, clearTimeout } = ChromeUtils.importESModule('resource://gre/
 const EXTENSION = 'owner-menu@lemma.invalid';
 const LIMIT = 32 * 1024 * 1024;
 const MEDIA_LIMIT = 1024 * 1024 * 1024;
-const MAX_IMAGE_PIXELS = 16_777_216; // Bound the additional full-resolution RGBA canvas to 64 MiB.
+const MAX_IMAGE_CANVAS_PIXELS = 16_777_216; // Bound the additional RGBA canvas to 64 MiB.
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_IMAGE_DATA_URL_LENGTH = 11_184_840;
 const IMAGE_TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend', 'touchcancel'];
 const IMAGE_TOUCH_SLOP = 8; // CSS pixels, measured from the start of the press.
 const DIRECT_CONTAINERS = new Set(['audio/wave', 'audio/x-wav', 'audio/wav', 'audio/x-pn-wav',
@@ -18,7 +20,8 @@ const B36_FILE = /\.(?:mp4|webm|mp3|m4a)$/i;
 function imagePixelSize(node) {
   // naturalWidth/Height include srcset density correction. The retained Gecko
   // request exposes the selected resource's pixels without another fetch.
-  const image = node.getRequest(Ci.nsIImageLoadingContent.CURRENT_REQUEST)?.image;
+  const request = node.getRequest(Ci.nsIImageLoadingContent.CURRENT_REQUEST);
+  const image = request?.image;
   if (!image) throw new Error('Image pixels unavailable');
   const intrinsic = dimension => {
     try { return image[dimension]; }
@@ -30,9 +33,22 @@ function imagePixelSize(node) {
   const width = intrinsic('width');
   const height = intrinsic('height');
   return {
+    request, image,
     width: width || (height ? Math.round(height * node.naturalWidth / node.naturalHeight) : node.naturalWidth),
     height: height || (width ? Math.round(width * node.naturalHeight / node.naturalWidth) : node.naturalHeight),
   };
+}
+
+function encodeImagePixels(image, mime, width, height) {
+  // Reuse Gecko's decoded surface for large images instead of allocating a
+  // second full-size DOM canvas. No source channel or credentials are involved.
+  const input = Cc['@mozilla.org/image/tools;1'].getService(Ci.imgITools)
+    .encodeScaledImage(image, mime, width, height, mime === 'image/jpeg' ? 'quality=92' : '');
+  try {
+    const length = input.available();
+    if (length <= 0 || length > MAX_IMAGE_BYTES) return null;
+    return `data:${mime};base64,` + btoa(NetUtil.readInputStreamToString(input, length));
+  } finally { input.close(); }
 }
 
 function mediaFile(value) {
@@ -805,27 +821,42 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     // Firefox's context-menu actor uses this off-DOM canvas path for decoded images, including SVG/AVIF.
     // A system-principal caller can read cross-origin pixels; no page UI or DOM tree is changed.
     const provenance = command.operation === 'provenance-pixels';
-    const mime = provenance ? 'image/jpeg' : 'image/png';
+    let mime = provenance ? 'image/jpeg' : 'image/png';
     let encoded;
     try {
-      const { width, height } = provenance
+      const { width, height, image, request } = provenance
         ? { width: node.naturalWidth, height: node.naturalHeight } : imagePixelSize(node);
-      if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0 ||
-          !provenance && width * height > MAX_IMAGE_PIXELS) {
+      if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
         reply({ ok: false }); return;
       }
-      const canvas = document.createElement('canvas');
-      const scale = provenance ? Math.min(1, 1600 / Math.max(width, height)) : 1;
-      canvas.width = Math.max(1, Math.round(width * scale));
-      canvas.height = Math.max(1, Math.round(height * scale));
-      canvas.getContext('2d').drawImage(node, 0, 0, canvas.width, canvas.height);
-      encoded = canvas.toDataURL(mime, provenance ? 0.86 : undefined);
-      if (provenance && encoded.length > 1_333_355) encoded = canvas.toDataURL(mime, 0.66);
+      let encode;
+      if (!provenance && width * height > MAX_IMAGE_CANVAS_PIXELS) {
+        encode = format => encodeImagePixels(image, format, width, height);
+      } else {
+        const canvas = document.createElement('canvas');
+        const scale = provenance ? Math.min(1, 1600 / Math.max(width, height)) : 1;
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        canvas.getContext('2d').drawImage(node, 0, 0, canvas.width, canvas.height);
+        encode = (format, quality) => canvas.toDataURL(format, quality);
+      }
+      encoded = encode(mime, provenance ? 0.86 : undefined);
+      if (provenance && encoded.length > 1_333_355) encoded = encode(mime, 0.66);
+      if (!provenance && (encoded === null || encoded.length > MAX_IMAGE_DATA_URL_LENGTH) &&
+          (request.mimeType === 'image/jpeg' ||
+            (request.imageStatus & Ci.imgIRequest.STATUS_DECODE_COMPLETE) &&
+            !(request.imageStatus & Ci.imgIRequest.STATUS_HAS_TRANSPARENCY))) {
+        // An opaque photo can fit as JPEG but exceed the byte cap as PNG.
+        // Keep the existing JPEG quality and full dimensions in that case;
+        // unknown or transparent images must never lose their alpha channel.
+        mime = 'image/jpeg';
+        encoded = encode(mime, 0.92);
+      }
     } catch {
       reply({ ok: false }); return;
     }
-    if (!this.state(target) || !encoded.startsWith(`data:${mime};base64,`) ||
-        encoded.length > (provenance ? 1_333_355 : 11_184_840)) {
+    if (!this.state(target) || !encoded?.startsWith(`data:${mime};base64,`) ||
+        encoded.length > (provenance ? 1_333_355 : MAX_IMAGE_DATA_URL_LENGTH)) {
       reply({ ok: false }); return;
     }
     const payload = encoded.slice(encoded.indexOf(',') + 1);

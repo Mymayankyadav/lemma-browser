@@ -58,7 +58,7 @@
   (() => {
     const parameters = new URLSearchParams(location.search);
     const target = parameters.get('b30');
-    if (!['link', 'group-link', 'loading-link', 'rich-link', 'idn-link', 'auth-link', 'protected-link', 'attachment-link', 'gzip-link', 'image', 'auth-image', 'svg-image', 'avif-image', 'transparent-image', 'transparent-density-image', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
+    if (!['link', 'group-link', 'loading-link', 'rich-link', 'idn-link', 'auth-link', 'protected-link', 'attachment-link', 'gzip-link', 'image', 'auth-image', 'svg-image', 'avif-image', 'transparent-image', 'transparent-density-image', 'opaque-photo', 'compact-png', 'audio', 'stream', 'protected', 'selection'].includes(target)) return;
     const assetPort = Number(parameters.get('assets'));
     const assetOrigin = Number.isInteger(assetPort) && assetPort > 0 && assetPort <= 65535
       ? `http://127.0.0.1:${assetPort}` : null;
@@ -76,6 +76,7 @@
     const element = document.createElement({
       link: 'a', 'group-link': 'a', 'loading-link': 'a', 'rich-link': 'a', 'idn-link': 'a', 'auth-link': 'a', 'protected-link': 'a', 'attachment-link': 'a', 'gzip-link': 'a', image: 'img', 'auth-image': 'img',
       'svg-image': 'img', 'avif-image': 'img', 'transparent-image': 'img', 'transparent-density-image': 'img',
+      'opaque-photo': 'img', 'compact-png': 'img',
       audio: 'audio', stream: 'video', protected: 'video', selection: 'span',
     }[target]);
     surface.append(element);
@@ -150,13 +151,16 @@
       case 'svg-image':
       case 'avif-image':
       case 'transparent-image':
-      case 'transparent-density-image': {
+      case 'transparent-density-image':
+      case 'opaque-photo':
+      case 'compact-png': {
         element.alt = 'Synthetic orange swatch';
         element.width = 192;
         element.height = 96;
         element.addEventListener('load', ready, { once: true });
         const source = assetOrigin ? `${assetOrigin}/${target === 'auth-image' ? 'b30-auth/swatch.png' :
           target === 'svg-image' ? 'b30-swatch.svg' : target === 'avif-image' ? 'b30-swatch.avif' :
+            target === 'opaque-photo' ? 'b30-opaque-photo.jpg' : target === 'compact-png' ? 'b30-compact.png' :
             target.startsWith('transparent-') ? 'b30-transparent.svg' : 'b30-swatch.png'}` : imageSrc;
         if (target === 'transparent-density-image') element.srcset = `${source} 2x`;
         else element.src = source;

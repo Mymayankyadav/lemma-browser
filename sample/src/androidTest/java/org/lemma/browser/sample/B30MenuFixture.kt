@@ -7,6 +7,7 @@ import android.app.Instrumentation
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.BitmapFactory
@@ -57,6 +58,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -271,9 +273,14 @@ object B30MenuFixture {
     }
 
     @JvmStatic
-    fun imageCopyShare(activity: MainActivity, instrumentation: Instrumentation, density: Boolean) =
+    fun imageCopyShare(activity: MainActivity, instrumentation: Instrumentation, target: String) =
         Run(activity, instrumentation).use { run ->
-            val target = if (density) "transparent-density-image" else "transparent-image"
+            val mime = if (target == "opaque-photo") "image/jpeg" else "image/png"
+            val asset = when (target) {
+                "opaque-photo" -> "b30-opaque-photo.jpg"
+                "compact-png" -> "b30-compact.png"
+                else -> "b30-transparent.svg"
+            }
             // PNG sharing must not change the camera provider's existing JPEG contract.
             val provider = CameraCaptureProvider()
             check(provider.getType(Uri.parse("content://fixture/capture-1.jpg")) == "image/jpeg")
@@ -281,10 +288,10 @@ object B30MenuFixture {
             check(provider.getType(Uri.parse("content://fixture/other.png")) == null)
 
             run.openContext(target, ContextElement.TYPE_IMAGE)
-            val requests = run.assets.requests["b30-transparent.svg"]
+            val requests = run.assets.requests[asset]
             run.click("Copy image", ShellR.id.browser_menu_sheet)
-            run.expectClipboardImage(fullSize = true)
-            check(run.assets.requests["b30-transparent.svg"] == requests) { "Copy refetched the image" }
+            run.expectClipboardImage(target)
+            check(run.assets.requests[asset] == requests) { "Copy refetched the image" }
 
             val choosers = LinkedBlockingQueue<Intent>()
             val observer = object : Instrumentation.ActivityMonitor() {
@@ -301,14 +308,14 @@ object B30MenuFixture {
                 val chooser = checkNotNull(choosers.poll(15, TimeUnit.SECONDS)) { "No image share chooser" }
                 @Suppress("DEPRECATION")
                 val send = checkNotNull(chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
-                check(send.action == Intent.ACTION_SEND && send.type == "image/png")
+                check(send.action == Intent.ACTION_SEND && send.type == mime)
                 check(send.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
                 @Suppress("DEPRECATION")
                 val uri = checkNotNull(send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
                 check(send.clipData?.getItemAt(0)?.uri == uri)
-                check(send.clipData?.description?.hasMimeType("image/png") == true)
-                run.expectImage(uri, fullSize = true)
-                check(run.assets.requests["b30-transparent.svg"] == requests) { "Share refetched the image" }
+                check(send.clipData?.description?.hasMimeType(mime) == true)
+                run.expectImage(uri, target)
+                check(run.assets.requests[asset] == requests) { "Share refetched the image" }
             } finally {
                 instrumentation.removeMonitor(blocker)
                 instrumentation.removeMonitor(observer)
@@ -1333,34 +1340,44 @@ object B30MenuFixture {
             }
         }
 
-        fun expectClipboardImage(fullSize: Boolean = false) {
+        fun expectClipboardImage(target: String? = null) {
             val clipboard = activity.getSystemService(ClipboardManager::class.java)
             try {
                 val uri = await("the authenticated image on Android's clipboard") {
                     instrumentation.onUi { clipboard?.primaryClip?.getItemAt(0)?.uri }
                 }
                 instrumentation.onUi {
-                    check(clipboard?.primaryClipDescription?.hasMimeType("image/png") == true)
+                    check(clipboard?.primaryClipDescription?.hasMimeType(
+                        if (target == "opaque-photo") "image/jpeg" else "image/png") == true)
                 }
-                expectImage(uri, fullSize)
+                expectImage(uri, target)
             } finally {
                 instrumentation.onUi { clipboard?.clearPrimaryClip() }
             }
         }
 
-        fun expectImage(uri: Uri, fullSize: Boolean = false) {
-            check(activity.contentResolver.getType(uri) == "image/png")
-            check(uri.lastPathSegment?.endsWith(".png") == true)
+        fun expectImage(uri: Uri, target: String? = null) {
+            val jpeg = target == "opaque-photo"
+            check(activity.contentResolver.getType(uri) == if (jpeg) "image/jpeg" else "image/png")
+            check(uri.lastPathSegment?.endsWith(if (jpeg) ".jpg" else ".png") == true)
             val bitmap = checkNotNull(activity.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)) {
                 "The transfer did not contain a decoded image"
             }
             try {
                 check(bitmap.width > 0 && bitmap.height > 0)
-                if (fullSize) {
+                if (target?.startsWith("transparent-") == true) {
                     check(bitmap.width == 4000 && bitmap.height == 2000) { "The image was downsampled" }
                     check(bitmap.hasAlpha() && Color.alpha(bitmap.getPixel(3999, 1999)) == 0) { "Transparency was lost" }
                     check(Color.alpha(bitmap.getPixel(2500, 1000)) in 127..128) { "Partial transparency was lost" }
                     check(bitmap.getPixel(100, 100) == Color.rgb(213, 106, 50)) { "Opaque pixels changed" }
+                } else if (target == "compact-png") {
+                    check(bitmap.width == 4200 && bitmap.height == 4000) { "The large PNG was downsampled" }
+                    check(bitmap.hasAlpha() && Color.alpha(bitmap.getPixel(4199, 3999)) in 127..128) {
+                        "The large PNG lost partial transparency"
+                    }
+                } else if (jpeg) {
+                    check(bitmap.width == 2000 && bitmap.height == 2000) { "The photo was downsampled" }
+                    check(!bitmap.hasAlpha())
                 }
             } finally {
                 bitmap.recycle()
@@ -1377,6 +1394,34 @@ object B30MenuFixture {
         private val gzipExport = ByteArrayOutputStream().also { output ->
             GZIPOutputStream(output).use { it.write("Synthetic B30 export\n".toByteArray()) }
         }.toByteArray()
+        private val compactPng by lazy {
+            val bitmap = Bitmap.createBitmap(4200, 4000, Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(Color.argb(128, 60, 100, 140))
+                ByteArrayOutputStream().also { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                    .toByteArray().also { check(it.size < 8 * 1024 * 1024) }
+            } finally { bitmap.recycle() }
+        }
+        private val opaquePhoto by lazy {
+            val bitmap = Bitmap.createBitmap(2000, 2000, Bitmap.Config.ARGB_8888)
+            val jpeg = try {
+                val random = Random(57L)
+                val row = IntArray(2000)
+                for (y in 0 until 2000) {
+                    for (x in row.indices) row[x] = random.nextInt() or -0x1000000
+                    bitmap.setPixels(row, 0, 2000, 0, y, 2000, 1)
+                }
+                ByteArrayOutputStream().also { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+                    .toByteArray().also { check(it.size < 8 * 1024 * 1024) }
+            } finally { bitmap.recycle() }
+            // Verify that the actual decoded fixture needs JPEG to stay within the transfer cap.
+            val decoded = checkNotNull(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size))
+            try {
+                val png = ByteArrayOutputStream()
+                check(decoded.compress(Bitmap.CompressFormat.PNG, 100, png) && png.size() > 8 * 1024 * 1024)
+            } finally { decoded.recycle() }
+            jpeg
+        }
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         @Volatile private var active: Socket? = null
         val served = ConcurrentHashMap.newKeySet<String>()
@@ -1442,6 +1487,8 @@ object B30MenuFixture {
                 AUTH_DOWNLOAD -> "text/plain" to "Synthetic B30 authenticated download\n".toByteArray()
                 "/b30-attachment.bin" -> "application/octet-stream" to checkNotNull(resources["b30-protected.mp4"]).second
                 "/b30-export.gz" -> "application/gzip" to gzipExport
+                "/b30-compact.png" -> "image/png" to compactPng
+                "/b30-opaque-photo.jpg" -> "image/jpeg" to opaquePhoto
                 else -> resources[name] ?: return
             }
             val extra = when (path) {
