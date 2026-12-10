@@ -118,6 +118,29 @@ class LibrarySqliteTest(unittest.TestCase):
         self.assertEqual([tuple(row) for row in removed],
                          [tuple(row) for row in self.db.execute("SELECT * FROM history_visits")])
 
+    def test_topic_keyset_scan_preserves_ties_search_and_long_addresses(self):
+        self.db.execute("DELETE FROM history_visits")
+        prefix = "https://fixture.invalid/" + "a" * 4096
+        self.db.executemany("INSERT INTO history_visits VALUES (?, ?, ?, ?)",
+                            ((f"visit-{i:05}", f"{prefix}/{i}", "Orchid care" if i % 3 else "Lunar orbit", i // 3)
+                             for i in range(40_000)))
+        for text in ("", "ORCHID", "/39999", "absent"):
+            expected = [row["id"] for row in self.db.execute(
+                "SELECT id FROM history_visits WHERE instr(lower(address), lower(:text)) > 0 "
+                "OR instr(lower(title), lower(:text)) > 0 ORDER BY visitedAt DESC, id", {"text": text})]
+            params = {"text": text, "limit": 200, "offset": 0}
+            batch = self.db.execute(query("libraryHistoryPage"), params).fetchall()
+            actual = []
+            while batch:
+                self.assertLessEqual(len(batch), 200)
+                actual.extend(row["id"] for row in batch)
+                self.assertTrue(all(row["address"].startswith(prefix) for row in batch))
+                last = batch[-1]
+                params.update(beforeAt=last["visitedAt"], beforeId=last["id"])
+                batch = self.db.execute(query("libraryHistoryAfter"), params).fetchall()
+            self.assertEqual(expected, actual)
+            self.assertEqual(len(actual), len(set(actual)))
+
     def test_bookmark_move_edit_last_opened_preserve_stable_id_and_timestamp(self):
         key = "https://fixture.invalid/bookmark"
         self.db.execute("INSERT INTO bookmark_folders VALUES ('garden', 'Garden', 'mobile')")

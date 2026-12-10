@@ -108,6 +108,12 @@ public final class FixtureServerTest {
             require(bytesPerSecond > 0 && header.getInt(40) == wave.length - 44
                 && wave.length - 44 > 3L * bytesPerSecond, "B9 media fixture can activate Gecko media controls");
             requirePackagedFixture(client, port, "/b10-login.html");
+            for (String page : List.of("login", "secure-fill")) {
+                var drawing = get(client, port, "/b35/" + page);
+                String title = page.equals("login") ? "Fixture autofill sign-in" : "Secure fill fixture";
+                require(drawing.statusCode() == 200 && drawing.body().contains("<title>" + title + "</title>") &&
+                    drawing.body().contains("drawing-reference"), "credential template on " + page);
+            }
             require(get(client, port, "/missing.html").statusCode() == 404, "missing route status");
             require(get(client, port, "/ready/more").statusCode() == 404, "readiness route matches exactly");
 

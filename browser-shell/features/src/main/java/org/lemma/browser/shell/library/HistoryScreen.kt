@@ -9,7 +9,6 @@ import android.widget.LinearLayout
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.HistoryEntry
 import org.lemma.browser.shell.history.HistoryStore
-import org.lemma.browser.shell.history.groupHistoryByTopic
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -23,6 +22,7 @@ internal class HistoryScreen(
     private val clearData: () -> Unit,
 ) : LibraryListScreen(activity, R.string.history_visits, R.string.history_search_visits) {
     private data class Section(val title: String, val rows: List<HistoryEntry>)
+    private data class LoadedPage(val sections: List<Section>, val hasMore: Boolean)
 
     private var request = 0
     private var topics = false
@@ -88,26 +88,35 @@ internal class HistoryScreen(
             sections = emptyList()
             display(emptyList(), R.string.library_loading, scrollToTop = true)
         }
-        store.historyPage(query, offset) { result ->
-            if (!active || request != revision) return@historyPage
+        val loaded: (Result<LoadedPage>) -> Unit = loaded@{ result ->
+            if (!active || request != revision) return@loaded
             result.onSuccess { page ->
                 hasMore = page.hasMore
-                if (page.entries.isEmpty() && offset > 0) {
+                if (page.sections.isEmpty() && offset > 0) {
                     offset = (offset - HistoryStore.HISTORY_PAGE_SIZE).coerceAtLeast(0)
                     load(scrollToTop = true)
-                    return@historyPage
+                    return@loaded
                 }
-                sections = if (topics) {
-                    groupHistoryByTopic(page.entries).map { topic ->
-                        val label = topic.title ?: ui.getString(R.string.library_topic_other)
-                        Section(ui.resources.getQuantityString(R.plurals.library_topic_count, topic.pageCount, label,
-                            topic.pageCount), topic.entries)
-                    }
-                } else days(page.entries)
+                sections = page.sections
             }.onFailure { hasMore = false; failed() }
             newer.isEnabled = offset > 0
             older.isEnabled = hasMore
             render(scrollToTop)
+        }
+        if (topics) {
+            store.historyTopicPage(query, offset) { result ->
+                loaded(result.map { page ->
+                    LoadedPage(page.topics.map { topic ->
+                        val label = topic.title ?: ui.getString(R.string.library_topic_other)
+                        Section(ui.resources.getQuantityString(R.plurals.library_topic_count, topic.pageCount, label,
+                            topic.pageCount), topic.entries)
+                    }, page.hasMore)
+                })
+            }
+        } else {
+            store.historyPage(query, offset) { result ->
+                loaded(result.map { LoadedPage(days(it.entries), it.hasMore) })
+            }
         }
     }
 
@@ -126,6 +135,8 @@ internal class HistoryScreen(
 
     private fun render(scrollToTop: Boolean = false) {
         setSelectedCount(if (selecting) selected.size else null)
+        newer.setText(if (topics) R.string.library_history_previous else R.string.library_history_newer)
+        older.setText(if (topics) R.string.library_history_next else R.string.library_history_older)
         pageLabel.text = ui.getString(R.string.library_history_page, offset / HistoryStore.HISTORY_PAGE_SIZE + 1) +
             if (topics) " · ${ui.getString(R.string.library_history_page_topics)}" else ""
         val rows = buildList {

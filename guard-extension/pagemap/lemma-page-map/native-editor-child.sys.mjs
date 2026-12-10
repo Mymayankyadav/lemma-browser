@@ -53,6 +53,7 @@ function attestRoot(root, node, doc) {
 export class LemmaNativeEditorChild extends JSWindowActorChild {
   didDestroy() {
     this.releaseInputFence?.();
+    this.releaseCompanionCover?.();
   }
 
   receiveMessage({ name, data }) {
@@ -65,8 +66,104 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
     const sandbox = isolated(document);
     if (Object.hasOwn(sandbox, 'lemmaNativeEditor')) {
       return typeof sandbox.lemmaNativeEditor === 'function' && typeof sandbox.lemmaNativeInputFence === 'function' &&
-        typeof sandbox.lemmaNativeWorkerController === 'function';
+        typeof sandbox.lemmaNativeWorkerController === 'function' && typeof sandbox.lemmaNativeCompanionCover === 'function';
     }
+
+    Cu.exportFunction(serialized => {
+      let content;
+      let unobservePaint;
+      try {
+        if (window.document !== document || window !== window.top || typeof serialized !== 'string' ||
+            serialized.length > 120_000) return null;
+        const { width, height, pageLeft, pageTop, regions } = JSON.parse(serialized);
+        const view = window.visualViewport;
+        if (width !== view.width || height !== view.height || pageLeft !== view.pageLeft || pageTop !== view.pageTop ||
+            ![width, height, pageLeft, pageTop].every(Number.isFinite) || width < 24 || height < 24 ||
+            width * height > 16_000_000 || !Array.isArray(regions) || regions.length < 4 || regions.length > 1028) return null;
+        const valid = regions.every(region => {
+          if (!Array.isArray(region) || region.length !== 5) return false;
+          const [x, y, right, bottom, color] = region;
+          return [x, y, right, bottom].every(Number.isFinite) && x >= 0 && y >= 0 && right <= width &&
+            bottom <= height && right > x && bottom > y && typeof color === 'string' && /^#[0-9a-f]{6}$/.test(color);
+        });
+        if (!valid) return null;
+
+        // Firefox's anonymous content is outside the page's DOM and cascade.
+        // Author code cannot inspect or paint the one-use witness.
+        this.releaseCompanionCover?.();
+        const utils = window.windowUtils;
+        const beforeId = utils.lastTransactionId;
+        const beforePaint = utils.paintCount;
+        const events = window.windowRoot;
+        let acknowledged = null;
+        let ownerEvents = 0, laterDamageEvents = 0;
+        let transaction = null, sealedPaint = null, sealedEvents = 0;
+        const afterPaint = event => {
+          if (event.isTrusted && event.target === window && Number.isSafeInteger(event.transactionId) &&
+              event.transactionId > beforeId) {
+            acknowledged = event.transactionId;
+            ownerEvents++;
+            if (transaction !== null && event.transactionId > transaction && event.clientRects.length) laterDamageEvents++;
+          }
+        };
+        events.addEventListener('MozAfterPaint', afterPaint, true);
+        unobservePaint = () => events.removeEventListener('MozAfterPaint', afterPaint, true);
+        content = document.insertAnonymousContent();
+        // Solid backgrounds are display-list primitives. Canvas2D would give the
+        // shield its own asynchronous image pipeline on WebRender.
+        const html = 'http://www.w3.org/1999/xhtml';
+        const shield = document.createElementNS(html, 'div');
+        shield.style.cssText = 'position:absolute!important;pointer-events:none!important;' +
+          'overflow:clip!important;forced-color-adjust:none!important;' +
+          `left:${pageLeft}px!important;top:${pageTop}px!important;width:${width}px!important;height:${height}px!important`;
+        shield.setAttribute('aria-hidden', 'true');
+        for (const [x, y, right, bottom, color] of regions) {
+          const box = document.createElementNS(html, 'div');
+          box.style.cssText = `position:absolute!important;left:${x}px!important;top:${y}px!important;` +
+            `width:${right - x}px!important;height:${bottom - y}px!important;background-color:${color}!important`;
+          shield.appendChild(box);
+        }
+        content.root.appendChild(shield);
+        // Gecko records an invalidation for callers awaiting this document's pending paint.
+        void utils.isMozAfterPaintPending;
+        const release = () => {
+          if (this.releaseCompanionCover !== release) return;
+          this.releaseCompanionCover = null;
+          unobservePaint();
+          try { document.removeAnonymousContent(content); } catch { /* The document already retired the shield. */ }
+        };
+        this.releaseCompanionCover = release;
+        return Cu.exportFunction(operation => {
+          if (operation === 'release') {
+            release();
+            return true;
+          }
+          if (this.releaseCompanionCover !== release || window.document !== document) return false;
+          const current = utils.lastTransactionId;
+          if (!Number.isSafeInteger(current) || current <= 0) return false;
+          if (operation === 'seal' && transaction === null) {
+            // rAF runs before paint. Wait for the compositor to acknowledge this
+            // document's new paint, including any later queued transaction.
+            if (utils.isMozAfterPaintPending || utils.paintCount <= beforePaint || acknowledged !== current) return 'pending';
+            transaction = current;
+            sealedPaint = utils.paintCount;
+            sealedEvents = ownerEvents;
+            return true;
+          }
+          if (operation === 'counters' && transaction !== null) {
+            return JSON.stringify([beforeId, beforePaint, transaction, sealedPaint, sealedEvents,
+              current, utils.paintCount, acknowledged, ownerEvents, laterDamageEvents]);
+          }
+          return operation === 'verify' && transaction === current;
+        }, sandbox);
+      } catch {
+        unobservePaint?.();
+        if (content) {
+          try { document.removeAnonymousContent(content); } catch { /* The document already retired the shield. */ }
+        }
+        return null;
+      }
+    }, sandbox, { defineAs: 'lemmaNativeCompanionCover' });
 
     // The Xray-unwrapped WebIDL accessor is available to chrome. DOM attributes,
     // application events and window properties cannot prove that a decoder is clear.

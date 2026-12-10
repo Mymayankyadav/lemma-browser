@@ -13,7 +13,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import org.json.JSONObject
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuContext
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.features.DownloadController
@@ -34,7 +33,7 @@ import java.util.concurrent.TimeUnit
 object B36MediaFixture {
     @JvmStatic
     fun run(activity: MainActivity, instrumentation: Instrumentation) {
-        val browser = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+        val browser = activity.tray
         val captions = LinkedBlockingQueue<MediaTranscript>()
         instrumentation.runOnMainSync { activity.mediaSaveHooks.notes = { captions.offer(it) } }
         Bf4PasskeyTlsFixture().use { tls ->
@@ -213,8 +212,7 @@ object B36MediaFixture {
     }
 
     private fun navigate(activity: MainActivity, uri: URI) {
-        val content = activity.findViewById<ViewGroup>(android.R.id.content)
-        (content.getChildAt(0) as ManualTabView).openOmnibox()
+        activity.tray.openOmnibox()
         val address = activity.findViewById<EditText>(ShellR.id.browser_address)
         address.setText(uri.toASCIIString())
         address.onEditorAction(EditorInfo.IME_ACTION_GO)

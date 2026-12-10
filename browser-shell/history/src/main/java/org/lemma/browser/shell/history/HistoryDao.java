@@ -50,6 +50,18 @@ public interface HistoryDao {
     @Query(LIBRARY_HISTORY_PAGE)
     List<HistoryEntry> libraryHistoryPage(String text, int limit, int offset);
 
+    @Query("SELECT * FROM history_visits WHERE visitedAt <= :beforeAt "
+            + "AND (visitedAt < :beforeAt OR id > :beforeId) "
+            + "AND (instr(lower(address), lower(:text)) > 0 OR instr(lower(title), lower(:text)) > 0) "
+            + "ORDER BY visitedAt DESC, id LIMIT :limit")
+    List<HistoryEntry> libraryHistoryAfter(String text, int limit, long beforeAt, String beforeId);
+
+    /** Keep the global grouping scan and visible-row hydration on the same database snapshot. */
+    @Transaction
+    default HistoryTopic.Page libraryHistoryTopicPage(String text, int limit, int offset) {
+        return HistoryTopic.page(this, text, limit, offset);
+    }
+
     @Query("SELECT * FROM history_visits WHERE id IN (:ids) ORDER BY visitedAt DESC, id")
     List<HistoryEntry> visitsById(List<String> ids);
 
