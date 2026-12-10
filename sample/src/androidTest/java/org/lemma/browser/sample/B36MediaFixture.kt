@@ -22,6 +22,7 @@ import org.lemma.browser.shell.features.DownloadState
 import org.lemma.browser.shell.media.MediaTranscript
 import org.lemma.browser.shell.R as ShellR
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
@@ -75,14 +76,14 @@ object B36MediaFixture {
                     }
                     available
                 }
-                openOptions(instrumentation, id)
+                openOptions(activity, instrumentation, id)
                 val why = activity.getString(ShellR.string.browser_media_why)
                 val direct = activity.getString(ShellR.string.browser_media_save_video_file)
                 val offered = activity.getString(ShellR.string.browser_media_site_download)
                 if (id == "direct-ask") {
                     check(has(instrumentation, offered)) { "The licensed fixture's download link was missing" }
                     verifyAskAndDownload(activity, instrumentation, direct, tls.origin.toASCIIString())
-                    openOptions(instrumentation, "direct-ask captions after download")
+                    openOptions(activity, instrumentation, "direct-ask captions after download")
                     click(instrumentation, "Save captions as text")
                     val transcript = checkNotNull(captions.poll(12, TimeUnit.SECONDS))
                     check(transcript.pageUrl == url.toASCIIString())
@@ -112,7 +113,7 @@ object B36MediaFixture {
         click(instrumentation, direct)
         await("the first Ask confirmation") { has(instrumentation, ask) }
         B30MenuFixture.clickDialogButton(instrumentation, activity.getString(android.R.string.cancel))
-        openOptions(instrumentation, "direct-ask after cancelling the first confirmation")
+        openOptions(activity, instrumentation, "direct-ask after cancelling the first confirmation")
         click(instrumentation, direct)
         await("a second independent Ask confirmation") { has(instrumentation, ask) }
         B30MenuFixture.clickDialogButton(instrumentation, save)
@@ -195,7 +196,7 @@ object B36MediaFixture {
             await("the player to seek to two seconds") {
                 titleIs(activity, instrumentation, "B36 direct Ask at two seconds")
             }
-            openOptions(instrumentation, "direct-ask after seeking to two seconds")
+            openOptions(activity, instrumentation, "direct-ask after seeking to two seconds")
             click(instrumentation, "Save this moment")
             await("the captured moment on disk") {
                 directory.listFiles { file -> file.extension == "json" && file !in previous }.orEmpty().isNotEmpty()
@@ -231,13 +232,70 @@ object B36MediaFixture {
         return matches
     }
 
-    private fun openOptions(instrumentation: Instrumentation, stage: String) {
-        openMenuItem(instrumentation, "Save options…")
+    private fun openOptions(activity: MainActivity, instrumentation: Instrumentation, stage: String) {
+        lateinit var observation: MediaMenuObservation
+        instrumentation.runOnMainSync { observation = MediaMenuObservation(activity) }
         try {
+            openMenuItem(instrumentation, "Save options…")
             await("the media Save options sheet on $stage") { has(instrumentation, "Save this moment") }
         } catch (failure: IllegalStateException) {
             val labels = B30MenuFixture.visibleControlLabels(instrumentation)
-            throw IllegalStateException("${failure.message}. Visible controls: $labels", failure)
+            var state = ""
+            instrumentation.runOnMainSync { state = observation.describe() }
+            throw IllegalStateException("${failure.message}. $state. Visible controls: $labels", failure)
+        } finally {
+            instrumentation.runOnMainSync { observation.close() }
+        }
+    }
+
+    /** Observe the native request without issuing a command or warming the document's actor. UI thread only. */
+    private class MediaMenuObservation(activity: MainActivity) : AutoCloseable {
+        private val browser = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
+        private val session = descendants(browser).filterIsInstance<GeckoView>().single { it.isShown }.session
+        private val attachment = field(activity, "mediaSave")
+        private val connection = (field(attachment, "connections") as? Map<*, *>)?.get(session)
+        private val before = state()
+        private val restores = mutableListOf<() -> Unit>()
+        private val replies = mutableListOf<String>()
+
+        init {
+            val documents = (field(connection, "documents") as? Map<*, *>)?.values.orEmpty()
+            for (document in documents) {
+                val port = field(document, "port") as? WebExtension.Port ?: continue
+                val original = field(port, "delegate") as? WebExtension.PortDelegate ?: continue
+                val observer = object : WebExtension.PortDelegate {
+                    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                        original.onPortMessage(message, port)
+                        val data = (message as? String)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
+                        if (data.optString("type") != "reply") return
+                        val media = data.optJSONArray("media")
+                        val entries = (0 until (media?.length() ?: 0)).map { index ->
+                            val item = media?.optJSONObject(index)
+                            "${item?.optString("type")}/${item?.optString("kind")}/frameMatches=${item?.optString("frame") == field(document, "address")}"
+                        }
+                        replies.add("request=${data.optLong("request")}, ok=${data.optBoolean("ok")}, entries=$entries")
+                    }
+
+                    override fun onDisconnect(port: WebExtension.Port) {
+                        port.setDelegate(original)
+                        original.onDisconnect(port)
+                        replies.add("disconnected")
+                    }
+                }
+                port.setDelegate(observer)
+                restores.add { if (field(port, "delegate") === observer) port.setDelegate(original) }
+            }
+        }
+
+        private fun state() = "url=${browser.selectedPersonalTab()?.address}, selected=${field(attachment, "active") === session}, " +
+            "flow=${field(attachment, "flow")}, revision=${field(connection, "revision")}, requests=${field(connection, "nextRequest")}"
+
+        fun describe() = "Media before=[$before] after=[${state()}] observedPorts=${restores.size} replies=$replies"
+
+        override fun close() = restores.forEach { it() }
+
+        private fun field(owner: Any?, name: String): Any? = owner?.let {
+            it.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(it)
         }
     }
 
