@@ -77,7 +77,9 @@ object B38CitedSourcesFixture {
         // The catalogue and book give the first and last URLs different document titles.
         val destinations = paths.mapIndexed { index, path ->
             val document = if (index == 0) "index.html" else "book.html"
-            "$CATALOGUE$document?$path"
+            // Room deliberately redacts queries. This case verifies both persisted fitting tabs;
+            // the overflow cases below still exercise query-bearing, live-only destinations.
+            if (fittingBatch) "$CATALOGUE$document" else "$CATALOGUE$document?$path"
         }
         val tray = activity.researchTabTray
         val preferences = TabPreferences(activity)
