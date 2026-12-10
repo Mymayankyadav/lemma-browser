@@ -277,7 +277,9 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         let command;
         try { command = JSON.parse(json); } catch { return; }
         const reply = result => callback(JSON.stringify({ type: 'reply', request: command.request, ...result }));
-        this.mediaCommand(document, command, reply).catch(() => reply({ ok: false }));
+        this.mediaCommand(document, command, reply).catch(error => reply(command.operation === 'b36-list'
+          ? { ok: false, reason: 'actor-exception', error: error?.name, line: error?.lineNumber }
+          : { ok: false }));
       }, sandbox, { defineAs: 'lemmaOwnerMediaCommand' });
     }
     return true;
@@ -454,11 +456,16 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       return;
     }
     if (!Number.isSafeInteger(request) || this.contentWindow.document !== document ||
-        document.nodePrincipal.originAttributes.privateBrowsingId !== 0) { reply({ ok: false }); return; }
+        document.nodePrincipal.originAttributes.privateBrowsingId !== 0) {
+      const reason = !Number.isSafeInteger(request) ? 'invalid-request' :
+        this.contentWindow.document !== document ? 'stale-document' : 'private-document';
+      reply(operation === 'b36-list' ? { ok: false, reason } : { ok: false });
+      return;
+    }
     if (operation === 'b36-list') {
       const target = command.token ? this.target : null;
       if (command.token && (this.state(target)?.token !== command.token ||
-          !['video', 'audio'].includes(target.node.localName))) { reply({ ok: false }); return; }
+          !['video', 'audio'].includes(target.node.localName))) { reply({ ok: false, reason: 'missing-target' }); return; }
       const nodes = target ? [target.node] : pageMedia(document).slice(0, 16);
       const entries = new Map();
       this.mediaEntries = entries;
@@ -468,7 +475,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
           frame: node.ownerDocument.URL, source: node.currentSrc || node.src || '', declaration: mediaSelection(node) });
       }
       const media = (await Promise.all([...entries.values()].map(entry => this.inspectMedia(entry)))).filter(Boolean);
-      if (this.mediaEntries !== entries) { reply({ ok: false }); return; }
+      if (this.mediaEntries !== entries) { reply({ ok: false, reason: 'replaced-list' }); return; }
       media.sort((first, second) => Number(second.playing) - Number(first.playing));
       reply({ ok: true, media });
       return;

@@ -7,7 +7,7 @@
   let reported;
   let timer;
   const observer = new MutationObserver(schedule);
-  const bind = () => browser.runtime.sendMessage({ type: 'lemma-bind-owner-media' }).catch(() => false);
+  const bind = () => browser.runtime.sendMessage({ type: 'lemma-bind-owner-media' }).catch(() => 'messaging-error');
 
   function retire(current) {
     if (mediaPort !== current) return;
@@ -41,14 +41,18 @@
       if (!/^b36-(?:list|check|moment|resume|captions|download|site-download|resource-ack|resource-cancel|resource-redirect|release)$/.test(operation)) return;
       if (operation === 'b36-release') revision++;
       const atRequest = revision;
+      let bound;
       if (typeof globalThis.lemmaOwnerMediaCommand !== 'function') {
         // Only a new owner request needs the actor. Navigation can release an unused document.
-        if (operation === 'b36-list' || operation === 'b36-resume') await bind();
+        if (operation === 'b36-list' || operation === 'b36-resume') bound = await bind();
       }
       if (mediaPort !== current || atRequest !== revision) return;
       const command = globalThis.lemmaOwnerMediaCommand;
       if (typeof command !== 'function') {
-        if (message.request !== undefined) current.postMessage(JSON.stringify({ type: 'reply', request: message.request, ok: false }));
+        const reason = bound === true ? 'binding-missing-command' : bound === false ? 'binding-declined' :
+          bound === 'messaging-error' ? 'binding-messaging-error' : 'binding-no-receiver';
+        if (message.request !== undefined) current.postMessage(JSON.stringify({ type: 'reply', request: message.request,
+          ok: false, ...(operation === 'b36-list' ? { reason } : {}) }));
         return;
       }
       command(JSON.stringify(message), value => {

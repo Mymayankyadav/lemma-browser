@@ -273,7 +273,9 @@ object B36MediaFixture {
                             val item = media?.optJSONObject(index)
                             "${item?.optString("type")}/${item?.optString("kind")}/frameMatches=${item?.optString("frame") == field(document, "address")}"
                         }
-                        replies.add("request=${data.optLong("request")}, ok=${data.optBoolean("ok")}, entries=$entries")
+                        replies.add("request=${data.optLong("request")}, ok=${data.optBoolean("ok")}, " +
+                            "reason=${data.optString("reason")}, error=${data.optString("error")}, " +
+                            "line=${data.optString("line")}, entries=$entries")
                     }
 
                     override fun onDisconnect(port: WebExtension.Port) {
