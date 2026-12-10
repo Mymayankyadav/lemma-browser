@@ -666,7 +666,42 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
     }
 
     public void testB31NarrationControlsUseTheB9ServiceWithTheScreenOff() throws Exception {
-        MainActivity activity = getActivity();
+        // Leave a singleTop host alive, as another fixture or browser window can do.
+        MainActivity existing = launchNarrationHost();
+        try {
+            awaitActivityFocus(existing, "open the existing browser window");
+            MainActivity activity = launchNarrationHost();
+            try {
+                assertTrue("Narration must own a fresh task", existing.getTaskId() != activity.getTaskId());
+                verifyScreenOffNarration(activity);
+            } finally {
+                getInstrumentation().runOnMainSync(activity::finishAndRemoveTask);
+            }
+        } finally {
+            getInstrumentation().runOnMainSync(existing::finishAndRemoveTask);
+        }
+    }
+
+    private MainActivity launchNarrationHost() {
+        var instrumentation = getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        var intent = new Intent(Intent.ACTION_MAIN).setClass(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                        | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                .putExtra(MainActivity.EXTRA_GECKO_FIXTURE_WINDOW, true);
+        // startActivitySync waits indefinitely for onCreate if Android routes a launch to onNewIntent.
+        var monitor = instrumentation.addMonitor(MainActivity.class.getName(), null, false);
+        try {
+            context.startActivity(intent);
+            var activity = (MainActivity) monitor.waitForActivityWithTimeout(15_000);
+            assertNotNull("Android did not launch the narration fixture window", activity);
+            return activity;
+        } finally {
+            instrumentation.removeMonitor(monitor);
+        }
+    }
+
+    private void verifyScreenOffNarration(MainActivity activity) throws Exception {
         awaitActivityFocus(activity, "start the Reader narration fixture");
         var privateService = activity.getPackageManager().getServiceInfo(
                 new ComponentName(activity, PrivateMediaPlaybackService.class), 0);
@@ -688,10 +723,7 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         try {
             getInstrumentation().runOnMainSync(() -> notification.started(commands, title));
             awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
-            runNarrationShellCommand("input keyevent KEYCODE_SLEEP");
-            long deadline = SystemClock.elapsedRealtime() + 5_000;
-            while (display.isInteractive() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50);
-            assertFalse("The display should be asleep before using playback controls", display.isInteractive());
+            setNarrationDisplay(display, false);
             var playing = awaitNarrationNotification(activity, title, PlaybackState.STATE_PLAYING);
             playing.actions[0].actionIntent.send();
             assertEquals("pause", operations.poll(5, TimeUnit.SECONDS));
@@ -708,9 +740,17 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
             assertFalse("The playback controls should leave the display asleep", display.isInteractive());
         } finally {
             try {
-                runNarrationShellCommand("input keyevent KEYCODE_WAKEUP");
-                runNarrationShellCommand("wm dismiss-keyguard");
-                awaitActivityFocus(activity, "restore the browser after the screen-off narration fixture");
+                setNarrationDisplay(display, true);
+                try (var command = getInstrumentation().getUiAutomation().executeShellCommand("wm dismiss-keyguard")) {
+                    var keyguard = activity.getSystemService(KeyguardManager.class);
+                    long deadline = SystemClock.elapsedRealtime() + 15_000;
+                    while (SystemClock.elapsedRealtime() < deadline) {
+                        if (!keyguard.isKeyguardLocked() && activityHasFocus(activity)) break;
+                        SystemClock.sleep(50);
+                    }
+                    assertFalse("The browser must be unlocked after narration", keyguard.isKeyguardLocked());
+                    assertTrue("Restore the browser window after screen-off narration", activityHasFocus(activity));
+                }
             } finally {
                 try {
                     getInstrumentation().runOnMainSync(commands::stop);
@@ -721,11 +761,18 @@ public class FixtureTest extends ActivityInstrumentationTestCase2<MainActivity> 
         }
     }
 
-    private void runNarrationShellCommand(String command) throws IOException {
-        try (var output = new ParcelFileDescriptor.AutoCloseInputStream(
-                getInstrumentation().getUiAutomation().executeShellCommand(command))) {
-            output.readAllBytes();
+    private void setNarrationDisplay(PowerManager display, boolean awake) {
+        var automation = getInstrumentation().getUiAutomation();
+        int key = awake ? KeyEvent.KEYCODE_WAKEUP : KeyEvent.KEYCODE_SLEEP;
+        long down = SystemClock.uptimeMillis();
+        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            var event = new KeyEvent(down, SystemClock.uptimeMillis(), action, key, 0);
+            event.setSource(InputDevice.SOURCE_KEYBOARD);
+            assertTrue("Android rejected " + KeyEvent.keyCodeToString(key), automation.injectInputEvent(event, false));
         }
+        long deadline = SystemClock.elapsedRealtime() + 5_000;
+        while (display.isInteractive() != awake && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50);
+        assertEquals("Display state after " + KeyEvent.keyCodeToString(key), awake, display.isInteractive());
     }
 
     private static Notification awaitNarrationNotification(Context context, String title, int expected) {

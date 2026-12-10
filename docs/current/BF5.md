@@ -16,6 +16,10 @@ The branch starts at main `84d19858`. Seven non-fast-forward merges preserve the
 
 The final focused API 35 check on `3d374c5a` passed all five requested fixtures. They cover B30's media menu, B31's posted narration controls with the screen off, B39's two download destinations and B32's camera and microphone policies across the round trip to Mini. The first attempt stopped at dependency resolution. The second completed instrumentation on the same commit. The strict hosted build, JVM tests and lint also passed. [Five-fixture run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48418811917/job/148734980009) · [Unit-lint](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48418782461/job/148714057695)
 
+On `8741f5ac`, the unfiltered run passed all eight browser-core tests and the first 43 sample tests. B31's screen-off narration case stalled after the Hindi/PDF case. The runner interrupted it after 35 minutes without reporting an assertion or stack. The strict PR gate and arm64 size check passed. [Unfiltered device job](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48430253609/job/148758687069) · [PR gate](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48429961247) · [APK size](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48430253609/job/148754863458)
+
+The narration fixture used Android's synchronous activity launcher with a `singleTop` browser activity. Android can deliver the intent to an existing window while instrumentation waits for a new activity to be created. The fixture now keeps a browser window open while starting its foreground host in a fresh task and asserts that their task IDs differ. Its activity monitor has a deadline. It sends sleep and wake key events asynchronously and checks the actual display, keyguard and window state. The same posted notification buttons still have to pause, resume and stop the real service while the display is off.
+
 Nothing left to implement. The PR lists the unfiltered API 35 suite and arm64 APK budget result for its final head. The protected CI paths match main.
 
 | Behavior | API 35 evidence |
