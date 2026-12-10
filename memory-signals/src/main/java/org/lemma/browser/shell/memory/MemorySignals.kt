@@ -14,6 +14,7 @@ internal object MemorySignals {
 
     fun analyze(history: List<HistoryEntry>, categories: Set<MemoryCategory>, now: Long): List<BrowsingMemory> {
         val signals = mutableMapOf<MemoryCategory, MutableMap<String, Int>>()
+        val videoVisits = mutableMapOf<Pair<String, String>, Int>()
         fun observe(category: MemoryCategory, text: String) {
             if (category !in categories) return
             val counts = signals.getOrPut(category) { mutableMapOf() }
@@ -34,7 +35,15 @@ internal object MemorySignals {
                 }
             }
             if (host in videoHosts) videoSignal(host, uri.path.orEmpty(), visit.title)?.let { (category, text) ->
-                observe(category, text)
+                if (text.startsWith("Rewatch ")) {
+                    // A title describes the proposal; it does not identify the video being watched again.
+                    val identity = videoIdentity(host, uri) ?: return@let
+                    val key = identity to text
+                    val count = (videoVisits[key] ?: 0) + 1
+                    videoVisits[key] = count
+                    if (count == 2) observe(category, text)
+                    if (count >= 2) observe(category, text)
+                } else observe(category, text)
             }
         }
         return signals.flatMap { (category, counts) ->
@@ -42,6 +51,18 @@ internal object MemorySignals {
                 .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
                 .take(4).map { (text, _) -> BrowsingMemory(memoryId(category, text), category, text) }
         }.sortedWith(compareBy<BrowsingMemory> { it.category }.thenBy { it.text })
+    }
+
+    private fun videoIdentity(host: String, uri: URI): String? {
+        val path = uri.path.orEmpty()
+        val id = when {
+            host == "youtu.be" -> path.removePrefix("/").substringBefore('/')
+            path.startsWith("/shorts/") -> path.removePrefix("/shorts/").substringBefore('/')
+            path == "/watch" -> uri.rawQuery.orEmpty().split('&').filter { it.substringBefore('=') == "v" }
+                .singleOrNull()?.substringAfter('=', "")?.let(::decodeQuery)
+            else -> null
+        }
+        return id?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }
     }
 
     private fun videoSignal(host: String, path: String, pageTitle: String): Pair<MemoryCategory, String>? {

@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.TextView
 import android.widget.Button
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
@@ -61,6 +62,17 @@ object Bf1AskFixtures {
             assertTrue(requestFocus())
             setText(text)
         }
+    }
+
+    @JvmStatic fun openUnicodeSource(activity: Activity) {
+        fun descendants(view: View): Sequence<View> = sequence {
+            yield(view)
+            if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(descendants(view.getChildAt(i)))
+        }
+        val source = descendants(activity.findViewById(R.id.ask_answer)).filterIsInstance<TextView>()
+            .single { it.text.toString() == "Unicode source" }
+        assertTrue("Unicode source was downgraded to a label", source.isClickable)
+        assertTrue(source.performClick())
     }
 
     @JvmStatic fun snapshot(activity: Activity, answerPanel: Boolean) {

@@ -29,6 +29,9 @@ internal sealed interface MemoryChange {
 /** The job and the owner share a serial executor for mutations to this inbox. */
 internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink {
     private val undoable = mutableMapOf<String, MemoryChange>()
+    // A successful host callback must not be repeated just because the following local write failed.
+    // This receipt belongs to this inbox instance; restart delivery still uses the sink's stable ID.
+    private val acceptedKeeps = mutableMapOf<String, BrowsingMemory>()
     private var recovered = false
 
     fun state(): MemoryInboxState {
@@ -92,13 +95,20 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
     fun keep(id: String, ownerText: String, sink: KeptMemorySink?): Boolean {
         val before = state()
         val change = keepChange(before, id, ownerText) ?: return false
-        if (sink != null && !sink.keep(change.saved)) return false
+        val accepted = acceptedKeeps[id]
+        if (accepted != null && accepted != change.saved) return false
+        if (accepted == null && sink != null) {
+            if (!sink.keep(change.saved)) return false
+            acceptedKeeps[id] = change.saved
+        }
         saveKeep(before, change, undoable = false)
+        acceptedKeeps.remove(id)
         undoable.remove(id)
         return true
     }
 
     fun keepForUndo(id: String, ownerText: String): MemoryChange.Kept? {
+        if (id in acceptedKeeps) return null
         val before = state()
         val change = keepChange(before, id, ownerText) ?: return null
         saveKeep(before, change, undoable = true)
@@ -167,13 +177,17 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
         if (undoable[id] !== change) return true
         var delivered = true
         if (change is MemoryChange.Kept) {
-            delivered = sink == null || runCatching { sink.keep(change.saved) }.getOrDefault(false)
+            delivered = acceptedKeeps[id] == change.saved || sink == null ||
+                runCatching { sink.keep(change.saved) }.getOrDefault(false).also { accepted ->
+                    if (accepted) acceptedKeeps[id] = change.saved
+                }
             val before = state()
             if (!delivered && change.saved.category in before.categories) {
                 undo(change)
                 return false
             }
             stateFile.write(before.copy(uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id == id }))
+            acceptedKeeps.remove(id)
         }
         undoable.remove(id)
         return delivered

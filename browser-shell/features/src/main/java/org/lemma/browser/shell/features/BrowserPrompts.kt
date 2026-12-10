@@ -20,6 +20,9 @@ import android.widget.NumberPicker
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.TimePicker
+import org.json.JSONObject
+import org.lemma.browser.shell.siteinfo.GeckoSiteData
+import org.mozilla.geckoview.LemmaSessionRuntime
 import org.lemma.browser.shell.R
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -110,49 +113,75 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
 
     override fun onDateTimePrompt(session: GeckoSession, prompt: DateTimePrompt): GeckoResult<PromptResponse> =
         present(prompt) { request, result ->
-            val value = prompt.defaultValue.orEmpty().replace(' ', 'T')
-            fun confirm(chosen: String) {
-                request.finish { result.complete(prompt.confirm(chosen)) }
-            }
-            fun time(date: LocalDate?) {
-                val bounds = pickerTimeBounds(date, prompt.minValue, prompt.maxValue)
-                val preferred = parseTime(value.substringAfter('T')) ?: LocalTime.now().withSecond(0).withNano(0)
-                val initial = if (preferred in bounds) preferred else bounds.minimum ?: bounds.maximum ?: preferred
-                val precision = pickerTimePrecision(prompt.stepValue, preferred,
-                    parseTime(prompt.minValue.orEmpty().replace(' ', 'T').substringAfter('T')),
-                    parseTime(prompt.maxValue.orEmpty().replace(' ', 'T').substringAfter('T')))
-                val datePrefix = date?.let { "${it}T" }.orEmpty()
-                showTime(request, initial, precision, bounds, { chosen ->
-                    pickerTimeStepMatches(date, prompt.minValue, prompt.stepValue, chosen)
-                }) { confirm(datePrefix + it) }
-            }
+            fun showPicker(stepBase: Double?) {
+                val enforceStep = knownPickerMinimum(prompt) || stepBase != null
+                val value = prompt.defaultValue.orEmpty().replace(' ', 'T')
+                fun confirm(chosen: String) {
+                    request.finish { result.complete(prompt.confirm(chosen)) }
+                }
+                fun time(date: LocalDate?) {
+                    val bounds = pickerTimeBounds(date, prompt.minValue, prompt.maxValue)
+                    val preferred = parseTime(value.substringAfter('T')) ?: LocalTime.now().withSecond(0).withNano(0)
+                    val initial = if (preferred in bounds) preferred else bounds.minimum ?: bounds.maximum ?: preferred
+                    val precision = pickerTimePrecision(prompt.stepValue, preferred,
+                        parseTime(prompt.minValue.orEmpty().replace(' ', 'T').substringAfter('T')),
+                        parseTime(prompt.maxValue.orEmpty().replace(' ', 'T').substringAfter('T')),
+                        pickerStepBaseTime(stepBase))
+                    val datePrefix = date?.let { "${it}T" }.orEmpty()
+                    showTime(request, initial, precision, bounds, { chosen ->
+                        !enforceStep || pickerTimeStepMatches(date, prompt.minValue, prompt.stepValue, chosen, stepBase)
+                    }) { confirm(datePrefix + it) }
+                }
 
-            if (prompt.type == DateTimePrompt.Type.TIME) {
-                time(null)
+                if (prompt.type == DateTimePrompt.Type.TIME) {
+                    time(null)
+                } else {
+                    val minimum = pickerDate(prompt.minValue.orEmpty(), prompt.type)
+                    val maximum = pickerDate(prompt.maxValue.orEmpty(), prompt.type)?.takeIf { minimum == null || it >= minimum }
+                    val lastDay = when (prompt.type) {
+                        DateTimePrompt.Type.MONTH -> maximum?.let { it.withDayOfMonth(it.lengthOfMonth()) }
+                        DateTimePrompt.Type.WEEK -> maximum?.plusDays(6)
+                        else -> maximum
+                    }
+                    val bounds = pickerDateBounds(minimum, lastDay)
+                    val initial = (pickerDate(value, prompt.type) ?: LocalDate.now()).coerceIn(bounds)
+                    val stepUnit = when (prompt.type) {
+                        DateTimePrompt.Type.DATETIME_LOCAL -> null
+                        DateTimePrompt.Type.MONTH -> ChronoUnit.MONTHS
+                        DateTimePrompt.Type.WEEK -> ChronoUnit.WEEKS
+                        else -> ChronoUnit.DAYS
+                    }
+                    showDate(request, initial, bounds, { date ->
+                        !enforceStep || stepUnit == null || pickerDateStepMatches(date, minimum, prompt.stepValue, stepUnit, stepBase)
+                    }) { date ->
+                        when (prompt.type) {
+                            DateTimePrompt.Type.DATETIME_LOCAL -> time(date)
+                            DateTimePrompt.Type.MONTH -> confirm(date.format(yearMonth))
+                            DateTimePrompt.Type.WEEK -> confirm(isoWeek(date))
+                            else -> confirm(date.toString())
+                        }
+                    }
+                }
+            }
+            if (knownPickerMinimum(prompt) || !pickerNeedsStepBase(prompt.stepValue)) {
+                showPicker(null)
             } else {
-                val minimum = pickerDate(prompt.minValue.orEmpty(), prompt.type)
-                val maximum = pickerDate(prompt.maxValue.orEmpty(), prompt.type)?.takeIf { minimum == null || it >= minimum }
-                val lastDay = when (prompt.type) {
-                    DateTimePrompt.Type.MONTH -> maximum?.let { it.withDayOfMonth(it.lengthOfMonth()) }
-                    DateTimePrompt.Type.WEEK -> maximum?.plusDays(6)
-                    else -> maximum
+                val type = when (prompt.type) {
+                    DateTimePrompt.Type.DATE -> "date"
+                    DateTimePrompt.Type.TIME -> "time"
+                    DateTimePrompt.Type.DATETIME_LOCAL -> "datetime-local"
+                    DateTimePrompt.Type.MONTH -> "month"
+                    DateTimePrompt.Type.WEEK -> "week"
+                    else -> ""
                 }
-                val bounds = pickerDateBounds(minimum, lastDay)
-                val initial = (pickerDate(value, prompt.type) ?: LocalDate.now()).coerceIn(bounds)
-                val stepUnit = when (prompt.type) {
-                    DateTimePrompt.Type.DATETIME_LOCAL -> null
-                    DateTimePrompt.Type.MONTH -> ChronoUnit.MONTHS
-                    DateTimePrompt.Type.WEEK -> ChronoUnit.WEEKS
-                    else -> ChronoUnit.DAYS
-                }
-                showDate(request, initial, bounds, { date ->
-                    stepUnit == null || pickerDateStepMatches(date, minimum, prompt.stepValue, stepUnit)
-                }) { date ->
-                    when (prompt.type) {
-                        DateTimePrompt.Type.DATETIME_LOCAL -> time(date)
-                        DateTimePrompt.Type.MONTH -> confirm(date.format(yearMonth))
-                        DateTimePrompt.Type.WEEK -> confirm(isoWeek(date))
-                        else -> confirm(date.toString())
+                val runtime = LemmaSessionRuntime.forSession(session)
+                if (runtime == null || type.isEmpty()) showPicker(null)
+                else GeckoSiteData.pickerStepBase(runtime, LemmaSessionRuntime.sessionId(session), JSONObject()
+                    .put("type", type).put("value", prompt.defaultValue.orEmpty()).put("min", prompt.minValue.orEmpty())
+                    .put("max", prompt.maxValue.orEmpty()).put("step", prompt.stepValue.orEmpty())) { base ->
+                    if (request.pending) {
+                        // An unavailable bridge keeps the existing picker usable; never guess a value-attribute base.
+                        showPicker(base)
                     }
                 }
             }
@@ -443,6 +472,20 @@ internal enum class PickerTimePrecision(pattern: String) {
     fun format(time: LocalTime): String = time.format(formatter)
 }
 
+/** An explicit interval without a minimum needs Gecko's original value-attribute base. */
+internal fun pickerNeedsStepBase(step: String?): Boolean =
+    step?.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true
+
+internal fun pickerStepBaseTime(base: Double?): LocalTime? = base?.takeIf { it.isFinite() }?.let {
+    LocalTime.ofNanoOfDay(Math.floorMod(it.toLong(), 86_400_000L) * 1_000_000L)
+}
+
+private fun knownPickerMinimum(prompt: DateTimePrompt): Boolean = when (prompt.type) {
+    DateTimePrompt.Type.TIME -> parseTime(prompt.minValue.orEmpty()) != null
+    DateTimePrompt.Type.DATETIME_LOCAL -> parseDateTime(prompt.minValue.orEmpty()) != null
+    else -> pickerDate(prompt.minValue.orEmpty(), prompt.type) != null
+}
+
 internal fun pickerTimePrecision(step: String?, vararg values: LocalTime?): PickerTimePrecision {
     val size = step?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: 60.0
     return when {
@@ -476,28 +519,33 @@ internal fun pickerTimeBounds(date: LocalDate?, minimum: String?, maximum: Strin
     return PickerTimeBounds(limit(minimum), limit(maximum), allowOvernight = date == null)
 }
 
-internal fun pickerTimeStepMatches(date: LocalDate?, minimum: String?, step: String?, time: LocalTime): Boolean {
-    if (step == "any" || minimum == null) return true
-    // GeckoView sends the live field value. Only a valid min identifies the HTML step base.
-    val offsetMillis = if (date == null) {
-        val anchor = parseTime(minimum) ?: return true
-        (time.toNanoOfDay() - anchor.toNanoOfDay()) / 1_000_000
-    } else {
-        val anchor = parseDateTime(minimum) ?: return true
-        val days = date.toEpochDay() - anchor.toLocalDate().toEpochDay()
-        days * 86_400_000 + (time.toNanoOfDay() - anchor.toLocalTime().toNanoOfDay()) / 1_000_000
-    }
-    return pickerStepMatches(BigDecimal.valueOf(offsetMillis, 3), step, defaultStep = 60)
+internal fun pickerTimeStepMatches(
+    date: LocalDate?, minimum: String?, step: String?, time: LocalTime, stepBase: Double? = null,
+): Boolean {
+    if (step == "any") return true
+    fun milliseconds(day: LocalDate?, clock: LocalTime): Long =
+        (day?.toEpochDay() ?: 0) * 86_400_000 + clock.toNanoOfDay() / 1_000_000
+    val minimumValue = if (date == null) parseTime(minimum.orEmpty())?.let { milliseconds(null, it) }
+        else parseDateTime(minimum.orEmpty())?.let { milliseconds(it.toLocalDate(), it.toLocalTime()) }
+    val base = stepBase?.let(BigDecimal::valueOf) ?: BigDecimal.valueOf(minimumValue ?: 0)
+    val offset = BigDecimal.valueOf(milliseconds(date, time)).subtract(base).movePointLeft(3)
+    return pickerStepMatches(offset, step, defaultStep = 60)
 }
 
-internal fun pickerDateStepMatches(date: LocalDate, minimum: LocalDate?, step: String?, unit: ChronoUnit): Boolean {
-    if (minimum == null || step == "any") return true
-    val offset = when (unit) {
-        ChronoUnit.MONTHS -> unit.between(YearMonth.from(minimum), YearMonth.from(date))
-        ChronoUnit.WEEKS -> unit.between(minimum, date.with(WeekFields.ISO.dayOfWeek(), 1))
-        else -> ChronoUnit.DAYS.between(minimum, date)
+internal fun pickerDateStepMatches(
+    date: LocalDate, minimum: LocalDate?, step: String?, unit: ChronoUnit, stepBase: Double? = null,
+): Boolean {
+    if (step == "any") return true
+    fun number(value: LocalDate): Long = when (unit) {
+        ChronoUnit.MONTHS -> ChronoUnit.MONTHS.between(YearMonth.of(1970, 1), YearMonth.from(value))
+        ChronoUnit.WEEKS -> value.with(WeekFields.ISO.dayOfWeek(), 1).toEpochDay() * 86_400_000
+        else -> value.toEpochDay() * 86_400_000
     }
-    return pickerStepMatches(BigDecimal.valueOf(offset), step, defaultStep = 1)
+    val defaultBase = if (unit == ChronoUnit.WEEKS) -259_200_000L else 0L
+    val base = stepBase?.let(BigDecimal::valueOf) ?: BigDecimal.valueOf(minimum?.let(::number) ?: defaultBase)
+    val scale = when (unit) { ChronoUnit.MONTHS -> 1L; ChronoUnit.WEEKS -> 604_800_000L; else -> 86_400_000L }
+    val offset = BigDecimal.valueOf(number(date)).subtract(base).divide(BigDecimal.valueOf(scale))
+    return pickerStepMatches(offset, step, defaultStep = 1)
 }
 
 private fun pickerStepMatches(offset: BigDecimal, rawStep: String?, defaultStep: Long): Boolean {

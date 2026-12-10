@@ -129,7 +129,7 @@ class LibrarySqliteTest(unittest.TestCase):
         self.assertEqual((key, 2, "Orchid care", 300),
                          (rows[0]["address"], rows[0]["savedAt"], rows[0]["title"], rows[0]["lastOpenedAt"]))
         self.assertEqual("https://fixture.invalid/orchid", rows[0]["targetAddress"])
-        self.assertEqual(1, len(self.db.execute(query("bookmarks"), {"text": "orchid", "limit": 20}).fetchall()))
+        self.assertEqual(1, len(self.db.execute(query("bookmarks"), {"text": "orchid", "addressText": "orchid", "limit": 20}).fetchall()))
 
     def test_reading_list_read_and_offline_state_are_persistent(self):
         address = "https://fixture.invalid/read"
@@ -142,9 +142,9 @@ class LibrarySqliteTest(unittest.TestCase):
         self.assertEqual("content://fixture/copy.pdf", row["offlineCopyUri"])
 
     def test_existing_b8_search_and_bookmarks_still_work_after_migration(self):
-        rows = self.db.execute(query("search"), {"text": "KEPT", "limit": 20}).fetchall()
+        rows = self.db.execute(query("search"), {"text": "KEPT", "addressText": "KEPT", "limit": 20}).fetchall()
         self.assertEqual(["old-visit"], [row["id"] for row in rows])
-        self.assertEqual(1, len(self.db.execute(query("bookmarks"), {"text": "bookmark", "limit": 20}).fetchall()))
+        self.assertEqual(1, len(self.db.execute(query("bookmarks"), {"text": "bookmark", "addressText": "bookmark", "limit": 20}).fetchall()))
         self.db.execute(query("clearHistory"))
         self.assertEqual(0, self.db.execute("SELECT count(*) FROM history_visits").fetchone()[0])
         self.assertEqual(1, self.db.execute("SELECT count(*) FROM bookmarks").fetchone()[0])

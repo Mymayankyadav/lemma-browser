@@ -58,7 +58,7 @@ class HistoryVisitsTest {
         assertEquals(listOf(page to ""), rows.values.toList())
     }
 
-    @Test fun standaloneLocationChangesAreRecordedWithoutAnInheritedTitle() {
+    @Test fun sameDocumentLocationChangesKeepTheDocumentTitle() {
         visits.onPageStart(page)
         visits.onLocation(page)
         visits.onTitle("Search")
@@ -67,8 +67,31 @@ class HistoryVisitsTest {
         val fragment = "$page#results"
         visits.onLocation(fragment)
         visits.onLocation(fragment)
-        assertEquals(listOf(page to "Search", fragment to ""), rows.values.toList())
+        assertEquals(listOf(page to "Search", fragment to "Search"), rows.values.toList())
         visits.onTitle("Results")
         assertEquals(listOf(page to "Search", fragment to "Results"), rows.values.toList())
+        val route = "https://example.invalid/search?q=lilies"
+        visits.onLocation(route)
+        assertEquals(route to "Results", rows.values.last())
+    }
+
+    @Test fun failedAndNonWebDocumentsDoNotLendTheirTitleToLaterVisits() {
+        visits.onPageStart(page)
+        visits.onLocation(page)
+        visits.onTitle("Search")
+        visits.onPageStop(true)
+        visits.onPageStart("https://example.invalid/failed")
+        visits.onLocation("https://example.invalid/failed")
+        visits.onPageStop(false)
+        visits.onTitle("Error page")
+        visits.onLocation("https://example.invalid/failed#fragment")
+        assertEquals("", rows.values.last().second)
+        visits.onPageStart("about:blank")
+        visits.onLocation("about:blank")
+        visits.onTitle("Internal page")
+        visits.onPageStop(true)
+        visits.onTitle("Late internal title")
+        visits.onLocation("https://example.invalid/new")
+        assertEquals("", rows.values.last().second)
     }
 }

@@ -15,7 +15,7 @@ import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.webAddress
+import org.lemma.browser.shell.features.geckoWebAddress
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.concurrent.Executors
@@ -167,7 +167,7 @@ internal fun cleanAnswer(answer: AskSayAnswer): AskSayAnswer? {
     val body = answer.say.trim().takeIf { it.isNotEmpty() && it.codePointCount(0, it.length) <= 2000 } ?: return null
     val sources = answer.sources.asSequence().mapNotNull { source ->
         val label = source.label.trim().take(160).takeIf(String::isNotBlank) ?: return@mapNotNull null
-        val address = source.address?.takeIf { it.length <= 8192 }?.let(::webAddress)?.toASCIIString()
+        val address = source.address?.takeIf { it.length <= 8192 }?.let { geckoWebAddress(it) }?.toASCIIString()
         AskSource(label, address)
     }.distinct().take(8).toList()
     return AskSayAnswer(body, sources, answer.title?.trim()?.take(120)?.takeIf(String::isNotBlank))

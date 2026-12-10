@@ -44,6 +44,19 @@ object Bf1HistoryFixtures {
             assertEquals(orchid, dao.bookmarks("", 20).single().address)
             dao.removeBookmark(orchid)
             assertTrue(dao.bookmarks("", 20).isEmpty())
+
+            // Exercise Room's actual default-method dispatch and Android ICU host canonicalization.
+            val unicode = "bücher.example.invalid"
+            val address = "https://xn--bcher-kva.example.invalid/reading"
+            dao.visit(HistoryEntry("idn", address, "Reading room", 500))
+            dao.bookmark(Bookmark(address, "Reading room", 500))
+            dao.visit(HistoryEntry("unicode-title", "https://title.example.invalid/", unicode, 600))
+            assertEquals(setOf("idn", "unicode-title"), dao.search(unicode, 20).map { it.id }.toSet())
+            assertEquals(setOf("idn", "unicode-title"), dao.suggest(unicode, 20).map { it.id }.toSet())
+            assertEquals(setOf("idn", "unicode-title"), dao.libraryHistoryPage(unicode, 20, 0).map { it.id }.toSet())
+            assertEquals(address, dao.bookmarks(unicode, 20).single().address)
+            assertEquals(address, dao.suggestBookmarks(unicode, 20).single().address)
+            assertEquals(listOf("idn"), dao.search("https://$unicode/reading", 20).map { it.id })
         } finally {
             db.close()
         }

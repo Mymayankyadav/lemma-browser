@@ -19,6 +19,8 @@ import org.lemma.browser.shell.features.permissionsGranted
 import org.lemma.browser.shell.features.pickerDateBounds
 import org.lemma.browser.shell.features.pickerDateStepMatches
 import org.lemma.browser.shell.features.pickerTimeBounds
+import org.lemma.browser.shell.features.pickerNeedsStepBase
+import org.lemma.browser.shell.features.pickerStepBaseTime
 import org.lemma.browser.shell.features.pickerTimePrecision
 import org.lemma.browser.shell.features.pickerTimeStepMatches
 import org.lemma.browser.shell.features.safeFileName
@@ -74,6 +76,23 @@ class BrowserFeaturesTest {
         sessions.remove(audio.engine)
         sessions.update(audio)
         assertNull(sessions.current)
+    }
+
+    @Test fun mutedNewVideoDoesNotStealControlsFromAudibleAudio() {
+        val sessions = MediaPlaybackSessions<String>()
+        val audio = Playback("audio", "Audible", true, audible = true)
+        val video = Playback("video", "Muted full screen", true, audible = false)
+        sessions.play(audio)
+        sessions.play(video)
+        assertEquals(audio, sessions.current)
+        sessions.update(video.copy(audible = true))
+        assertEquals("video", sessions.current?.engine)
+        sessions.update(video)
+        assertEquals(audio, sessions.current)
+        sessions.update(audio.copy(playing = false))
+        assertEquals(video, sessions.current)
+        sessions.remove(video.engine)
+        assertEquals("audio", sessions.current?.engine)
     }
 
     @Test fun permissionPromptShowsTheOriginWithoutThePageAddress() {
@@ -171,6 +190,41 @@ class BrowserFeaturesTest {
         val minimum = "2026-12-01T21:00"
         assertTrue(pickerTimeStepMatches(day, minimum, "18000", LocalTime.parse("02:00")))
         assertFalse(pickerTimeStepMatches(day, minimum, "18000", LocalTime.parse("01:00")))
+    }
+
+    @Test fun declaredStepsWithoutAMinimumUseTheValueAttributeOrEpochBase() {
+        assertFalse(pickerTimeStepMatches(null, null, "900", LocalTime.parse("09:18")))
+        assertTrue(pickerTimeStepMatches(null, null, "900", LocalTime.parse("09:30")))
+        val base = 33_420_000.0 // value attribute 09:17; live default value may have been edited to 09:18.
+        assertFalse(pickerTimeStepMatches(null, null, "900", LocalTime.parse("09:18"), base))
+        assertTrue(pickerTimeStepMatches(null, null, "900", LocalTime.parse("09:32"), base))
+        val day = LocalDate.parse("2026-12-01")
+        val dayBase = day.toEpochDay() * 86_400_000.0
+        assertFalse(pickerDateStepMatches(day.plusDays(1), null, "7", ChronoUnit.DAYS, dayBase))
+        assertTrue(pickerDateStepMatches(day.plusDays(7), null, "7", ChronoUnit.DAYS, dayBase))
+        val monthBase = ChronoUnit.MONTHS.between(LocalDate.of(1970, 1, 1), day.withDayOfMonth(1)).toDouble()
+        assertFalse(pickerDateStepMatches(day.plusMonths(1), null, "2", ChronoUnit.MONTHS, monthBase))
+        assertTrue(pickerDateStepMatches(day.plusMonths(2), null, "2", ChronoUnit.MONTHS, monthBase))
+        val epochWeek = LocalDate.parse("1969-12-29")
+        assertTrue(pickerDateStepMatches(epochWeek.plusWeeks(2), null, "2", ChronoUnit.WEEKS))
+        assertFalse(pickerDateStepMatches(epochWeek.plusWeeks(1), null, "2", ChronoUnit.WEEKS))
+        assertTrue(pickerTimeStepMatches(day.plusDays(1), null, "18000", LocalTime.parse("02:00"),
+            dayBase + 21 * 3_600_000))
+        assertFalse(pickerTimeStepMatches(day.plusDays(1), null, "18000", LocalTime.parse("01:00"),
+            dayBase + 21 * 3_600_000))
+    }
+
+    @Test fun pickerBasePrecisionAndUnavailableBridgeKeepOrdinaryInputsUsable() {
+        assertFalse(pickerNeedsStepBase(null))
+        assertFalse(pickerNeedsStepBase(""))
+        assertFalse(pickerNeedsStepBase("any"))
+        assertFalse(pickerNeedsStepBase("nonsense"))
+        assertTrue(pickerNeedsStepBase("900"))
+        val base = pickerStepBaseTime(33_450_000.0) // original 09:17:30, live value only exposes minutes.
+        assertEquals("09:17:30", pickerTimePrecision("900", LocalTime.parse("09:15"), base).format(base!!))
+        val historical = pickerStepBaseTime(-29_875.0)!!
+        assertEquals("23:59:30.125", pickerTimePrecision("900", historical).format(historical))
+        assertEquals("09:30", pickerTimePrecision(null, pickerStepBaseTime(null)).format(LocalTime.of(9, 30)))
     }
 
     @Test fun calendarPickerStepsUseDaysMonthsAndIsoWeeks() {

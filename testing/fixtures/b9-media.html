@@ -40,8 +40,11 @@
     if (parent !== window) parent.postMessage(document.title, location.origin);
   };
   document.querySelector('#full').onclick = () => {
-    void startVideo();
+    const checkMuted = new URLSearchParams(location.search).has('bb62-muted');
+    if (checkMuted) navigator.mediaSession.metadata = new MediaMetadata({title: 'Muted fixture video'});
+    const playing = startVideo();
     video.requestFullscreen();
+    if (checkMuted) playing.then(() => { document.title = 'Fixture muted full-screen video playing'; });
   };
   if (new URLSearchParams(location.search).has('embed')) {
     const frame = document.createElement('iframe');

@@ -17,7 +17,9 @@ import android.os.IBinder
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.pagetools.NarrationCommands
 import org.lemma.browser.shell.pagetools.NarrationNotification
+import org.lemma.browser.shell.siteinfo.GeckoSiteData
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.LemmaSessionRuntime
 import org.mozilla.geckoview.MediaSession
 
 /** The notification controls the owner's current browser playback or Reader narration. */
@@ -203,14 +205,15 @@ open class MediaPlaybackService : Service() {
 /** The Strict Private host keeps its playback queue and controls in its own process. */
 class PrivateMediaPlaybackService : MediaPlaybackService()
 
-internal data class Playback<out Engine : Any>(val engine: Engine, val title: String, val playing: Boolean)
+internal data class Playback<out Engine : Any>(val engine: Engine, val title: String, val playing: Boolean, val audible: Boolean = true)
 
-/** Prefer the most recently started playing tab. Paused tabs remain available for resume. */
+/** Prefer audible playback; preserve newest-playing order within a priority. */
 internal class MediaPlaybackSessions<Engine : Any> {
     private val sessions = LinkedHashMap<Engine, Playback<Engine>>()
 
     val current: Playback<Engine>?
-        get() = sessions.values.lastOrNull { it.playing } ?: sessions.values.lastOrNull()
+        get() = sessions.values.lastOrNull { it.playing && it.audible }
+            ?: sessions.values.lastOrNull { it.playing } ?: sessions.values.lastOrNull()
 
     fun play(playback: Playback<Engine>) {
         sessions.remove(playback.engine)
@@ -230,28 +233,41 @@ internal class BrowserMedia(private val context: Context) : MediaSession.Delegat
     private var active: MediaSession? = null
     private var title = ""
     private var playing = false
+    private var audible = false
+    private var audibility: AutoCloseable? = null
+
+    private fun observeAudibility(session: GeckoSession) {
+        if (audibility != null) return
+        val runtime = LemmaSessionRuntime.forSession(session) ?: return
+        audibility = GeckoSiteData.observeAudibility(runtime, LemmaSessionRuntime.sessionId(session)) { value ->
+            audible = value
+            active?.let { MediaPlaybackService.update(Playback(it, title, playing, audible)) }
+        }
+    }
 
     override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
         active = mediaSession
+        observeAudibility(session)
         BrowserPictureInPicture.mediaActivated(session, mediaSession)
     }
 
     override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
         active = mediaSession
         playing = true
-        MediaPlaybackService.publish(context, Playback(mediaSession, title, true))
+        observeAudibility(session)
+        MediaPlaybackService.publish(context, Playback(mediaSession, title, true, audible))
         BrowserPictureInPicture.mediaPlaying(session, mediaSession, playing = true)
     }
 
     override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
         playing = false
-        MediaPlaybackService.update(Playback(mediaSession, title, false))
+        MediaPlaybackService.update(Playback(mediaSession, title, false, audible))
         BrowserPictureInPicture.mediaPlaying(session, mediaSession, playing = false)
     }
 
     override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
         title = meta.title.orEmpty().take(200)
-        MediaPlaybackService.update(Playback(mediaSession, title, playing))
+        MediaPlaybackService.update(Playback(mediaSession, title, playing, audible))
     }
 
     override fun onStop(session: GeckoSession, mediaSession: MediaSession) = close()
@@ -259,6 +275,9 @@ internal class BrowserMedia(private val context: Context) : MediaSession.Delegat
     override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) = close()
 
     fun close() {
+        audibility?.close()
+        audibility = null
+        audible = false
         active?.let(MediaPlaybackService::clear)
         active = null
         title = ""

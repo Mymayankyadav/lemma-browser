@@ -88,6 +88,21 @@ class MemorySignalsTest {
         assertTrue(inbox.state().kept.isEmpty())
     }
 
+    @Test fun differentVideosWithTheSameTitleAreNotARewatch() {
+        val title = "Fixture Woodworking - YouTube"
+        val first = visit("https://www.youtube.com/watch?v=clip-one", title)
+        val second = visit("https://youtu.be/clip-two", title)
+        val categories = setOf(MemoryCategory.HOBBIES)
+        assertTrue(MemorySignals.analyze(listOf(first, second), categories, now).isEmpty())
+        val repeated = visit("https://m.youtube.com/shorts/clip-one?feature=share", title)
+        assertEquals(listOf("Rewatch Fixture Woodworking"),
+            MemorySignals.analyze(listOf(first, second, repeated), categories, now).map { it.text })
+        assertTrue(MemorySignals.analyze(listOf(
+            visit("https://youtube.com/watch", title), visit("https://youtube.com/watch", title)), categories, now).isEmpty())
+        assertTrue(MemorySignals.analyze(listOf(
+            visit("https://youtube.com/watch?v=clip-one&v=clip-two", title), first), categories, now).isEmpty())
+    }
+
     private fun visit(address: String, title: String, whenMillis: Long = now) =
         HistoryEntry("row-${address.hashCode()}", address, title, whenMillis)
 

@@ -51,8 +51,16 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
             kind,
             cancel = { result.complete(ContentPermission.VALUE_PROMPT) },
             deny = { result.complete(ContentPermission.VALUE_DENY) },
-        ) {
-            result.complete(ContentPermission.VALUE_ALLOW)
+        ) { request ->
+            if (permission.permission == PermissionDelegate.PERMISSION_GEOLOCATION) {
+                // Retain the already-approved owner interaction while the site dialog releases focus.
+                // Gecko asks for Android permission after ALLOW; resolve it here before returning ALLOW.
+                BrowserSystemActivity.permit(activity, arrayOf(ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION)) { granted ->
+                    request.finish {
+                        result.complete(if (granted) ContentPermission.VALUE_ALLOW else ContentPermission.VALUE_PROMPT)
+                    }
+                }
+            } else request.finish { result.complete(ContentPermission.VALUE_ALLOW) }
         }
         return result
     }
@@ -78,16 +86,16 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
             camera != null -> R.string.browser_camera
             else -> R.string.browser_microphone
         }
-        ask(origin, kind, callback::reject) { callback.grant(camera, microphone) }
+        ask(origin, kind, callback::reject) { request -> request.finish { callback.grant(camera, microphone) } }
     }
 
-    private fun ask(origin: String, kind: Int, cancel: () -> Unit, deny: () -> Unit = cancel, grant: () -> Unit) {
+    private fun ask(origin: String, kind: Int, cancel: () -> Unit, deny: () -> Unit = cancel, grant: (OwnerInteraction.Request) -> Unit) {
         val request = owner.begin(cancel) ?: return
         request.show(AlertDialog.Builder(activity)
             .setTitle(R.string.browser_site_permission)
             .setMessage(activity.getString(R.string.browser_permission_description, origin, activity.getString(kind)))
             .setNegativeButton(R.string.browser_deny) { _, _ -> request.finish(deny) }
-            .setPositiveButton(R.string.browser_allow) { _, _ -> request.finish(grant) }
+            .setPositiveButton(R.string.browser_allow) { _, _ -> request.hide(); grant(request) }
             .create())
     }
 }

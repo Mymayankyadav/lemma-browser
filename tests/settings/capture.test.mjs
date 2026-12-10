@@ -67,9 +67,10 @@ test('the parent checks the exact session origin, container and Private state be
   ] } } };
   const context = vm.createContext({ ExtensionAPI: class {}, ExtensionCommon: { EventManager: class { api() { return {}; } } },
     ChromeUtils: { registerWindowActor(name, { parent, child }) {
-      assert.equal(name, 'LemmaSiteCapture');
-      assert.equal(parent.esModuleURI, 'resource://android/assets/lemma-site-data/capture-parent.sys.mjs');
-      assert.equal(child.esModuleURI, 'resource://android/assets/lemma-site-data/capture-child.sys.mjs');
+      const module = { LemmaSiteCapture: 'capture', LemmaPickerStep: 'picker' }[name];
+      assert.ok(module);
+      assert.equal(parent.esModuleURI, `resource://android/assets/lemma-site-data/${module}-parent.sys.mjs`);
+      assert.equal(child.esModuleURI, `resource://android/assets/lemma-site-data/${module}-child.sys.mjs`);
     } },
     Services: { ww: { getWindowByName: id => id === 'owned-session' ? window : null } } });
   vm.runInContext(parentSource, context);

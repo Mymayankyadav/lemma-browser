@@ -14,6 +14,7 @@ import java.util.List;
 public interface HistoryDao {
     String DELETE_HISTORY_RANGE = "DELETE FROM history_visits WHERE visitedAt BETWEEN :since AND :until";
     String LIBRARY_HISTORY_PAGE = "SELECT * FROM history_visits WHERE instr(lower(address), lower(:text)) > 0 "
+            + "OR instr(lower(address), lower(:addressText)) > 0 "
             + "OR instr(lower(title), lower(:text)) > 0 ORDER BY visitedAt DESC, id LIMIT :limit OFFSET :offset";
     @Insert void visit(HistoryEntry entry);
 
@@ -21,8 +22,13 @@ public interface HistoryDao {
     void updateTitle(String id, String title);
 
     @Query("SELECT * FROM history_visits WHERE instr(lower(address), lower(:text)) > 0 "
+            + "OR instr(lower(address), lower(:addressText)) > 0 "
             + "OR instr(lower(title), lower(:text)) > 0 ORDER BY visitedAt DESC, rowid DESC LIMIT :limit")
-    List<HistoryEntry> search(String text, int limit);
+    List<HistoryEntry> search(String text, String addressText, int limit);
+
+    default List<HistoryEntry> search(String text, int limit) {
+        return search(text, HistorySearch.addressText(text), limit);
+    }
 
     @Query("SELECT * FROM history_visits WHERE visitedAt >= :since ORDER BY visitedAt DESC, rowid DESC LIMIT :limit")
     List<HistoryEntry> recent(long since, int limit);
@@ -31,12 +37,19 @@ public interface HistoryDao {
             + "FROM history_visits GROUP BY address")
     List<HistoryAddressVisits> shortcutVisits();
 
-    @Query("SELECT visit.* FROM history_visits AS visit WHERE visit.rowid = ("
-            + "SELECT newest.rowid FROM history_visits AS newest WHERE newest.address = visit.address "
-            + "AND (instr(lower(newest.address), lower(:text)) > 0 OR instr(lower(newest.title), lower(:text)) > 0) "
-            + "ORDER BY newest.visitedAt DESC, newest.rowid DESC LIMIT 1) "
-            + "ORDER BY visit.visitedAt DESC, visit.rowid DESC LIMIT :limit")
-    List<HistoryEntry> suggest(String text, int limit);
+    @Query("WITH matching AS (SELECT rowid AS matchedRow, address, visitedAt FROM history_visits "
+            + "WHERE instr(lower(address), lower(:text)) > 0 OR instr(lower(address), lower(:addressText)) > 0 "
+            + "OR instr(lower(title), lower(:text)) > 0), "
+            + "newest AS (SELECT address, MAX(visitedAt) AS visitedAt FROM matching GROUP BY address) "
+            + "SELECT visit.* FROM history_visits AS visit WHERE visit.rowid IN ("
+            + "SELECT MAX(matching.matchedRow) FROM matching JOIN newest "
+            + "ON matching.address = newest.address AND matching.visitedAt = newest.visitedAt "
+            + "GROUP BY matching.address) ORDER BY visit.visitedAt DESC, visit.rowid DESC LIMIT :limit")
+    List<HistoryEntry> suggest(String text, String addressText, int limit);
+
+    default List<HistoryEntry> suggest(String text, int limit) {
+        return suggest(text, HistorySearch.addressText(text), limit);
+    }
 
     @Query("DELETE FROM history_visits") void clearHistory();
 
@@ -48,7 +61,11 @@ public interface HistoryDao {
     int deleteHistoryInRange(long since, long until);
 
     @Query(LIBRARY_HISTORY_PAGE)
-    List<HistoryEntry> libraryHistoryPage(String text, int limit, int offset);
+    List<HistoryEntry> libraryHistoryPage(String text, String addressText, int limit, int offset);
+
+    default List<HistoryEntry> libraryHistoryPage(String text, int limit, int offset) {
+        return libraryHistoryPage(text, HistorySearch.addressText(text), limit, offset);
+    }
 
     @Query("SELECT * FROM history_visits WHERE id IN (:ids) ORDER BY visitedAt DESC, id")
     List<HistoryEntry> visitsById(List<String> ids);
@@ -66,19 +83,29 @@ public interface HistoryDao {
     void removeBookmark(String address);
 
     @Query("SELECT * FROM bookmarks WHERE instr(lower(coalesce(targetAddress, address)), lower(:text)) > 0 "
+            + "OR instr(lower(coalesce(targetAddress, address)), lower(:addressText)) > 0 "
             + "OR instr(lower(title), lower(:text)) > 0 "
             + "ORDER BY savedAt DESC, coalesce(targetAddress, address), address LIMIT :limit")
-    List<Bookmark> bookmarks(String text, int limit);
+    List<Bookmark> bookmarks(String text, String addressText, int limit);
+
+    default List<Bookmark> bookmarks(String text, int limit) {
+        return bookmarks(text, HistorySearch.addressText(text), limit);
+    }
 
     @Query("SELECT bookmark.* FROM bookmarks AS bookmark WHERE bookmark.address = ("
             + "SELECT candidate.address FROM bookmarks AS candidate "
             + "WHERE (candidate.targetAddress = coalesce(bookmark.targetAddress, bookmark.address) "
             + "OR (candidate.targetAddress IS NULL AND candidate.address = coalesce(bookmark.targetAddress, bookmark.address))) "
             + "AND (instr(lower(coalesce(candidate.targetAddress, candidate.address)), lower(:text)) > 0 "
+            + "OR instr(lower(coalesce(candidate.targetAddress, candidate.address)), lower(:addressText)) > 0 "
             + "OR instr(lower(candidate.title), lower(:text)) > 0) "
             + "ORDER BY candidate.savedAt DESC, candidate.address LIMIT 1) "
             + "ORDER BY bookmark.savedAt DESC, coalesce(bookmark.targetAddress, bookmark.address) LIMIT :limit")
-    List<Bookmark> suggestBookmarks(String text, int limit);
+    List<Bookmark> suggestBookmarks(String text, String addressText, int limit);
+
+    default List<Bookmark> suggestBookmarks(String text, int limit) {
+        return suggestBookmarks(text, HistorySearch.addressText(text), limit);
+    }
 
     @Query("SELECT * FROM bookmarks WHERE folderId = :folderId")
     List<Bookmark> bookmarksInFolder(String folderId);

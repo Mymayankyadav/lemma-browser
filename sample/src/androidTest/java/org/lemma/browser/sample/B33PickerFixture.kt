@@ -56,7 +56,13 @@ object B33PickerFixture {
                         assertEquals("file", uri.scheme)
                         val file = File(checkNotNull(uri.path))
                         assertEquals("fixture ${index + 1}", file.readText())
-                        assertEquals("lemma-uploads", file.parentFile!!.parentFile!!.name)
+                        val upload = file.parentFile!!
+                        val owner = upload.parentFile!!
+                        assertTrue(upload.name.startsWith("upload-"))
+                        assertEquals(upload.name.removePrefix("upload-"), UUID.fromString(upload.name.removePrefix("upload-")).toString())
+                        assertEquals(owner.name, UUID.fromString(owner.name).toString())
+                        assertEquals(File(activity.cacheDir, "lemma-handoffs").canonicalFile, owner.parentFile!!.canonicalFile)
+                        assertTrue(File(owner, ".lease").isFile)
                         file.parentFile!!.deleteRecursively()
                     }
                 } finally { instrumentation.removeMonitor(stub) }

@@ -12,6 +12,7 @@ internal class ManualPageFeatures(activity: Activity, privateMode: Boolean,
     navigationRules: BrowserNavigationRules? = null,
     selected: () -> Boolean,
 ) {
+    init { runCatching { StagedHandoffFiles.sweep(activity.cacheDir) } }
     private val owner = OwnerInteraction(secureDialogs = privateMode) {
         selected() && !activity.isFinishing && !activity.isInPictureInPictureMode && activity.hasWindowFocus()
     }

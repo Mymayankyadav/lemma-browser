@@ -483,3 +483,21 @@ project(':browser-shell').plugins.withId('com.android.library') {
             rootProject.file('browser-shell/companion/src/main/java'))
     }
 }
+
+// BB62: exercise the production SQLite queries, lease cleanup across real processes, and Gecko actors.
+def bb62HistoryTest = tasks.register('bb62HistoryTest', Exec) {
+    group = 'verification'
+    workingDir rootProject.projectDir
+    commandLine 'python3', 'tests/library/bf1_history_sqlite_test.py'
+}
+def bb62HandoffTest = tasks.register('bb62HandoffTest', Exec) {
+    group = 'verification'
+    workingDir rootProject.projectDir
+    commandLine 'python3', 'tests/bf1/handoff_files_test.py'
+}
+def bb62GeckoBridgeTest = tasks.register('bb62GeckoBridgeTest', Exec) {
+    group = 'verification'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/bf1/audibility.test.mjs', 'tests/bf1/picker-step.test.mjs'
+}
+tasks.named('check') { dependsOn(bb62HistoryTest, bb62HandoffTest, bb62GeckoBridgeTest) }

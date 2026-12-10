@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { AudibilityWatch } from '../../browser-shell/siteinfo/src/main/assets/lemma-site-data/audibility.sys.mjs';
 import vm from 'node:vm';
 import { installClipboardAttribution } from '../../browser-shell/siteinfo/src/main/assets/lemma-site-data/clipboard-attribution.sys.mjs';
 
@@ -97,6 +98,7 @@ test('the parent API initializes exactly one engine hook and removes it when the
     ChromeUtils: {
       registerWindowActor() {}, unregisterWindowActor() {},
       importESModule(url) {
+        if (url === 'resource://android/assets/lemma-site-data/audibility.sys.mjs') return { AudibilityWatch };
         if (url === 'resource://android/assets/lemma-site-data/clipboard-attribution.sys.mjs') return { installClipboardAttribution };
         if (url.endsWith('/GeckoViewClipboardPermission.sys.mjs')) return { GeckoViewClipboardPermission: f.clipboard };
         if (url.endsWith('/PromptUtils.sys.mjs')) return { PromptUtils: { objectToPropBag: value => value } };

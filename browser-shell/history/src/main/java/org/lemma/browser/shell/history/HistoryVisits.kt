@@ -16,6 +16,7 @@ internal class HistoryVisits(
     private var loading: Load? = null
     private var currentAddress: String? = null
     private var currentVisit: String? = null
+    private var currentTitle = ""
 
     fun onPageStart(location: String) {
         loading = Load(historyAddress(location))
@@ -30,13 +31,18 @@ internal class HistoryVisits(
             load.hasLocation = true
         } else if (currentAddress != address) {
             // Same-document changes can arrive without page start and stop callbacks.
-            record(address, "")
+            record(address, currentTitle)
         }
     }
 
     fun onTitle(title: String) {
         val load = loading
-        if (load == null) currentVisit?.let { updateTitle(it, title) }
+        if (load == null) {
+            currentVisit?.let {
+                currentTitle = title
+                updateTitle(it, title)
+            }
+        }
         else if (load.hasLocation) load.title = title
     }
 
@@ -47,11 +53,13 @@ internal class HistoryVisits(
         else if (load.hasLocation) {
             currentAddress = load.address
             currentVisit = null
+            currentTitle = ""
         }
     }
 
     private fun record(address: String?, title: String) {
         currentAddress = address
+        currentTitle = if (address == null) "" else title
         currentVisit = address?.let { addVisit(it, title) }
     }
 }

@@ -2,6 +2,15 @@
   {
     "namespace": "lemmaSiteData",
     "functions": [
+      {"name":"pickerStepBase","type":"function","async":true,"parameters":[
+        {"name":"sessionId","type":"string"},{"name":"type","type":"string"},
+        {"name":"value","type":"string"},{"name":"min","type":"string"},
+        {"name":"max","type":"string"},{"name":"step","type":"string"}
+      ]},
+      {"name":"watchAudibility","type":"function","async":true,"parameters":[
+        {"name":"sessionId","type":"string"},{"name":"enabled","type":"boolean"}
+      ]},
+      {"name":"audibility","type":"function","async":true,"parameters":[{"name":"sessionId","type":"string"}]},
       { "name": "initialize", "type": "function", "async": true, "parameters": [] },
       { "name": "safeBrowsingStatus", "type": "function", "async": true, "parameters": [] },
       { "name": "watchMedia", "type": "function", "async": true, "parameters": [
@@ -31,7 +40,9 @@
         ]
       }
     ],
-    "events": [{"name":"onMediaStarted","type":"function","parameters":[
+    "events": [{"name":"onAudibilityChanged","type":"function","parameters":[
+      {"name":"event","type":"object","properties":{"sessionId":{"type":"string"}}}
+    ]},{"name":"onMediaStarted","type":"function","parameters":[
       {"name":"event","type":"object","properties":{
         "sessionId":{"type":"string"}, "documentId":{"type":"string"}, "origin":{"type":"string"},
         "contextId":{"type":"string"}, "privateMode":{"type":"boolean"}

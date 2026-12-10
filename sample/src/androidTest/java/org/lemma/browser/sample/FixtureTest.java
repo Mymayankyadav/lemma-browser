@@ -1549,6 +1549,29 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         awaitActivityFocus(activity, "dismiss the site permission dialog");
     }
 
+    public void testBb62LocationGrantWaitsForBrowserFocus() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                new B32BrowserFixture(activity, getInstrumentation()).verifyLocationGrantWaitsForWindowFocus());
+    }
+
+    public void testBb62PickerEnforcesValueAttributeStepWithoutMinimum() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-date.html");
+            awaitManualTitle(activity, "Fixture date picker");
+            clickTabControl("Open fixture unbounded off-step time");
+            assertTrue(tabControl("Choose a time", false, 10_000));
+            clickDialogButton("OK");
+            assertTrue("09:18 was accepted against the original 09:17 + 15-minute base",
+                    tabControl(activity.getString(org.lemma.browser.shell.R.string.browser_time_off_step), false, 5_000));
+            clickDialogButton("CANCEL");
+            awaitActivityFocus(activity, "cancel the invalid time picker");
+            clickTabControl("Open fixture unbounded on-step time");
+            assertTrue(tabControl("Choose a time", false, 10_000));
+            clickDialogButton("OK");
+            awaitActivityFocus(activity, "accept the valid 09:32 time");
+        });
+    }
+
     public void testB9DatePickerCommitsLeapDayInBuddhistLocale() throws Exception {
         verifyB9DateInLocale(Locale.forLanguageTag("th-TH-u-ca-buddhist-nu-latn"),
                 "Open fixture date picker", "29", "2024-02-29");
@@ -1571,6 +1594,38 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             assertTrue("Could not put the browser in the background", moved.get());
             awaitB9PlayingNotification(activity, context, false);
         });
+    }
+
+    public void testBb62MutedFullscreenVideoKeepsAudibleTabsNotification() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            enterAddress(activity, CATALOGUE + "b9-media.html");
+            awaitManualTitle(activity, "Fixture browser media");
+            clickTabControl("Play fixture audio");
+            awaitManualTitle(activity, "Fixture audio playing");
+            awaitB9PlayingNotification(activity, context, true);
+            assertEquals("Lemma test tone", browserMediaNotificationTitle(context));
+            clickPageMenu("New tab");
+            enterAddress(activity, CATALOGUE + "b9-media.html?bb62-muted");
+            awaitManualTitle(activity, "Fixture browser media");
+            clickTabControl("Open full-screen fixture video");
+            awaitManualTitle(activity, "Fixture muted full-screen video playing");
+            // Leave time for Gecko's playing/audibility notifications to cross the native bridge.
+            long until = SystemClock.elapsedRealtime() + 2_000;
+            do {
+                assertEquals("Muted full-screen video took the audible tab's controls",
+                        "Lemma test tone", browserMediaNotificationTitle(context));
+                SystemClock.sleep(100);
+            } while (SystemClock.elapsedRealtime() < until);
+        });
+    }
+
+    private String browserMediaNotificationTitle(Context context) {
+        for (var posted : context.getSystemService(NotificationManager.class).getActiveNotifications()) {
+            if ("lemma_browser_media".equals(posted.getNotification().getChannelId())) {
+                return posted.getNotification().extras.getString(Notification.EXTRA_TITLE);
+            }
+        }
+        return null;
     }
 
     private void awaitB9PlayingNotification(MainActivity activity, Context context, boolean focused) {
@@ -1714,6 +1769,24 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Late fixture answer", List.of(), null));
             getInstrumentation().waitForIdleSync();
             getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.assertPanelHidden(activity));
+        });
+    }
+
+    public void testBb62UnicodeAskSourceRemainsClickable() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var chat = new Bf1AskFixtures.FakeChat();
+            getInstrumentation().runOnMainSync(() -> {
+                Bf1AskFixtures.attach(activity, chat);
+                Bf1AskFixtures.edit(activity, "Open the synthetic reading source");
+            });
+            clickTabControl("Ask attached chat");
+            chat.takeMessage();
+            chat.answer(new org.lemma.browser.shell.ask.AskSayAnswer("Synthetic answer", List.of(
+                    new org.lemma.browser.shell.ask.AskSource("Unicode source", "https://bücher.example.invalid/a%2Fb?q=%26")),
+                    "Unicode answer"));
+            assertTrue(tabControl("Unicode source", false, 10_000));
+            getInstrumentation().runOnMainSync(() -> Bf1AskFixtures.openUnicodeSource(activity));
+            awaitAddress(activity, "https://xn--bcher-kva.example.invalid/a%2Fb?q=%26");
         });
     }
 

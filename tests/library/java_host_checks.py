@@ -49,6 +49,17 @@ def runtime_shims(directory):
     for package, members in annotations.items():
         for name, declaration in members.items():
             yield java_source(directory, package, name, f"public @interface {name} {{ {declaration} }}")
+    # This Java-only harness does not execute IDN searches. The device fixture runs the Kotlin normalizer.
+    yield java_source(directory, PACKAGE, "HistorySearch", """
+        public final class HistorySearch {
+            public static String addressText(String text) {
+                if (!java.nio.charset.StandardCharsets.US_ASCII.newEncoder().canEncode(text)) {
+                    throw new AssertionError("Unicode search requires the real Kotlin/Android fixture");
+                }
+                return text;
+            }
+        }
+    """)
     yield java_source(directory, "androidx.room", "RoomDatabase", "public abstract class RoomDatabase {}")
     yield java_source(directory, "androidx.room.migration", "Migration", """
         public abstract class Migration {

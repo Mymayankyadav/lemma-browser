@@ -16,6 +16,17 @@ this.lemmaSiteData = class extends ExtensionAPI {
       });
       this.captureActorRegistered = true;
     }
+    if (!this.pickerActorRegistered) {
+      ChromeUtils.registerWindowActor("LemmaPickerStep", {
+        allFrames: true,
+        parent: { esModuleURI: `${MODULE_ROOT}picker-parent.sys.mjs` },
+        child: { esModuleURI: `${MODULE_ROOT}picker-child.sys.mjs`, events: {
+          MozOpenDateTimePicker: { capture: true, mozSystemGroup: true },
+          click: { capture: true, mozSystemGroup: true },
+        } },
+      });
+      this.pickerActorRegistered = true;
+    }
     this.mediaSessions ||= new Set();
     const mediaSessions = this.mediaSessions;
     const mediaModule = () => ChromeUtils.importESModule(`${MODULE_ROOT}capture-parent.sys.mjs`);
@@ -31,7 +42,31 @@ this.lemmaSiteData = class extends ExtensionAPI {
     };
     return {
       lemmaSiteData: {
+        async pickerStepBase(sessionId, type, value, min, max, step) {
+          const top = Services.ww.getWindowByName(sessionId)?.browser?.browsingContext;
+          const global = top?.currentWindowGlobal;
+          if (!global?.isCurrentGlobal || !global.isActiveInTab) return null;
+          const frames = [];
+          function collect(context) {
+            if (context.currentWindowGlobal?.isCurrentGlobal) frames.push(context.currentWindowGlobal);
+            for (const child of context.children) collect(child);
+          }
+          collect(top);
+          const values = await Promise.all(frames.map(async frame => {
+            try {
+              return await frame.getActor("LemmaPickerStep").sendQuery("PickerStepBase", {
+                expectedTopId: String(global.innerWindowId), type, value, min, max, step,
+              });
+            } catch { return null; }
+          }));
+          const matches = values.filter(value => typeof value === "number" && Number.isFinite(value));
+          return global.isCurrentGlobal && top.currentWindowGlobal === global && matches.length === 1 ? matches[0] : null;
+        },
         initialize: async () => {
+          if (!this.audibility) {
+            const { AudibilityWatch } = ChromeUtils.importESModule(`${MODULE_ROOT}audibility.sys.mjs`);
+            this.audibility = new AudibilityWatch(id => Services.ww.getWindowByName(id)?.browser);
+          }
           if (!this.uninstallClipboard) {
             const { installClipboardAttribution } = ChromeUtils.importESModule(
               `${MODULE_ROOT}clipboard-attribution.sys.mjs`);
@@ -42,6 +77,18 @@ this.lemmaSiteData = class extends ExtensionAPI {
               () => PromptUtils.objectToPropBag({ ok: false }));
           }
         },
+        watchAudibility: async (sessionId, enabled) => { this.audibility?.watch(sessionId, enabled); },
+        audibility: async sessionId => this.audibility?.current(sessionId) ?? null,
+        onAudibilityChanged: new ExtensionCommon.EventManager({
+          context, name: "lemmaSiteData.onAudibilityChanged", register: fire => {
+            const listener = event => fire.async(event);
+            // initialize precedes native requests; subscription may be registered first by the bridge.
+            const { AudibilityWatch } = ChromeUtils.importESModule(`${MODULE_ROOT}audibility.sys.mjs`);
+            this.audibility ||= new AudibilityWatch(id => Services.ww.getWindowByName(id)?.browser);
+            this.audibility.listeners.add(listener);
+            return () => this.audibility.listeners.delete(listener);
+          },
+        }).api(),
         async watchMedia(sessionId, enabled) {
           if (enabled) mediaSessions.add(sessionId); else mediaSessions.delete(sessionId);
         },
@@ -147,7 +194,9 @@ this.lemmaSiteData = class extends ExtensionAPI {
   }
 
   onShutdown() {
+    this.audibility?.close();
     this.uninstallClipboard?.();
     if (this.captureActorRegistered) ChromeUtils.unregisterWindowActor("LemmaSiteCapture");
+    if (this.pickerActorRegistered) ChromeUtils.unregisterWindowActor("LemmaPickerStep");
   }
 };

@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Instrumentation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
@@ -47,6 +48,7 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.LemmaSessionRuntime
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
@@ -236,6 +238,62 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         // Focus can rebuild Gecko's virtual tree. Activate a current button once and require its DOM event.
         assertTrue(currentButton().performAction(AccessibilityNodeInfo.ACTION_CLICK))
         requireCaptureReceipt(fixture, route, attempt, "started")
+    }
+
+    @android.annotation.TargetApi(29)
+    fun verifyLocationGrantWaitsForWindowFocus() = B32SiteFixture().use { fixture ->
+        val coarse = android.Manifest.permission.ACCESS_COARSE_LOCATION
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION
+        automation.grantRuntimePermission(activity.packageName, coarse)
+        automation.grantRuntimePermission(activity.packageName, fine)
+        val url = "${fixture.origin}/b32/languages"
+        navigate(url, "B32 language fixture")
+        val session = onMain { checkNotNull(activity.tray.descendants().filterIsInstance<GeckoView>().single().session) }
+        val request = checkNotNull(ContentPermission.fromJson(JSONObject()
+            .put("uri", url).put("perm", "geolocation").put("privateMode", false)
+            .put("value", ContentPermission.VALUE_PROMPT)))
+        val decided = AtomicInteger()
+        val grants = AtomicInteger()
+        val rejections = AtomicInteger()
+        val failure = AtomicReference<Throwable>()
+        onMain {
+            val delegate = checkNotNull(session.permissionDelegate)
+            checkNotNull(delegate.onContentPermissionRequest(session, request)).accept({ decision ->
+                decided.incrementAndGet()
+                if (decision == ContentPermission.VALUE_ALLOW) {
+                    delegate.onAndroidPermissionsRequest(session, arrayOf(fine, coarse), object : PermissionDelegate.Callback {
+                        override fun grant() { grants.incrementAndGet() }
+                        override fun reject() { rejections.incrementAndGet() }
+                    })
+                } else rejections.incrementAndGet()
+            }, { failure.set(it) })
+        }
+        requireNode("Site permission")
+        val allow = onMain {
+            checkNotNull(activeWindow()?.descendants()?.filterIsInstance<android.widget.Button>()
+                ?.singleOrNull { it.text.toString().equals(activity.getString(R.string.browser_allow), true) })
+        }
+        // Hold another real window's focus across the site's positive-button callback. A
+        // permission pregrant avoids Android killing this instrumentation on permission revoke.
+        val cover = onMain { AlertDialog.Builder(activity).setMessage("Fixture focus barrier").create().also { it.show() } }
+        try {
+            await("The fixture cover did not own focus", 8_000) {
+                onMain { cover.window?.decorView?.hasWindowFocus() == true && !activity.hasWindowFocus() }
+            }
+            onMain { assertTrue(allow.performClick()) }
+            instrumentation.waitForIdleSync()
+            assertEquals("Site ALLOW escaped before the browser regained focus", 0, decided.get())
+            assertEquals(0, rejections.get())
+            assertEquals(null, failure.get())
+            onMain { cover.dismiss() }
+            await("The first approved location handoff did not complete", 8_000) {
+                grants.get() == 1 || rejections.get() != 0 || failure.get() != null
+            }
+            assertEquals(null, failure.get())
+            assertEquals(1, decided.get())
+            assertEquals(1, grants.get())
+            assertEquals(0, rejections.get())
+        } finally { onMain { cover.dismiss() } }
     }
 
     fun verifyDetachedShellDoesNotApproveLocation() = B32SiteFixture().use { fixture ->

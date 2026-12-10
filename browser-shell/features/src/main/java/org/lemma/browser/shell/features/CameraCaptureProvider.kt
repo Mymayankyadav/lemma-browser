@@ -35,9 +35,10 @@ class CameraCaptureProvider : ContentProvider() {
             }
         }
         val app = context ?: throw FileNotFoundException()
-        val name = uri.pathSegments.singleOrNull()?.takeIf(fileName::matches) ?: throw FileNotFoundException()
-        val file = File(directory(app), name)
-        if (!file.isFile) throw FileNotFoundException()
+        val parts = uri.pathSegments
+        if (parts.size != 2) throw FileNotFoundException()
+        val file = try { StagedHandoffFiles.cameraFile(app.cacheDir, parts[0], parts[1]) }
+        catch (_: java.io.IOException) { throw FileNotFoundException() }
         val flags = when (mode) {
             "r" -> ParcelFileDescriptor.MODE_READ_ONLY
             "w", "wt" -> ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE
@@ -87,19 +88,16 @@ class CameraCaptureProvider : ContentProvider() {
     }.getOrNull()
 
     companion object {
-        private val fileName = Regex("capture-[0-9]+[.]jpg")
         private val grantId = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-        private fun directory(context: Context) = File(context.cacheDir, "lemma-camera")
         private fun downloadGrants(context: Context) = context.getSharedPreferences("lemma-download-grants", Context.MODE_PRIVATE)
 
         internal fun create(context: Context): File {
-            val parent = directory(context)
-            if (!parent.isDirectory && !parent.mkdirs()) throw FileNotFoundException()
-            return File.createTempFile("capture-", ".jpg", parent)
+            return StagedHandoffFiles.forProcess(context.cacheDir).cameraFile()
         }
 
         internal fun uri(context: Context, file: File): Uri = Uri.Builder()
-            .scheme("content").authority("${context.packageName}.lemma-camera").appendPath(file.name).build()
+            .scheme("content").authority("${context.packageName}.lemma-camera")
+            .appendPath(file.parentFile!!.name).appendPath(file.name).build()
 
         @JvmName("downloadUri")
         internal fun downloadUri(context: Context, recordId: String, file: File, type: String, identity: String): Uri {

@@ -23,7 +23,6 @@ import android.view.View
 import android.view.ViewTreeObserver
 import java.io.File
 import java.io.IOException
-import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -83,8 +82,7 @@ class BrowserSystemActivity : Activity() {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }
-        val directory = File(cacheDir, "lemma-uploads/${UUID.randomUUID()}")
-        if (!directory.mkdirs()) throw IOException("Could not stage selection")
+        val directory = StagedHandoffFiles.uploadDirectory(cacheDir, intent.getStringExtra(HANDOFF_OWNER))
         val destination = File(directory, safeFileName(name.orEmpty()))
         try {
             val input = contentResolver.openInputStream(uri) ?: throw IOException("Could not open selection")
@@ -136,17 +134,21 @@ class BrowserSystemActivity : Activity() {
         private const val DOCUMENT = "document"
         private const val DOCUMENT_PICKER = "document-picker"
         private const val RELEASE_DOCUMENT = "release-document"
+        private const val HANDOFF_OWNER = "handoff-owner"
         private val uploads = Executors.newSingleThreadExecutor()
 
         internal fun removeUpload(uri: Uri) {
             if (uri.scheme != "file") return
-            val directory = uri.path?.let { File(it).parentFile } ?: return
-            if (directory.parentFile?.name == "lemma-uploads") directory.deleteRecursively()
+            uri.path?.let { path -> runCatching { StagedHandoffFiles.removeUpload(File(path)) } }
         }
 
         @JvmName("pick")
-        internal fun pick(activity: Activity, picker: Intent, result: (Boolean, List<Uri>) -> Unit) =
-            start(activity, Intent(activity, BrowserSystemActivity::class.java).putExtra(PICKER, picker), result = result)
+        internal fun pick(activity: Activity, picker: Intent, result: (Boolean, List<Uri>) -> Unit) {
+            val owner = try { StagedHandoffFiles.forProcess(activity.cacheDir).generation() }
+            catch (_: IOException) { result(false, emptyList()); return }
+            start(activity, Intent(activity, BrowserSystemActivity::class.java).putExtra(PICKER, picker)
+                .putExtra(HANDOFF_OWNER, owner), result = result)
+        }
 
         /** The caller closes the selection when it has finished reading or writing its stream. */
         @JvmName("pickDocument")
@@ -199,7 +201,7 @@ class BrowserSystemActivity : Activity() {
                 return
             }
             if (permissionsGranted(permissions, permissions.map(activity::checkSelfPermission).toIntArray())) {
-                result(true)
+                if (waitForFocus) afterWindowFocus(activity, result) else result(true)
                 return
             }
             val request = Intent(activity, BrowserSystemActivity::class.java).putExtra(PERMISSIONS, permissions)

@@ -59,7 +59,7 @@ public class LibraryDataTest {
                 assert {row[0] for row in db.execute('SELECT id FROM history_visits')} == {'older', 'future'}
                 db.executemany('INSERT INTO history_visits VALUES (?, ?, ?, ?)',
                     ((str(i), 'https://fixture.invalid/' + 'a'*4096 + str(i), 'Large history', i) for i in range(40000)))
-                page = db.execute(sys.argv[2], {'text': '', 'limit': 201, 'offset': 200}).fetchall()
+                page = db.execute(sys.argv[2], {'text': '', 'addressText': '', 'limit': 201, 'offset': 200}).fetchall()
                 assert len(page) == 201
                 assert db.execute(sys.argv[1], {'since': -(2**63), 'until': 2**63-1}).rowcount == 40002
                 assert db.execute('SELECT count(*) FROM history_visits').fetchone()[0] == 0

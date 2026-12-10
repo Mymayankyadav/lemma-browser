@@ -53,8 +53,8 @@ test('playback crosses only a subscribed exact session and must still match its 
   const context = vm.createContext({ ExtensionAPI: class {},
     ExtensionCommon: { EventManager: class { constructor(options) { this.options = options; }
       api() { return { addListener: callback => this.options.register({ async: callback }) }; } } },
-    ChromeUtils: { registerWindowActor(_name, { child }) {
-      assert.equal(child.events.play.mozSystemGroup, true);
+    ChromeUtils: { registerWindowActor(name, { child }) {
+      assert.equal(child.events[name === 'LemmaSiteCapture' ? 'play' : 'MozOpenDateTimePicker'].mozSystemGroup, true);
     }, importESModule: uri => {
       assert.equal(uri, 'resource://android/assets/lemma-site-data/capture-parent.sys.mjs');
       return { playbackListeners: listeners };

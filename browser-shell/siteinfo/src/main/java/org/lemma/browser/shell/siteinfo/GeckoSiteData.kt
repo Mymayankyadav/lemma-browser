@@ -22,6 +22,16 @@ internal object GeckoSiteData {
     fun observePlayback(runtime: GeckoRuntime, sessionId: String, onPlayback: (SitePlayback) -> Unit): AutoCloseable =
         readers.getOrPut(runtime) { Reader(runtime) }.observePlayback(sessionId, onPlayback)
 
+    fun observeAudibility(runtime: GeckoRuntime, sessionId: String, changed: (Boolean) -> Unit): AutoCloseable =
+        readers.getOrPut(runtime) { Reader(runtime) }.observeAudibility(sessionId, changed)
+
+    fun pickerStepBase(runtime: GeckoRuntime, sessionId: String, picker: JSONObject, result: (Double?) -> Unit) {
+        readers.getOrPut(runtime) { Reader(runtime) }.request(JSONObject()
+            .put("operation", "pickerStepBase").put("sessionId", sessionId).put("picker", picker)) { response ->
+            result((response?.opt("base") as? Number)?.toDouble()?.takeIf { it.isFinite() })
+        }
+    }
+
     fun safeBrowsingStatus(runtime: GeckoRuntime, onResult: (String?) -> Unit) {
         readers.getOrPut(runtime) { Reader(runtime) }.request(JSONObject().put("operation", "safeBrowsingStatus")) { message ->
             onResult(message?.optString("status"))
@@ -56,6 +66,8 @@ internal object GeckoSiteData {
         private var unavailable = false
         private val pending = mutableMapOf<Int, Query>()
         private val playback = mutableMapOf<String, (SitePlayback) -> Unit>()
+        private class AudibleObserver(val changed: (Boolean) -> Unit, var revision: Long = 0)
+        private val audibility = mutableMapOf<String, AudibleObserver>()
 
         init {
             runtime.webExtensionController.ensureBuiltIn(ROOT, EXTENSION_ID).accept({ extension ->
@@ -78,10 +90,15 @@ internal object GeckoSiteData {
                                     ready = true
                                     pending.values.forEach { port.postMessage(it.message) }
                                     playback.keys.forEach { watchMedia(it, true) }
+                                    audibility.keys.forEach { watchAudibility(it, true) }
                                     return
                                 }
                                 if (ready && message.optString("event") == "mediaStarted") {
                                     mediaStarted(message)
+                                    return
+                                }
+                                if (ready && message.optString("event") == "audibilityChanged") {
+                                    readAudibility(message.optString("sessionId"))
                                     return
                                 }
                                 val id = message.optInt("id", -1)
@@ -93,6 +110,7 @@ internal object GeckoSiteData {
                                 this@Reader.port = null
                                 ready = false
                                 pending.keys.toList().forEach { finish(it, null) }
+                                audibility.values.forEach { it.revision++; it.changed(false) }
                             }
                         })
                         port.postMessage(JSONObject().put("handshake", true))
@@ -108,6 +126,34 @@ internal object GeckoSiteData {
                 if (playback[sessionId] === onPlayback) {
                     playback.remove(sessionId)
                     if (ready) watchMedia(sessionId, false)
+                }
+            }
+        }
+
+        fun observeAudibility(sessionId: String, changed: (Boolean) -> Unit): AutoCloseable {
+            val observer = AudibleObserver(changed)
+            audibility[sessionId] = observer
+            if (ready) watchAudibility(sessionId, true)
+            return AutoCloseable {
+                if (audibility[sessionId] === observer) {
+                    audibility.remove(sessionId)
+                    if (ready) watchAudibility(sessionId, false)
+                }
+            }
+        }
+
+        private fun watchAudibility(sessionId: String, enabled: Boolean) {
+            request(JSONObject().put("operation", "watchAudibility").put("sessionId", sessionId).put("enabled", enabled)) {
+                if (enabled) readAudibility(sessionId)
+            }
+        }
+
+        private fun readAudibility(sessionId: String) {
+            val observer = audibility[sessionId] ?: return
+            val revision = ++observer.revision
+            request(JSONObject().put("operation", "audibility").put("sessionId", sessionId)) { response ->
+                if (audibility[sessionId] === observer && observer.revision == revision) {
+                    observer.changed(response?.opt("audible") == true)
                 }
             }
         }
