@@ -20,8 +20,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
+import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 
 import static org.junit.Assert.assertEquals;
@@ -349,6 +352,143 @@ public class LibraryDataTest {
 
         Collections.shuffle(visits, new Random(42));
         assertEquals(topicVisits(topics), topicVisits(HistoryTopic.group(visits)));
+    }
+
+    @Test public void historyTopicsSpanVisitPagesAndCountDistinctAddresses() throws Exception {
+        List<HistoryEntry> visits = new ArrayList<>();
+        for (int i = 0; i < 205; i++) {
+            visits.add(new HistoryEntry("orchid-" + i, "https://garden.invalid/" + (i % 204),
+                    "Orchid care " + i, 2L * i));
+        }
+        for (int i = 0; i < 201; i++) {
+            visits.add(new HistoryEntry("lunar-" + i, "https://moon.invalid/" + i,
+                    "Lunar orbit " + i, 2L * i + 1));
+        }
+        visits.add(new HistoryEntry("other", "https://other.invalid/", "Weather", -1));
+        HistoryDao dao = topicDao(visits);
+        HistoryTopic.Page first = dao.libraryHistoryTopicPage("", 200, 0);
+        HistoryTopic.Page second = dao.libraryHistoryTopicPage("", 200, 200);
+        HistoryTopic.Page last = dao.libraryHistoryTopicPage("", 200, 400);
+        assertEquals(List.of("Orchid care"), first.topics.stream().map(topic -> topic.title).toList());
+        assertEquals(204, first.topics.get(0).pageCount);
+        assertEquals(200, first.topics.get(0).entries.size());
+        assertEquals(List.of("Orchid care", "Lunar orbit"), second.topics.stream().map(topic -> topic.title).toList());
+        assertEquals(List.of(204, 201), second.topics.stream().map(topic -> topic.pageCount).toList());
+        assertEquals(List.of(5, 195), second.topics.stream().map(topic -> topic.entries.size()).toList());
+        assertEquals(List.of(201, 1), last.topics.stream().map(topic -> topic.pageCount).toList());
+        assertEquals(List.of(6, 1), last.topics.stream().map(topic -> topic.entries.size()).toList());
+        assertTrue(first.hasMore);
+        assertTrue(second.hasMore);
+        assertFalse(last.hasMore);
+        List<String> actual = List.of(first, second, last).stream().flatMap(page -> page.topics.stream())
+                .flatMap(topic -> topic.entries.stream()).map(entry -> entry.id).toList();
+        assertEquals(407, actual.size());
+        assertEquals(407, actual.stream().distinct().count());
+        assertEquals(HistoryTopic.group(visits).stream().flatMap(topic -> topic.entries.stream())
+                .map(entry -> entry.id).toList(), actual);
+        HistoryTopic.Page searched = dao.libraryHistoryTopicPage("ORCHID", 200, 200);
+        assertEquals(1, searched.topics.size());
+        assertEquals(204, searched.topics.get(0).pageCount);
+        assertEquals(5, searched.topics.get(0).entries.size());
+        assertFalse(searched.hasMore);
+        assertTrue(dao.libraryHistoryTopicPage("missing", 200, 0).topics.isEmpty());
+        assertTrue(dao.libraryHistoryTopicPage("", 200, 600).topics.isEmpty());
+        assertEquals(topicVisits(first.topics), topicVisits(dao.libraryHistoryTopicPage("", 200, -10).topics));
+    }
+
+    @Test public void historyTopicMembershipUsesVisitsBeyondTheVisiblePage() throws Exception {
+        List<HistoryEntry> visits = new ArrayList<>();
+        visits.add(new HistoryEntry("new", "https://garden.invalid/new", "Orchid care", 201));
+        for (int i = 1; i < 200; i++) {
+            visits.add(new HistoryEntry("filler-" + i, "https://filler-" + i + ".invalid/", "", i));
+        }
+        visits.add(new HistoryEntry("old", "https://garden.invalid/old", "Orchid care", 0));
+        HistoryDao dao = topicDao(visits);
+        HistoryTopic.Page first = dao.libraryHistoryTopicPage("", 200, 0);
+        assertEquals("Orchid care", first.topics.get(0).title);
+        assertEquals(2, first.topics.get(0).pageCount);
+        assertEquals(List.of("new", "old"), first.topics.get(0).entries.stream().map(entry -> entry.id).toList());
+        assertEquals(null, first.topics.get(1).title);
+        assertEquals(199, first.topics.get(1).pageCount);
+        assertTrue(first.hasMore);
+        HistoryTopic.Page last = dao.libraryHistoryTopicPage("", 200, 200);
+        assertEquals(1, last.topics.size());
+        assertEquals(199, last.topics.get(0).pageCount);
+        assertEquals(List.of("filler-1"), last.topics.get(0).entries.stream().map(entry -> entry.id).toList());
+        assertFalse(last.hasMore);
+    }
+
+    @Test public void historyTopicScanKeepsFortyThousandLongUrlsPaged() throws Exception {
+        String prefix = "https://fixture.invalid/" + "a".repeat(4096);
+        IntFunction<HistoryEntry> row = i -> new HistoryEntry("visit-" + i, prefix + "/" + i, "Large history", i);
+        var lookup = MethodHandles.privateLookupIn(HistoryDao.class, MethodHandles.lookup());
+        int[] scanned = {0};
+        HistoryDao dao = (HistoryDao) Proxy.newProxyInstance(HistoryDao.class.getClassLoader(),
+                new Class<?>[]{HistoryDao.class}, (proxy, method, args) -> {
+                    if (method.isDefault()) {
+                        return lookup.unreflectSpecial(method, HistoryDao.class).bindTo(proxy).invokeWithArguments(args);
+                    }
+                    return switch (method.getName()) {
+                        case "libraryHistoryPage", "libraryHistoryAfter" -> {
+                            assertEquals("", args[0]);
+                            int limit = (int) args[1];
+                            int offset = method.getName().equals("libraryHistoryPage") ? (int) args[2]
+                                    : 40_000 - Math.toIntExact((long) args[2]);
+                            assertTrue(limit <= 200);
+                            int count = Math.min(limit, 40_000 - offset);
+                            scanned[0] += count;
+                            yield IntStream.range(0, count).mapToObj(i -> row.apply(39_999 - offset - i)).toList();
+                        }
+                        case "visitsById" -> {
+                            List<?> ids = (List<?>) args[0];
+                            assertTrue(ids.size() <= 200);
+                            yield ids.stream().map(id -> row.apply(Integer.parseInt(((String) id).substring(6)))).toList();
+                        }
+                        default -> throw new AssertionError("Unexpected history operation " + method.getName());
+                    };
+                });
+        HistoryTopic.Page page = dao.libraryHistoryTopicPage("", 200, 200);
+        assertEquals(40_000, scanned[0]);
+        assertEquals(1, page.topics.size());
+        assertEquals("Large history", page.topics.get(0).title);
+        assertEquals(40_000, page.topics.get(0).pageCount);
+        assertEquals(200, page.topics.get(0).entries.size());
+        assertEquals("visit-39799", page.topics.get(0).entries.get(0).id);
+        assertTrue(page.topics.get(0).entries.get(0).address.startsWith(prefix));
+        assertTrue(page.hasMore);
+    }
+
+    private static HistoryDao topicDao(List<HistoryEntry> visits) throws IllegalAccessException {
+        var lookup = MethodHandles.privateLookupIn(HistoryDao.class, MethodHandles.lookup());
+        Comparator<HistoryEntry> order = Comparator.comparingLong((HistoryEntry row) -> row.visitedAt)
+                .reversed().thenComparing(row -> row.id);
+        return (HistoryDao) Proxy.newProxyInstance(HistoryDao.class.getClassLoader(),
+                new Class<?>[]{HistoryDao.class}, (proxy, method, args) -> {
+                    if (method.isDefault()) {
+                        return lookup.unreflectSpecial(method, HistoryDao.class).bindTo(proxy).invokeWithArguments(args);
+                    }
+                    return switch (method.getName()) {
+                        case "libraryHistoryPage" -> {
+                            String text = ((String) args[0]).toLowerCase(Locale.ROOT);
+                            yield visits.stream().filter(row -> row.title.toLowerCase(Locale.ROOT).contains(text)
+                                    || row.address.toLowerCase(Locale.ROOT).contains(text)).sorted(order)
+                                    .skip((int) args[2]).limit((int) args[1]).toList();
+                        }
+                        case "libraryHistoryAfter" -> {
+                            String text = ((String) args[0]).toLowerCase(Locale.ROOT);
+                            long beforeAt = (long) args[2];
+                            String beforeId = (String) args[3];
+                            yield visits.stream().filter(row -> (row.visitedAt < beforeAt
+                                    || row.visitedAt == beforeAt && row.id.compareTo(beforeId) > 0)
+                                    && (row.title.toLowerCase(Locale.ROOT).contains(text)
+                                    || row.address.toLowerCase(Locale.ROOT).contains(text)))
+                                    .sorted(order).limit((int) args[1]).toList();
+                        }
+                        case "visitsById" -> visits.stream().filter(row -> ((List<?>) args[0]).contains(row.id))
+                                .sorted(order).toList();
+                        default -> throw new AssertionError("Unexpected history operation " + method.getName());
+                    };
+                });
     }
 
     @Test public void roomMigrationAddsLibraryColumnsTablesAndIndices() {

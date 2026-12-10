@@ -8,6 +8,7 @@ import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.history.HistoryDatabase
 import org.lemma.browser.shell.history.HistoryEntry
 import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.HistoryTopic
 import org.lemma.browser.shell.library.B33LibraryUi
 import org.lemma.browser.shell.library.ClearBrowsingData
 import org.lemma.browser.shell.library.ClearDataRange
@@ -31,6 +32,13 @@ object B33LargeHistoryFixture {
             val pages = LinkedBlockingQueue<Int>()
             store.historyPage("", 200) { pages.add(it.getOrThrow().entries.size) }
             assertEquals(200, pages.poll(15, TimeUnit.SECONDS))
+            val topics = LinkedBlockingQueue<HistoryTopic.Page>()
+            store.historyTopicPage("", 200) { topics.add(it.getOrThrow()) }
+            val topicPage = checkNotNull(topics.poll(15, TimeUnit.SECONDS))
+            assertEquals(1, topicPage.topics.size)
+            assertEquals(40_000, topicPage.topics.single().pageCount)
+            assertEquals(200, topicPage.topics.single().entries.size)
+            assertTrue(topicPage.hasMore)
             val cleared = LinkedBlockingQueue<Int>()
             instrumentation.runOnMainSync {
                 val clear = ClearBrowsingData(store, { _, _, done -> done(Result.success(0)) }, { _, _ -> 0 })
@@ -43,7 +51,8 @@ object B33LargeHistoryFixture {
             B33DownloadFixture.control(activity, instrumentation, "Older visits", click = true)
             B33DownloadFixture.control(activity, instrumentation, "More options", click = true)
             B33DownloadFixture.control(activity, instrumentation, "Group by topic", click = true)
-            B33DownloadFixture.control(activity, instrumentation, "History page 2 · Topics on this page")
+            B33DownloadFixture.control(activity, instrumentation, "History page 2 · Topics across history")
+            B33DownloadFixture.control(activity, instrumentation, "Large history · 40000 pages")
             B33DownloadFixture.control(activity, instrumentation, "More options", click = true)
             B33DownloadFixture.control(activity, instrumentation, "Delete browsing data", click = true)
             assertEquals(40_000, cleared.poll(20, TimeUnit.SECONDS))

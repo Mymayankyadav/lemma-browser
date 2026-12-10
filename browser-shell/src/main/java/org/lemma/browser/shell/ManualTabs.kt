@@ -224,9 +224,15 @@ internal class ManualTabs(
         remove(ids.toSet(), record = false)
     }
 
-    private fun remove(ids: Set<String>, group: TabGroup? = null, record: Boolean = true): ClosedTabs? {
+    fun clearBrowsingData(ids: Collection<String>, allTime: Boolean) {
+        remove(ids.toSet(), record = false, clearRecent = allTime)
+    }
+
+    private fun remove(
+        ids: Set<String>, group: TabGroup? = null, record: Boolean = true, clearRecent: Boolean = false,
+    ): ClosedTabs? {
         val removed = snapshot.tabs.withIndex().filter { it.value.id in ids }
-        if (removed.isEmpty() && group == null) return null
+        if (removed.isEmpty() && group == null && !clearRecent) return null
         val remaining = snapshot.tabs.filterNot { it.id in ids }
         val replacement = if (remaining.isEmpty() && retainLastTab) fresh().tabs.single() else null
         val open = replacement?.let(::listOf) ?: remaining
@@ -242,6 +248,7 @@ internal class ManualTabs(
         val groups = snapshot.groups.filter { it.id !in affectedGroups || it.id in liveGroups }
         val undo = if (record) closed(removed, group, replacement?.id) else null
         val recent = when {
+            clearRecent -> emptyList()
             !retainLastTab || undo == null -> snapshot.recentlyClosed
             group != null || removed.size == 1 -> (listOf(undo) + snapshot.recentlyClosed).take(MAX_RECENTLY_CLOSED)
             else -> (removed.map { closed(listOf(it), null, replacement?.id) } + snapshot.recentlyClosed)
@@ -250,7 +257,7 @@ internal class ManualTabs(
         commit(snapshot.copy(tabs = open, selected = selected, groups = groups, recentlyClosed = recent))
         unusedReplacements.removeAll(ids)
         replacement?.let { unusedReplacements.add(it.id) }
-        if (undo != null) undoId = undo.id
+        if (clearRecent) undoId = null else if (undo != null) undoId = undo.id
         return undo
     }
 

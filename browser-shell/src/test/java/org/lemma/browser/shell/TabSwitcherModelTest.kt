@@ -268,6 +268,66 @@ class TabSwitcherModelTest {
         assertTrue(model.snapshot.recentlyClosed.isEmpty())
     }
 
+    @Test fun allTimeDeletionClearsRecentGroupsAndTheBatchUndoAcrossRestart() {
+        var saved: TabSnapshot? = null
+        val model = ManualTabs(retainLastTab = true, save = { _, next -> saved = next })
+        repeat(4) { model.open() }
+        val ids = model.snapshot.tabs.map(ManualTab::id)
+        val group = model.createGroup("Closed group", TabGroupColour.GREEN, ids.take(2))
+        val closedGroup = checkNotNull(model.closeGroup(group.id))
+        val batchUndo = checkNotNull(model.closeTabs(ids.drop(2).take(2)))
+        val oldRecent = model.snapshot.recentlyClosed
+        assertEquals(3, oldRecent.size)
+
+        model.clearBrowsingData(listOf(ids.last()), allTime = true)
+
+        assertTrue(model.snapshot.recentlyClosed.isEmpty())
+        assertTrue(model.snapshot.groups.isEmpty())
+        assertEquals(1, model.snapshot.tabs.size)
+        assertFalse(model.snapshot.tabs.single().id in ids)
+        assertFalse(model.restore(batchUndo))
+        assertFalse(model.restore(closedGroup))
+        oldRecent.forEach { assertFalse(model.restore(it)) }
+        val restarted = ManualTabs(restored = checkNotNull(saved), retainLastTab = true)
+        assertTrue(restarted.snapshot.recentlyClosed.isEmpty())
+        oldRecent.forEach { assertFalse(restarted.restore(it)) }
+    }
+
+    @Test fun allTimeDeletionClearsRecentEvenWithoutMatchingOpenTabs() {
+        val model = threeTabs()
+        val closed = checkNotNull(model.close("1"))
+        val open = model.snapshot.tabs
+        model.clearBrowsingData(emptyList(), allTime = true)
+        assertEquals(open, model.snapshot.tabs)
+        assertTrue(model.snapshot.recentlyClosed.isEmpty())
+        assertFalse(model.restore(closed))
+    }
+
+    @Test fun rangedDeletionPreservesEarlierRecentTabs() {
+        val model = threeTabs()
+        val closed = checkNotNull(model.close("1"))
+        model.clearBrowsingData(listOf("3"), allTime = false)
+        assertEquals(listOf("2"), model.snapshot.tabs.map(ManualTab::id))
+        assertEquals(listOf(closed), model.snapshot.recentlyClosed)
+        assertTrue(model.restore(closed))
+    }
+
+    @Test fun failedAllTimeSaveKeepsThePreviousSnapshotAndUndo() {
+        var fail = false
+        val model = ManualTabs(retainLastTab = true, save = { _, _ ->
+            if (fail) throw java.io.IOException("Synthetic persistence failure")
+        })
+        val closed = checkNotNull(model.close(checkNotNull(model.snapshot.selected)))
+        val before = model.snapshot
+        fail = true
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+            model.clearBrowsingData(before.tabs.map(ManualTab::id), allTime = true)
+        }
+        assertEquals(before, model.snapshot)
+        fail = false
+        assertTrue(model.restore(closed))
+    }
+
     @Test fun recentRestorePreservesAReplacementThatNavigatedBackToStart() {
         val model = ManualTabs(retainLastTab = true, startPage = START)
         val original = model.snapshot.tabs.single().id

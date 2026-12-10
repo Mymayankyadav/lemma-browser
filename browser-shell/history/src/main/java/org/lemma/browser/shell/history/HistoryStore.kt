@@ -56,7 +56,10 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         historyPage(text, 0) { finished(it.map { page -> page.entries }) }
 
     fun historyTopics(text: String, finished: (Result<List<HistoryTopic>>) -> Unit) =
-        historyPage(text, 0) { finished(it.map { page -> groupHistoryByTopic(page.entries) }) }
+        historyTopicPage(text, 0) { finished(it.map { page -> page.topics }) }
+
+    fun historyTopicPage(text: String, offset: Int, finished: (Result<HistoryTopic.Page>) -> Unit) =
+        query({ libraryHistoryTopicPage(text.trim(), HISTORY_PAGE_SIZE, offset.coerceAtLeast(0)) }, finished)
 
     fun historyPage(text: String, offset: Int, finished: (Result<LibraryHistoryPage>) -> Unit) =
         query({

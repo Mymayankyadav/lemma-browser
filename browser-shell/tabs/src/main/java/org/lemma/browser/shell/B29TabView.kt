@@ -2047,11 +2047,13 @@ class ManualTabView private constructor(
         check(!closed)
         val before = tabs.snapshot.tabs
         val removing = libraryTabTimes?.inWindow(before, since, until).orEmpty()
-        if (removing.isEmpty()) return 0
+        val allTime = since == Long.MIN_VALUE && until == Long.MAX_VALUE
+        if (removing.isEmpty() && !allTime) return 0
         if (tabs.snapshot.selected in removing) popups.firstOrNull()?.let(::dismissPopup)
         try {
-            // Use the tray's non-recording removal so deleted tabs cannot be reopened from Recently closed.
-            tabs.removeForPrivate(removing)
+            // Persist open-tab removal and the All-time restore-history purge together.
+            tabs.clearBrowsingData(removing, allTime)
+            if (allTime) clearUndo()
         } finally {
             val replacement = tabs.snapshot.tabs.singleOrNull()
             if (replacement != null && before.none { it.id == replacement.id }) {
