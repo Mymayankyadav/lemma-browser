@@ -18,8 +18,13 @@ const update = () => new Promise(resolve => setImmediate(resolve));
 test('the installed Watch extension excludes private tabs and upgrades the card-wide dim treatment', () => {
   for (const extension of [manifest, fixtureManifest]) {
     assert.equal(extension.incognito, 'not_allowed');
-    assert.equal(extension.version, '1.6');
   }
+  assert.equal(manifest.version, '1.6');
+  // ensureBuiltIn uses version to distinguish the loopback-only test manifest from the release asset.
+  assert.equal(fixtureManifest.version, '1.6.1');
+  assert.deepEqual(fixtureManifest.content_scripts[0].matches, [
+    'http://127.0.0.1/bf4-watch.html*', 'https://bf4-passkey.localhost/b35-live-results.html',
+  ]);
 });
 
 test('installed Watch scripts never queue per-input native messages without an attached view', async () => {

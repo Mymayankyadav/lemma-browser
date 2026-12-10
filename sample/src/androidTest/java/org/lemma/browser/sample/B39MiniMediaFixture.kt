@@ -15,7 +15,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import org.lemma.browser.core.ProfileManager
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.mini.MiniBrowserHost
 import org.lemma.browser.shell.mini.MiniBrowserView
@@ -103,8 +102,7 @@ internal object B39MiniMediaFixture {
         playFixtureAudio.run()
         val audio = awaitPlayingNotification(activity)
         val mini = instrumentation.onUi {
-            val root = activity.findViewById<ViewGroup>(android.R.id.content)
-            val shell = root.getChildAt(0) as ManualTabView
+            val shell = activity.tray
             val selection = checkNotNull(shell.selectedPersonalTab())
             val tab = checkNotNull(shell.personalTabForMini(selection.id))
             MiniBrowserView(activity, object : MiniBrowserHost {

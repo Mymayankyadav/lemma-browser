@@ -76,7 +76,10 @@ def trapCatalogue = tasks.register('trapCatalogue', Exec) {
     outputs.file(trapCatalogueFile)
     commandLine 'node', 'traps/device-catalogue.mjs', trapCatalogueFile.get().asFile.absolutePath
 }
-tasks.named('processResources') { from(trapCatalogue) }
+tasks.named('processResources') {
+    from(trapCatalogue)
+    from(rootProject.file('tests/secure-fill/fixtures/fill.html')) { into 'b35' }
+}
 
 tasks.withType(JavaExec).configureEach {
     javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
@@ -133,6 +136,13 @@ def paymentFixtureTest = tasks.register('paymentFixtureTest', Exec) {
     timeout.set(browserFixtureTimeout)
 }
 
+def passkeyDocumentationTest = tasks.register('passkeyDocumentationTest', Exec) {
+    group = 'verification'
+    description = 'Checks that B25 final-release evidence names existing JVM tests.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/b25/documentation.test.mjs'
+}
+
 def paymentLinksTest = tasks.register('paymentLinksTest', JavaExec) {
     group = 'verification'
     description = 'Checks payment URI validation and strips Android intent overrides.'
@@ -144,6 +154,37 @@ def paymentLinksTest = tasks.register('paymentLinksTest', JavaExec) {
 def pageMapManifest = rootProject.layout.projectDirectory.file('guard-extension/pagemap/lemma-page-map/manifest.json')
 def pageMapAssets = project(':browser-core').tasks.named('secureFillPageMapAssets')
 def bundledPageMap = pageMapAssets.flatMap { it.outputDirectory }.map { it.dir('lemma-page-map') }
+// B35 extends the already assembled B23/B34 map on its existing authenticated session port.
+// Keeping the projection in this lexical scope shares the document, node IDs and redaction proof.
+def drawingGeometry = rootProject.file('guard-extension/view/companion-drawing-geometry.js')
+pageMapAssets.configure {
+    inputs.file(drawingGeometry)
+    doLast {
+        def directory = outputDirectory.get().dir('lemma-page-map')
+        def addHook = { name, marker, replacement ->
+            def script = directory.file(name).asFile
+            def source = script.getText('UTF-8')
+            if (source.count(marker) != 1) throw new GradleException("Update the drawing hook in ${name}")
+            script.setText(source.replace(marker, replacement), 'UTF-8')
+        }
+        def exports = '  return { mediaInfo, mediaDownloadProof,'
+        addHook('page-map.js', exports, drawingGeometry.getText('UTF-8') + '\n  return { drawingGeometry, mediaInfo, mediaDownloadProof,')
+        // Only the internal geometry call requests placement. Every screenshot keeps B34's media masks.
+        addHook('page-map.js', 'function companionPlan(options) {', 'function companionPlan(options, forViewPlacement = false) {')
+        addHook('page-map.js', 'screenshotMask(null, undefined, { rect, media })',
+            'screenshotMask(null, undefined, { rect, media, forViewPlacement })')
+        addHook('page-map.js', 'const disclosedMedia = companion?.media === node;',
+            '''const disclosedMedia = companion?.media === node ||
+        (companion?.forViewPlacement === true && node.localName === 'img' && node.namespaceURI === 'http://www.w3.org/1999/xhtml');''')
+        def picker = "        case 'picker':"
+        addHook('bridge.js', picker, '''        case 'drawing-geometry':
+          data = await lemmaPageMap.drawingGeometry(() => {
+            if (shown && companionPort === port) postPageMessage(port, { event: 'drawing-invalidated' });
+          });
+          break;
+''' + picker)
+    }
+}
 def secureFillPageMapAssetsTest = tasks.register('secureFillPageMapAssetsTest') {
     group = 'verification'
     description = 'Checks version inheritance and the secure-fill scripts in the generated page-map assets.'
@@ -262,6 +303,22 @@ def watchAccessTest = tasks.register('watchAccessTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+def companionPageMapTest = tasks.register('companionPageMapTest', Exec) {
+    group = 'verification'
+    description = 'Exercises the Companion picker, outline and pixel redaction plan on synthetic pages.'
+    commandLine 'node', '--test', 'companion/page-map.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
+def companionDrawingTest = tasks.register('companionDrawingTest', Exec) {
+    group = 'verification'
+    description = 'Checks the packaged drawing geometry, field classification, scroll and reflow.'
+    dependsOn pageMapAssets
+    doFirst { environment 'B35_PAGE_MAP_DIR', bundledPageMap.get().asFile.absolutePath }
+    commandLine 'node', '--test', 'companion/drawn-fields.test.mjs', 'companion/drawing-geometry.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
 def collectionSignals = layout.buildDirectory.file('collect/signals.tsv')
 def collectionFixtureTest = tasks.register('collectionFixtureTest', Exec) {
     group = 'verification'
@@ -310,9 +367,10 @@ def b40Checks = [
 
 tasks.named('check') {
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
-        recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
+        recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, passkeyDocumentationTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
     dependsOn(watchViewTest, watchAccessTest, collectorCheck, mediaInfoTest)
+    dependsOn(companionPageMapTest, companionDrawingTest)
     dependsOn(b40Checks)
     dependsOn(provenanceJvmTest, provenanceFixtureTest)
 }
@@ -423,4 +481,12 @@ if (sampleProject.state.executed) {
     registerB40ScreenshotFixture()
 } else {
     sampleProject.afterEvaluate { registerB40ScreenshotFixture() }
+}
+
+// B35 keeps the drawing surface and the Companion bridge in their scoped feature roots.
+project(':browser-shell').plugins.withId('com.android.library') {
+    project(':browser-shell').android.sourceSets.main {
+        java.srcDirs(rootProject.file('browser-shell/marks/src/main/java'),
+            rootProject.file('browser-shell/companion/src/main/java'))
+    }
 }

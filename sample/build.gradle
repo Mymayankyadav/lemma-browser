@@ -25,6 +25,7 @@ android {
     testOptions { animationsDisabled = true }
     sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b1/androidTest'))
     sourceSets.androidTest.assets.srcDir(rootProject.file('spikes/b1/fixtures'))
+    sourceSets.androidTest.assets.srcDir(rootProject.file('testing/companion/fixtures'))
     sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b3/androidTest'))
     sourceSets.androidTest.assets.srcDir(rootProject.file('testing/provenance/fixtures'))
     sourceSets.androidTest.java.srcDir('src/sharedTest/java')
@@ -82,6 +83,12 @@ androidComponents.finalizeDsl { sample ->
 
 if (providers.gradleProperty('b2Shell').isPresent()) {
     apply from: rootProject.file('spikes/b2/shell.gradle')
+}
+
+// Consume the unchanged OS-L46 contract vectors from the Android fixture and the host check.
+android.sourceSets.androidTest {
+    java.srcDir(rootProject.file('tests/b35/kotlin'))
+    assets.srcDir(rootProject.file('tests/b35/fixtures'))
 }
 
 // Compile the B29 shell feature with the existing Room processor and dependencies.

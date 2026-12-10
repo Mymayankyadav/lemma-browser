@@ -18,7 +18,6 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.TextView
 import androidx.room.Room
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R as ShellR
 import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.HistoryDatabase
@@ -48,9 +47,7 @@ object B33LibraryFixture {
         val older = HistoryEntry("older-$suffix", "$address/older", "B33 earlier visit", now - 61 * 60_000L)
         val recent = HistoryEntry("recent-$suffix", "$address/recent", "B33 recent visit", now - 20 * 60_000L)
         val original = onMain(instrumentation) { Configuration(activity.resources.configuration) }
-        val browser = onMain(instrumentation) {
-            activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView
-        }
+        val browser = onMain(instrumentation) { activity.tray }
         val controls = Controls(instrumentation, activity)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -145,14 +142,36 @@ object B33LibraryFixture {
             await("Clickable $value") { clickVisible(value) }
         }
 
+        @Suppress("DEPRECATION")
         fun rowOptions(title: String) {
             val description = activity.getString(ShellR.string.library_row_options, title)
-            label(description)
-            val (width, height, minimum) = onMain(instrumentation) {
-                val view = descendants(libraryRoot()).first { it.isShown && it.contentDescription == description }
-                Triple(view.width, view.height, (48 * view.resources.displayMetrics.density).roundToInt())
+            var dimensions: Triple<Int, Int, Int>? = null
+            await(description) {
+                val control = find {
+                    it.isVisibleToUser && it.isClickable && it.contentDescription?.toString() == description
+                } ?: return@await false
+                try {
+                    dimensions = onMain(instrumentation) {
+                        // Accessibility node identity includes the window and source view. A screen
+                        // replacement or recycled ListView row must not supply another button's size.
+                        val button = WindowInspector.getGlobalWindowViews().asSequence()
+                            .mapNotNull { it.findViewById<ViewGroup>(ShellR.id.library_root) }
+                            .filter { it.isShown && it.hasWindowFocus() }
+                            .flatMap(::descendants).filterIsInstance<ImageButton>().firstOrNull { view ->
+                                if (!view.isShown || !view.isClickable ||
+                                    view.contentDescription?.toString() != description) return@firstOrNull false
+                                val node = view.createAccessibilityNodeInfo()
+                                try { node == control } finally { node.recycle() }
+                            } ?: return@onMain null
+                        Triple(button.width, button.height, (48 * button.resources.displayMetrics.density).roundToInt())
+                    }
+                } finally {
+                    control.recycle()
+                }
+                dimensions != null
             }
-            assertTrue("The row menu must be at least 48dp", width >= minimum && height >= minimum)
+            val (width, height, minimum) = checkNotNull(dimensions)
+            assertTrue("$description must be at least 48dp (measured ${width}x$height)", width >= minimum && height >= minimum)
         }
 
         fun assertAllTimeOnly(resource: Int) {
