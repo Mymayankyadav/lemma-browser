@@ -176,7 +176,7 @@ class ManualTabView private constructor(
     private var downloadReader: ((Uri, String) -> Unit)? = null
     private val memories = if (privateMode) null else MemoryInboxControls(activity)
     private val answers = if (privateMode) null else AttachedAskPanel(activity, ::navigate)
-    private val ask = if (privateMode) null else AskControls(activity, ::finishQuestion, ::sendQuestion)
+    private val ask = if (privateMode) null else AskControls(activity, { finishQuestion(it) }, ::sendQuestion)
     val browserPreferences = BrowserPreferences.from(activity)
     private val chromePreferences = BrowserChromePreferences(activity)
     private val fullscreen = BrowserFullscreen(activity, privateMode)
@@ -1232,15 +1232,18 @@ class ManualTabView private constructor(
 
     private fun sendQuestion(question: String) {
         if (closed || privateMode || !activity.hasWindowFocus()) return
-        answers?.send(question) { finishQuestion(question) }
+        answers?.send(question) {
+            if (finishQuestion(question)) {
+                attached?.browser?.view?.takeIf { it.isShown && it.hasWindowFocus() }?.requestFocus()
+            }
+        }
     }
 
-    private fun finishQuestion(question: String) {
-        if (!closed && omnibox.isShowing) {
-            val field = findViewById<EditText>(R.id.browser_address)
-            val draft = field?.text?.toString()?.removePrefix(ASK_PREFIX)?.trim()
-            if (draft == question) omnibox.dismiss()
-        }
+    private fun finishQuestion(question: String): Boolean {
+        if (closed || !omnibox.isShowing) return false
+        val field = findViewById<EditText>(R.id.browser_address)
+        val draft = field?.text?.toString()?.removePrefix(ASK_PREFIX)?.trim()
+        return draft == question && omnibox.dismiss()
     }
 
     private fun navigate(location: String) = navigate(location, checkInitialAttachment = false)
