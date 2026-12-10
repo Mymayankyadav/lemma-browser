@@ -25,7 +25,6 @@ import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
 import org.json.JSONObject
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.settings.AddressBarPosition
 import org.lemma.browser.shell.settings.AutoplayMode
 import org.lemma.browser.shell.settings.SecureDnsMode
@@ -245,7 +244,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val preferences = BrowserPreferences.from(activity)
         val key = BrowserPreferences.permissionExceptions(SitePermission.LOCATION)
         val previous = preferences[key]
-        val shell = onMain { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView }
+        val shell = onMain { activity.tray }
         try {
             onMain { preferences.set(key, previous.set(origin, PermissionState.ON)) }
             navigate(url, "B32 language fixture")
@@ -598,7 +597,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val preferences = BrowserPreferences.from(activity)
         val key = BrowserPreferences.AddressBar
         val previous = preferences[key]
-        val shell = onMain { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ManualTabView }
+        val shell = onMain { activity.tray }
         onMain { preferences.set(key, AddressBarPosition.BOTTOM) }
         try {
             assertPillPosition(AddressBarPosition.BOTTOM)
@@ -768,8 +767,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             val loads = fixture.autoplayLoads
             clickPageMenu(activity.getString(R.string.new_tab))
             onMain {
-                val content = activity.findViewById<ViewGroup>(android.R.id.content)
-                assertTrue((content.getChildAt(0) as ManualTabView).handleBack())
+                assertTrue(activity.tray.handleBack())
             }
             click("Menu")
             await("The new-tab menu did not open", 8_000) {
@@ -1039,8 +1037,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
 
     private fun enterAddress(url: String) {
         onMain {
-            val content = activity.findViewById<ViewGroup>(android.R.id.content)
-            (content.getChildAt(0) as ManualTabView).openOmnibox()
+            activity.tray.openOmnibox()
             val address = activity.findViewById<EditText>(R.id.browser_address)
             address.setText(url)
             address.onEditorAction(EditorInfo.IME_ACTION_GO)

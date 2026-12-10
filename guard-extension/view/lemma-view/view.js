@@ -213,7 +213,20 @@ const lemmaWatchView = (() => {
       if (!chipHost.isConnected) document.body.append(chipHost);
     }
 
-    async function read(isCurrent) {
+    function pageBounds([left, top, right, bottom], { pageLeft, pageTop }) {
+      return [left + pageLeft, top + pageTop, right + pageLeft, bottom + pageTop];
+    }
+
+    function liveBounds(card, view = lemmaPageMap.viewport()) {
+      // A card with an editor or embedded document cannot be offered to Live.
+      // The native host also checks its classified regions and protected surfaces.
+      const editors = 'input,textarea,select,[contenteditable],[role="textbox"],[role="searchbox"],iframe,frame,object,embed';
+      if (card.matches(editors) || card.querySelector(editors)) return null;
+      const bounds = lemmaPageMap.viewportRect(card, [], view);
+      return bounds && pageBounds(bounds, view);
+    }
+
+    async function read(isCurrent, forViewSteps) {
       const site = adapter();
       const [visible, full] = await Promise.all([
         lemmaPageMap.read({ scope: 'viewport' }),
@@ -224,6 +237,8 @@ const lemmaWatchView = (() => {
       const refs = new Map();
       const seen = new Set();
       const items = [];
+      const view = forViewSteps ? lemmaPageMap.viewport() : null;
+      const live = view ? new Map() : null;
       for (const map of [visible, full]) {
         for (const entry of map.elements) {
           if (items.length === maxSnapshotItems) break;
@@ -232,13 +247,19 @@ const lemmaWatchView = (() => {
           let card = site ? target?.node.closest(site.cards) : null;
           while (card && !cards.has(card)) card = card.parentElement?.closest(site.cards);
           if (!cards.has(card) || seen.has(card)) continue;
+          const bounds = view && liveBounds(card, view);
+          if (view && !bounds) continue;
           seen.add(card);
           refs.set(entry.ref, card);
-          items.push({ ref: entry.ref, name: entry.name, href: entry.href ?? null });
+          if (live) live.set(entry.ref, bounds);
+          items.push({ ref: entry.ref, name: entry.name, href: entry.href ?? null, ...(bounds && { bounds }) });
         }
       }
-      snapshot = { id: full.id, url: revision, refs };
-      return { snapshot: snapshot.id, items, untrusted: true };
+      snapshot = { id: full.id, url: revision, refs, live };
+      return {
+        snapshot: snapshot.id, items, untrusted: true,
+        ...(view && { view_bounds: pageBounds([0, 0, view.width, view.height], view) }),
+      };
     }
 
     function apply(command) {
@@ -246,6 +267,10 @@ const lemmaWatchView = (() => {
       const cards = new Set(results(adapter()));
       const items = command.items.map(ref => snapshot.refs.get(ref));
       if (!items.every(item => cards.has(item))) return false;
+      if (snapshot.live && (command.op === 'reorder' || items.some((item, index) => {
+        const current = liveBounds(item);
+        return !current || current.some((value, axis) => value !== snapshot.live.get(command.items[index])[axis]);
+      }))) return false;
       if (command.op === 'reorder') {
         const parent = items[0].parentElement;
         if (!items.every(item => item.parentElement === parent)) return false;
@@ -470,9 +495,9 @@ const lemmaWatchView = (() => {
       if (!ready) await settings;
       if (needsRestore()) await scheduleRestore();
       if (!isCurrent()) return;
-      if (message.type === 'read') {
+      if (message.type === 'read' || message.type === 'read-view-targets') {
         let data = false;
-        try { if (!needsRestore()) data = await read(isCurrent); }
+        try { if (!needsRestore()) data = await read(isCurrent, message.type === 'read-view-targets'); }
         catch { /* A failed read returns false while the session is current. */ }
         if (isCurrent()) respond(current, { request, data });
         return;

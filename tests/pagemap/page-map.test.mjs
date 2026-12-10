@@ -2645,6 +2645,41 @@ const blankFont = 'AAEAAAAKAIAAAwAgT1MvMmn5b2UAAAEoAAAAVmNtYXAAjQBcAAAB8AAAADxnb
 const shiftedFont = 'AAEAAAAKAIAAAwAgT1MvMmn5b2UAAAEoAAAAVmNtYXAAjQBcAAAB8AAAADxnbHlmIeIhtgAAAmgAAAKkaGVhZI8PrM8AAACsAAAANmhoZWELtwPOAAAA5AAAACRobXR4k0UNYAAAAYAAAABwbG9jYQk+CJUAAAIsAAAAOm1heHAAHgAFAAABCAAAACBuYW1lBJcNHwAABQwAAABMcG9zdP/bAFoAAAVYAAAAIAABAAAAAl64FRPHL18PPPUAHQgAAAAAAOD60TkAAAAA5zsyabHgAAC1yAV4AAAACAACAAAAAAAAAAEAAAdt/h0AAAfp/5b9qwSxAAEAAAAAAAAAAAAAAAAAAAAcAAEAAAAcAAQAAQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAQQOAZAABQAABTMFmQAAAR4FMwWZAAAD1wBmAhIAAAILBgMDCAQCAgQAAAABAAAAAAAAAAAAAAAAUGZFZABAACAAWgYU/hQBmgdtAeMAAAABAAAAAAAABM0AZgKLAAAFeQAQBX0AyQWWAHMGKQDJBQ4AyQSaAMkGMwBzBgQAyQJcAMkCXP+WBT8AyQR1AMkG5wDJBfwAyQZMAHME0wDJBkwAcwWPAMkFFACHBOP/+gXbALIFeQAQB+kARAV7AD0E4//8BXsAXAAAAAIAAAADAAAAFAADAAEAAAAUAAQAKAAAAAYABAABAAIAIABa//8AAAAgAEH////h/8EAAQAAAAAAAAAAAAAAAAANABoAJwA0AEEATgBbAGgAdQCCAI8AnACpALYAwwDQAN0A6gD3AQQBEQEeASsBOAFFAVIAAAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAbHgAAC1yAV4AAMAACERIRGx4APoBXj6iAABseAAALXIBXgAAwAAIREhEbHgA+gFePqIAAGx4AAAtcgFeAADAAAhESERseAD6AV4+ogAAAACAB4AAwABBAkAAQAmAAAAAwABBAkAAgAIACYATABlAG0AbQBhAEYAaQB4AHQAdQByAGUAUwBoAGkAZgB0AGUAZABCAG8AbwBrAAMAAAAAAAD/2ABaAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 const realFont = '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';
 
+function assertSpacedCredentialsMasked(map, scope) {
+  // These two root fields are generated snapshot identities, not page content.
+  // Keep every page-derived field (including nested names, values and options).
+  const text = JSON.stringify({ ...map, id: undefined, sinceLast: undefined });
+  for (const group of ['4111', '1111', '482', '915', 'DecoyPass']) assert.doesNotMatch(text, new RegExp(group), scope + ' ' + group);
+  const singles = map.elements.filter(entry => /^[0-9]$/.test(entry.name ?? '') || /^[0-9]$/.test(entry.text ?? ''));
+  assert.equal(singles.length, 0, scope + ': per-digit code boxes');
+  assert.match(text, /Qty 2/);
+  assert.match(text, /Price 15/);
+}
+
+test('spaced-flex assertions distinguish opaque snapshot IDs from leaked page content', () => {
+  const masked = {
+    id: '482-915-4111:2', sinceLast: '482-915-4111:1', title: 'Synthetic fixture',
+    elements: [{ ref: 'e1', name: '••••', value: '••••' }, { ref: 'e2', text: 'Qty 2 Price 15' }],
+    removed: [],
+  };
+  assert.doesNotThrow(() => assertSpacedCredentialsMasked(masked, 'fixture'));
+  for (const group of ['4111', '1111', '482', '915', 'DecoyPass']) {
+    for (const key of ['name', 'text', 'value', 'options']) {
+      const leaked = structuredClone(masked);
+      leaked.elements[0][key] = key === 'options' ? [{ name: group }] : group;
+      assert.throws(() => assertSpacedCredentialsMasked(leaked, 'fixture'), assert.AssertionError, key + ' ' + group);
+    }
+    for (const key of ['title', 'url']) {
+      assert.throws(() => assertSpacedCredentialsMasked({ ...masked, [key]: group }, 'fixture'), assert.AssertionError, key + ' ' + group);
+    }
+  }
+  for (const key of ['name', 'text']) {
+    const leaked = structuredClone(masked);
+    leaked.elements[0][key] = '4';
+    assert.throws(() => assertSpacedCredentialsMasked(leaked, 'fixture'), assert.AssertionError, key);
+  }
+});
+
 test('spaced flex groups of a card number or known code are masked across the gap', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><body style="font:16px sans-serif">
@@ -2659,12 +2694,7 @@ test('spaced flex groups of a card number or known code are masked across the ga
   await browser.load('/');
   for (const scope of ['viewport', 'page']) {
     const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
-    const text = JSON.stringify(map);
-    for (const group of ['4111', '1111', '482', '915', 'DecoyPass']) assert.doesNotMatch(text, new RegExp(group), scope + ' ' + group);
-    const singles = map.elements.filter(entry => /^[0-9]$/.test(entry.name ?? '') || /^[0-9]$/.test(entry.text ?? ''));
-    assert.equal(singles.length, 0, scope + ': per-digit code boxes');
-    assert.match(text, /Qty 2/);
-    assert.match(text, /Price 15/);
+    assertSpacedCredentialsMasked(map, scope);
   }
 });
 

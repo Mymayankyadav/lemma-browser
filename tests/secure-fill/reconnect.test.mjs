@@ -22,9 +22,13 @@ function renderer() {
   const ports = [];
   const reconnect = [];
   const nativeMessages = [];
-  let pagehide;
+  const pagehide = [];
   let requestId = 0;
-  function connectNative() {
+  function connectNative(app) {
+    if (app === 'lemma.companion') {
+      return { onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, disconnect() {} };
+    }
+    assert.equal(app, 'lemma.page_map');
     let receive;
     let detached;
     let connected = true;
@@ -66,7 +70,7 @@ function renderer() {
   let nativeWriteObserved;
   let afterWrite = () => {};
   const context = createContext({
-    window: { addEventListener(type, listener) { if (type === 'pagehide') pagehide = listener; } },
+    window: { addEventListener(type, listener) { if (type === 'pagehide') pagehide.push(listener); } },
     document, location, crypto: webcrypto, performance,
     setTimeout: callback => reconnect.push(callback),
     browser: { runtime: {
@@ -103,7 +107,7 @@ function renderer() {
   return {
     ports, field, nativeMessages,
     reconnect() { reconnect.shift()(); },
-    hide(isTrusted) { pagehide({ isTrusted }); },
+    hide(isTrusted) { for (const listener of pagehide) listener({ isTrusted }); },
     duringNativeEdit(callback) { afterWrite = callback; },
     prepare() {
       const result = ports[0].send('prepare', { kind: 'code', ref: 'e1', snapshot: 'read' }).reply();

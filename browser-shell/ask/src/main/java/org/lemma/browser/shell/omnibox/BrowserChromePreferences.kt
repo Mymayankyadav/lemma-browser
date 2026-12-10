@@ -13,7 +13,7 @@ enum class AddressBarPosition(val value: String) {
 }
 
 enum class ToolbarShortcut(val value: String) {
-    FORWARD("forward"), NEW_TAB("new_tab"), SHARE("share"), BOOKMARK("bookmark");
+    FORWARD("forward"), NEW_TAB("new_tab"), SHARE("share"), BOOKMARK("bookmark"), DRAW_TO_ASK("draw_to_ask");
 
     companion object {
         internal fun fromValue(value: String?): ToolbarShortcut = entries.firstOrNull { it.value == value } ?: FORWARD
