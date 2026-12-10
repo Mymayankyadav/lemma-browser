@@ -319,6 +319,73 @@ test('clearing an expired held-input ticket removes its fence and preserves a ne
   assert.equal(leases.size, 0);
 });
 
+test('a rejected sibling-frame gesture stays quarantined until its exact ticket is cleared', () => {
+  const location = new URL('https://fixture.test/');
+  const frames = [];
+  const timers = new Set();
+  let observer, boundary;
+  const doc = {
+    location, addEventListener() {}, querySelectorAll: () => frames,
+    lemmaInputBoundary: {
+      captures: () => true,
+      arm(check, reject) {
+        const armed = { check, reject };
+        boundary = armed;
+        return () => { if (boundary === armed) boundary = null; };
+      },
+    },
+  };
+  const node = {
+    localName: 'button', baseURI: location.href, matches: () => false, getAttribute: () => null,
+    getRootNode: () => doc,
+  };
+  doc.elementFromPoint = () => node;
+  const item = { node, frames: [] };
+  const input = runInNewContext(scripts.at(-1) + '\nlemmaPageInput;', {
+    document: doc, location, AbortController, Node: { ELEMENT_NODE: 1 },
+    MutationObserver: class {
+      constructor(callback) { this.deliver = callback; observer = this; }
+      observe() {}
+      disconnect() { this.disconnected = true; }
+    },
+    setTimeout(callback) { timers.add(callback); return callback; },
+    clearTimeout(callback) { timers.delete(callback); },
+    lemmaPageMap: {
+      currentTarget: () => item, viewport: () => ({ left: 0, top: 0 }), viewportRect: () => [10, 10, 40, 40],
+      roleOf: () => 'button', redactionSecrets: () => [], liveNames: () => () => 'Verified control', parentOf: () => null,
+    },
+    pagePrivacy: { ownerDocument: () => doc, sensitive: () => false, safeUrl: address => address, shadowTree: () => null },
+  });
+  const { ticket } = input.handle('input-prepare', { action: 'click', ref: 'b', snapshot: 'page' });
+  assert.ok(input.handle('input-validate', { ticket }));
+  const sibling = inert => ({
+    inert, nodeType: 1, isConnected: true, matches: () => true, querySelectorAll: () => [],
+  });
+  const inserted = sibling(false);
+  const authorInert = sibling(true);
+  frames.push(inserted, authorInert);
+  observer.deliver([{ type: 'childList', addedNodes: frames }]);
+  assert.equal(inserted.inert, true);
+  // A sibling now covers the old hit. The boundary rejects the stale input,
+  // but its release may still be queued, so rejection must not remove the fence.
+  doc.elementFromPoint = () => inserted;
+  assert.equal(boundary.check([node], doc, 'pointerdown'), false);
+  boundary.reject();
+  assert.equal(input.handle('input-hit', { ticket }), null);
+  assert.equal(input.handle('input-effect', { ticket }).effective, false);
+  assert.equal(inserted.inert, true);
+  input.handle('input-clear', { ticket: ticket + 1 });
+  assert.equal(inserted.inert, true);
+  assert.ok(boundary);
+  assert.equal(observer.disconnected, undefined);
+  input.handle('input-clear', { ticket });
+  assert.equal(inserted.inert, false);
+  assert.equal(authorInert.inert, true);
+  assert.equal(boundary, null);
+  assert.equal(observer.disconnected, true);
+  assert.equal(timers.size, 0);
+});
+
 test('input proofs reject stale and sensitive targets and distinguish actual browser input from script effects', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, { '/': html }, [...scripts, 'const editorEvents = [];']);
   await browser.load('/');
@@ -623,9 +690,17 @@ test('the input fence covers a sibling frame loaded after validation and permits
     frame.onload = resolve;
     document.body.append(frame);
   })`);
+  assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), true);
   await tap(top.proof);
   const frameEvents = () => browser.evaluate("document.querySelector('iframe').contentWindow.trustedEvents");
   assert.deepEqual(await frameEvents(), []);
+  assert.deepEqual(await call('input-effect', { ticket: top.ticket }), { effective: false });
+  assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), true);
+  // GeckoDriveBrowser clears the exact ticket when the refused operation ends.
+  // Until then, keep rejecting any queued continuation of the stale gesture.
+  await call('input-clear', { ticket: top.ticket + 1 });
+  assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), true);
+  await call('input-clear', { ticket: top.ticket });
   assert.equal(await browser.evaluate("document.querySelector('iframe').inert"), false);
   const framed = await validate('Frame control');
   await tap(framed.proof);
