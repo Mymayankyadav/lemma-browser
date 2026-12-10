@@ -273,8 +273,15 @@ object B36MediaFixture {
                             val item = media?.optJSONObject(index)
                             "${item?.optString("type")}/${item?.optString("kind")}/frameMatches=${item?.optString("frame") == field(document, "address")}"
                         }
+                        val stage = when (val value = data.optString("stage")) {
+                            "actor-unregistered", "missing-tab-context", "missing-sender-frame", "missing-frame-global",
+                            "unexpected-child-response", "wrong-child-extension", "wrong-child-request", "missing-extension-child",
+                            "missing-child-document", "private-document-guard", "missing-content-context", "missing-content-sandbox",
+                            "bound" -> value
+                            else -> "unreported"
+                        }
                         replies.add("request=${data.optLong("request")}, ok=${data.optBoolean("ok")}, " +
-                            "reason=${data.optString("reason")}, error=${data.optString("error")}, " +
+                            "reason=${data.optString("reason")}, stage=$stage, error=${data.optString("error")}, " +
                             "line=${data.optString("line")}, entries=$entries")
                     }
 

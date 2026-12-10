@@ -1,6 +1,7 @@
 [{ "namespace": "lemmaOwnerMenu", "functions": [
   { "name": "initialize", "type": "function", "parameters": [] },
   { "name": "bindMedia", "type": "function", "async": true, "parameters": [
-    { "name": "tabId", "type": "integer" }, { "name": "frameId", "type": "number" }
+    { "name": "tabId", "type": "integer" }, { "name": "frameId", "type": "number" },
+    { "name": "trace", "type": "boolean", "optional": true }
   ] }
 ] }]

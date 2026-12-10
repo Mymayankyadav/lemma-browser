@@ -26,6 +26,8 @@ All five B31 cases passed together on `54b8ff11`, including the six real zoom me
 
 On `30dcbe5a`, the fullscreen answer, Hindi/PDF, authenticated download retry, notification-denied Library controls and native-home history cases all passed together on API 35, with zero skips. The run exercises the PDF Save before the two B33 cases on the same installation. [Five API 35 cases](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48465249220/job/148875551165)
 
+On `a7ae9170`, the full suite ran all 199 device cases with zero skips. The five earlier fullscreen, Reader, download and history failures passed. Only `testB36MediaSaveOptions` failed, on the first paused direct MP4. A focused trace confirmed the real page retained its session, address and navigation revision. Its native port received the request, then reported that Gecko declined to bind the media command. [Full device results](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48466362394/job/148879350717) · [Native reply](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48469371309/job/148889453419)
+
 | Member | PR | Member head |
 | --- | --- | --- |
 | BB42 · Payment handover race | #44 | 6b34def |

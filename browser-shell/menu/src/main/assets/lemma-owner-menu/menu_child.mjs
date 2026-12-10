@@ -253,24 +253,32 @@ function imagePageMap(node, document) {
 
 export class LemmaOwnerMenuChild extends JSWindowActorChild {
   receiveMessage({ name, data }) {
-    if (data !== EXTENSION || (name !== 'BindMedia' && name !== 'MediaFrame')) return false;
+    const trace = data?.trace === true;
+    if (trace) data = data.extension;
+    const result = (bound, stage) => trace ? { bound, stage } : bound;
+    if (data !== EXTENSION) return result(false, 'wrong-child-extension');
+    if ((name !== 'BindMedia' && name !== 'MediaFrame') || (trace && name !== 'BindMedia')) {
+      return result(false, 'wrong-child-request');
+    }
     const extension = ExtensionProcessScript.getExtensionChild(EXTENSION);
-    return Boolean(extension && this.bindMedia(extension, name === 'MediaFrame'));
+    return extension ? this.bindMedia(extension, name === 'MediaFrame', result) : result(false, 'missing-extension-child');
   }
 
-  bindMedia(extension, mediaFrame = false) {
+  bindMedia(extension, mediaFrame = false, result = bound => bound) {
     const window = this.contentWindow;
     const document = window?.document;
-    if (document?.nodePrincipal?.originAttributes?.privateBrowsingId !== 0) return false;
+    if (!document) return result(false, 'missing-child-document');
+    if (document.nodePrincipal?.originAttributes?.privateBrowsingId !== 0) return result(false, 'private-document-guard');
     const context = extension.getContext(window);
-    if (!context?.sandbox) return false;
+    if (!context) return result(false, 'missing-content-context');
+    if (!context.sandbox) return result(false, 'missing-content-sandbox');
     const sandbox = Cu.waiveXrays(context.sandbox);
     if (mediaFrame) {
-      if (window !== window.top) return false;
+      if (window !== window.top) return result(false, 'not-top-document');
       // The child may discover media before the top document's content script has run.
       sandbox.lemmaOwnerMediaRootNeeded = true;
       sandbox.lemmaOwnerMediaRootReady?.();
-      return true;
+      return result(true, 'bound');
     }
     if (!Object.hasOwn(sandbox, 'lemmaOwnerMediaCommand')) {
       Cu.exportFunction((json, callback) => {
@@ -282,7 +290,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
           : { ok: false }));
       }, sandbox, { defineAs: 'lemmaOwnerMediaCommand' });
     }
-    return true;
+    return result(true, 'bound');
   }
 
   handleEvent(event) {

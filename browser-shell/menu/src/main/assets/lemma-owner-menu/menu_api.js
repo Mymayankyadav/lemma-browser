@@ -23,14 +23,19 @@ this.lemmaOwnerMenu = class extends ExtensionAPI {
         this.resources.setSubstitution(this.resource, null);
         throw error;
       }
-    }, bindMedia: async (tabId, frameId) => {
-      if (!this.registered) return false;
+    }, bindMedia: async (tabId, frameId, trace = false) => {
+      const declined = stage => trace ? { bound: false, stage } : false;
+      if (!this.registered) return declined('actor-unregistered');
       const top = this.extension.tabManager.get(tabId).browser.browsingContext;
       // Gecko gives extension subframes their browsing-context ID; resolve only inside the sender's tab.
       const frame = frameId === 0 ? top : top.getAllBrowsingContextsInSubtree().find(context => context.id === frameId);
-      if (!frame?.currentWindowGlobal) return false;
+      if (!frame) return declined(frameId === 0 ? 'missing-tab-context' : 'missing-sender-frame');
+      if (!frame.currentWindowGlobal) return declined('missing-frame-global');
       if (frame !== top) top.currentWindowGlobal?.getActor(ACTOR).sendAsyncMessage('MediaFrame', this.extension.id);
-      return frame.currentWindowGlobal.getActor(ACTOR).sendQuery('BindMedia', this.extension.id);
+      const actor = frame.currentWindowGlobal.getActor(ACTOR);
+      if (!trace) return actor.sendQuery('BindMedia', this.extension.id);
+      const result = await actor.sendQuery('BindMedia', { trace: true, extension: this.extension.id });
+      return typeof result?.bound === 'boolean' ? result : declined('unexpected-child-response');
     } } };
   }
 
