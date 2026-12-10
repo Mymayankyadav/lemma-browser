@@ -507,7 +507,7 @@ internal class OmniboxOverlay(
             field.selectionStart != raw.length || field.selectionEnd != raw.length ||
             BaseInputConnection.getComposingSpanStart(field.text) >= 0
         ) return
-        val next = completeInline(raw, query, sections) ?: return
+        val next = completeInline(raw, query, sections, currentTabId()) ?: return
         completion = next
         setField(next.text, next.suffixStart, next.text.length)
     }

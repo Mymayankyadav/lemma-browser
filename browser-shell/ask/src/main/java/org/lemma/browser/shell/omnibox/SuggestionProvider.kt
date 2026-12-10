@@ -61,8 +61,10 @@ internal fun omniboxQuery(input: String, chip: SuggestionScope = SuggestionScope
 
 internal data class InlineCompletion(val text: String, val suffixStart: Int, val address: String)
 
-internal fun completeInline(input: String, query: OmniboxQuery, groups: List<SuggestionSection>): InlineCompletion? {
+internal fun completeInline(input: String, query: OmniboxQuery, groups: List<SuggestionSection>, currentTabId: String? = null): InlineCompletion? {
     if (query.scope != SuggestionScope.ALL || query.text != input || input.isEmpty() || input.any(Char::isWhitespace)) return null
+    val typedAddress = (addressBarInput(input, navigateSingleLabel = true) as? AddressBarInput.Web)?.address
+    if (typedAddress != null && matchingOtherTab(typedAddress, groups, currentTabId) != null) return null
     return groups.asSequence()
         .filter { it.group == SuggestionGroup.TABS || it.group == SuggestionGroup.LIBRARY }
         .flatMap { it.rows.asSequence() }
@@ -121,11 +123,7 @@ internal fun submitOmnibox(
     if (completion != null) return OmniboxSubmission.Open(SuggestionAction.Navigate(completion.address))
     // Reuse an exact open-tab match. Other suggestions must not divert an explicitly typed URL.
     if (query.scope == SuggestionScope.ALL && input is AddressBarInput.Web) {
-        val address = tabMatchAddress(input.address)
-        val existingTab = groups.asSequence().filter { it.group == SuggestionGroup.TABS }
-            .flatMap { it.rows.asSequence() }.map(Suggestion::action)
-            .filterIsInstance<SuggestionAction.SwitchTab>()
-            .firstOrNull { it.tabId != currentTabId && address != null && it.address?.let(::tabMatchAddress) == address }
+        val existingTab = matchingOtherTab(input.address, groups, currentTabId)
         return OmniboxSubmission.Open(existingTab ?: SuggestionAction.Navigate(input.address))
     }
     if (input != AddressBarInput.Empty || query.scope != SuggestionScope.ALL) {
@@ -140,6 +138,14 @@ internal fun submitOmnibox(
         AddressBarInput.Empty -> OmniboxSubmission.Ignore
         AddressBarInput.Invalid -> OmniboxSubmission.Invalid
     }
+}
+
+private fun matchingOtherTab(address: String, groups: List<SuggestionSection>, currentTabId: String?): SuggestionAction.SwitchTab? {
+    val target = tabMatchAddress(address) ?: return null
+    return groups.asSequence().filter { it.group == SuggestionGroup.TABS }
+        .flatMap { it.rows.asSequence() }.map(Suggestion::action)
+        .filterIsInstance<SuggestionAction.SwitchTab>()
+        .firstOrNull { it.tabId != currentTabId && it.address?.let(::tabMatchAddress) == target }
 }
 
 internal fun tabMatchAddress(address: String) = webAddress(address)?.let { uri ->

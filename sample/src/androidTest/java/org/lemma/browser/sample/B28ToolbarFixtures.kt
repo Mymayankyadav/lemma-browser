@@ -367,7 +367,10 @@ object B28ToolbarFixtures {
         assertTrue("The fixture needs two different tabs", first != second)
         instrumentation.onMain {
             shell(activity).openOmnibox()
-            activity.findViewById<EditText>(R.id.browser_address).setText(CATALOGUE.removeSuffix("/"))
+            activity.findViewById<EditText>(R.id.browser_address).apply {
+                setText(CATALOGUE)
+                setSelection(length())
+            }
         }
         await(instrumentation, "The matching open tab was not offered") {
             descendants(activity.findViewById(R.id.omnibox_suggestion_rows)).any {
@@ -375,6 +378,8 @@ object B28ToolbarFixtures {
             }
         }
         instrumentation.onMain {
+            assertEquals("An exact tab match must not receive the longer book URL as an inline suffix",
+                CATALOGUE, activity.findViewById<EditText>(R.id.browser_address).text.toString())
             activity.findViewById<EditText>(R.id.browser_address).onEditorAction(EditorInfo.IME_ACTION_GO)
         }
         await(instrumentation, "Enter in All loaded the address instead of switching to its existing tab") {

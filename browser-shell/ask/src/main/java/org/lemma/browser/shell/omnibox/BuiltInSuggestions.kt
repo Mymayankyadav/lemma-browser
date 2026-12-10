@@ -107,7 +107,8 @@ internal class TabSuggestions(private val tabs: List<OmniboxTab>, private val pr
     override val scope = SuggestionScope.TABS
 
     override suspend fun suggest(query: String, limit: Int): List<Suggestion> {
-        val target = (addressBarInput(query) as? AddressBarInput.Web)?.address?.let(::tabMatchAddress)
+        val target = (addressBarInput(query, navigateSingleLabel = query.none(Char::isWhitespace)) as? AddressBarInput.Web)
+            ?.address?.let(::tabMatchAddress)
         return tabs.asSequence()
             .filter { it.privateMode == privateMode }
             .mapNotNull { tab ->

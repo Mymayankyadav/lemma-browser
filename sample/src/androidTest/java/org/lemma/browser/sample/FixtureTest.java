@@ -1883,7 +1883,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             clickTabControl("Close find");
 
             clickTabControl("New tab");
-            enterAddress(activity, tools);
+            pasteAddressInCurrentTab(activity, tools);
             awaitManualTitle(activity, "Mobile fixture load 1");
         });
     }

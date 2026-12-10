@@ -4,6 +4,7 @@ package org.lemma.browser.shell.omnibox
 import android.net.NetworkCapabilities
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -180,6 +181,42 @@ class SuggestionEngineTest {
                     submitOmnibox(omniboxQuery(typed), groups = groups, currentTabId = "current-tab"))
             }
         }
+    }
+
+    @Test fun exactOpenTabSuppressesInlineFromLongerAddressesButPartialInputsStillComplete() {
+        for (open in listOf("https://orchids.invalid/", "https://orchids.invalid:443/")) {
+            val provider = TabSuggestions(listOf(
+                OmniboxTab("another-tab", open, "Orchids"),
+                OmniboxTab("current-tab", "https://orchids.invalid/book", "Book"),
+            ), privateMode = false)
+            for (typed in listOf("https://orchids.invalid/", "https://orchids.invalid", "orchids.invalid", "https://orchids.invalid:443/")) {
+                val query = omniboxQuery(typed)
+                val rows = runImmediate { provider.suggest(typed, 6) }
+                val groups = listOf(SuggestionSection(SuggestionGroup.TABS, rows))
+                val inline = completeInline(typed, query, groups, currentTabId = "current-tab")
+                assertNull("$typed already matches another tab; a longer row must not replace it", inline)
+                assertEquals(OmniboxSubmission.Open(SuggestionAction.SwitchTab("another-tab", open)),
+                    submitOmnibox(query, inline, groups, currentTabId = "current-tab"))
+            }
+        }
+        val intranet = TabSuggestions(listOf(
+            OmniboxTab("another-tab", "https://intranet/", "Intranet"),
+            OmniboxTab("current-tab", "https://intranet-tools/", "Tools"),
+        ), false)
+        val intranetQuery = omniboxQuery("intranet")
+        val intranetGroups = listOf(SuggestionSection(SuggestionGroup.TABS, runImmediate { intranet.suggest("intranet", 6) }))
+        val intranetInline = completeInline("intranet", intranetQuery, intranetGroups, currentTabId = "current-tab")
+        assertNull("A complete single-label host must not expand to another host", intranetInline)
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.SwitchTab("another-tab", "https://intranet/")),
+            submitOmnibox(intranetQuery, intranetInline, intranetGroups, currentTabId = "current-tab"))
+
+        val provider = TabSuggestions(listOf(OmniboxTab("another-tab", "https://orchids.invalid/", "Orchids")), false)
+        val query = omniboxQuery("orch")
+        val groups = listOf(SuggestionSection(SuggestionGroup.TABS, runImmediate { provider.suggest(query.text, 6) }))
+        val inline = completeInline(query.text, query, groups, currentTabId = "current-tab")
+        assertEquals(InlineCompletion("orchids.invalid", 4, "https://orchids.invalid"), inline)
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate("https://orchids.invalid")),
+            submitOmnibox(query, inline, groups, currentTabId = "current-tab"))
     }
 
     @Test fun groupedVerificationCodesNeverReachTheWebProvider() {
