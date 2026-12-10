@@ -107,6 +107,26 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                 B38CitedSourcesFixture.run(activity, getInstrumentation(), false));
     }
 
+    public void testBB55CitedSourcesKeepPickerAfterGroupsAreDisabled() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.disableAfterOpen(activity, getInstrumentation()));
+    }
+
+    public void testBB55CitedSourcesSurviveCloseAndUndoBeforeAndAfterReading() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.closeAndUndo(activity, getInstrumentation()));
+    }
+
+    public void testBB55FullPersonalCapacityPreservesEveryExistingTab() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.fullCapacity(activity, getInstrumentation()));
+    }
+
+    public void testBB55StoppedResearchKeepsReportAndSourcesActions() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B38CitedSourcesFixture.stoppedReport(activity, getInstrumentation()));
+    }
+
     public void testB38QueuedResearchRechecksApprovalBeforeServiceRead() {
         org.lemma.browser.guard.ResearchAuthorizationFixture.run(getInstrumentation().getTargetContext(), getInstrumentation());
     }

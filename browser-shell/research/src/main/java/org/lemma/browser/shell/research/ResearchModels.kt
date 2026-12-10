@@ -51,7 +51,10 @@ data class ResearchProgress(
     val citedUrls: List<String> = emptyList(),
     val currentSourceUrl: String? = null,
     val lastSourceUrl: String? = null,
-)
+) {
+    val hasReport: Boolean get() = readerRef != null &&
+        (state == ResearchState.DONE || state == ResearchState.STOPPED)
+}
 
 /** Only a source which passed screening includes public text. */
 data class ResearchSourceRead(val source: ResearchSource, val publicText: String?)
@@ -125,6 +128,8 @@ interface ResearchRunCommands {
     fun fail(): Boolean
     fun pause(): Boolean
     fun stop(): Boolean
+    /** Stop work while retaining an existing report, validated against this run's approved sources. */
+    fun stopWithReport(readerRef: String, citedUrls: List<String>): Boolean
 }
 
 /** The owner host starts and controls their Claude session. Calls must return promptly. */

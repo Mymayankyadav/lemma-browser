@@ -233,6 +233,16 @@ class ResearchRunController(
         override fun pause(): Boolean = pause(run, ResearchPauseReason.OWNER, notifyTransport = false)
 
         override fun stop(): Boolean = terminate(run, ResearchState.STOPPED, notifyTransport = false)
+
+        override fun stopWithReport(readerRef: String, citedUrls: List<String>): Boolean {
+            scheduler.requireCurrentThread()
+            if (!active(run)) return false
+            // A stale or untrusted report must never turn Stop into permission to keep working.
+            val citations = reportCitations(run, readerRef, citedUrls)
+            run.readerRef = readerRef.takeIf { citations != null }
+            run.citedUrls = citations.orEmpty()
+            return terminate(run, ResearchState.STOPPED, notifyTransport = false)
+        }
     }
 
     private fun enqueue(run: Run, raw: String, usedFor: String?, allowPaused: Boolean,
@@ -397,21 +407,24 @@ class ResearchRunController(
 
     private fun finish(run: Run, readerRef: String, citedUrls: List<String>): Boolean {
         scheduler.requireCurrentThread()
-        if (!running(run) || run.pending != null || run.queued.isNotEmpty() || run.ownerSources.isNotEmpty() ||
-            !REPORT_ID.matches(readerRef)
-        ) return false
-        if (citedUrls.size > run.request.depth.pages) return false
-        val citations = linkedSetOf<String>()
-        for (url in citedUrls) {
-            val canonical = sitePolicy.sourceUrl(url) ?: return false
-            if (!permitted(run, canonical)) return false
-            if (run.cached[canonical]?.source?.status != ResearchSourceStatus.READ) return false
-            citations.add(canonical)
-        }
+        if (!running(run) || run.pending != null || run.queued.isNotEmpty() || run.ownerSources.isNotEmpty()) return false
+        val citations = reportCitations(run, readerRef, citedUrls) ?: return false
         run.phase = ResearchPhase.WRITING
-        run.citedUrls = citations.toList()
+        run.citedUrls = citations
         run.readerRef = readerRef
         return terminate(run, ResearchState.DONE, notifyTransport = false)
+    }
+
+    private fun reportCitations(run: Run, readerRef: String, citedUrls: List<String>): List<String>? {
+        if (!REPORT_ID.matches(readerRef) || citedUrls.size > run.request.depth.pages) return null
+        val citations = linkedSetOf<String>()
+        for (url in citedUrls) {
+            val canonical = sitePolicy.sourceUrl(url) ?: return null
+            if (!permitted(run, canonical)) return null
+            if (run.cached[canonical]?.source?.status != ResearchSourceStatus.READ) return null
+            citations.add(canonical)
+        }
+        return citations.toList()
     }
 
     private fun terminate(run: Run, state: ResearchState, notifyTransport: Boolean): Boolean {

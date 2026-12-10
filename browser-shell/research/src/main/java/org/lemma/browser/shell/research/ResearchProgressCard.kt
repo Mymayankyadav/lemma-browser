@@ -195,7 +195,7 @@ class ResearchProgressCard(
         skip.isEnabled = progress.currentSourceUrl != null || progress.lastSourceUrl != null
         pause.visibility = if (paused) GONE else VISIBLE
         resume.visibility = if (paused) VISIBLE else GONE
-        val reportReady = progress.state == ResearchState.DONE && progress.readerRef != null
+        val reportReady = progress.hasReport
         report.visibility = if (reportReady) VISIBLE else GONE
         reportSources.visibility = if (reportReady && progress.citedUrls.isNotEmpty()) VISIBLE else GONE
     }

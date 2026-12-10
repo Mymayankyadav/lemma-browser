@@ -101,6 +101,31 @@ class ResearchContractAdapterTest {
         assertNull(host.updates)
     }
 
+    @Test fun forwardsStoppedCoreFixtureWithItsExistingReport() {
+        val fixture = fixtures("valid").last()
+        val host = RecordingHost()
+        val run = RecordingRun()
+        ResearchContractAdapter(host).start(RUN_ID, ResearchRequest(
+            "Question", depth = ResearchDepth.QUICK, visibility = ResearchVisibility.BACKGROUND,
+        ), run)
+        assertTrue(requireNotNull(host.updates).accept(fixture))
+        assertTrue(run.stopped)
+        assertEquals(REPORT_ID to listOf(CITED_URL), run.stoppedReport)
+        assertNull(run.finished)
+    }
+
+    @Test fun stoppedSnapshotWithoutAReportStillUsesPlainStop() {
+        val host = RecordingHost()
+        val run = RecordingRun()
+        ResearchContractAdapter(host).start(RUN_ID, ResearchRequest(
+            "Question", depth = ResearchDepth.QUICK, visibility = ResearchVisibility.BACKGROUND,
+        ), run)
+        assertTrue(requireNotNull(host.updates).accept(fixtures("valid").last() - "report"))
+        assertTrue(run.stopped)
+        assertNull(run.stoppedReport)
+        assertNull(run.finished)
+    }
+
     private fun fixtures(kind: String): List<Map<Any?, Any?>> {
         val stream = requireNotNull(javaClass.getResourceAsStream("/research/research-run.fixtures.json"))
         return stream.bufferedReader().use { reader ->
@@ -132,6 +157,8 @@ class ResearchContractAdapterTest {
 
     private class RecordingRun : ResearchRunCommands {
         var finished: Pair<String, List<String>>? = null
+        var stoppedReport: Pair<String, List<String>>? = null
+        var stopped = false
         var failed = false
         var phase: ResearchPhase? = null
 
@@ -143,7 +170,15 @@ class ResearchContractAdapterTest {
         }
         override fun note(url: String, usedFor: String): Boolean = error("Unexpected note command")
         override fun pause(): Boolean = error("Unexpected pause command")
-        override fun stop(): Boolean = error("Unexpected stop command")
+        override fun stop(): Boolean {
+            stopped = true
+            return true
+        }
+
+        override fun stopWithReport(readerRef: String, citedUrls: List<String>): Boolean {
+            stoppedReport = readerRef to citedUrls
+            return stop()
+        }
 
         override fun finish(readerRef: String, citedUrls: List<String>): Boolean {
             finished = readerRef to citedUrls

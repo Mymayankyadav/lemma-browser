@@ -158,6 +158,80 @@ class ResearchOwnerActionsTest {
         assertEquals(urls, reads)
     }
 
+    @Test fun stoppedReportKeepsReaderAndSourcesActionsWithoutResumingWork() {
+        val host = TestResearchHost()
+        val reads = mutableListOf<String>()
+        val controller = controller(host, reads)
+        controller.start(ResearchRequest("Question", visibility = ResearchVisibility.BACKGROUND))
+        assertEquals(ResearchSourceStatus.READ, host.updates.addSource(SOURCE).join()?.source?.status)
+        assertTrue(host.updates.accept(stoppedReport(host, SOURCE)))
+        val progress = requireNotNull(controller.progress())
+        assertEquals(ResearchState.STOPPED, progress.state)
+        assertEquals(REPORT, progress.readerRef)
+        assertEquals(listOf(SOURCE), progress.citedUrls)
+        assertTrue(progress.hasReport)
+
+        val reports = mutableListOf<String>()
+        val opened = mutableListOf<List<String>>()
+        val navigation = ResearchReportNavigation(controller, ResearchReaderHost(reports::add),
+            ResearchTabGroups { name, colour, badge ->
+                assertEquals("Research · Question · sources", name)
+                assertEquals("purple", colour)
+                assertEquals("claude", badge)
+                object : ResearchTabGroup {
+                    override fun open(url: String): ResearchTab = error("A stopped run must not read again")
+                    override fun openSources(urls: List<String>) = opened.add(urls)
+                    override fun close() = Unit
+                }
+            }, testResearchSites())
+        navigation.openResearchReport("00000000-0000-4000-8000-000000000099")
+        assertTrue(reports.isEmpty())
+        navigation.openResearchReport(REPORT)
+        assertTrue(navigation.openResearchSources("Question", listOf(SOURCE)))
+        assertFalse(navigation.openResearchSources("Question", listOf(TRAP)))
+        assertEquals(listOf(REPORT), reports)
+        assertEquals(listOf(listOf(SOURCE)), opened)
+        assertFalse(controller.resume())
+        assertNull(host.updates.addSource(CACHED).join())
+        assertFalse(host.updates.accept(stoppedReport(host, SOURCE)))
+        assertEquals(listOf(SOURCE), reads)
+    }
+
+    @Test fun stoppedReportCannotCiteUnreadQuarantinedOrSkippedSourcesOrReviveAnOldRun() {
+        for (kind in listOf("unread", "quarantined", "skipped")) {
+            val host = TestResearchHost()
+            val controller = controller(host, mutableListOf())
+            controller.start(ResearchRequest("Question", visibility = ResearchVisibility.BACKGROUND))
+            val source = if (kind == "quarantined") TRAP else SOURCE
+            if (kind != "unread") {
+                val expected = if (kind == "quarantined") ResearchSourceStatus.QUARANTINED else ResearchSourceStatus.READ
+                assertEquals(expected, host.updates.addSource(source).join()?.source?.status)
+            }
+            if (kind == "skipped") assertTrue(controller.skipSite(source))
+            val oldUpdates = host.updates
+            val oldReport = stoppedReport(host, source)
+            assertTrue("$kind report must not block Stop", oldUpdates.accept(oldReport))
+            assertEquals(ResearchState.STOPPED, controller.progress()?.state)
+            assertNull(controller.progress()?.readerRef)
+            assertEquals(emptyList<String>(), controller.progress()?.citedUrls)
+            assertFalse(requireNotNull(controller.progress()).hasReport)
+            assertFalse(controller.resume())
+            assertFalse(oldUpdates.accept(oldReport))
+            controller.start(ResearchRequest("Another question", visibility = ResearchVisibility.BACKGROUND))
+            assertFalse(oldUpdates.accept(oldReport))
+            assertEquals(ResearchState.RUNNING, controller.progress()?.state)
+            assertNull(controller.progress()?.readerRef)
+        }
+    }
+
+    private fun stoppedReport(host: TestResearchHost, url: String) = host.snapshot + mapOf(
+        "state" to "stopped", "stop_reason" to "page_budget",
+        "sources" to listOf(mapOf(
+            "url" to url, "title" to "Reference", "used_for" to "Evidence", "status" to "read",
+            "quotes" to listOf(mapOf("text" to "Public evidence", "fragment" to "#:~:text=Public")),
+        )), "report" to mapOf("reader_ref" to REPORT, "format" to "markdown"),
+    )
+
     private fun controller(host: TestResearchHost, reads: MutableList<String>) = ResearchRunController(
         ResearchPageLookup { url ->
             reads += url
