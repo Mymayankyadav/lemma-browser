@@ -4,7 +4,10 @@ package org.lemma.browser.sample
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -12,6 +15,7 @@ import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.TextView
 import org.json.JSONArray
@@ -23,9 +27,13 @@ import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.settings.AskSharing
+import org.lemma.browser.shell.settings.BrowserPreferences
+import org.lemma.browser.lookups.ImageExifReader
 import org.mozilla.geckoview.GeckoView
 import java.io.File
 import java.net.URI
+import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
@@ -33,6 +41,95 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 object B34CompanionFixture {
+    @JvmStatic fun exerciseSharedPhotoHandoff(activity: MainActivity, test: Instrumentation) = withHttpsPage(activity, test) { _, _ ->
+        val fake = checkNotNull(activity.companionFixture)
+        val source = test.context.assets.open("synthetic-gps.jpg").use { it.readBytes() }
+        check(ImageExifReader.read(source.inputStream())?.software == "Synthetic Editor")
+        val method = ManualTabView::class.java.getMethod("openCompanionHandoff", String::class.java, ByteArray::class.java)
+        check(method.returnType == java.lang.Boolean.TYPE && java.lang.reflect.Modifier.isPublic(method.modifiers))
+        val question = "  Explain this shared photo\nwith its caption. 🌿  "
+        val preferences = BrowserPreferences.from(activity)
+        val restore = onUi(test) { preferences.set(BrowserPreferences.AskShares, AskSharing.PAGE_MAP) }
+        var seen: Bitmap? = null
+        fun assertLocal() {
+            check(fake.authorizations == 0 && fake.captureRequests.isEmpty() && fake.uploads.isEmpty() && fake.messages.isEmpty())
+            check(fake.prompts.isEmpty() && fake.stopped.isEmpty())
+        }
+        try {
+            onUi(test) { activity.companion.open("An existing draft"); fake.confirm() }
+            await(test) { header(activity).contains("listening") && described(activity.companion, "Remove Whole page") != null }
+            onUi(test) {
+                val before = activity.findViewById<EditText>(R.id.companion_compose).text.toString()
+                // A complete envelope is insufficient: the production Android JPEG decoder must refuse its body.
+                for (invalid in listOf(byteArrayOf(), byteArrayOf(-1, -40, 0, 0, -1, -39), source.copyOf(source.size - 1),
+                    ByteArray(10 * 1024 * 1024 + 1))) {
+                    check(method.invoke(activity.tray, question, invalid) == false)
+                    check(activity.findViewById<EditText>(R.id.companion_compose).text.toString() == before)
+                    check(described(activity.companion, "Remove Whole page") != null)
+                }
+                check(method.invoke(activity.tray, "🌿".repeat(2_001), source) == false)
+                val supplied = source.copyOf()
+                check(method.invoke(activity.tray, question, supplied) == true)
+                supplied.fill(0)
+                assertLocal()
+            }
+            await(test) { header(activity).contains("Hand-off draft") &&
+                activity.findViewById<View>(R.id.companion_photo_thumbnail)?.isShown == true }
+            onUi(test) {
+                check(activity.findViewById<EditText>(R.id.companion_compose).text.toString() == question)
+                check(described(activity.companion, "Remove Whole page") == null)
+                check(described(activity.companion, "Remove Photo") != null)
+                check(activity.findViewById<View>(R.id.companion_send).isEnabled)
+                check(activity.findViewById<View>(R.id.companion_photo_thumbnail).performClick())
+            }
+            fun preview() = WindowInspector.getGlobalWindowViews()
+                .mapNotNull { it.findViewById<ImageView>(R.id.companion_photo_preview) }.singleOrNull { it.isShown }
+            await(test) { preview() != null }
+            onUi(test) {
+                seen = checkNotNull((checkNotNull(preview()).drawable as BitmapDrawable).bitmap.copy(Bitmap.Config.ARGB_8888, false))
+                check(WindowInspector.getGlobalWindowViews().any { root ->
+                    root.findViewById<View>(android.R.id.button1)?.takeIf { it.isShown }?.performClick() == true
+                })
+                assertLocal()
+                // Discard must not leave the imported caption in the still-attached Live composer.
+                check(activity.companion.hide())
+                activity.companion.open()
+                check(activity.findViewById<EditText>(R.id.companion_compose).text.isEmpty())
+                check(activity.findViewById<View>(R.id.companion_photo_chip) == null)
+                // This replaces the in-flight default page capture from open(), too.
+                check(method.invoke(activity.tray, question, source) == true)
+            }
+            await(test) { header(activity).contains("Hand-off draft") && described(activity.companion, "Remove Photo") != null }
+            onUi(test) {
+                assertLocal()
+                check(activity.findViewById<View>(R.id.companion_send).isShown)
+                check(activity.findViewById<View>(R.id.companion_send).performClick())
+            }
+            await(test) { fake.prompt != null && fake.captureRequests.size == 2 }
+            onUi(test) {
+                check(fake.authorizations == 1 && fake.uploads.size == 1 && fake.messages.isEmpty())
+                val requests = fake.captureRequests.map(::JSONObject)
+                check(requests.map { it.getString("kind") } == listOf("capture", "handoff_turn"))
+                val capture = requests.first().getJSONObject("capture")
+                val turn = requests.last().getJSONObject("turn")
+                check(capture.getString("kind") == "file" && capture.getString("title") == "Photo" && capture.getString("url").isEmpty())
+                check(turn.getString("question") == question)
+                check(turn.getJSONArray("capture_ids").length() == 1 &&
+                    turn.getJSONArray("capture_ids").getString(0) == capture.getString("capture_id"))
+                val sent = Base64.getDecoder().decode(requests.first().getString("image_base64"))
+                check(sent.size in 1..1_048_576 && ImageExifReader.read(sent.inputStream()) == null)
+                val pixels = checkNotNull(BitmapFactory.decodeByteArray(sent, 0, sent.size))
+                try {
+                    check(pixels.width <= 1600 && pixels.height <= 1600)
+                    check(pixels.sameAs(checkNotNull(seen))) { "Send changed the photo shown in the owner preview" }
+                } finally { pixels.recycle() }
+            }
+        } finally {
+            onUi(test) { restore?.undo() }
+            seen?.recycle()
+        }
+    }
+
     @JvmStatic fun exerciseModes(activity: MainActivity, test: Instrumentation) = withHttpsPage(activity, test) { _, _ ->
         val fake = checkNotNull(activity.companionFixture)
         val heading = B34GeckoFixture.headingReference(activity.companion, test)

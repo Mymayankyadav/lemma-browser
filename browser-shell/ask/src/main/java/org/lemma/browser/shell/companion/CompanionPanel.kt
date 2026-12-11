@@ -135,6 +135,7 @@ internal class CompanionPanel(
         contentDescription = context.getString(R.string.b35_draw)
     }
     private var changingDraft = false
+    private var exactDraft = false
     private val question = EditText(context).apply {
         id = R.id.companion_compose
         setHint(R.string.companion_ask_hint)
@@ -158,6 +159,8 @@ internal class CompanionPanel(
     private var busy = false
     private var hasChips = false
     private var listening = false
+    private var canKeep = true
+    private var canStop = false
     private var canOpenChat = false
     private var modeAvailable = false
     private var makeCardAvailable = false
@@ -190,9 +193,14 @@ internal class CompanionPanel(
         addView(composer)
     }
 
-    fun state(label: String, listening: Boolean, allowed: Boolean, available: Boolean, contextAllowed: Boolean, reopen: Boolean) {
+    fun state(
+        label: String, listening: Boolean, allowed: Boolean, available: Boolean, contextAllowed: Boolean, reopen: Boolean,
+        canKeep: Boolean = true, canStop: Boolean = listening,
+    ) {
         if (state.text.toString() != label) state.text = label
         this.listening = listening
+        this.canKeep = canKeep
+        this.canStop = canStop
         searchable = allowed
         modeAvailable = available
         add.visibility = if (contextAllowed) VISIBLE else GONE
@@ -213,7 +221,17 @@ internal class CompanionPanel(
         reflectVisibility()
     }
 
-    fun draft(text: String, sending: Boolean) {
+    fun draft(text: String, sending: Boolean, preserveWhitespace: Boolean = false) {
+        if (exactDraft != preserveWhitespace) {
+            exactDraft = preserveWhitespace
+            // Changing the line mode swaps the transformation method, and TextView then re-sets its current text.
+            // That is not an owner edit: echoing it to actions.draft would put the previous text back in the thread
+            // (an existing draft over a shared hand-off question, or a discarded question after Discard).
+            changingDraft = true
+            question.setSingleLine(!preserveWhitespace)
+            question.maxLines = if (preserveWhitespace) 4 else 1
+            changingDraft = false
+        }
         if (question.text.toString() != text) {
             changingDraft = true
             question.setText(text)
@@ -225,11 +243,12 @@ internal class CompanionPanel(
         add.isEnabled = !sending
         pen.isEnabled = !sending
         chips.findViewById<DrawingChip>(R.id.b35_drawing_chip)?.setEditable(!sending)
-        send.isEnabled = !sending && validQuestion(text.trim())
+        chips.findViewById<CompanionPhotoChip>(R.id.companion_photo_chip)?.setEditable(!sending)
+        send.isEnabled = !sending && validQuestion(if (preserveWhitespace) text else text.trim())
         reflectVisibility()
     }
 
-    fun chips(selected: Map<CompanionChip, List<CaptureDraft>>) {
+    fun chips(selected: Map<CompanionChip, List<CaptureDraft>>, previewPhotos: Boolean = false) {
         chips.removeAllViews()
         for ((chip, drafts) in selected) {
             val drawing = drafts.singleOrNull()?.drawing
@@ -237,6 +256,12 @@ internal class CompanionPanel(
                 chips.addView(DrawingChip(context, drawing.attachment, drawing.expanded, actions::drawingSize) {
                     actions.dismissChip(chip)
                 }.apply { setEditable(!busy) })
+                continue
+            }
+            val photo = drafts.singleOrNull()?.takeIf { previewPhotos && chip == CompanionChip.FILE && it.safeTitle == "Photo" }?.jpeg
+            if (photo != null) {
+                chips.addView(CompanionPhotoChip(context, photo) { if (!busy) actions.dismissChip(chip) }
+                    .apply { setEditable(!busy) })
                 continue
             }
             val label = context.getString(if (drafts.any(CaptureDraft::selectionCut)) R.string.companion_cut else chip.label())
@@ -300,10 +325,10 @@ internal class CompanionPanel(
     }
 
     private fun reflectVisibility() {
-        stop.visibility = if (searchable && listening) VISIBLE else GONE
+        stop.visibility = if (searchable && canStop) VISIBLE else GONE
         scroll.visibility = if (searchable && !showingPeek) VISIBLE else GONE
         lastLine.visibility = if (searchable && showingPeek && lastLine.text.isNotEmpty()) VISIBLE else GONE
-        modeAction.visibility = if (searchable && !showingPeek && !listening && modeAvailable) VISIBLE else GONE
+        modeAction.visibility = if (searchable && !showingPeek && !listening && modeAvailable && canKeep) VISIBLE else GONE
         openChat.visibility = if (searchable && !showingPeek && canOpenChat) VISIBLE else GONE
         status.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         chipsScroll.visibility = if (searchable && hasChips && !showingPeek) VISIBLE else GONE

@@ -281,6 +281,41 @@ class CompanionBrowser private constructor(
 
     fun open(question: String = "") = openWith(question, defaultContext = true)
 
+    internal val handoff = if (host.transport == null) null else CompanionHandoff(
+        currentPage = {
+            if (closed || sending || alternate != null || !isAttachedToWindow || Looper.myLooper() != Looper.getMainLooper()) null
+            else {
+                syncPage(refreshGroups = true)
+                val selected = browser.selectedPersonalTab()
+                tab.takeIf { selected != null && browser.selectedPersonalSession(selected) === gecko?.session }
+            }
+        },
+        access = access,
+        preparePhoto = { page, jpeg -> CompanionFiles.preparePhoto(activity.applicationContext, page, jpeg, access) },
+        present = ::showHandoff,
+    )
+
+    private fun showHandoff(draft: CompanionHandoffDraft): Boolean {
+        if (closed || sending || draft.photo.page != tab) return false
+        val newlyOpened = !expanded
+        generation++
+        preparing = false
+        pageMarks?.cancelDrawing()
+        finishPicking()
+        removeOverlay()
+        chooser?.dismiss()
+        selection = null
+        draft.install(thread(draft.photo.page), localDrafts)
+        sheetHeight = SheetHeight.HALF
+        if (newlyOpened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerBack()
+        dismissKeyboard()
+        requestFocus()
+        status(null)
+        layoutPanel()
+        refreshContent()
+        return true
+    }
+
     private fun openWith(question: String, defaultContext: Boolean) {
         if (closed) return
         pageMarks?.cancelDrawing()
@@ -773,12 +808,12 @@ class CompanionBrowser private constructor(
         }
         if (host.transport == null) return status(R.string.ask_chat_unavailable)
         val thread = thread(page)
-        val question = thread.draft.trim()
+        val question = localDrafts.question(thread.draft)
         if (!validQuestion(question)) return
         val draftRevision = thread.draftRevision
         val drafts = chips.values.flatten()
         val labels = chips.keys.toList()
-        val attached = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+        val attached = localDrafts.attachment(thread.presence.current(Instant.now()))
         val stamp = generation
         val topic = thread.topic
         val route = CompanionAnswerRoute(topic, page, emptyMap()).from(drafts)
@@ -834,7 +869,7 @@ class CompanionBrowser private constructor(
             if (failure != null) {
                 status(failure, if (persistenceFailure != null) R.string.companion_turn_save_failed else R.string.companion_send_failed)
             } else {
-                localDrafts.clear()
+                localDrafts.clear(discardQuestion = false)
                 panelChips()
                 refreshMessages()
                 status(null)
@@ -862,6 +897,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun keepHere() {
+        if (localDrafts.handOff) return
         syncPage(refreshGroups = true)
         val transport = host.transport ?: return status(R.string.ask_chat_unavailable)
         val page = tab ?: return
@@ -1232,7 +1268,7 @@ class CompanionBrowser private constructor(
         panelChips()
         panelDraft()
         val page = tab
-        if (page != null && thread(page).pendingLaunches[page]?.expiresAt?.let { it > Instant.now() } == true) {
+        if (!localDrafts.handOff && page != null && thread(page).pendingLaunches[page]?.expiresAt?.let { it > Instant.now() } == true) {
             hasStatus = true
             panel.status(activity.getString(R.string.companion_turn_pending))
         }
@@ -1243,8 +1279,10 @@ class CompanionBrowser private constructor(
         panel.messages(messages, host.makeCard != null || browser.menuHost.makeCard != null, host.saveToNotes != null)
     }
 
-    private fun panelChips() { panel.chips(chips) }
-    private fun panelDraft() { panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing) }
+    private fun panelChips() { panel.chips(chips, previewPhotos = localDrafts.handOff) }
+    private fun panelDraft() {
+        panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing, preserveWhitespace = localDrafts.handOff)
+    }
 
     private fun refreshHeader() {
         if (!expanded) return
@@ -1263,7 +1301,7 @@ class CompanionBrowser private constructor(
         }
         val label = when (refusal) {
             CaptureRefusal.NEVER_ASK -> activity.getString(R.string.companion_never)
-            null -> when (presence) {
+            null -> if (localDrafts.handOff) activity.getString(R.string.companion_shared_handoff) else when (presence) {
                 is CompanionPresence.HandOff -> activity.getString(R.string.companion_handoff)
                 is CompanionPresence.Listening -> activity.getString(R.string.companion_listening,
                     ((Duration.between(now, presence.attachment.expiresAt).seconds + 59) / 60).coerceAtLeast(1))
@@ -1275,9 +1313,10 @@ class CompanionBrowser private constructor(
             }
             else -> activity.getString(R.string.companion_unavailable)
         }
-        val canReopen = page?.let { thread?.pendingLaunches?.get(it)?.expiresAt }?.let { it > now } == true
-        panel.state(label, presence is CompanionPresence.Listening, refusal == null, host.transport != null,
-            access.captureRefusal(page) == null, canReopen)
+        val canReopen = !localDrafts.handOff && page?.let { thread?.pendingLaunches?.get(it)?.expiresAt }?.let { it > now } == true
+        panel.state(label, !localDrafts.handOff && presence is CompanionPresence.Listening, refusal == null, host.transport != null,
+            access.captureRefusal(page) == null, canReopen, canKeep = !localDrafts.handOff,
+            canStop = presence is CompanionPresence.Listening)
     }
 
     private fun dismissKeyboard() {
