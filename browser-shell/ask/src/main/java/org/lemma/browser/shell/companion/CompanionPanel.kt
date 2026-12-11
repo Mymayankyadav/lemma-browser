@@ -224,8 +224,13 @@ internal class CompanionPanel(
     fun draft(text: String, sending: Boolean, preserveWhitespace: Boolean = false) {
         if (exactDraft != preserveWhitespace) {
             exactDraft = preserveWhitespace
+            // Changing the line mode swaps the transformation method, and TextView then re-sets its current text.
+            // That is not an owner edit: echoing it to actions.draft would put the previous text back in the thread
+            // (an existing draft over a shared hand-off question, or a discarded question after Discard).
+            changingDraft = true
             question.setSingleLine(!preserveWhitespace)
             question.maxLines = if (preserveWhitespace) 4 else 1
+            changingDraft = false
         }
         if (question.text.toString() != text) {
             changingDraft = true
