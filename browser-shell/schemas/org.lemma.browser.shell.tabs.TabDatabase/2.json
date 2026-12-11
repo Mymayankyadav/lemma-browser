@@ -47,8 +47,7 @@
           {
             "fieldPath": "address",
             "columnName": "address",
-            "affinity": "TEXT",
-            "notNull": false
+            "affinity": "TEXT"
           },
           {
             "fieldPath": "position",
@@ -95,8 +94,7 @@
           {
             "fieldPath": "groupId",
             "columnName": "groupId",
-            "affinity": "TEXT",
-            "notNull": false
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -131,8 +129,7 @@
           {
             "fieldPath": "badge",
             "columnName": "badge",
-            "affinity": "TEXT",
-            "notNull": false
+            "affinity": "TEXT"
           },
           {
             "fieldPath": "collapsed",
