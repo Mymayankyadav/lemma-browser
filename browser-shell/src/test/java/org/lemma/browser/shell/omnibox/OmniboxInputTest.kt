@@ -51,7 +51,8 @@ class OmniboxInputTest {
 
     @Test fun enterUsesInlineThenTopResultThenHostOrSearch() {
         val searchResult = SuggestionSection(SuggestionGroup.WEB, listOf(Suggestion("web", "Orchid garden", SuggestionAction.Search("orchid garden"))))
-        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate("https://intranet")), submitOmnibox(omniboxQuery("intranet"), groups = listOf(searchResult)))
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Search("orchid garden")), submitOmnibox(omniboxQuery("intranet"), groups = listOf(searchResult)))
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate("https://intranet/")), submitOmnibox(omniboxQuery("intranet/"), groups = listOf(searchResult)))
         assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate("http://127.0.0.1:8765/")), submitOmnibox(omniboxQuery("http://127.0.0.1:8765/")))
         assertEquals(OmniboxSubmission.Open(SuggestionAction.Search("when do orchids bloom?")), submitOmnibox(omniboxQuery("when do orchids bloom?")))
         assertEquals(OmniboxSubmission.Open(SuggestionAction.Search("orchid garden")), submitOmnibox(omniboxQuery("orchid gar"), groups = listOf(searchResult)))
@@ -117,4 +118,16 @@ class OmniboxInputTest {
     private fun library(address: String) = SuggestionSection(SuggestionGroup.LIBRARY, listOf(
         Suggestion("visit", "Orchid April", SuggestionAction.Navigate(address)),
     ))
+
+    @Test fun singleWordsSearchWithTheDefaultEngineAndAddressesStillNavigate() {
+        // lemma-browser #77: the Owner typed "hu" and got https://hu/ instead of a search.
+        for (word in listOf("hu", "wikipedia", "Orchids?", "intranet")) {
+            assertEquals(OmniboxSubmission.Open(SuggestionAction.Search(word)), submitOmnibox(omniboxQuery(word)))
+        }
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate("https://en.wikipedia.org")), submitOmnibox(omniboxQuery("en.wikipedia.org")))
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate("https://localhost")), submitOmnibox(omniboxQuery("localhost")))
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate("https://intranet/")), submitOmnibox(omniboxQuery("intranet/")))
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate("http://intranet")), submitOmnibox(omniboxQuery("http://intranet")))
+        assertEquals(OmniboxSubmission.Open(SuggestionAction.Navigate("https://intranet:8443")), submitOmnibox(omniboxQuery("intranet:8443")))
+    }
 }

@@ -109,8 +109,10 @@ internal fun submitOmnibox(
     allowPrefixedAsk: Boolean = false,
 ): OmniboxSubmission {
     // The legacy Ask submission deliberately rejects URL-leading phrases. The omnibox searches
-    // phrases, while retaining the same credential/scheme checks and single-host navigation.
-    val input = addressBarInput(query.text, navigateSingleLabel = query.text.none(Char::isWhitespace))
+    // phrases and single words with the default engine, as an ordinary browser does (Owner, 11 Dec 2026,
+    // lemma-browser #77: "hu" opened https://hu/). An address still needs a dot, a port, a path,
+    // a scheme or localhost: type "intranet/" or "http://intranet" for a single-label host.
+    val input = addressBarInput(query.text)
     if (input == AddressBarInput.Invalid) return OmniboxSubmission.Invalid
     if (query.scope == SuggestionScope.ASK) {
         val question = if (allowPrefixedAsk && query.scopedByPrefix) addressBarInput(query.text) as? AddressBarInput.Ask else null
