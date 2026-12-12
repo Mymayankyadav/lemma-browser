@@ -30,6 +30,8 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.TabBadge
 import org.lemma.browser.shell.TabBadgeProvider
 import org.lemma.browser.shell.TabFaviconCache
+import org.lemma.browser.shell.chrome.BrowserFailure
+import org.lemma.browser.shell.chrome.browserErrorPage
 import org.lemma.browser.shell.features.BrowserFullscreen
 import org.lemma.browser.shell.features.DownloadRecord
 import org.lemma.browser.shell.history.HistoryStore
@@ -98,6 +100,7 @@ class MiniBrowserView(
     private var find: MiniFindPanel? = null
     private var companionView: View? = null
     private var download: Pair<MiniDownloads, DownloadRecord>? = null
+    private var errorPage: Pair<BrowserFailure, View>? = null
 
     private val card = FrameLayout(activity).apply {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -130,7 +133,7 @@ class MiniBrowserView(
         id = R.id.mini_close
     }
     private val back = button(MiniSymbol.BACK, R.string.mini_back) { selected?.session?.goBack(true) }
-    private val reload = button(MiniSymbol.RELOAD, R.string.reload_page) { selected?.session?.reload() }
+    private val reload = button(MiniSymbol.RELOAD, R.string.reload_page) { selected?.retry() }
     private val address = text(colors.ink, 14f).apply {
         id = R.id.browser_address
         minWidth = context.miniPx(TARGET)
@@ -666,10 +669,22 @@ class MiniBrowserView(
         loadProgress.visibility = visibleWhen(toolbar.visibility == VISIBLE && page?.loading == true)
         loadProgress.progress = page?.progress?.coerceIn(0, 100) ?: 0
         bubble.render(page, domain, state.watchAttached)
+        renderFailure(binding?.failure)
         if (lastPageId != selectedId || lastPage != page) {
             lastPageId = selectedId
             lastPage = page
             host.onMiniPageChanged(selectedId, page)
+        }
+    }
+
+    /** Bug #78: show the same error page as the full browser over the mini page while a load has failed. */
+    private fun renderFailure(failure: BrowserFailure?) {
+        if (errorPage?.first == failure) return
+        errorPage?.second?.let(pageArea::removeView)
+        errorPage = failure?.let { shown ->
+            shown to browserErrorPage(activity, shown) { selected?.retry() }.also { page ->
+                pageArea.addView(page, 1, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            }
         }
     }
 
