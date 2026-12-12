@@ -3,6 +3,9 @@
 <!-- B43 · the kit's v12 sheets and pages (assets-v12 frames). -->
 <resources>
     <string name="b43_search_results_title">Search results</string>
+    <!-- B43 VP03: frames native-private-results and native-private-home name the private focus bar. -->
+    <string name="b43_private_results_title">Private results</string>
+    <string name="b43_private_new_tab_title">Private new tab</string>
     <!-- The browser's own sheets in the v12 look (frames v9-b05, v9-b06, v9-b07). -->
     <string name="b43_link_options">Link options</string>
     <string name="b43_image_options">Image options</string>
