@@ -341,6 +341,7 @@ class ManualTabView private constructor(
             menu = { openMenu() },
             swipeTab = ::swipeTab,
             openTray = { openTabSwitcher() },
+            close = ::leaveBrowser,
         ),
     )
     private val omnibox = OmniboxOverlay(
@@ -669,7 +670,7 @@ class ManualTabView private constructor(
         wide = if (width > 0) width - paddingLeft - paddingRight > dp(WIDE_DP)
             else resources.configuration.screenWidthDp > WIDE_DP
         val position = effectiveAddressPosition()
-        toolbar.place(position, chromePreferences.toolbarShortcut, wide, tabStrip)
+        toolbar.place(position, chromePreferences.toolbarShortcut, wide, tabStrip, v12 = chromePreferences.v12Look)
         val slowParams = slowLoad.layoutParams as FrameParams
         val slowGravity = Gravity.CENTER_HORIZONTAL or
             (if (position == AddressBarPosition.TOP) Gravity.TOP else Gravity.BOTTOM)
@@ -2239,6 +2240,7 @@ class ManualTabView private constructor(
                 canReload = page?.canReload == true,
                 loading = loading,
                 progress = page?.loadProgress ?: 0,
+                title = page?.title,
             ),
         )
         val showChrome = fullscreenPage == null && !pictureInPicture

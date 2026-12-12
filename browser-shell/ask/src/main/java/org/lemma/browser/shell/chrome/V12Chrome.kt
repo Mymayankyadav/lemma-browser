@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.chrome
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.util.TypedValue
+import org.lemma.browser.shell.R
+
+/**
+ * B42 · the v12 browser chrome (lemma-control assets-v12, `v12/docs/v12-spec.md` sections 1, 4, 6 and 8). It is drawn
+ * only when the host turns on [org.lemma.browser.shell.omnibox.BrowserChromePreferences.v12Look]; with it off the
+ * toolbar keeps its earlier look.
+ */
+internal data class V12Palette(
+    val page: Int,
+    val surface: Int,
+    val sunken: Int,
+    val border: Int,
+    val hairline: Int,
+    val text: Int,
+    val muted: Int,
+    val tertiary: Int,
+    val accent: Int,
+    val accentSoft: Int,
+    val accentInk: Int,
+    val onAccent: Int,
+)
+
+internal object V12Tokens {
+    /** Spec section 1, day column. */
+    val day = V12Palette(
+        page = 0xFFFAF9F5.toInt(), surface = 0xFFFFFFFF.toInt(), sunken = 0xFFF0EEE6.toInt(),
+        border = 0xFFD4D1C9.toInt(), hairline = 0xFFE3E0D7.toInt(), text = 0xFF141413.toInt(),
+        muted = 0xFF5E5D59.toInt(), tertiary = 0xFF6C6B66.toInt(), accent = 0xFFA8476D.toInt(),
+        accentSoft = 0xFFF3E4E8.toInt(), accentInk = 0xFF7E3150.toInt(), onAccent = 0xFFFFFFFF.toInt(),
+    )
+
+    /** Spec section 1, night column. */
+    val night = V12Palette(
+        page = 0xFF262624.toInt(), surface = 0xFF30302E.toInt(), sunken = 0xFF1F1E1D.toInt(),
+        border = 0xFF50504D.toInt(), hairline = 0xFF3D3D3A.toInt(), text = 0xFFFAF9F5.toInt(),
+        muted = 0xFFC2C0B6.toInt(), tertiary = 0xFF9C9A92.toInt(), accent = 0xFFD885A2.toInt(),
+        accentSoft = 0xFF443138.toInt(), accentInk = 0xFFF2B8CB.toInt(), onAccent = 0xFF141413.toInt(),
+    )
+
+    fun palette(context: Context): V12Palette =
+        if (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) night
+        else day
+}
+
+/** Spec section 4: the one icon set of the chrome, drawn at 22 (18 in the omnibox). */
+internal enum class V12Icon(val resource: Int) {
+    TODAY(R.drawable.v12_icon_today), STUDY(R.drawable.v12_icon_study), CALENDAR(R.drawable.v12_icon_calendar),
+    LIFE(R.drawable.v12_icon_life), PROGRESS(R.drawable.v12_icon_progress), SEARCH(R.drawable.v12_icon_search),
+    INBOX(R.drawable.v12_icon_inbox), MORE(R.drawable.v12_icon_more), BACK(R.drawable.v12_icon_back),
+    CLOSE(R.drawable.v12_icon_close), PLUS(R.drawable.v12_icon_plus), TIMER(R.drawable.v12_icon_timer),
+    FILTER(R.drawable.v12_icon_filter), EDIT(R.drawable.v12_icon_edit), CHECK(R.drawable.v12_icon_check),
+    SHARE(R.drawable.v12_icon_share), HINT(R.drawable.v12_icon_hint), EYE_OFF(R.drawable.v12_icon_eye_off),
+    SETTINGS(R.drawable.v12_icon_settings), SITE(R.drawable.v12_icon_site), TABS(R.drawable.v12_icon_tabs),
+    ARROW_LEFT(R.drawable.v12_icon_arrow_left), ARROW_RIGHT(R.drawable.v12_icon_arrow_right), ASK(R.drawable.v12_icon_ask),
+    MENU_V(R.drawable.v12_icon_menu_v), BOOKMARK(R.drawable.v12_icon_bookmark), RELOAD(R.drawable.v12_icon_reload),
+    HELP(R.drawable.v12_icon_help), TRASH(R.drawable.v12_icon_trash), DOWNLOAD(R.drawable.v12_icon_download),
+    LOCK(R.drawable.v12_icon_lock), UNDO(R.drawable.v12_icon_undo), LIST(R.drawable.v12_icon_list),
+    MAP(R.drawable.v12_icon_map), CHEVRON_DOWN(R.drawable.v12_icon_chevron_down),
+    CHEVRON_LEFT(R.drawable.v12_icon_chevron_left), CHEVRON_RIGHT(R.drawable.v12_icon_chevron_right),
+}
+
+/** Where each control sits in the v12 chrome (spec sections 6 to 8). A pure model, so the JVM tests can read it. */
+internal enum class V12Slot { CLOSE, TITLE, SITE, BACK, FORWARD, RELOAD, OMNIBOX, TABS, ASK, MENU }
+
+internal data class V12ChromeLayout(
+    /** The focus bar: Close, the page title over its domain, Site information. */
+    val focusBar: List<V12Slot>,
+    /** Tablet and desktop: the browser row under the focus bar. Empty on a phone. */
+    val browserRow: List<V12Slot>,
+    /** Phone: the omnibox row, above the navigation band (or under the focus bar when the address bar is at the top). */
+    val omniboxAtTop: Boolean,
+    /** Phone: the browser toolbar in the navigation band. Empty on tablet and desktop. */
+    val band: List<V12Slot>,
+) {
+    companion object {
+        fun of(wide: Boolean, addressAtTop: Boolean): V12ChromeLayout {
+            val focus = listOf(V12Slot.CLOSE, V12Slot.TITLE, V12Slot.SITE)
+            return if (wide) V12ChromeLayout(
+                focus,
+                listOf(V12Slot.BACK, V12Slot.FORWARD, V12Slot.RELOAD, V12Slot.OMNIBOX, V12Slot.TABS, V12Slot.ASK, V12Slot.MENU),
+                omniboxAtTop = true,
+                band = emptyList(),
+            ) else V12ChromeLayout(
+                focus,
+                emptyList(),
+                omniboxAtTop = addressAtTop,
+                band = listOf(V12Slot.BACK, V12Slot.FORWARD, V12Slot.TABS, V12Slot.ASK, V12Slot.MENU),
+            )
+        }
+    }
+}
+
+/** Spec sizes, in dp. */
+internal object V12Size {
+    const val FOCUS_BAR_PHONE = 56
+    const val FOCUS_BAR_WIDE = 64
+    const val BROWSER_ROW = 52
+    const val OMNIBOX_PHONE = 48
+    const val OMNIBOX_WIDE = 40
+    const val BAND = 64
+    const val BAND_INSET = 12
+    const val BAND_RADIUS = 24
+    const val OMNIBOX_GAP = 8
+    const val ICON = 22
+    const val OMNIBOX_ICON = 18
+    const val LABEL_SP = 12f
+    const val TITLE_SP = 15f
+    const val TITLE_WIDE_SP = 17f
+    const val DOMAIN_SP = 12f
+    const val ADDRESS_SP = 15f
+}
+
+/**
+ * A v12 icon in a fixed box, with an optional count (the Tabs item) and an optional label under it (the navigation
+ * band's item style: the icon in a 48 x 28 pill, the label 12/500 under it).
+ */
+internal class V12IconDrawable(
+    context: Context,
+    icon: V12Icon,
+    private val color: Int,
+    private val iconPixels: Int,
+    private val count: Int = 0,
+    private val label: String? = null,
+    private val labelColor: Int = color,
+) : Drawable() {
+    private val density = context.resources.displayMetrics.density
+    private val scaled = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1f, context.resources.displayMetrics)
+    private val glyph: Drawable = checkNotNull(context.getDrawable(icon.resource)).mutate().apply { setTint(color) }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = this@V12IconDrawable.color
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = labelColor
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = V12Size.LABEL_SP * scaled
+    }
+    private val labelHeight = if (label == null) 0 else (labelPaint.fontMetrics.let { it.descent - it.ascent } + 2 * density).toInt()
+
+    override fun getIntrinsicWidth(): Int = if (label == null) iconPixels else maxOf(iconPixels, labelPaint.measureText(label).toInt())
+    override fun getIntrinsicHeight(): Int = iconPixels + labelHeight
+
+    override fun draw(canvas: Canvas) {
+        val box = bounds
+        val left = box.centerX() - iconPixels / 2
+        val top = box.centerY() - (iconPixels + labelHeight) / 2
+        glyph.setBounds(left, top, left + iconPixels, top + iconPixels)
+        glyph.draw(canvas)
+        if (count > 0) {
+            // As the earlier Tabs glyph: the count inside the square, smaller from two digits on.
+            val text = count.toString()
+            textPaint.textSize = (if (count < 10) 11f else 8.5f) * iconPixels / 22f * scaled / density
+            val metrics = textPaint.fontMetrics
+            canvas.drawText(text, box.centerX().toFloat(), top + iconPixels / 2f - (metrics.ascent + metrics.descent) / 2f, textPaint)
+        }
+        if (label != null) {
+            val metrics = labelPaint.fontMetrics
+            canvas.drawText(label, box.centerX().toFloat(), top + iconPixels + 2 * density - metrics.ascent, labelPaint)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) {
+        glyph.alpha = alpha
+        textPaint.alpha = alpha
+        labelPaint.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        glyph.colorFilter = colorFilter
+        textPaint.colorFilter = colorFilter
+        labelPaint.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
