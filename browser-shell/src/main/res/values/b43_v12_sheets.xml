@@ -27,5 +27,9 @@
     <string name="b43_reader_loose">Loose</string>
     <!-- B43 VP03: frame native-private-home. -->
     <string name="b43_private_search">Search privately</string>
+    <!-- B43 VP03: frame browser-open-phone (the Send tab sheet). -->
+    <string name="b43_tab_to_continue">Tab to continue</string>
+    <string name="b43_your_devices">Your devices</string>
+    <string name="b43_personal_tab">Personal tab</string>
     <string name="b43_private_session_note">Private tabs use a separate session. Websites can still see requests you make while browsing.</string>
 </resources>
