@@ -73,7 +73,9 @@ object B42V12ChromeFixtures {
                 val band = activity.findViewById<View>(R.id.browser_v12_band)
                 assertTrue("The top omnibox must sit under the focus bar",
                     screenY(activity.findViewById(R.id.browser_v12_focus_bar)) < screenY(pill) && screenY(pill) < screenY(band))
-                activity.setContentView(view, ViewGroup.LayoutParams(dp(activity, 1024), ViewGroup.LayoutParams.MATCH_PARENT))
+                // Widen the same view (it is already the content view): the tab view re-places its toolbar on resize.
+                val tab = checkNotNull(view)
+                tab.layoutParams = tab.layoutParams.apply { width = dp(activity, 1024) }
             }
             instrumentation.waitForIdleSync()
             instrumentation.onMain {
