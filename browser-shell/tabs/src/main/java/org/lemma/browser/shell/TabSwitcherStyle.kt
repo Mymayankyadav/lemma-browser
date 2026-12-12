@@ -18,6 +18,9 @@ import android.view.View
 import android.widget.Button
 import android.widget.ImageButton
 import android.widget.TextView
+import org.lemma.browser.shell.chrome.V12Palette
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import kotlin.math.roundToInt
 
 internal class TabSwitcherStyle(
@@ -28,20 +31,25 @@ internal class TabSwitcherStyle(
         get() = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
 
-    val page: Int get() = when {
+    /** B43 VP04: frame v9-b03-tab-switcher's tokens while v12 is on (read when the switcher is made). */
+    private val v12 = BrowserChromePreferences(context).v12Look
+    private val v12Palette: V12Palette?
+        get() = if (!v12) null else if (privateMode) V12Tokens.privatePalette(context) else V12Tokens.palette(context)
+
+    val page: Int get() = v12Palette?.page ?: when {
         privateMode -> colour(0xfff3f0f8, 0xff24212c)
         else -> colour(0xfff5f3ef, 0xff262624)
     }
-    val card: Int get() = colour(0xffffffff, 0xff343432)
-    val border: Int get() = colour(0xffd4d1c9, 0xff50504d)
-    val ink: Int get() = colour(0xff181716, 0xfff9f9f5)
-    val secondary: Int get() = colour(0xff5e5d59, 0xffcac9c1)
+    val card: Int get() = v12Palette?.surface ?: colour(0xffffffff, 0xff343432)
+    val border: Int get() = v12Palette?.hairline ?: colour(0xffd4d1c9, 0xff50504d)
+    val ink: Int get() = v12Palette?.text ?: colour(0xff181716, 0xfff9f9f5)
+    val secondary: Int get() = v12Palette?.muted ?: colour(0xff5e5d59, 0xffcac9c1)
     val purple: Int get() = colour(0xff6b4fa0, 0xffc6aef2)
     val purpleSoft: Int get() = colour(0xffefe9f8, 0xff3a3348)
-    val accent: Int get() = if (privateMode) purple else colour(0xffa8476d, 0xffe993b2)
-    val accentSoft: Int get() = if (privateMode) purpleSoft else colour(0xfff4e5ea, 0xff59424b)
-    val sunk: Int get() = colour(0xffece9e2, 0xff2e2e2c)
-    val danger: Int get() = colour(0xffb83a2e, 0xfff28570)
+    val accent: Int get() = v12Palette?.accent ?: if (privateMode) purple else colour(0xffa8476d, 0xffe993b2)
+    val accentSoft: Int get() = v12Palette?.accentSoft ?: if (privateMode) purpleSoft else colour(0xfff4e5ea, 0xff59424b)
+    val sunk: Int get() = v12Palette?.sunken ?: colour(0xffece9e2, 0xff2e2e2c)
+    val danger: Int get() = v12Palette?.danger?.takeIf { it != 0 } ?: colour(0xffb83a2e, 0xfff28570)
     val snack: Int get() = colour(0xff2b2a28, 0xfff2efe7)
     val snackInk: Int get() = colour(0xfff5f3ef, 0xff1d1d1b)
 
