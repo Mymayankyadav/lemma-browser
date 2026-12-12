@@ -125,3 +125,20 @@ internal const val V12_ERROR_MESSAGE_SP = 15f
  * "Loading page" title the tab kept while the load failed.
  */
 internal fun v12FocusTitle(failureTitle: String?, pageTitle: String?): String? = failureTitle ?: pageTitle
+
+/**
+ * B43: the v12 focus bar title (frames native-search-results and v9-b01): an error page's failure first, then
+ * "Search results" on the search engine's results, then the page title, the host, or "New tab".
+ */
+internal fun v12FocusBarTitle(
+    title: String?,
+    searchTerms: String?,
+    host: String?,
+    failed: Boolean,
+    searchResults: String,
+    newTab: String,
+): String = when {
+    failed && !title.isNullOrBlank() -> title
+    searchTerms != null -> searchResults
+    else -> title?.takeIf(String::isNotBlank) ?: host ?: newTab
+}

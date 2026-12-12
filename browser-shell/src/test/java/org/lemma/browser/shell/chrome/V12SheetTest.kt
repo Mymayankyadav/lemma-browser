@@ -73,6 +73,16 @@ class V12SheetTest {
         assertNull(v12FocusTitle(null, null))
     }
 
+    @Test fun theFocusBarTitleFollowsTheFrames() {
+        fun title(title: String?, terms: String? = null, host: String? = null, failed: Boolean = false) =
+            v12FocusBarTitle(title, terms, host, failed, "Search results", "New tab")
+        assertEquals("Search results", title("orchids for indirect light - Search", terms = "orchids for indirect light"))
+        assertEquals("You're offline", title("You're offline", terms = "orchids", failed = true))
+        assertEquals("Orchids for a north-facing window", title("Orchids for a north-facing window", host = "understory.garden"))
+        assertEquals("understory.garden", title(" ", host = "understory.garden"))
+        assertEquals("New tab", title(null))
+    }
+
     private fun contrast(first: Int, second: Int): Double {
         val (light, dark) = listOf(luminance(first), luminance(second)).sortedDescending()
         return (light + 0.05) / (dark + 0.05)

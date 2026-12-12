@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<!-- B43 · the kit's v12 sheets and pages (assets-v12 frames). -->
+<resources>
+    <string name="b43_search_results_title">Search results</string>
+</resources>
