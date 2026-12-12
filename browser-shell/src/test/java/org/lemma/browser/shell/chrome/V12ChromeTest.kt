@@ -62,6 +62,22 @@ class V12ChromeTest {
         }
     }
 
+    @Test fun thePrivateGroundIsTheFramesLavenderAndStaysReadable() {
+        // B43 VP03: frames native-private-home, -results and -article (day and night).
+        assertEquals(listOf(0xEDE9F4, 0xFBFAFA, 0xD9D1E4, 0x6E4592), V12Tokens.privateDay.let {
+            listOf(it.page, it.surface, it.border, it.accent).map { color -> color and 0xFFFFFF } })
+        assertEquals(listOf(0x181521, 0x251F31, 0x40364D, 0xD4ABEE), V12Tokens.privateNight.let {
+            listOf(it.page, it.surface, it.border, it.accent).map { color -> color and 0xFFFFFF } })
+        for (palette in listOf(V12Tokens.privateDay, V12Tokens.privateNight)) {
+            for ((ink, ground) in listOf(palette.text to palette.page, palette.muted to palette.page, palette.text to palette.surface,
+                palette.muted to palette.surface, palette.text to palette.sunken, palette.accentInk to palette.accentSoft,
+                palette.onAccent to palette.accent)) {
+                assertTrue("Contrast %06X on %06X".format(ink and 0xFFFFFF, ground and 0xFFFFFF), contrast(ink, ground) >= 4.5)
+            }
+            assertTrue("The private accent marks controls", contrast(palette.accent, palette.page) >= 3.0)
+        }
+    }
+
     @Test fun theIconSetIsTheV12SetAtTwentyTwoWithRoundStrokes() {
         val shell = (File("browser-shell").takeIf { it.isDirectory } ?: File(".")).canonicalFile
         val drawables = File(shell, "src/main/res/drawable").listFiles { file -> file.name.startsWith("v12_icon_") }.orEmpty()

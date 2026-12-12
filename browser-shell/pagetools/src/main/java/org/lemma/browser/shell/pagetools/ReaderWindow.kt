@@ -2,17 +2,30 @@
 package org.lemma.browser.shell.pagetools
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.TextView
 import org.json.JSONObject
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.ripple
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12Chip
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12SlotBackground
+import org.lemma.browser.shell.chrome.v12Text
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -37,8 +50,14 @@ internal class ReaderStyle {
     var size = 1
     val sizeValue get() = SIZES[size]
     val sizeCount get() = SIZES.size
+    /** B43: the size as the v12 panel shows it, against the regular size (reader.css `--reading-size`). */
+    val sizePercent get() = PERCENTS[size]
 
-    private companion object { val SIZES = listOf("small", "regular", "large", "largest") }
+    internal companion object {
+        private val SIZES = listOf("small", "regular", "large", "largest")
+        /** 1.05, 1.25, 1.5 and 1.8rem against the regular 1.25rem; ReaderStyleTest reads them from reader.css. */
+        val PERCENTS = listOf(84, 100, 120, 144)
+    }
 }
 
 internal class ReaderWindow(
@@ -55,6 +74,9 @@ internal class ReaderWindow(
     private val onDismiss: () -> Unit,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
+    /** B43 VP03: frame v9-b10 when the v12 look is on (read when the reader opens). */
+    private val v12 = activity.toolV12()
+    private val palette = V12Tokens.palette(activity)
     private val viewer = GeckoView(activity).apply {
         setAutofillEnabled(false)
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -69,34 +91,142 @@ internal class ReaderWindow(
     private var narration: AndroidNarration? = null
     private var article: ReaderArticle? = null
     private var articleLocale: Locale = Locale.getDefault()
-    private var secondaryDialog: AlertDialog? = null
+    private var secondaryDialog: Dialog? = null
+    private var popover: PopupWindow? = null
     private var closed = false
     private val close = icon(android.R.drawable.ic_menu_close_clear_cancel, R.string.page_reader_close) {
         close()
+    }.apply { if (v12) v12Glyph(V12Icon.ARROW_LEFT, palette.text) }
+    private val appearance = activity.toolButton(R.string.page_reader_appearance, ::showAppearance).apply {
+        if (v12) {
+            // Frame v9-b10: "Aa" in a 48 slot; TalkBack keeps the full name.
+            text = "Aa"
+            contentDescription = activity.getString(R.string.page_reader_appearance)
+            v12Text(palette.text, 17f, 600)
+            background = v12SlotBackground(palette)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 0)
+        }
     }
-    private val appearance = activity.toolButton(R.string.page_reader_appearance, ::showAppearance)
     private val sendButton = send?.let { handler ->
-        activity.toolButton(R.string.page_reader_send) { article?.let(handler) }.apply { isEnabled = false }
+        activity.toolButton(R.string.page_reader_send) { article?.let(handler) }.apply {
+            isEnabled = false
+            if (v12) {
+                v12SmallPill(palette, V12ButtonKind.OUTLINED)
+                val book = V12IconDrawable(activity, V12Icon.READING, palette.text, activity.dp(18))
+                book.setBounds(0, 0, book.intrinsicWidth, book.intrinsicHeight)
+                setCompoundDrawablesRelative(book, null, null, null)
+                compoundDrawablePadding = activity.dp(6)
+                setPaddingRelative(activity.dp(12), 0, activity.dp(12), 0)
+            }
+        }
     }
     private val listenButton = activity.toolButton(R.string.page_listen, ::startListening).apply {
         isEnabled = false
+        if (v12) v12Button(palette, V12ButtonKind.OUTLINED)
     }
     private val play = icon(android.R.drawable.ic_media_play, R.string.browser_play) {
         narration?.let { if (it.playing) it.pause() else it.play() }
+    }.apply {
+        if (v12) {
+            setImageDrawable(V12IconDrawable(activity, V12Icon.PLAY, palette.onAccent, activity.dp(26)))
+            scaleType = android.widget.ImageView.ScaleType.CENTER
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(palette.ripple),
+                android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(palette.accent)
+                }, null)
+        }
     }
     private val back = icon(android.R.drawable.ic_media_rew, R.string.page_listen_previous) { narration?.move(-15) }
+        .apply { if (v12) v12Skip(V12Icon.ROTATE_CCW, "\u2212") }
     private val forward = icon(android.R.drawable.ic_media_ff, R.string.page_listen_next) { narration?.move(15) }
-    private val speed = activity.toolButton(R.string.page_listen_speed, ::pickSpeed)
+        .apply { if (v12) v12Skip(V12Icon.ROTATE_CW, "+") }
+    private val speed = activity.toolButton(R.string.page_listen_speed, ::pickSpeed).apply {
+        if (v12) v12Chip(palette, on = true)
+    }
+    /** B43: the v12 player names what it reads and how (frame v9-b10); the platform player has neither line. */
+    private val playerTitle = TextView(activity).apply {
+        v12Text(palette.text, 14.5f, 600)
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    private val playerStatus = TextView(activity).apply {
+        v12Text(palette.tertiary, 12f)
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
     private val player = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
-        addView(LinearLayout(activity).apply {
-            for (control in listOf(back, play, forward)) addView(control, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        })
-        addView(speed, MATCH_PARENT, WRAP_CONTENT)
+        if (v12) {
+            // Frame `.player`: the surface over a hairline, 10 12 at the edges, the controls 18 apart.
+            setBackgroundColor(palette.surface)
+            elevation = activity.dp(8).toFloat()
+            addView(v12Hairline(activity, palette))
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPaddingRelative(activity.dp(12), activity.dp(10), activity.dp(12), 0)
+                addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(playerTitle)
+                    addView(playerStatus)
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = activity.dp(8) })
+                addView(speed, WRAP_CONTENT, WRAP_CONTENT)
+            })
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, activity.dp(4), 0, activity.dp(12))
+                addView(back, LinearLayout.LayoutParams(activity.dp(48), activity.dp(48)))
+                addView(play, LinearLayout.LayoutParams(activity.dp(56), activity.dp(56)).apply {
+                    marginStart = activity.dp(18)
+                    marginEnd = activity.dp(18)
+                })
+                addView(forward, LinearLayout.LayoutParams(activity.dp(48), activity.dp(48)))
+            })
+        } else {
+            addView(LinearLayout(activity).apply {
+                for (control in listOf(back, play, forward)) addView(control, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            })
+            addView(speed, MATCH_PARENT, WRAP_CONTENT)
+        }
     }
+    /** The v12 top bar, which the text panel hangs from (frame `.aapanel`, 10 inside its end). */
+    private var v12Bar: View? = null
     private val dialog = activity.toolScreen(privateMode, LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
+        if (v12) {
+            // Frame v9-b10 `.rtop`: back, "Reader view", Aa and Send to Reader in one 56 bar over a hairline.
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = activity.dp(56)
+                setPaddingRelative(activity.dp(6), 0, activity.dp(6), 0)
+                addView(close, LinearLayout.LayoutParams(activity.dp(48), activity.dp(48)))
+                addView(TextView(activity).apply {
+                    setText(R.string.page_reader)
+                    v12Text(palette.text, 16f, 600)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = activity.dp(2) })
+                addView(appearance, LinearLayout.LayoutParams(activity.dp(48), activity.dp(48)))
+                sendButton?.let {
+                    addView(it, LinearLayout.LayoutParams(WRAP_CONTENT, activity.dp(48)).apply {
+                        marginStart = activity.dp(2)
+                        marginEnd = activity.dp(6)
+                    })
+                }
+            }.also { v12Bar = it }, MATCH_PARENT, WRAP_CONTENT)
+            addView(v12Hairline(activity, palette))
+            status.v12Text(palette.muted, 14f)
+            status.setPaddingRelative(activity.dp(V12Sheet.INSET), activity.dp(8), activity.dp(V12Sheet.INSET), activity.dp(8))
+            addView(status, MATCH_PARENT, WRAP_CONTENT)
+            addView(viewer, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(listenButton, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                setMargins(activity.dp(V12Sheet.INSET), activity.dp(8), activity.dp(V12Sheet.INSET), activity.dp(12))
+            })
+            addView(player, MATCH_PARENT, WRAP_CONTENT)
+            return@apply
+        }
         addView(LinearLayout(activity).apply {
             addView(close, WRAP_CONTENT, WRAP_CONTENT)
             addView(appearance, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -182,6 +312,7 @@ internal class ReaderWindow(
     }
 
     private fun showAppearance() {
+        if (v12) return showV12Appearance()
         val controls = activity.toolColumn()
         val size = TextView(activity)
         val smaller = activity.toolButton(R.string.page_reader_smaller) {}
@@ -217,8 +348,78 @@ internal class ReaderWindow(
         }
     }
 
+    /**
+     * B43: frame v9-b10's text panel: Text size with its − and + steppers, line spacing as the segmented control and
+     * the Day, Sepia and Night tiles; a popover under Aa (a sheet in a private tab, which keeps it secure).
+     */
+    private fun showV12Appearance() {
+        val gap = activity.dp(14)
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(gap, gap, gap, gap)
+        }
+        val size = TextView(activity).apply {
+            v12Text(palette.text, 14f, 500)
+            gravity = Gravity.CENTER
+            minWidth = activity.dp(40)
+            setPadding(activity.dp(2), 0, activity.dp(2), 0)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val smaller = v12Stepper(activity, palette, V12Icon.MINUS, R.string.page_reader_smaller)
+        val larger = v12Stepper(activity, palette, V12Icon.PLUS, R.string.page_reader_larger)
+        fun renderSize() {
+            // The frame reads "110%"; TalkBack keeps the kit's "Text size, 2 of 4".
+            size.text = NumberFormat.getPercentInstance().format(style.sizePercent / 100.0)
+            size.contentDescription = activity.getString(R.string.page_reader_size_level, style.size + 1, style.sizeCount)
+            smaller.isEnabled = style.size > 0
+            larger.isEnabled = style.size < style.sizeCount - 1
+            sendStyle()
+        }
+        smaller.setOnClickListener {
+            style.size--
+            renderSize()
+        }
+        larger.setOnClickListener {
+            style.size++
+            renderSize()
+        }
+        content.addView(v12PanelLine(activity, palette, R.string.b43_reader_text_size, LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(smaller, LinearLayout.LayoutParams(activity.dp(44), activity.dp(44)))
+            addView(size, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(larger, LinearLayout.LayoutParams(activity.dp(44), activity.dp(44)))
+        }))
+        // The frame's words for the kit's three spacings (Compact, Regular and Wide), in the kit's order.
+        val spacings = listOf(R.string.b43_reader_tight, R.string.b43_reader_normal, R.string.b43_reader_loose)
+        content.addView(v12PanelLine(activity, palette, R.string.b43_reader_spacing,
+            v12Segments(activity, palette, spacings.map(activity::getString), style.spacing.ordinal) {
+                style.spacing = ReaderSpacing.entries[it]
+                sendStyle()
+            }), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = gap })
+        content.addView(v12ThemeTiles(activity, palette, style.theme) {
+            style.theme = it
+            sendStyle()
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = gap })
+        renderSize()
+        if (privateMode) {
+            // A private tab's panels are secure sheets (a popover cannot keep FLAG_SECURE).
+            secondaryDialog = activity.toolDialog(privateMode, R.string.page_reader_appearance, content).also { it.show() }
+            return
+        }
+        popover?.dismiss()
+        popover = v12Popover(activity, palette, content, v12Bar ?: appearance, width = 316, endGap = 10)
+    }
+
     private fun addChoices(controls: LinearLayout, label: Int, choices: List<String>, selected: Int, changed: (Int) -> Unit) {
-        controls.addView(TextView(activity).apply { setText(label) })
+        controls.addView(TextView(activity).apply {
+            setText(label)
+            if (v12) {
+                v12Text(palette.muted, V12Sheet.HEADING_SP, 600)
+                isAllCaps = true
+                letterSpacing = V12Sheet.HEADING_TRACKING
+                setPaddingRelative(activity.dp(V12Sheet.INSET), activity.dp(10), activity.dp(V12Sheet.INSET), activity.dp(6))
+            }
+        })
         controls.addView(android.widget.RadioGroup(activity).apply {
             choices.forEachIndexed { index, choice ->
                 addView(android.widget.RadioButton(activity).apply {
@@ -226,6 +427,7 @@ internal class ReaderWindow(
                     text = choice
                     minHeight = activity.dp(48)
                     isChecked = index == selected
+                    if (v12) v12CheckRow(palette)
                 }, MATCH_PARENT, WRAP_CONTENT)
             }
             setOnCheckedChangeListener { _, id ->
@@ -246,6 +448,7 @@ internal class ReaderWindow(
         player.visibility = View.VISIBLE
         listenButton.visibility = View.GONE
         val title = if (privateMode) activity.getString(R.string.page_listen) else data.title
+        playerTitle.text = title
         val player = AndroidNarration(activity, title, data.text, articleLocale, notification, ::showPlayback) { sentence ->
             port?.postMessage(JSONObject().put("type", "highlight")
                 .put("start", sentence?.start ?: -1).put("end", sentence?.end ?: -1))
@@ -258,9 +461,11 @@ internal class ReaderWindow(
     private fun showPlayback(narration: AndroidNarration) {
         if (closed) return
         val ready = narration.state == AndroidNarration.State.READY
-        listOf(play, back, forward, speed).forEach { it.isEnabled = ready }
-        status.visibility = View.VISIBLE
-        status.setText(when (narration.state) {
+        listOf(play, back, forward, speed).forEach {
+            it.isEnabled = ready
+            if (v12) it.alpha = if (ready) 1f else 0.4f
+        }
+        val words = when (narration.state) {
             AndroidNarration.State.PREPARING -> R.string.page_listen_loading
             AndroidNarration.State.UNAVAILABLE -> R.string.page_listen_unavailable
             AndroidNarration.State.READY -> when {
@@ -268,10 +473,25 @@ internal class ReaderWindow(
                 narration.playing -> R.string.page_listen_playing
                 else -> R.string.page_listen_paused
             }
-        })
-        play.setImageResource(if (narration.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+        }
+        if (v12) {
+            // Frame v9-b10 names the state under the title in the player, so the line over the article goes.
+            status.visibility = View.GONE
+            playerStatus.setText(words)
+            play.setImageDrawable(V12IconDrawable(activity, if (narration.playing) V12Icon.PAUSE else V12Icon.PLAY,
+                palette.onAccent, activity.dp(26)))
+        } else {
+            status.visibility = View.VISIBLE
+            status.setText(words)
+            play.setImageResource(if (narration.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+        }
         play.contentDescription = activity.getString(if (narration.playing) R.string.browser_pause else R.string.browser_play)
         speed.text = activity.getString(R.string.page_listen_speed, localRate(narration.speed))
+        if (v12) {
+            // The frame's chip reads "1.2×"; TalkBack keeps "Playback speed, 1.2×".
+            speed.contentDescription = speed.text
+            speed.text = activity.getString(R.string.page_listen_rate, localRate(narration.speed))
+        }
     }
 
     private fun pickSpeed() {
@@ -298,6 +518,20 @@ internal class ReaderWindow(
         setOnClickListener { action() }
     }
 
+    /** B43: a v12 22 icon in a 48 slot. */
+    private fun ImageButton.v12Glyph(icon: V12Icon, color: Int) {
+        setImageDrawable(V12IconDrawable(activity, icon, color, activity.dp(22)))
+        scaleType = android.widget.ImageView.ScaleType.CENTER
+        background = v12SlotBackground(palette)
+    }
+
+    /** B43: the player's skip slot (frame `.skip`): the turn icon over "−15" or "+15", dimmed while it cannot act. */
+    private fun ImageButton.v12Skip(icon: V12Icon, sign: String) {
+        setImageDrawable(V12SkipDrawable(activity, icon, sign + NumberFormat.getIntegerInstance().format(15), palette.text))
+        scaleType = android.widget.ImageView.ScaleType.CENTER
+        background = v12SlotBackground(palette)
+    }
+
     override fun close() {
         if (closed) return
         closed = true
@@ -311,6 +545,7 @@ internal class ReaderWindow(
         viewer.releaseSession()
         if (session.isOpen) session.close()
         secondaryDialog?.dismiss()
+        popover?.dismiss()
         dialog.dismiss()
         onDismiss()
     }

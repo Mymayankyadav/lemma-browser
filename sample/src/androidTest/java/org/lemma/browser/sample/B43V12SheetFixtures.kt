@@ -38,8 +38,8 @@ import kotlin.math.abs
 
 /**
  * B43 · the kit's v12 sheets on a device, day and night: the address sheet (BB83, #83), the error page's focus title
- * (#82) and buttons (#84), the browser menu, the find in page row and Site information. The token values are the
- * assets-v12 spec table.
+ * (#82) and buttons (#84), the browser menu, the find in page row, Site information and the page tools' Zoom sheet.
+ * The token values are the assets-v12 spec table.
  */
 object B43V12SheetFixtures {
     private class Tokens(val page: Int, val surface: Int, val sunken: Int, val accent: Int, val accentSoft: Int, val scrim: Int,
@@ -304,6 +304,70 @@ object B43V12SheetFixtures {
                 descendants(platform.rootView).filterIsInstance<Button>().first { it.isShown && it.text.toString() == close }.performClick()
             }
             await(instrumentation, "The platform Site information did not close") { dialogText(activity, title) == null }
+        }
+    }
+
+    /**
+     * B43 VP03: the page tools' sheets: Zoom is a v12 sheet (the 18 head with Close) whose zoom out and in are the
+     * frames' 44 round steppers around the percentage; v12 off puts the platform dialog back.
+     */
+    @JvmStatic fun pageZoom(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
+        val zoom = activity.getString(R.string.page_zoom)
+        val close = activity.getString(R.string.b43_close)
+        val zoomIn = activity.getString(R.string.page_zoom_in)
+        val zoomOut = activity.getString(R.string.page_zoom_out)
+        val scale = activity.resources.displayMetrics.scaledDensity
+        fun openZoom() {
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
+            val sheet = awaitValue(instrumentation, "The browser menu did not open") { panel(R.id.browser_menu_sheet) }
+            instrumentation.onMain {
+                val body = sheet.parent as ViewGroup
+                fun row() = descendants(body).firstOrNull { it.isShown && it.contentDescription?.toString() == zoom }
+                if (row() == null) descendants(body).first { it.isShown &&
+                    it.contentDescription?.toString() == activity.getString(R.string.browser_menu_expand) }.performClick()
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.onMain {
+                descendants(checkNotNull(panel(R.id.browser_menu_sheet)).parent as View)
+                    .first { it.isShown && it.contentDescription?.toString() == zoom }.performClick()
+            }
+        }
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { _, tokens ->
+            awaitTitle(activity, instrumentation)
+            openZoom()
+            val head = awaitValue(instrumentation, "The Zoom sheet did not open") { dialogText(activity, zoom) }
+            instrumentation.onMain {
+                assertTrue("The v12 head title is 18sp", abs(head.textSize - 18 * scale) < 1f)
+                val panel = ancestors(head).first { it.background is GradientDrawable }
+                assertColor("The sheet is the v12 surface", tokens.surface, pixel(panel, panel.width / 2, dp(activity, 28)))
+                target(descendants(panel).first { it.isShown && it.contentDescription?.toString() == close }, close)
+                val steppers = descendants(panel).filterIsInstance<ImageButton>().filter {
+                    it.isShown && it.contentDescription?.toString() in setOf(zoomIn, zoomOut)
+                }.toList()
+                assertEquals("Zoom out and in are the two steppers", 2, steppers.size)
+                for (stepper in steppers) {
+                    target(stepper, null)
+                    assertColor("A stepper is the sunken circle", tokens.sunken, pixel(stepper, stepper.width / 2, dp(activity, 6)))
+                }
+                val percent = descendants(panel).filterIsInstance<TextView>().first { it.isShown && it.text.toString() == "100%" }
+                assertTrue("The percentage sits between the steppers", percent.parent === steppers.first().parent)
+                steppers.first { it.contentDescription?.toString() == zoomIn }.performClick()
+                assertTrue("Zoom in did not step the page zoom", percent.text.toString() == "110%")
+                descendants(panel).filterIsInstance<TextView>()
+                    .first { it.isShown && it.text.toString() == activity.getString(R.string.page_zoom_reset) }.performClick()
+                assertTrue("Reset zoom did not reset", percent.text.toString() == "100%")
+                descendants(panel).first { it.isShown && it.contentDescription?.toString() == close }.performClick()
+            }
+            await(instrumentation, "Close did not close the Zoom sheet") { dialogText(activity, zoom) == null }
+            instrumentation.onMain { BrowserChromePreferences(activity).v12Look = false }
+            openZoom()
+            val platform = awaitValue(instrumentation, "The platform Zoom dialog did not open") { dialogText(activity, zoomIn) }
+            instrumentation.onMain {
+                assertTrue("The platform dialog keeps its zoom buttons", platform is Button)
+                descendants(platform.rootView).filterIsInstance<Button>()
+                    .first { it.isShown && it.text.toString() == activity.getString(android.R.string.cancel) }.performClick()
+            }
+            await(instrumentation, "The platform Zoom dialog did not close") { dialogText(activity, zoomIn) == null }
         }
     }
 

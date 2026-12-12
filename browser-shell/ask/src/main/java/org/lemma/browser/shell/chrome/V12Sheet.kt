@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.chrome
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
@@ -12,10 +13,12 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.Window
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
@@ -24,6 +27,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import kotlin.math.roundToInt
@@ -183,6 +187,41 @@ internal fun v12SheetWidth(context: Context, wide: Boolean, panel: Int = V12Shee
 /** After show(): full width on a phone, at most [panel] wide as a dialog; the height wraps unless given. */
 internal fun Dialog.v12SheetSize(context: Context, wide: Boolean, panel: Int = V12Sheet.PANEL_WIDTH, height: Int = WRAP_CONTENT) {
     window?.setLayout(v12SheetWidth(context, wide, panel), height)
+}
+
+/**
+ * B43: a v12 sheet dialog around [content]: the head (title, Close in a 44 slot, the grabber on a phone) over a scroll
+ * that stops at two thirds of the screen; a bottom sheet on a phone and the frames' dialog when wide. The caller shows it.
+ */
+internal fun v12SheetDialog(
+    activity: Activity,
+    palette: V12Palette,
+    title: CharSequence,
+    closeLabel: CharSequence,
+    content: View,
+    secure: Boolean,
+    panel: Int = V12Sheet.PANEL_WIDTH,
+): Dialog {
+    val wide = V12Sheet.wide(activity)
+    val dialog = Dialog(activity)
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+    val maximum = activity.resources.displayMetrics.heightPixels * 2 / 3
+    dialog.setContentView(LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        v12SheetBody(palette, wide)
+        addView(V12SheetHead(activity, palette, title, closeLabel, grabber = !wide, onClose = dialog::dismiss))
+        addView(object : ScrollView(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maximum
+                    else minOf(maximum, MeasureSpec.getSize(heightMeasureSpec))
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+            }
+        }.apply { addView(content) }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    })
+    dialog.setCanceledOnTouchOutside(true)
+    dialog.v12SheetWindow(activity, wide, secure)
+    dialog.setOnShowListener { dialog.v12SheetSize(activity, wide, panel) }
+    return dialog
 }
 
 /** A 44 x 44 icon slot with a 22 icon from the v12 set. */
@@ -361,13 +400,23 @@ internal fun TextView.v12Chip(palette: V12Palette, on: Boolean, icon: V12Icon? =
     setCompoundDrawablesRelative(glyph, null, null, null)
 }
 
-/** A v12 button, 48 high: primary (accent, on-accent ink), outlined (border token) or quiet (accent ink). */
+/**
+ * A v12 button, 48 high: primary (accent, on-accent ink), outlined (border token) or quiet (accent ink). A disabled
+ * button is the sunken pill (quiet: no fill) with the tertiary ink.
+ */
 internal fun TextView.v12Button(palette: V12Palette, kind: V12ButtonKind) {
     val colors = palette.button(kind)
-    background = v12PillBackground(context, palette, colors)
+    val disabled = if (kind == V12ButtonKind.QUIET) colors.copy(text = palette.tertiary)
+        else V12Fill(palette.sunken, palette.sunken, palette.tertiary)
+    background = StateListDrawable().apply {
+        addState(intArrayOf(-android.R.attr.state_enabled), v12PillBackground(context, palette, disabled))
+        addState(intArrayOf(), v12PillBackground(context, palette, colors))
+    }
     stateListAnimator = null
     elevation = 0f
     v12Text(colors.text, V12Sheet.BUTTON_SP, 600)
+    setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+        intArrayOf(palette.tertiary, colors.text)))
     isAllCaps = false
     gravity = Gravity.CENTER
     minHeight = context.v12Px(V12Sheet.BUTTON)
