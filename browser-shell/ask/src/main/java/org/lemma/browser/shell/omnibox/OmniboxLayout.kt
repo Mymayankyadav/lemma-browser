@@ -37,12 +37,23 @@ internal class OmniboxField(context: Context) : EditText(context) {
     }
 }
 
-/** The field stays at the keyboard edge; the other controls and results share a scroll viewport. */
-internal class OmniboxSheet(context: Context, private val field: View, private val scroll: View) : ViewGroup(context) {
-    init { place(AddressBarPosition.BOTTOM) }
+/**
+ * The field stays at the keyboard edge; the other controls and results share a scroll viewport.
+ * B43: an optional head (the v12 sheet head and scope chips) sits above both, outside the scroll.
+ */
+internal class OmniboxSheet(
+    context: Context,
+    private val field: View,
+    private val scroll: View,
+    private val head: View? = null,
+) : ViewGroup(context) {
+    init {
+        place(AddressBarPosition.BOTTOM)
+    }
 
     fun place(position: AddressBarPosition) {
         removeAllViews()
+        head?.let(::addView)
         if (position == AddressBarPosition.TOP) {
             addView(field)
             addView(scroll)
@@ -56,15 +67,20 @@ internal class OmniboxSheet(context: Context, private val field: View, private v
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val availableHeight = MeasureSpec.getSize(heightMeasureSpec)
         val childWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
-        field.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.AT_MOST))
-        scroll.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight - field.measuredHeight, MeasureSpec.AT_MOST))
-        setMeasuredDimension(width, field.measuredHeight + scroll.measuredHeight)
+        val headHeight = head?.takeIf { it.visibility != View.GONE }?.let {
+            it.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.AT_MOST))
+            it.measuredHeight
+        } ?: 0
+        field.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight - headHeight, MeasureSpec.AT_MOST))
+        scroll.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight - headHeight - field.measuredHeight, MeasureSpec.AT_MOST))
+        setMeasuredDimension(width, headHeight + field.measuredHeight + scroll.measuredHeight)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         var childTop = 0
         for (index in 0 until childCount) {
             val child = getChildAt(index)
+            if (child.visibility == View.GONE) continue
             val childBottom = childTop + child.measuredHeight
             child.layout(0, childTop, right - left, childBottom)
             childTop = childBottom
