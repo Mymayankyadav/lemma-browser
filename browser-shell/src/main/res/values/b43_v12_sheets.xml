@@ -37,4 +37,7 @@
     <string name="b43_private_session_note">Private tabs use a separate session. Websites can still see requests you make while browsing.</string>
     <!-- B43 VP04: the library screens' detail bar names its parent (frames native-history, native-bookmarks). -->
     <string name="b43_library_parent">Browser</string>
+    <!-- B43 VP04: frame v9-b14-settings-browser puts Browser settings in the Settings stack. -->
+    <string name="b43_settings_parent">Settings</string>
+    <string name="b43_browser_settings_title">Browser settings</string>
 </resources>
