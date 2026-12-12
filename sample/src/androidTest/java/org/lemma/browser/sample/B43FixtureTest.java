@@ -4,7 +4,10 @@ package org.lemma.browser.sample;
 import android.app.Instrumentation;
 import java.util.function.BiConsumer;
 
-/** B43 · device checks for the kit's v12 sheets: the address sheet (BB83) and the error page (#82, #84), day and night. */
+/**
+ * B43 · device checks for the kit's v12 sheets, day and night: the address sheet (BB83), the error page (#82, #84),
+ * the browser menu and find in page.
+ */
 @SuppressWarnings("deprecation")
 public final class B43FixtureTest extends GuardedBrowserFixtureTest {
     public void testB43AddressSheetDayNightAndLookChange() throws Exception {
@@ -13,6 +16,14 @@ public final class B43FixtureTest extends GuardedBrowserFixtureTest {
 
     public void testB43ErrorPageTitleAndButtons() throws Exception {
         withFreshTabs(B43V12SheetFixtures::errorPage);
+    }
+
+    public void testB43PageMenuSheet() throws Exception {
+        withFreshTabs(B43V12SheetFixtures::pageMenu);
+    }
+
+    public void testB43FindInPageRow() throws Exception {
+        withFreshTabs(B43V12SheetFixtures::findInPage);
     }
 
     private void withFreshTabs(BiConsumer<MainActivity, Instrumentation> test) throws Exception {

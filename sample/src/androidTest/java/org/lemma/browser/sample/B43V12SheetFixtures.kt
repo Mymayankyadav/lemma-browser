@@ -13,9 +13,16 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inspector.WindowInspector
+import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.TextView
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNull
@@ -25,11 +32,12 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.mozilla.geckoview.GeckoView
 import kotlin.math.abs
 
 /**
- * B43 · the kit's v12 sheets on a device, day and night: the address sheet (BB83, #83) and the error page's
- * focus title (#82) and buttons (#84). The token values are the assets-v12 spec table.
+ * B43 · the kit's v12 sheets on a device, day and night: the address sheet (BB83, #83), the error page's focus title
+ * (#82) and buttons (#84), the browser menu and the find in page row. The token values are the assets-v12 spec table.
  */
 object B43V12SheetFixtures {
     private class Tokens(val page: Int, val surface: Int, val sunken: Int, val accent: Int, val accentSoft: Int, val scrim: Int)
@@ -141,7 +149,151 @@ object B43V12SheetFixtures {
         }
     }
 
+    /** Frames v9-b05 and native-private-menu: the page menu as a v12 sheet; with v12 off the next menu is the old one. */
+    @JvmStatic fun pageMenu(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { _, tokens ->
+            awaitTitle(activity, instrumentation)
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
+            val sheet = awaitValue(instrumentation, "The browser menu did not open") { panel(R.id.browser_menu_sheet) }
+            instrumentation.onMain {
+                val body = sheet.parent as ViewGroup
+                val title = descendants(body).filterIsInstance<TextView>()
+                    .firstOrNull { it.isShown && it.text.toString() == activity.getString(R.string.browser_menu_title) }
+                assertTrue("The v12 head has no Browser menu title", title != null &&
+                    abs(title.textSize - 18 * activity.resources.displayMetrics.scaledDensity) < 1f)
+                for (label in listOf(R.string.browser_menu_close, R.string.browser_menu_expand).map(activity::getString)) {
+                    target(descendants(body).first { it.isShown && it.contentDescription?.toString() == label }, label)
+                }
+                assertColor("The sheet is the v12 surface", tokens.surface, pixel(body, dp(activity, 200), dp(activity, 28)))
+                val icons = descendants(sheet).filterIsInstance<ImageButton>().filter(View::isShown).toList()
+                assertTrue("The icon row is missing", icons.size >= 4)
+                icons.forEach { target(it, null) }
+                val rows = descendants(sheet).filter { it.isShown && it.isClickable && it !is ImageButton }.toList()
+                assertTrue("The menu has no rows", rows.isNotEmpty())
+                for (row in rows) {
+                    target(row, null)
+                    assertTrue("A v12 row is under 48dp", row.height >= dp(activity, 48))
+                }
+                assertTrue("No v12 group heading", descendants(sheet).filterIsInstance<TextView>().any {
+                    it.isShown && it.isAllCaps && abs(it.textSize - 12 * activity.resources.displayMetrics.scaledDensity) < 1f
+                })
+                descendants(body).first { it.contentDescription?.toString() == activity.getString(R.string.browser_menu_close) }
+                    .performClick()
+            }
+            await(instrumentation, "Close menu did not close the sheet") { panel(R.id.browser_menu_sheet) == null }
+            // With v12 off the next menu is the platform sheet: Expand and Close are its text buttons again.
+            instrumentation.onMain {
+                BrowserChromePreferences(activity).v12Look = false
+                activity.findViewById<View>(R.id.browser_menu).performClick()
+            }
+            val platform = awaitValue(instrumentation, "The platform menu did not open") { panel(R.id.browser_menu_sheet) }
+            instrumentation.onMain {
+                val body = platform.parent as ViewGroup
+                assertTrue("The platform menu lost its Expand button", descendants(body).filterIsInstance<Button>()
+                    .any { it.isShown && it.text.toString() == activity.getString(R.string.browser_menu_expand) })
+                descendants(body).filterIsInstance<Button>()
+                    .first { it.text.toString() == activity.getString(R.string.browser_menu_close) }.performClick()
+            }
+            await(instrumentation, "The platform menu did not close") { panel(R.id.browser_menu_sheet) == null }
+        }
+    }
+
+    /** Frame native-find: one row under the focus bar with the count as "1 of 3"; v12 off puts the old bar back. */
+    @JvmStatic fun findInPage(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { view, tokens ->
+            awaitTitle(activity, instrumentation)
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
+            awaitValue(instrumentation, "The browser menu did not open") { panel(R.id.browser_menu_sheet) }
+            instrumentation.onMain {
+                val find = activity.getString(R.string.find_in_page)
+                descendants(checkNotNull(panel(R.id.browser_menu_sheet)))
+                    .first { it.isShown && it.contentDescription?.toString() == find }.performClick()
+            }
+            await(instrumentation, "Find in page did not open") { activity.findViewById<View>(R.id.find_query)?.isShown == true }
+            instrumentation.onMain {
+                val field = activity.findViewById<EditText>(R.id.find_query)
+                val row = field.parent as View
+                near("The find row", 56, row.height, activity)
+                assertNull("The v12 find field has no underline", field.background)
+                assertColor("The find row is the v12 page", tokens.page, pixel(row, row.width / 2, dp(activity, 2)))
+                assertTrue("Find sits above the page in v12", screenY(field) < screenY(gecko(view)))
+                for (label in listOf(R.string.find_previous, R.string.find_next, R.string.page_find_options, R.string.close_find)) {
+                    target(descendants(row).first { it.contentDescription?.toString() == activity.getString(label) }, null)
+                }
+                field.setText("orchid")
+            }
+            val full = activity.getString(R.string.find_count, 1, 3)
+            val status = awaitValue(instrumentation, "The count did not appear") {
+                descendants(activity.findViewById<View>(R.id.find_query).parent as View).filterIsInstance<TextView>()
+                    .firstOrNull { it.contentDescription?.toString() == full }
+            }
+            instrumentation.onMain { assertEquals(activity.getString(R.string.b43_find_count_short, 1, 3), status.text.toString()) }
+            instrumentation.onMain { BrowserChromePreferences(activity).v12Look = false }
+            await(instrumentation, "The find bar did not redraw when the look changed") {
+                activity.findViewById<EditText>(R.id.find_query)?.background != null
+            }
+            instrumentation.onMain {
+                val field = activity.findViewById<EditText>(R.id.find_query)
+                assertTrue("Find went back above the bottom toolbar", screenY(field) > screenY(gecko(view)))
+                assertTrue("The platform status reads in full", descendants(field.parent as View).filterIsInstance<TextView>()
+                    .any { it !is EditText && it.text.toString() == full })
+                descendants(field.parent as View).first { it.contentDescription?.toString() == activity.getString(R.string.close_find) }
+                    .performClick()
+                assertNull("Close find did not close", activity.findViewById<View>(R.id.find_query))
+            }
+        }
+    }
+
+    private fun awaitTitle(activity: MainActivity, instrumentation: Instrumentation) =
+        await(instrumentation, "The B43 fixture page did not load") {
+            activity.findViewById<TextView>(R.id.browser_v12_title)?.text?.toString() == PageServer.TITLE
+        }
+
+    private fun panel(id: Int): View? = WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull { root ->
+        root.findViewById<View>(id)?.takeIf { it.isShown && it.width > 0 && it.height > 0 }
+    }
+
+    private fun gecko(view: View): View = descendants(view).filterIsInstance<GeckoView>().first { it.isShown }
+
+    private fun screenY(view: View): Int = IntArray(2).also(view::getLocationOnScreen)[1]
+
+    /** One loopback page with three matches for find in page. */
+    private class PageServer : AutoCloseable {
+        private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val page = "http://127.0.0.1:${listener.localPort}/b43"
+
+        init {
+            thread(name = "B43 loopback fixture", isDaemon = true) {
+                while (!listener.isClosed) {
+                    try {
+                        listener.accept().use { connection ->
+                            connection.soTimeout = 2_000
+                            val request = connection.getInputStream().bufferedReader(Charsets.US_ASCII)
+                            generateSequence(request::readLine).take(64).takeWhile(String::isNotEmpty).toList()
+                            val body = "<!doctype html><title>$TITLE</title><p>orchid</p><p>An orchid in a north window.</p>" +
+                                "<p>Water the orchid weekly.</p>"
+                            val bytes = body.toByteArray(Charsets.UTF_8)
+                            connection.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII) + bytes)
+                        }
+                    } catch (_: IOException) {
+                        // A speculative connection can close before it sends a request.
+                    }
+                }
+            }
+        }
+
+        override fun close() = listener.close()
+
+        companion object {
+            const val TITLE = "B43 find fixture"
+        }
+    }
+
     private fun withV12(activity: MainActivity, instrumentation: Instrumentation, isNight: Boolean,
+        test: (ManualTabView, Tokens) -> Unit) = withV12(activity, instrumentation, isNight, "about:blank", test)
+
+    private fun withV12(activity: MainActivity, instrumentation: Instrumentation, isNight: Boolean, address: String,
         test: (ManualTabView, Tokens) -> Unit) {
         val preferences = BrowserChromePreferences(activity)
         val oldLook = preferences.v12Look
@@ -159,7 +311,7 @@ object B43V12SheetFixtures {
                 shell(activity).close()
                 preferences.v12Look = true
                 preferences.addressBarPosition = AddressBarPosition.BOTTOM
-                view = ManualTabView.personal(activity, "about:blank")
+                view = ManualTabView.personal(activity, address)
                 activity.setContentView(view, ViewGroup.LayoutParams(dp(activity, 390), ViewGroup.LayoutParams.MATCH_PARENT))
             }
             instrumentation.waitForIdleSync()
@@ -219,6 +371,15 @@ object B43V12SheetFixtures {
             SystemClock.sleep(50)
         }
         assertTrue(message, instrumentation.onMain(condition))
+    }
+
+    private fun <T : Any> awaitValue(instrumentation: Instrumentation, message: String, timeout: Long = 15_000, read: () -> T?): T {
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        while (SystemClock.elapsedRealtime() < deadline) {
+            instrumentation.onMain(read)?.let { return it }
+            SystemClock.sleep(50)
+        }
+        return checkNotNull(instrumentation.onMain(read)) { message }
     }
 
     private fun <T> Instrumentation.onMain(block: () -> T): T {
