@@ -25,4 +25,7 @@
     <string name="b43_reader_tight">Tight</string>
     <string name="b43_reader_normal">Normal</string>
     <string name="b43_reader_loose">Loose</string>
+    <!-- B43 VP03: frame native-private-home. -->
+    <string name="b43_private_search">Search privately</string>
+    <string name="b43_private_session_note">Private tabs use a separate session. Websites can still see requests you make while browsing.</string>
 </resources>

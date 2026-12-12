@@ -31,6 +31,8 @@ import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.newtab.NewTabHooks
+import org.lemma.browser.shell.newtab.NewTabReadingList
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.GeckoView
@@ -38,7 +40,8 @@ import kotlin.math.abs
 
 /**
  * B43 · the kit's v12 sheets on a device, day and night: the address sheet (BB83, #83), the error page's focus title
- * (#82) and buttons (#84), the browser menu, the find in page row, Site information and the page tools' Zoom sheet.
+ * (#82) and buttons (#84), the browser menu, the find in page row, Site information, the page tools' Zoom sheet and the
+ * new tab page.
  * The token values are the assets-v12 spec table.
  */
 object B43V12SheetFixtures {
@@ -368,6 +371,48 @@ object B43V12SheetFixtures {
                     .first { it.isShown && it.text.toString() == activity.getString(android.R.string.cancel) }.performClick()
             }
             await(instrumentation, "The platform Zoom dialog did not close") { dialogText(activity, zoomIn) == null }
+        }
+    }
+
+    /**
+     * B43 VP03: frame v9-b15: the new tab page on the v12 page with the search on the sunken pill, the Continue
+     * capitals and its rows with their icon tiles; the Add shortcut tile keeps its name and target.
+     */
+    @JvmStatic fun newTabPage(activity: MainActivity, instrumentation: Instrumentation) {
+        val scale = activity.resources.displayMetrics.scaledDensity
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight) { view, tokens ->
+            instrumentation.onMain {
+                view.setNewTabHooks(NewTabHooks(readingList = NewTabReadingList({ 2 }, {})))
+                val tray = activity.findViewById<View>(R.id.tab_switcher)
+                if (tray?.isShown != true) activity.findViewById<View>(R.id.browser_tabs).performClick()
+                check(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.onMain { view.handleBack() }
+            await(instrumentation, "The new tab page did not show") {
+                activity.findViewById<View>(R.id.new_tab_search)?.isShown == true
+            }
+            instrumentation.onMain {
+                val page = activity.findViewById<View>(R.id.new_tab_layout)
+                assertColor("The new tab page is the v12 page", tokens.page, pixel(page, dp(activity, 4), dp(activity, 4)))
+                val search = activity.findViewById<TextView>(R.id.new_tab_search)
+                target(search, activity.getString(R.string.new_tab_search_hint))
+                val pill = search.parent as View
+                assertColor("The search is the sunken pill", tokens.sunken, pixel(pill, dp(activity, 30), pill.height / 2 - dp(activity, 14)))
+                val heading = descendants(page).filterIsInstance<TextView>().first {
+                    it.isShown && it.text.toString() == activity.getString(R.string.new_tab_continue_heading)
+                }
+                assertTrue("Continue is 11.5/600 capitals", heading.isAllCaps && abs(heading.textSize - 11.5f * scale) < 1f)
+                val row = descendants(page).first {
+                    it.isShown && it.contentDescription?.toString()?.startsWith(activity.getString(R.string.new_tab_reading_list)) == true
+                }
+                target(row, null)
+                assertTrue("A Continue row is under 56dp", row.height >= dp(activity, 56) - 1)
+                assertTrue("The Continue row has no icon tile", descendants(row).any { it is android.widget.ImageView &&
+                    it.width == dp(activity, 36) })
+                val add = activity.findViewById<View>(R.id.new_tab_shortcut_add)
+                if (add != null && add.isShown) target(add, activity.getString(R.string.new_tab_add_shortcut))
+            }
         }
     }
 

@@ -9,6 +9,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.InputFilter
 import android.text.InputType
@@ -33,7 +34,17 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.ripple
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12Switch
+import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import java.io.File
 import java.io.IOException
 import kotlin.math.roundToInt
@@ -45,6 +56,9 @@ internal class NewTabPage(
     private val onSearch: () -> Unit,
     private val onOpen: (address: String, destination: NewTabDestination) -> Unit,
 ) : ScrollView(activity) {
+    /** B43 VP03: frames v9-b15 and native-private-home while the v12 look is on (read when the page is made). */
+    private val v12 = BrowserChromePreferences(activity).v12Look
+    private val palette = if (privateMode) V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
     private val settings = if (privateMode) null else activity.getSharedPreferences(
         NewTabPreferences.FILE_NAME, Context.MODE_PRIVATE,
     )
@@ -63,8 +77,13 @@ internal class NewTabPage(
     private val lockSlot = stack()
     private val voice = ImageButton(activity).apply {
         setBackgroundResource(selectableBackground())
-        setImageResource(R.drawable.new_tab_microphone)
-        imageTintList = ColorStateList.valueOf(color(R.color.new_tab_secondary))
+        if (v12) {
+            setImageDrawable(V12IconDrawable(activity, V12Icon.MIC, palette.muted, dp(20)))
+            background = RippleDrawable(ColorStateList.valueOf(palette.ripple), null, null)
+        } else {
+            setImageResource(R.drawable.new_tab_microphone)
+            imageTintList = ColorStateList.valueOf(color(R.color.new_tab_secondary))
+        }
         contentDescription = resources.getString(R.string.new_tab_voice_search)
         visibility = GONE
         setOnClickListener { hooks.voiceSearch?.invoke() }
@@ -82,7 +101,12 @@ internal class NewTabPage(
         }.apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(40), dp(16), dp(20))
-            if (privateMode) {
+            if (privateMode && v12) {
+                // Frame native-private-home: the card with the search launch, the session note and a hairline.
+                setPadding(dp(16), dp(16), dp(16), dp(20))
+                addView(v12PrivateHome())
+                addView(lockSlot, sectionSpace(6))
+            } else if (privateMode) {
                 addView(privateHome())
                 addView(searchField())
                 addView(lockSlot, sectionSpace(18))
@@ -140,9 +164,19 @@ internal class NewTabPage(
         addView(actionButton(R.string.new_tab_search_hint, onSearch).apply {
             id = R.id.new_tab_search
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.new_tab_search_icon, 0, 0, 0)
-            compoundDrawableTintList = ColorStateList.valueOf(color(R.color.new_tab_secondary))
-            compoundDrawablePadding = dp(9)
+            if (v12) {
+                // Frame `.field`: 48 high on the sunken pill, the search icon and the hint in the muted ink.
+                val glass = V12IconDrawable(activity, V12Icon.SEARCH, palette.muted, dp(20))
+                glass.setBounds(0, 0, glass.intrinsicWidth, glass.intrinsicHeight)
+                setCompoundDrawablesRelative(glass, null, null, null)
+                v12Text(palette.muted, 16f)
+                background = RippleDrawable(ColorStateList.valueOf(palette.ripple), null, null)
+                compoundDrawablePadding = dp(10)
+            } else {
+                setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.new_tab_search_icon, 0, 0, 0)
+                compoundDrawableTintList = ColorStateList.valueOf(color(R.color.new_tab_secondary))
+                compoundDrawablePadding = dp(9)
+            }
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(voice, LinearLayout.LayoutParams(dp(48), dp(48)))
     }
@@ -167,6 +201,55 @@ internal class NewTabPage(
         setPadding(dp(6), 0, dp(6), dp(20))
     }
 
+    /**
+     * B43 VP03: frame native-private-home: the kit's three facts in a card with "Search privately" as its launch
+     * (the page's search, as before), then the session note under the shield and a hairline.
+     */
+    private fun v12PrivateHome() = stack().apply {
+        id = R.id.new_tab_private_explanation
+        addView(stack().apply {
+            background = surface(R.color.new_tab_card, 16, bordered = true)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            listOf(R.string.new_tab_private_history, R.string.new_tab_private_cookies, R.string.new_tab_private_downloads)
+                .forEachIndexed { index, line ->
+                    addView(TextView(activity).apply {
+                        setText(line)
+                        v12Text(palette.muted, 15f)
+                        setLineSpacing(0f, 1.15f)
+                    }, sectionSpace(if (index == 0) 0 else 6))
+                }
+            addView(actionButton(R.string.b43_private_search, onSearch).apply {
+                id = R.id.new_tab_search
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                v12Text(palette.text, 15f, 600)
+                val glass = V12IconDrawable(activity, V12Icon.SEARCH, palette.text, dp(20))
+                val arrow = V12IconDrawable(activity, V12Icon.ARROW_RIGHT, palette.accent, dp(18))
+                listOf(glass, arrow).forEach { it.setBounds(0, 0, it.intrinsicWidth, it.intrinsicHeight) }
+                setCompoundDrawablesRelative(glass, null, arrow, null)
+                compoundDrawablePadding = dp(10)
+                minHeight = dp(52)
+                minimumHeight = dp(52)
+                background = RippleDrawable(ColorStateList.valueOf(palette.ripple), GradientDrawable().apply {
+                    setColor(palette.sunken)
+                    cornerRadius = dp(12).toFloat()
+                }, null)
+            }, sectionSpace(16))
+        })
+        addView(TextView(activity).apply {
+            setText(R.string.b43_private_session_note)
+            v12Text(palette.muted, 14f)
+            setLineSpacing(0f, 1.15f)
+            val shield = V12IconDrawable(activity, V12Icon.SHIELD, palette.accent, dp(18))
+            shield.setBounds(0, 0, shield.intrinsicWidth, shield.intrinsicHeight)
+            setCompoundDrawablesRelative(shield, null, null, null)
+            compoundDrawablePadding = dp(10)
+            setPaddingRelative(dp(6), 0, dp(6), 0)
+        }, sectionSpace(14))
+        addView(v12Hairline(activity, palette), LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1))).apply {
+            topMargin = dp(14)
+        })
+    }
+
     private fun showHostControls() {
         voice.visibility = if (hooks.voiceSearch == null) GONE else VISIBLE
         if (privateMode) {
@@ -176,6 +259,11 @@ internal class NewTabPage(
                     id = R.id.new_tab_private_lock_switch
                     setText(R.string.new_tab_private_lock)
                     setTextColor(color(R.color.new_tab_private_ink))
+                    if (v12) {
+                        v12Switch(palette)
+                        v12Text(palette.text, 15f)
+                        setPaddingRelative(dp(6), 0, dp(6), 0)
+                    }
                     minHeight = dp(48)
                     minWidth = dp(48)
                     isChecked = preference.enabled()
@@ -199,6 +287,13 @@ internal class NewTabPage(
             textSize = 14f
             setTextColor(color(R.color.new_tab_secondary))
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            if (v12) {
+                // Frame `.glabel`: 11.5/600 capitals in the tertiary ink.
+                v12Text(palette.tertiary, 11.5f, 600)
+                isAllCaps = true
+                letterSpacing = V12Sheet.HEADING_TRACKING
+                setPadding(0, dp(4), 0, dp(2))
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
         })
         continueSection.addView(stack().apply {
@@ -208,7 +303,8 @@ internal class NewTabPage(
                     setBackgroundColor(color(R.color.new_tab_border))
                     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
                 }, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)))
-                addView(continueButton(row))
+                addView(continueButton(row, if (index == 0 && hooks.readingList != null &&
+                    row.title == resources.getString(R.string.new_tab_reading_list)) V12Icon.READING else V12Icon.ASK))
             }
         }, sectionSpace(6))
     }
@@ -223,13 +319,14 @@ internal class NewTabPage(
         )
     }
 
-    private fun continueButton(row: NewTabRow) = NewTabAction(activity).apply {
+    private fun continueButton(row: NewTabRow, icon: V12Icon) = NewTabAction(activity).apply {
         minimumHeight = dp(56)
         gravity = Gravity.CENTER_VERTICAL
         contentDescription = listOfNotNull(row.title, row.subtitle).joinToString(". ")
         setPadding(dp(14), dp(8), dp(16), dp(8))
         setBackgroundResource(selectableBackground())
         setOnClickListener { row.open() }
+        if (v12) return@apply v12ContinueRow(row, icon)
         addView(stack().apply {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(TextView(activity).apply {
@@ -251,6 +348,39 @@ internal class NewTabPage(
             setTextColor(color(R.color.new_tab_secondary))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         })
+    }
+
+    /** B43: frame v9-b15's Continue row: the 36 sunken tile with its icon, 15/500 over 13 muted, the chevron. */
+    private fun NewTabAction.v12ContinueRow(row: NewTabRow, icon: V12Icon) {
+        background = v12RowBackground(palette)
+        setPaddingRelative(dp(16), dp(6), dp(14), dp(6))
+        addView(ImageView(activity).apply {
+            setImageDrawable(V12IconDrawable(activity, icon, palette.muted, dp(18)))
+            scaleType = ImageView.ScaleType.CENTER
+            background = GradientDrawable().apply {
+                setColor(palette.sunken)
+                cornerRadius = dp(10).toFloat()
+            }
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(14) })
+        addView(stack().apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(TextView(activity).apply {
+                text = row.title
+                v12Text(palette.text, 15f, 500)
+            })
+            row.subtitle?.let { detail ->
+                addView(TextView(activity).apply {
+                    text = detail
+                    v12Text(palette.muted, 13f)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+            }
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(ImageView(activity).apply {
+            setImageDrawable(V12IconDrawable(activity, V12Icon.CHEVRON_RIGHT, palette.tertiary, dp(18)))
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(20), dp(20)))
     }
 
     private fun refreshShortcuts() {
@@ -320,12 +450,35 @@ internal class NewTabPage(
         minimumHeight = dp(76)
         setPadding(dp(2), dp(5), dp(2), dp(6))
         setBackgroundResource(selectableBackground())
+        if (v12 && shortcut == null) {
+            // Frame v9-b15: Add shortcut is a dashed tile with the plus over its name.
+            gravity = Gravity.CENTER
+            background = RippleDrawable(ColorStateList.valueOf(palette.ripple), android.graphics.drawable.InsetDrawable(
+                GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(maxOf(1, dp(1)), palette.border, dp(4).toFloat(), dp(3).toFloat())
+                }, dp(4), dp(2), dp(4), dp(2)), null)
+            addView(ImageView(activity).apply {
+                setImageDrawable(V12IconDrawable(activity, V12Icon.PLUS, palette.text, dp(20)))
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(22), dp(22)))
+            addView(TextView(activity).apply {
+                text = label
+                v12Text(palette.text, 13f, 600)
+                gravity = Gravity.CENTER
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, sectionSpace(4))
+            setOnClickListener { editShortcut(null) }
+            return@apply
+        }
+        if (v12) background = v12RowBackground(palette)
         addView(shortcutIcon(shortcut, pinned), LinearLayout.LayoutParams(dp(52), dp(52)))
         addView(TextView(activity).apply {
             text = label
             textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(color(R.color.new_tab_secondary))
+            if (v12) v12Text(palette.muted, 12.5f)
             if (resources.configuration.fontScale <= 1.5f) {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -351,7 +504,8 @@ internal class NewTabPage(
 
     private fun shortcutIcon(shortcut: NewTabShortcut?, pinned: Boolean) = FrameLayout(activity).apply {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        background = surface(if (shortcut == null) R.color.new_tab_sunk else R.color.new_tab_card, 16, bordered = true)
+        background = surface(if (shortcut == null) R.color.new_tab_sunk else R.color.new_tab_card, if (v12) 14 else 16,
+            bordered = true)
         val size = dp(28)
         val icon = if (shortcut == null) {
             ImageView(activity).apply {
@@ -493,7 +647,7 @@ internal class NewTabPage(
     private fun surface(fill: Int, radius: Int, bordered: Boolean = false) = GradientDrawable().apply {
         setColor(color(fill))
         cornerRadius = dp(radius).toFloat()
-        if (bordered) setStroke(dp(1), color(R.color.new_tab_border))
+        if (bordered) setStroke(dp(1), if (v12) palette.hairline else color(R.color.new_tab_border))
     }
 
     private fun selectableBackground(): Int = TypedValue().also {
@@ -501,7 +655,21 @@ internal class NewTabPage(
     }.resourceId
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
-    private fun color(id: Int) = resources.getColor(id, activity.theme)
+    private fun color(id: Int) = if (v12) v12Color(id) else resources.getColor(id, activity.theme)
+
+    /** B43 VP03: the page's colours as the v12 tokens (the private page takes the lavender palette). */
+    private fun v12Color(id: Int): Int = when (id) {
+        R.color.new_tab_page, R.color.new_tab_private_page -> palette.page
+        R.color.new_tab_card -> palette.surface
+        R.color.new_tab_sunk, R.color.new_tab_private_surface -> palette.sunken
+        R.color.new_tab_border -> palette.hairline
+        R.color.new_tab_ink -> palette.text
+        R.color.new_tab_secondary -> palette.muted
+        R.color.new_tab_rose -> palette.accent
+        R.color.new_tab_private_ink -> palette.text
+        R.color.new_tab_on_rose -> palette.onAccent
+        else -> resources.getColor(id, activity.theme)
+    }
 
     private class NewTabAction(context: Context) : LinearLayout(context) {
         init { isFocusable = true }

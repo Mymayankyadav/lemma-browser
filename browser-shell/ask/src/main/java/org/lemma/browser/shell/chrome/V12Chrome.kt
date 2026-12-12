@@ -102,10 +102,10 @@ internal enum class V12Icon(val resource: Int) {
     TRANSLATE(R.drawable.v12_icon_translate), LISTEN(R.drawable.v12_icon_listen), READER(R.drawable.v12_icon_reader),
     ZOOM(R.drawable.v12_icon_zoom), DESKTOP(R.drawable.v12_icon_desktop), EXTERNAL(R.drawable.v12_icon_external),
     GROUP(R.drawable.v12_icon_group), PREVIEW(R.drawable.v12_icon_preview), SCAN(R.drawable.v12_icon_scan),
-    // B43 VP03: the page tools' controls (the reader's player and text size, translation, a phone).
+    // B43 VP03: the page tools' controls (the reader's player and text size, translation, a phone) and the private note.
     PLAY(R.drawable.v12_icon_play), PAUSE(R.drawable.v12_icon_pause), MINUS(R.drawable.v12_icon_minus),
     SMARTPHONE(R.drawable.v12_icon_smartphone), ROTATE_CCW(R.drawable.v12_icon_rotate_ccw),
-    ROTATE_CW(R.drawable.v12_icon_rotate_cw),
+    ROTATE_CW(R.drawable.v12_icon_rotate_cw), SHIELD(R.drawable.v12_icon_shield),
 }
 
 /** Where each control sits in the v12 chrome (spec sections 6 to 8). A pure model, so the JVM tests can read it. */

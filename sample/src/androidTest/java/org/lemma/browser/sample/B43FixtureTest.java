@@ -6,7 +6,7 @@ import java.util.function.BiConsumer;
 
 /**
  * B43 · device checks for the kit's v12 sheets, day and night: the address sheet (BB83), the error page (#82, #84),
- * the browser menu, find in page, Site information and the page tools' Zoom sheet.
+ * the browser menu, find in page, Site information, the page tools' Zoom sheet and the new tab page.
  */
 @SuppressWarnings("deprecation")
 public final class B43FixtureTest extends GuardedBrowserFixtureTest {
@@ -32,6 +32,10 @@ public final class B43FixtureTest extends GuardedBrowserFixtureTest {
 
     public void testB43PageZoomSheet() throws Exception {
         withFreshTabs(B43V12SheetFixtures::pageZoom);
+    }
+
+    public void testB43NewTabPage() throws Exception {
+        withFreshTabs(B43V12SheetFixtures::newTabPage);
     }
 
     private void withFreshTabs(BiConsumer<MainActivity, Instrumentation> test) throws Exception {
