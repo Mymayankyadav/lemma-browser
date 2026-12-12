@@ -17,7 +17,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.marks.DrawingChip
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import kotlin.math.abs
 
 internal enum class SheetHeight { PEEK, HALF, FULL }
@@ -41,6 +44,8 @@ internal class CompanionPanel(
     context: Context,
     private val actions: Actions,
 ) : LinearLayout(context) {
+    /** B43 VP06: the Claude sheet on the v12 tokens while v12 is on (frames v9-c01, v9-c03, v9-c05; read once). */
+    private val v12Palette = if (BrowserChromePreferences(context).v12Look) V12Tokens.palette(context) else null
     interface Actions {
         fun resize(distance: Float)
         fun menu(anchor: View)
@@ -169,7 +174,14 @@ internal class CompanionPanel(
     init {
         id = R.id.companion_panel
         orientation = VERTICAL
-        setBackgroundColor(context.getColor(R.color.browser_menu_surface))
+        val palette = v12Palette
+        if (palette == null) setBackgroundColor(context.getColor(R.color.browser_menu_surface))
+        else background = android.graphics.drawable.GradientDrawable().apply {
+            // The v12 sheet: surface with its top corners at 24 (spec sheet tier).
+            setColor(palette.surface)
+            val corner = context.dp(V12Sheet.CORNER).toFloat()
+            cornerRadii = floatArrayOf(corner, corner, corner, corner, 0f, 0f, 0f, 0f)
+        }
         elevation = context.dp(10).toFloat()
         isClickable = true
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -338,7 +350,7 @@ internal class CompanionPanel(
 
     private fun text(size: Float) = TextView(context).apply {
         textSize = size
-        setTextColor(context.getColor(R.color.browser_menu_text))
+        setTextColor(v12Palette?.text ?: context.getColor(R.color.browser_menu_text))
         gravity = Gravity.CENTER_VERTICAL
     }
 
@@ -346,7 +358,7 @@ internal class CompanionPanel(
 
     private fun action(label: Int, onClick: () -> Unit) = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
         setText(label)
-        setTextColor(context.getColor(R.color.browser_menu_text))
+        setTextColor(v12Palette?.accent ?: context.getColor(R.color.browser_menu_text))
         minHeight = context.dp(44)
         minimumHeight = context.dp(44)
         minWidth = context.dp(48)
