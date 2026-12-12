@@ -35,7 +35,7 @@ class V12SheetTest {
     @Test fun phoneSheetsRoundTheTopAndDialogsRoundAllFourCorners() {
         assertEquals(listOf(24, 24, 0, 0), V12Sheet.corners(wide = false))
         assertEquals(listOf(0, 0, 24, 24), V12Sheet.corners(wide = false, anchoredTop = true))
-        assertEquals(listOf(24, 24, 24, 24), V12Sheet.corners(wide = true))
+        assertEquals(listOf(16, 16, 16, 16), V12Sheet.corners(wide = true))
         assertFalse(V12Sheet.wide(700))
         assertTrue("Tablet and desktop get the dialog", V12Sheet.wide(820))
     }

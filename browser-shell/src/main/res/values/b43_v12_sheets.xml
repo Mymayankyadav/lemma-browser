@@ -3,4 +3,14 @@
 <!-- B43 · the kit's v12 sheets and pages (assets-v12 frames). -->
 <resources>
     <string name="b43_search_results_title">Search results</string>
+    <!-- The browser's own sheets in the v12 look (frames v9-b05, v9-b06, v9-b07). -->
+    <string name="b43_link_options">Link options</string>
+    <string name="b43_image_options">Image options</string>
+    <string name="b43_video_options">Video options</string>
+    <string name="b43_audio_options">Audio options</string>
+    <string name="b43_menu_bookmark">Bookmark</string>
+    <string name="b43_menu_saved">Saved</string>
+    <string name="b43_menu_download">Download</string>
+    <string name="b43_menu_site_info">Site info</string>
+    <string name="b43_private_menu_title">Private browser menu</string>
 </resources>

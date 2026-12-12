@@ -79,7 +79,11 @@ internal enum class V12Icon(val resource: Int) {
     // B43: the few content icons the browser's sheets draw in the frames (rows and chips, never a bar).
     HISTORY(R.drawable.v12_icon_history), COPY(R.drawable.v12_icon_copy), MIC(R.drawable.v12_icon_mic),
     CAMERA(R.drawable.v12_icon_camera), LINK(R.drawable.v12_icon_link), IMAGE(R.drawable.v12_icon_image),
-    GLOBE(R.drawable.v12_icon_globe),
+    GLOBE(R.drawable.v12_icon_globe), PRIVATE(R.drawable.v12_icon_private), MINI(R.drawable.v12_icon_mini),
+    STAR(R.drawable.v12_icon_star), READING(R.drawable.v12_icon_reading), LAYERS(R.drawable.v12_icon_layers),
+    TRANSLATE(R.drawable.v12_icon_translate), LISTEN(R.drawable.v12_icon_listen), READER(R.drawable.v12_icon_reader),
+    ZOOM(R.drawable.v12_icon_zoom), DESKTOP(R.drawable.v12_icon_desktop), EXTERNAL(R.drawable.v12_icon_external),
+    GROUP(R.drawable.v12_icon_group), PREVIEW(R.drawable.v12_icon_preview), SCAN(R.drawable.v12_icon_scan),
 }
 
 /** Where each control sits in the v12 chrome (spec sections 6 to 8). A pure model, so the JVM tests can read it. */

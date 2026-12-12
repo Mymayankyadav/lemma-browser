@@ -58,6 +58,11 @@ internal object V12Sheet {
     const val FIELD = 48
     const val DIALOG_WIDTH = 560
     const val DIALOG_MARGIN = 24
+    /** Tablet and desktop dialogs of the frames (.br-overlay-panel): 440 wide (menus 388), 16 from the bottom, corners 16. */
+    const val PANEL_WIDTH = 440
+    const val MENU_WIDTH = 388
+    const val PANEL_MARGIN = 16
+    const val DIALOG_CORNER = 16
     const val WIDE_DP = 700
     const val ELEVATION = 16
 
@@ -80,7 +85,7 @@ internal object V12Sheet {
 
     /** Corner radii (top-left, top-right, bottom-right, bottom-left) of the sheet body, in dp. */
     fun corners(wide: Boolean, anchoredTop: Boolean = false): List<Int> = when {
-        wide -> List(4) { CORNER }
+        wide -> List(4) { DIALOG_CORNER }
         anchoredTop -> listOf(0, 0, CORNER, CORNER)
         else -> listOf(CORNER, CORNER, 0, 0)
     }
@@ -155,23 +160,29 @@ internal fun View.v12SheetBody(palette: V12Palette, wide: Boolean, anchoredTop: 
     clipToOutline = true
 }
 
-/** A dialog shown as a v12 sheet: transparent window, scrim dim, bottom on a phone and centred when wide. */
+/**
+ * A dialog shown as a v12 sheet: transparent window, scrim dim; a bottom sheet on a phone, and on tablet and desktop
+ * the frames' dialog, centred above the bottom edge with a 16 margin.
+ */
 internal fun Dialog.v12SheetWindow(context: Context, wide: Boolean, secure: Boolean) {
     window?.apply {
         setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        setGravity(if (wide) Gravity.CENTER else Gravity.BOTTOM)
+        setGravity(if (wide) Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL else Gravity.BOTTOM)
+        if (wide) attributes = attributes.apply { y = context.v12Px(V12Sheet.PANEL_MARGIN) }
         addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         setDimAmount(V12Sheet.dim(V12Sheet.night(context)))
         if (secure) addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 }
 
-/** After show(): full width on a phone, at most 560 wide (inside a 24 margin) as a dialog. */
-internal fun Dialog.v12SheetSize(context: Context, wide: Boolean) {
-    val metrics = context.resources.displayMetrics
-    val width = if (wide) minOf(context.v12Px(V12Sheet.DIALOG_WIDTH), metrics.widthPixels - 2 * context.v12Px(V12Sheet.DIALOG_MARGIN))
-        else MATCH_PARENT
-    window?.setLayout(width, WRAP_CONTENT)
+/** The width of a v12 sheet window: the full width on a phone; [panel] dp (inside the 16 margins) as a dialog. */
+internal fun v12SheetWidth(context: Context, wide: Boolean, panel: Int = V12Sheet.PANEL_WIDTH): Int =
+    if (!wide) MATCH_PARENT
+    else minOf(context.v12Px(panel), context.resources.displayMetrics.widthPixels - 2 * context.v12Px(V12Sheet.PANEL_MARGIN))
+
+/** After show(): full width on a phone, at most [panel] wide as a dialog; the height wraps unless given. */
+internal fun Dialog.v12SheetSize(context: Context, wide: Boolean, panel: Int = V12Sheet.PANEL_WIDTH, height: Int = WRAP_CONTENT) {
+    window?.setLayout(v12SheetWidth(context, wide, panel), height)
 }
 
 /** A 44 x 44 icon slot with a 22 icon from the v12 set. */
