@@ -1666,17 +1666,17 @@ class ManualTabView private constructor(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(menuDp(activity, 4), menuDp(activity, 4), menuDp(activity, 4), menuDp(activity, 4))
         }
-        actions.forEach { action ->
-            controls.addView(menuButton(activity, action.label) {
-                if (activeSelection === selection && stamp.isCurrent()) {
-                    val performed = menuRegistry.perform(action.id, context)
-                    if (performed && action.id != MenuIds.SelectionSelectAll && activeSelection === selection) {
-                        removeSelectionToolbar(clear = true)
-                    }
+        val perform = { action: MenuAction ->
+            if (activeSelection === selection && stamp.isCurrent()) {
+                val performed = menuRegistry.perform(action.id, context)
+                if (performed && action.id != MenuIds.SelectionSelectAll && activeSelection === selection) {
+                    removeSelectionToolbar(clear = true)
                 }
-            })
+            }
         }
-        toolbar.addView(controls)
+        actions.forEach { action -> controls.addView(menuButton(activity, action.label) { perform(action) }) }
+        // B43: the v12 selection bar of frame v9-b08 when the v12 look is on; the same actions and order of work.
+        toolbar.addView(toolbar.v12SelectionBar(actions, viewport.width - menuDp(activity, 16), perform) ?: controls)
         selectionToolbar = toolbar
         val spacing = menuDp(activity, 8)
         val width = (viewport.width - spacing * 2).coerceAtLeast(1)
