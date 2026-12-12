@@ -29,6 +29,7 @@ import android.widget.Button
 import android.widget.ImageButton
 import android.widget.HorizontalScrollView
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.lemma.browser.shell.R
@@ -87,6 +88,8 @@ internal data class ToolbarState(
     val canReload: Boolean,
     val loading: Boolean,
     val progress: Int,
+    /** B42: the page title for the v12 focus bar. */
+    val title: String? = null,
 )
 
 internal class BrowserToolbar(
@@ -109,6 +112,8 @@ internal class BrowserToolbar(
         val menu: (View) -> Unit,
         val swipeTab: (Int) -> Unit,
         val openTray: () -> Unit,
+        /** B42: the v12 focus bar's Close leaves the browser. */
+        val close: () -> Unit = {},
     )
 
     private val colors = ChromeColors(context, privateMode)
@@ -124,8 +129,13 @@ internal class BrowserToolbar(
     private var pageChrome: FrameLayout? = null
     private var clearChip: Button? = null
     private var shortcut = ToolbarShortcut.FORWARD
-    private var layoutKey: Pair<AddressBarPosition, Boolean>? = null
+    private var layoutKey: Triple<AddressBarPosition, Boolean, Boolean>? = null
     private var state: ToolbarState? = null
+    /** B42: true while the v12 chrome is drawn ([org.lemma.browser.shell.omnibox.BrowserChromePreferences.v12Look]). */
+    private var v12 = false
+    private var v12Wide = false
+    private val palette = V12Tokens.palette(context)
+    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
 
     private val site = Button(context).apply {
         id = R.id.browser_site_chip
@@ -221,17 +231,79 @@ internal class BrowserToolbar(
     }
     private val progressPaint = Paint().apply { color = colors.accent }
 
-    fun place(position: AddressBarPosition, shortcut: ToolbarShortcut, wide: Boolean, tabStrip: View) {
-        val layout = position to wide
+    // B42 · the v12 chrome: a focus bar (Close, the page title over its domain, Site information), the omnibox with a
+    // status glyph, and on a phone the browser toolbar in the navigation band.
+    private val close = iconButton(R.id.browser_v12_close) { actions.close() }
+    private val title = TextView(context).apply {
+        id = R.id.browser_v12_title
+        gravity = Gravity.CENTER
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD))
+        setTextColor(palette.text)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val domain = TextView(context).apply {
+        id = R.id.browser_v12_domain
+        gravity = Gravity.CENTER
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.MIDDLE
+        textSize = V12Size.DOMAIN_SP
+        setTextColor(palette.muted)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val titles = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        isFocusable = true
+        addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(domain, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+    private val focusBar = LinearLayout(context).apply {
+        id = R.id.browser_v12_focus_bar
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(palette.page)
+    }
+    private val hairline = View(context).apply {
+        setBackgroundColor(palette.hairline)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val siteStatus = ImageView(context).apply {
+        id = R.id.browser_v12_site_status
+        scaleType = ImageView.ScaleType.CENTER
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val band = ToolbarGestureRow(context, upwards = actions.openTray).apply {
+        id = R.id.browser_v12_band
+        gravity = Gravity.CENTER
+        background = GradientDrawable().apply {
+            cornerRadius = dp(V12Size.BAND_RADIUS).toFloat()
+            setColor(palette.surface)
+            setStroke(maxOf(1, dp(1) / 2), palette.hairline)
+        }
+        elevation = dp(6).toFloat()
+    }
+
+    fun place(position: AddressBarPosition, shortcut: ToolbarShortcut, wide: Boolean, tabStrip: View, v12: Boolean = false) {
+        val layout = Triple(position, wide, v12)
         this.shortcut = shortcut
         if (layout != layoutKey) {
             layoutKey = layout
             listOf(tabStrip, progress, pill, reload, back, forward, bookmark, ask, tabs, menu).forEach(View::detach)
+            listOf(close, titles, site, siteStatus, focusBar, hairline, band).forEach(View::detach)
             top.removeAllViews()
             bottom.removeAllViews()
             actionRow.removeAllViews()
             wideRow.removeAllViews()
-            if (wide) {
+            focusBar.removeAllViews()
+            band.removeAllViews()
+            this.v12 = v12
+            v12Wide = v12 && wide
+            applyLook()
+            if (v12) {
+                placeV12(V12ChromeLayout.of(wide, position == AddressBarPosition.TOP))
+            } else if (wide) {
                 top.addView(tabStrip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 listOf(back, forward, reload).forEach { wideRow.addView(it, it.buttonParams()) }
                 wideRow.addView(pill, LinearLayout.LayoutParams(0, pill.dp(48), 1f))
@@ -259,12 +331,96 @@ internal class BrowserToolbar(
         state?.let(::render)
     }
 
+    /** B42: build the v12 rows from [V12ChromeLayout]; every control keeps its id, label and action. */
+    private fun placeV12(layout: V12ChromeLayout) {
+        val wide = layout.browserRow.isNotEmpty()
+        // Equal side slots keep the titles centred on the bar (spec section 6: a 1fr, auto, 1fr grid).
+        focusBar.setPadding(dp(if (wide) 16 else 4), 0, dp(if (wide) 16 else 4), 0)
+        focusBar.addView(close, close.buttonParams())
+        focusBar.addView(titles, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+        focusBar.addView(site, site.buttonParams())
+        top.addView(focusBar, LinearLayout.LayoutParams(MATCH_PARENT, dp(if (wide) V12Size.FOCUS_BAR_WIDE else V12Size.FOCUS_BAR_PHONE)))
+        val omniboxHeight = if (wide) V12Size.OMNIBOX_WIDE else V12Size.OMNIBOX_PHONE
+        if (wide) {
+            wideRow.setPadding(dp(16), 0, dp(16), 0)
+            for (item in layout.browserRow) when (item) {
+                V12Slot.OMNIBOX -> wideRow.addView(pill, LinearLayout.LayoutParams(0, dp(omniboxHeight), 1f).apply {
+                    marginStart = dp(8)
+                    marginEnd = dp(8)
+                })
+                else -> controlFor(item)?.let { wideRow.addView(it, it.buttonParams()) }
+            }
+            top.addView(wideRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(V12Size.BROWSER_ROW)))
+            top.addView(hairline, LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1) / 2)))
+            top.addView(progress, progressParams())
+            return
+        }
+        top.addView(hairline, LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1) / 2)))
+        pill.addView(reload, reload.buttonParams())
+        val pillParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(omniboxHeight)).apply {
+            marginStart = dp(V12Size.BAND_INSET)
+            marginEnd = dp(V12Size.BAND_INSET)
+            topMargin = dp(V12Size.OMNIBOX_GAP)
+            bottomMargin = dp(V12Size.OMNIBOX_GAP)
+        }
+        if (layout.omniboxAtTop) {
+            top.addView(pill, pillParams)
+            top.addView(progress, progressParams())
+        } else {
+            bottom.addView(progress, progressParams())
+            bottom.addView(pill, pillParams)
+        }
+        layout.band.mapNotNull(::controlFor).forEach { band.addView(it, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)) }
+        bottom.addView(band, LinearLayout.LayoutParams(MATCH_PARENT, dp(V12Size.BAND)).apply {
+            marginStart = dp(V12Size.BAND_INSET)
+            marginEnd = dp(V12Size.BAND_INSET)
+            topMargin = if (layout.omniboxAtTop) dp(V12Size.OMNIBOX_GAP) else 0
+            bottomMargin = dp(V12Size.OMNIBOX_GAP)
+        })
+    }
+
+    private fun controlFor(slot: V12Slot): View? = when (slot) {
+        V12Slot.BACK -> back
+        V12Slot.FORWARD -> forward
+        V12Slot.RELOAD -> reload
+        V12Slot.TABS -> tabs
+        V12Slot.ASK -> ask
+        V12Slot.MENU -> menu
+        V12Slot.CLOSE, V12Slot.TITLE, V12Slot.SITE, V12Slot.OMNIBOX -> null
+    }
+
+    /** B42: switch the colours, the site control and the omnibox between the earlier look and v12. */
+    private fun applyLook() {
+        val background = if (v12) palette.page else colors.surface
+        top.setBackgroundColor(background)
+        bottom.setBackgroundColor(background)
+        wideRow.setBackgroundColor(if (v12) palette.page else Color.TRANSPARENT)
+        (pill.background as GradientDrawable).setColor(if (v12) palette.sunken else colors.pill)
+        address.setTextColor(if (v12) palette.text else colors.ink)
+        address.textSize = if (v12) V12Size.ADDRESS_SP else 16f
+        address.typeface = if (v12) android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL) else null
+        progressPaint.color = if (v12) palette.accent else colors.accent
+        title.textSize = if (v12Wide) V12Size.TITLE_WIDE_SP else V12Size.TITLE_SP
+        if (v12) {
+            pill.addView(siteStatus, 0, LinearLayout.LayoutParams(dp(40), dp(40)))
+        } else {
+            site.background = ripple(colors.secondary)
+            pill.addView(site, 0, LinearLayout.LayoutParams(dp(48), dp(48)))
+        }
+        listOf(site, siteStatus, close, reload, back, forward, bookmark, ask, tabs, menu).forEach { it.tag = null }
+        state?.let { updateAddress(it.address, it.searchTerms) }
+    }
+
     fun render(state: ToolbarState) {
         val previous = this.state
         this.state = state
         val addressValue = state.address
         if (previous == null || previous.address != addressValue || previous.searchTerms != state.searchTerms) {
             updateAddress(addressValue, state.searchTerms)
+        }
+        if (v12) {
+            renderV12(state)
+            return
         }
         val siteLabel = if (privateMode) R.string.browser_site_private else state.siteStatus
         val siteGlyph = when (siteLabel) {
@@ -313,19 +469,118 @@ internal class BrowserToolbar(
         progress.invalidate()
     }
 
+    /** B42: the v12 icons and labels; the same controls, actions and TalkBack names as the earlier look. */
+    private fun renderV12(state: ToolbarState) {
+        val siteLabel = if (privateMode) R.string.browser_site_private else state.siteStatus
+        val host = state.address?.let(::browserDisplayAddress)?.first
+        title.text = state.title?.takeIf(String::isNotBlank) ?: state.searchTerms ?: host
+            ?: context.getString(R.string.b42_new_tab_title)
+        domain.text = host?.takeIf { state.searchTerms == null }.orEmpty()
+        domain.visibility = if (domain.text.isEmpty()) View.GONE else View.VISIBLE
+        titles.contentDescription = listOf(title.text, domain.text).filter { it.isNotEmpty() }.joinToString(", ")
+        close.showV12(V12Icon.CLOSE, R.string.b42_close_browser)
+        site.isEnabled = state.address != null
+        site.contentDescription = context.getString(
+            R.string.browser_site_info_status, context.getString(R.string.browser_site_info), context.getString(siteLabel),
+        )
+        site.tooltipText = site.contentDescription
+        val siteAppearance = V12Icon.SITE to site.isEnabled
+        if (site.tag != siteAppearance) {
+            site.tag = siteAppearance
+            site.text = ""
+            site.background = ripple(palette.muted)
+            site.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                V12IconDrawable(context, V12Icon.SITE, if (site.isEnabled) palette.text else palette.tertiary, dp(V12Size.ICON)),
+                null, null, null,
+            )
+            site.setPadding((dp(48) - dp(V12Size.ICON)) / 2, 0, 0, 0)
+        }
+        val statusKey = siteLabel to (state.address == null)
+        if (siteStatus.tag != statusKey) {
+            siteStatus.tag = statusKey
+            val pixels = dp(V12Size.OMNIBOX_ICON)
+            // A connection that is not secure, a file or an unknown status keeps its own warning or information glyph:
+            // the v12 set has none for them, and the omnibox must never show a lock that is not true.
+            siteStatus.setImageDrawable(
+                when {
+                    state.address == null -> V12IconDrawable(context, if (privateMode) V12Icon.EYE_OFF else V12Icon.SEARCH, palette.muted, pixels)
+                    siteLabel == R.string.browser_connection_secure -> V12IconDrawable(context, V12Icon.LOCK, palette.muted, pixels)
+                    siteLabel == R.string.browser_site_private -> V12IconDrawable(context, V12Icon.EYE_OFF, palette.muted, pixels)
+                    siteLabel == R.string.browser_connection_insecure -> ToolbarIcon(Glyph.WARNING, palette.muted, pixels, 0)
+                    siteLabel == R.string.browser_site_file -> ToolbarIcon(Glyph.FILE, palette.muted, pixels, 0)
+                    else -> ToolbarIcon(Glyph.INFO, palette.muted, pixels, 0)
+                },
+            )
+        }
+        val label = !v12Wide
+        back.showV12(V12Icon.ARROW_LEFT, R.string.browser_back, nav = R.string.b42_nav_back.takeIf { label })
+        back.isLongClickable = state.backHistory
+        when (availableShortcut()) {
+            ToolbarShortcut.FORWARD -> forward.showV12(V12Icon.ARROW_RIGHT, R.string.browser_forward, state.forward, nav = R.string.b42_nav_forward.takeIf { label })
+            ToolbarShortcut.NEW_TAB -> forward.showV12(V12Icon.PLUS, R.string.new_tab, state.capacity, nav = R.string.b42_nav_new_tab.takeIf { label })
+            ToolbarShortcut.SHARE -> forward.showV12(V12Icon.SHARE, R.string.share_page, state.canShare, nav = R.string.b42_nav_share.takeIf { label })
+            ToolbarShortcut.BOOKMARK -> forward.showV12(V12Icon.BOOKMARK, R.string.history_save_bookmark, state.canBookmark, nav = R.string.b42_nav_bookmark.takeIf { label })
+            ToolbarShortcut.DRAW_TO_ASK -> forward.showV12(V12Icon.EDIT, R.string.b35_draw, state.address != null, nav = R.string.b42_nav_draw.takeIf { label })
+        }
+        forward.isLongClickable = availableShortcut() == ToolbarShortcut.FORWARD && state.forward
+        ask.showV12(
+            if (privateMode) V12Icon.PLUS else V12Icon.ASK,
+            if (privateMode) R.string.browser_new_private_tab else R.string.browser_ask,
+            !privateMode || state.capacity,
+            nav = (if (privateMode) R.string.b42_nav_new_tab else R.string.b42_nav_ask).takeIf { label },
+        )
+        menu.showV12(V12Icon.MENU_V, R.string.page_menu, nav = R.string.b42_nav_menu.takeIf { label })
+        if (state.popup) {
+            tabs.showV12(V12Icon.CLOSE, R.string.close_popup, nav = R.string.b42_nav_close.takeIf { label })
+        } else {
+            tabs.showV12(V12Icon.TABS, R.string.tabs, count = state.tabCount, nav = R.string.b42_nav_tabs.takeIf { label })
+            tabs.contentDescription = context.resources.getQuantityString(R.plurals.tab_count, state.tabCount, state.tabCount)
+        }
+        tabs.isSelected = state.trayOpen
+        if (Build.VERSION.SDK_INT >= 30) {
+            tabs.stateDescription = if (state.popup) null else context.getString(
+                if (state.trayOpen) R.string.browser_expanded else R.string.browser_collapsed,
+            )
+        }
+        reload.showV12(
+            if (state.loading) V12Icon.CLOSE else V12Icon.RELOAD,
+            if (state.loading) R.string.browser_stop_loading else R.string.reload_page,
+            state.canReload || state.loading,
+            pixels = if (v12Wide) V12Size.ICON else V12Size.OMNIBOX_ICON,
+        )
+        progress.visibility = if (state.loading) View.VISIBLE else View.INVISIBLE
+        progress.invalidate()
+    }
+
+    private fun ImageButton.showV12(icon: V12Icon, label: Int, enabled: Boolean = true, count: Int = 0, nav: Int? = null, pixels: Int = V12Size.ICON) {
+        val navLabel = nav?.let(context::getString)
+        val appearance = listOf(icon, count, enabled, navLabel, pixels)
+        if (tag != appearance) {
+            tag = appearance
+            setImageDrawable(V12IconDrawable(context, icon, if (enabled) palette.text else palette.tertiary, dp(pixels), count, navLabel,
+                labelColor = if (enabled) palette.muted else palette.tertiary))
+            alpha = 1f
+        }
+        isEnabled = enabled
+        contentDescription = context.getString(label)
+        tooltipText = contentDescription
+    }
+
     private fun availableShortcut(): ToolbarShortcut =
         if (shortcut == ToolbarShortcut.DRAW_TO_ASK && (privateMode || ask.companionEntry == null))
             ToolbarShortcut.FORWARD else shortcut
 
     private fun updateAddress(value: String?, searchTerms: String?) {
-        val display = searchTerms?.let { it to "" } ?: value?.let(::browserDisplayAddress)
+        val display = (searchTerms?.let { it to "" } ?: value?.let(::browserDisplayAddress))
+            ?.let { (host, path) -> if (v12) host to "" else host to path }
+        if (v12) address.setTextColor(if (display == null) palette.muted else palette.text)
         val fullText = display?.let { (host, path) ->
             SpannableString(host + path).apply {
                 if (path.isNotEmpty()) setSpan(
                     ForegroundColorSpan(colors.secondary), host.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                 )
             }
-        } ?: context.getString(R.string.browser_search_or_address)
+        } ?: context.getString(if (v12) R.string.b42_search_or_address else R.string.browser_search_or_address)
         address.text = fullText
         address.contentDescription = if (display == null) context.getString(R.string.browser_edit_address)
             else context.getString(R.string.browser_edit_current_address, fullText)
