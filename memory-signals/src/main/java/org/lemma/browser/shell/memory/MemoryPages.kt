@@ -23,6 +23,12 @@ import android.widget.Toast
 import org.lemma.browser.approvals.LemmaColors
 import org.lemma.browser.core.R as CoreR
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12IconButton
+import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.features.BrowserContentOverlay
 import org.lemma.browser.shell.features.BrowserUndoSnackbar
 import org.lemma.browser.shell.features.browserContentViewport
@@ -65,6 +71,39 @@ internal class MemoryPages(
         private var onInbox = true
         private var revision = 0
         private var busy = false
+        /** B43 VP05: the v12 detail bar over the pages while v12 is on (frames native-browsing-memories, -memory-*). */
+        private val v12 = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity).v12Look
+        private val palette = V12Tokens.palette(activity)
+        private val barTitle = TextView(activity).apply {
+            v12Text(palette.text, 17f, 600)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+        }
+
+        /** Back closes Browsing memories from the inbox and returns to it from a page under it. */
+        private val barBack = v12IconButton(activity, palette, V12Icon.BACK, activity.getString(R.string.memory_close)) {
+            if (onInbox) dismiss() else if (!busy) showInbox()
+        }
+
+        /** Spec section 6's detail bar: Back (44), the page title 17/600 over "Browser" 12 muted, 56 / 64 high. */
+        private fun v12Bar() = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(palette.page)
+            val wide = V12Sheet.wide(activity)
+            minimumHeight = dp(if (wide) 64 else 56)
+            setPaddingRelative(dp(if (wide) 24 else 8), 0, dp(if (wide) 14 else 8), 0)
+            addView(barBack, LinearLayout.LayoutParams(dp(V12Sheet.SLOT), dp(V12Sheet.SLOT)))
+            addView(stack().apply {
+                addView(barTitle, LinearLayout.LayoutParams(MATCH, WRAP))
+                addView(TextView(activity).apply {
+                    setText(R.string.b43_library_parent)
+                    v12Text(palette.muted, 12f)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(MATCH, WRAP))
+            }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(4) })
+        }
+
         fun show() {
             val viewport = browserContentViewport(activity)
             if (viewport == null) {
@@ -72,7 +111,12 @@ internal class MemoryPages(
                 if (session === this) session = null
                 return
             }
-            root.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
+            if (v12) root.addView(stack().apply {
+                addView(v12Bar(), LinearLayout.LayoutParams(MATCH, WRAP))
+                addView(v12Hairline(activity, palette), LinearLayout.LayoutParams(MATCH, maxOf(1, dp(1))))
+                addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            }, FrameLayout.LayoutParams(MATCH, MATCH))
+            else root.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
             root.showIn(viewport)
             showInbox()
         }
@@ -261,7 +305,12 @@ internal class MemoryPages(
         private fun page(title: Int, subtitle: CharSequence) {
             hideKeyboard()
             content.removeAllViews()
-            content.place(row().apply {
+            // In v12 the bar carries the title (spec: a heading that only repeats the bar title is hidden).
+            if (v12) {
+                barTitle.text = activity.getString(title)
+                barBack.contentDescription = activity.getString(if (onInbox) R.string.memory_close else R.string.library_back)
+            }
+            if (!v12) content.place(row().apply {
                 addView(body(activity.getString(title), 34f, colors.textPrimary).apply {
                     typeface = resources.getFont(CoreR.font.lemma_drive_display_medium)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
@@ -275,7 +324,7 @@ internal class MemoryPages(
                     })
                 }
             })
-            content.place(body(subtitle, 14f, colors.textSecondary), 6)
+            content.place(body(subtitle, 14f, colors.textSecondary), if (v12) 0 else 6)
             scroll.scrollTo(0, 0)
             scroll.requestFocus()
         }

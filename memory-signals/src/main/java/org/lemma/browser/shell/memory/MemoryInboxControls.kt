@@ -10,6 +10,9 @@ import android.widget.EditText
 import android.widget.Toast
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.lemmaColors
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
 internal class MemoryInboxControls(private val activity: Activity) {
     var keptSink: KeptMemorySink? = null
@@ -27,7 +30,9 @@ internal class MemoryInboxControls(private val activity: Activity) {
             dialog?.dismiss()
             dialog = null
             val pages = memoryPages ?: MemoryPages(activity, inbox) { keptSink }.also { memoryPages = it }
-            pages.open(options.palette(activity))
+            // B43 VP05: the v12 tokens while v12 is on (read when Browsing memories opens).
+            val colors = options.palette(activity)
+            pages.open(if (BrowserChromePreferences(activity).v12Look) V12Tokens.palette(activity).lemmaColors(colors) else colors)
         } else {
             memoryPages?.dismiss()
             openLegacy()
