@@ -17,6 +17,7 @@ import android.view.inspector.WindowInspector
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.Switch
 import android.widget.TextView
 import java.io.IOException
 import java.net.InetAddress
@@ -37,14 +38,17 @@ import kotlin.math.abs
 
 /**
  * B43 · the kit's v12 sheets on a device, day and night: the address sheet (BB83, #83), the error page's focus title
- * (#82) and buttons (#84), the browser menu and the find in page row. The token values are the assets-v12 spec table.
+ * (#82) and buttons (#84), the browser menu, the find in page row and Site information. The token values are the
+ * assets-v12 spec table.
  */
 object B43V12SheetFixtures {
-    private class Tokens(val page: Int, val surface: Int, val sunken: Int, val accent: Int, val accentSoft: Int, val scrim: Int)
+    private class Tokens(val page: Int, val surface: Int, val sunken: Int, val accent: Int, val accentSoft: Int, val scrim: Int,
+        val danger: Int)
 
-    private val day = Tokens(0xFFFAF9F5.toInt(), 0xFFFFFFFF.toInt(), 0xFFF0EEE6.toInt(), 0xFFA8476D.toInt(), 0xFFF3E4E8.toInt(), 0x5C141413)
+    private val day = Tokens(0xFFFAF9F5.toInt(), 0xFFFFFFFF.toInt(), 0xFFF0EEE6.toInt(), 0xFFA8476D.toInt(), 0xFFF3E4E8.toInt(), 0x5C141413,
+        0xFFB83A2E.toInt())
     private val night = Tokens(0xFF262624.toInt(), 0xFF30302E.toInt(), 0xFF1F1E1D.toInt(), 0xFFD885A2.toInt(), 0xFF443138.toInt(),
-        0x85000000.toInt())
+        0x85000000.toInt(), 0xFFF28570.toInt())
 
     private val chipIds = listOf(R.id.omnibox_scope_all, R.id.omnibox_scope_tabs, R.id.omnibox_scope_bookmarks, R.id.omnibox_scope_history,
         R.id.omnibox_scope_lemma, R.id.omnibox_scope_money, R.id.omnibox_scope_ask)
@@ -244,6 +248,74 @@ object B43V12SheetFixtures {
         }
     }
 
+    /**
+     * Frame v9-b11: Site information as a v12 sheet: the site row in its state ink, each permission a 56 row that names
+     * its value, the capitals heading with Reset at its end; with v12 off the next sheet is the old one with its switches.
+     */
+    @JvmStatic fun siteInformation(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
+        val title = activity.getString(R.string.b32_siteinfo_title)
+        val close = activity.getString(R.string.b32_siteinfo_close)
+        val camera = activity.getString(R.string.b32_siteinfo_camera)
+        val scale = activity.resources.displayMetrics.scaledDensity
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { _, tokens ->
+            awaitTitle(activity, instrumentation)
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_site_chip).performClick() }
+            val head = awaitValue(instrumentation, "Site information did not open") { dialogText(activity, title) }
+            await(instrumentation, "The site's permissions did not load") {
+                permissionSwitches(head).any { it.text.toString() == camera && it.isEnabled }
+            }
+            instrumentation.onMain {
+                assertTrue("The v12 head title is 18sp", abs(head.textSize - 18 * scale) < 1f)
+                val panel = ancestors(head).first { it.background is GradientDrawable }
+                target(descendants(panel).first { it.isShown && it.contentDescription?.toString() == close }, close)
+                assertColor("The sheet is the v12 surface", tokens.surface, pixel(panel, panel.width / 2, dp(activity, 28)))
+                val labels = descendants(panel).filterIsInstance<TextView>().filter(View::isShown).toList()
+                assertTrue("The site row names the page's site", labels.any { it.text.toString() == server.origin })
+                val state = labels.first { it.text.toString() == activity.getString(R.string.b32_siteinfo_connection_insecure) }
+                assertColor("A loopback page over http reads in the danger ink", tokens.danger, state.currentTextColor)
+                val heading = labels.first { it.text.toString() == activity.getString(R.string.b32_siteinfo_permissions) }
+                assertTrue("The permissions heading is 12/600 capitals", heading.isAllCaps && abs(heading.textSize - 12 * scale) < 1f)
+                val reset = labels.first { it.text.toString() == activity.getString(R.string.b32_siteinfo_reset) }
+                assertTrue("Reset permissions sits at the end of the heading", reset.parent === heading.parent)
+                target(reset, null)
+                val rows = permissionSwitches(head)
+                assertTrue("The permission rows are missing", rows.size >= 8)
+                for (row in rows) {
+                    assertNull("A v12 permission row draws no switch thumb", row.thumbDrawable)
+                    assertTrue("A permission row is under 56dp: ${row.text}", row.height >= dp(activity, 56) - 1)
+                    target(row, null)
+                    if (Build.VERSION.SDK_INT >= 30) assertFalse("A permission row does not name its value",
+                        row.stateDescription.isNullOrBlank())
+                }
+                descendants(panel).first { it.isShown && it.contentDescription?.toString() == close }.performClick()
+            }
+            await(instrumentation, "Close did not close Site information") { dialogText(activity, title) == null }
+            instrumentation.onMain {
+                BrowserChromePreferences(activity).v12Look = false
+                activity.findViewById<View>(R.id.browser_site_chip).performClick()
+            }
+            val platform = awaitValue(instrumentation, "The platform Site information did not open") { dialogText(activity, title) }
+            await(instrumentation, "The platform permissions did not load") {
+                permissionSwitches(platform).any { it.text.toString() == camera && it.isEnabled }
+            }
+            instrumentation.onMain {
+                assertTrue("The platform title is back", abs(platform.textSize - 22 * scale) < 1f)
+                assertTrue("A platform switch lost its thumb", permissionSwitches(platform).all { it.thumbDrawable != null })
+                descendants(platform.rootView).filterIsInstance<Button>().first { it.isShown && it.text.toString() == close }.performClick()
+            }
+            await(instrumentation, "The platform Site information did not close") { dialogText(activity, title) == null }
+        }
+    }
+
+    /** A shown label with this text in a dialog window above the activity. */
+    private fun dialogText(activity: Activity, text: String): TextView? = WindowInspector.getGlobalWindowViews()
+        .filter { it !== activity.window.decorView }.asReversed().firstNotNullOfOrNull { root ->
+            descendants(root).filterIsInstance<TextView>().firstOrNull { it.isShown && it.text.toString() == text }
+        }
+
+    private fun permissionSwitches(label: View): List<Switch> =
+        descendants(label.rootView).filterIsInstance<Switch>().filter(View::isShown).toList()
+
     private fun awaitTitle(activity: MainActivity, instrumentation: Instrumentation) =
         await(instrumentation, "The B43 fixture page did not load") {
             activity.findViewById<TextView>(R.id.browser_v12_title)?.text?.toString() == PageServer.TITLE
@@ -260,7 +332,8 @@ object B43V12SheetFixtures {
     /** One loopback page with three matches for find in page. */
     private class PageServer : AutoCloseable {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val page = "http://127.0.0.1:${listener.localPort}/b43"
+        val origin = "http://127.0.0.1:${listener.localPort}"
+        val page = "$origin/b43"
 
         init {
             thread(name = "B43 loopback fixture", isDaemon = true) {
