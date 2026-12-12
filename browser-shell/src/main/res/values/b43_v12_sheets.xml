@@ -35,4 +35,6 @@
     <string name="b43_your_devices">Your devices</string>
     <string name="b43_personal_tab">Personal tab</string>
     <string name="b43_private_session_note">Private tabs use a separate session. Websites can still see requests you make while browsing.</string>
+    <!-- B43 VP04: the library screens' detail bar names its parent (frames native-history, native-bookmarks). -->
+    <string name="b43_library_parent">Browser</string>
 </resources>

@@ -8,6 +8,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.addressFromInput
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.history.Bookmark
@@ -21,6 +22,8 @@ internal class BookmarksScreen(
     private val openPage: (String) -> Unit,
     private val openTabsInGroup: (String, List<String>) -> Int,
 ) : LibraryListScreen(activity, R.string.history_bookmarks, R.string.history_search_bookmarks) {
+    override val rowIcon: V12Icon get() = V12Icon.BOOKMARK
+
     private var request = 0
     private var folderId = BookmarkFolder.MOBILE_ID
     private var folders = emptyList<BookmarkFolder>()

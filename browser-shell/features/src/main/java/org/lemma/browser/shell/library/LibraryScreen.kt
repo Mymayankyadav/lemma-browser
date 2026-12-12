@@ -31,6 +31,19 @@ import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12Palette
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12IconButton
+import org.lemma.browser.shell.chrome.v12SheetDialog
+import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.pagetools.v12CheckRow
+import org.lemma.browser.shell.pagetools.v12ToolRow
 import kotlin.math.roundToInt
 
 internal data class LibraryAction(
@@ -47,6 +60,9 @@ internal abstract class LibraryScreen(
 ) {
     private val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
         Configuration.UI_MODE_NIGHT_YES
+    /** B43 VP04: the v12 detail bar, search field, rows and sheets while v12 is on (read when the screen opens). */
+    protected val v12 = BrowserChromePreferences(activity).v12Look
+    protected val palette: V12Palette = V12Tokens.palette(activity)
     private val dialog = object : Dialog(activity, if (night) android.R.style.Theme_Material_NoActionBar
         else android.R.style.Theme_Material_Light_NoActionBar) {
         @Deprecated("Platform Dialog back dispatch")
@@ -62,6 +78,19 @@ internal abstract class LibraryScreen(
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         setPaddingRelative(0, ui.dp(4), 0, ui.dp(4))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+        if (v12) {
+            v12Text(palette.text, V12Library.TITLE_BAR_SP, 600)
+            setPaddingRelative(0, 0, 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+    }
+    /** The v12 detail bar's parent line under the title (spec section 6: 12 muted). */
+    private val parentLine = TextView(ui).apply {
+        setText(R.string.b43_library_parent)
+        v12Text(palette.muted, V12Library.PARENT_SP)
+        maxLines = 1
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private val search = EditText(ui).apply {
         setHint(searchHint)
@@ -81,29 +110,34 @@ internal abstract class LibraryScreen(
             hideKeyboard()
             true
         }
+        if (v12) v12SearchField(palette)
     }
-    private val searchButton = ui.libraryIcon(R.drawable.library_search, ui.getString(searchHint), ::toggleSearch)
+    private val searchButton: ImageButton = if (v12) {
+        v12IconButton(ui, palette, V12Icon.SEARCH, ui.getString(searchHint)) { toggleSearch() }
+    } else ui.libraryIcon(R.drawable.library_search, ui.getString(searchHint), ::toggleSearch)
     private val noticeText = ui.libraryText(14f).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        if (v12) v12Text(palette.text, 14f)
     }
     private val undoActions = LibraryUndo()
     private val undoButton: Button = ui.libraryButton(ui.getString(R.string.library_undo)) {
         notices.removeCallbacks(expireUndo)
         notices.visibility = View.GONE
         undoActions.restore()
-    }
+    }.apply { if (v12) v12Button(palette, V12ButtonKind.QUIET) }
     private val notices: LinearLayout = LinearLayout(ui).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPaddingRelative(ui.dp(16), ui.dp(4), ui.dp(8), ui.dp(4))
         addView(noticeText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(undoButton)
         visibility = View.GONE
+        if (v12) setBackgroundColor(palette.surface)
     }
     private val root = LinearLayout(ui).apply {
         id = R.id.library_root
         orientation = LinearLayout.VERTICAL
         isFocusableInTouchMode = true
-        val bar = LinearLayout(ui).apply {
+        val bar = if (v12) v12Bar() else LinearLayout(ui).apply {
             id = R.id.library_bar
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = ui.dp(56)
@@ -114,11 +148,16 @@ internal abstract class LibraryScreen(
                 showActions(topActions())
             })
         }
+        if (v12) setBackgroundColor(palette.page)
         addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        addView(ui.libraryDivider())
+        addView(if (v12) v12Hairline(ui, palette) else ui.libraryDivider())
         addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             marginStart = ui.dp(16)
             marginEnd = ui.dp(16)
+            if (v12) {
+                topMargin = ui.dp(12)
+                bottomMargin = ui.dp(4)
+            }
         })
         addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -129,6 +168,30 @@ internal abstract class LibraryScreen(
     protected var active = false
         private set
     protected val query: String get() = search.text.toString().trim()
+
+    /**
+     * Spec section 6's detail bar: Back (44), the title 17/600 over the parent line "Browser" (12 muted), then
+     * Search and More (44 each); 56 high on a phone and 64 wide, on the page colour over a hairline.
+     */
+    private fun v12Bar(): LinearLayout = LinearLayout(ui).apply {
+        id = R.id.library_bar
+        gravity = Gravity.CENTER_VERTICAL
+        val wide = V12Sheet.wide(ui)
+        minimumHeight = ui.dp(if (wide) V12Library.BAR_WIDE else V12Library.BAR_PHONE)
+        setPaddingRelative(ui.dp(if (wide) 24 else 8), 0, ui.dp(if (wide) 14 else 8), 0)
+        val slot = { LinearLayout.LayoutParams(ui.dp(V12Sheet.SLOT), ui.dp(V12Sheet.SLOT)) }
+        addView(v12IconButton(ui, palette, V12Icon.BACK, ui.getString(R.string.library_back)) { back() }, slot())
+        addView(LinearLayout(ui).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(pageHeading, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(parentLine, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = ui.dp(4) })
+        addView(searchButton, slot())
+        addView(v12IconButton(ui, palette, V12Icon.MENU_V, ui.getString(R.string.library_more_options)) {
+            showActions(topActions())
+        }, slot())
+    }
 
     fun show() {
         if (activity.isFinishing || activity.isDestroyed) return
@@ -255,6 +318,10 @@ internal abstract class LibraryScreen(
                     isChecked = action.checked
                     setOnClickListener { choose() }
                 }
+                if (v12) {
+                    if (view is RadioButton) view.v12CheckRow(palette) else view.v12ToolRow(palette)
+                    view.isAllCaps = false
+                }
                 view.gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 view.isEnabled = action.enabled
                 addView(view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -264,6 +331,21 @@ internal abstract class LibraryScreen(
     protected fun showSheet(title: CharSequence? = null, content: LinearLayout.(Dialog) -> Unit) {
         if (!active) return
         child?.dismiss()
+        if (v12) {
+            // B43 VP04: the v12 sheet (head with Close, rows inside); the content is built once the sheet exists.
+            val contentView = LinearLayout(ui).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, ui.dp(4), 0, ui.dp(8))
+                isFocusableInTouchMode = true
+            }
+            val sheet = v12SheetDialog(activity, palette, title ?: "", ui.getString(R.string.b43_close), contentView, secure = false)
+            contentView.content(sheet)
+            sheet.setOnDismissListener { if (child === sheet) child = null }
+            child = sheet
+            sheet.show()
+            contentView.requestFocus()
+            return
+        }
         val sheet = Dialog(activity, if (night) android.R.style.Theme_Material_Dialog_NoActionBar
             else android.R.style.Theme_Material_Light_Dialog_NoActionBar)
         val contentView = LinearLayout(ui).apply {
@@ -291,6 +373,24 @@ internal abstract class LibraryScreen(
     }
 
     protected fun confirm(title: Int, message: CharSequence, positive: Int, confirmed: () -> Unit) {
+        if (v12) return showSheet(ui.getString(title)) { sheet ->
+            addView(TextView(ui).apply {
+                text = message
+                v12Text(palette.muted, 15f)
+                setPaddingRelative(ui.dp(V12Sheet.INSET), ui.dp(4), ui.dp(V12Sheet.INSET), ui.dp(12))
+            })
+            val buttons = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                marginStart = ui.dp(V12Sheet.INSET)
+                marginEnd = ui.dp(V12Sheet.INSET)
+                topMargin = ui.dp(8)
+            }
+            addView(ui.libraryButton(ui.getString(positive)) { sheet.dismiss(); confirmed() }.apply {
+                v12Button(palette, V12ButtonKind.PRIMARY)
+            }, buttons)
+            addView(ui.libraryButton(ui.getString(android.R.string.cancel)) { sheet.dismiss() }.apply {
+                v12Button(palette, V12ButtonKind.QUIET)
+            }, LinearLayout.LayoutParams(buttons))
+        }
         showSheet(ui.getString(title)) { sheet ->
             addView(ui.libraryText(16f, message).apply {
                 setPaddingRelative(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(8))

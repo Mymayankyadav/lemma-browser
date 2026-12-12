@@ -5,6 +5,7 @@ import android.app.Activity
 import android.net.Uri
 import android.text.format.Formatter
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.features.DownloadCategory
 import org.lemma.browser.shell.features.DownloadController
@@ -24,6 +25,8 @@ internal class DownloadsScreen(
     private val downloadContext: (String) -> GeckoSession?,
     private val navigationRules: BrowserNavigationRules,
 ) : LibraryListScreen(activity, R.string.library_downloads, R.string.library_downloads_search) {
+    override val rowIcon: V12Icon get() = V12Icon.DOWNLOAD
+
     private var allRecords = emptyList<DownloadRecord>()
     private var category = DownloadCategory.ALL
     private var subscription: AutoCloseable? = null

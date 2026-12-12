@@ -38,6 +38,10 @@ public final class B43FixtureTest extends GuardedBrowserFixtureTest {
         withFreshTabs(B43V12SheetFixtures::newTabPage);
     }
 
+    public void testB43LibraryScreens() throws Exception {
+        withFreshTabs(B43V12SheetFixtures::libraryScreens);
+    }
+
     private void withFreshTabs(BiConsumer<MainActivity, Instrumentation> test) throws Exception {
         Instrumentation instrumentation = getInstrumentation();
         PersonalTabsFixture.withFreshTabs(instrumentation, this::getActivity,

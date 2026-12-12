@@ -31,6 +31,7 @@ import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.library.LibraryPage
 import org.lemma.browser.shell.newtab.NewTabHooks
 import org.lemma.browser.shell.newtab.NewTabReadingList
 import org.lemma.browser.shell.omnibox.AddressBarPosition
@@ -417,6 +418,39 @@ object B43V12SheetFixtures {
     }
 
     /** A shown label with this text in a dialog window above the activity. */
+    /**
+     * B43 VP04: with v12 on, the library screens (frames v9-b13-downloads and v9-b12-delete-data) open under the
+     * v12 detail bar: 56 high on the page colour, Back, Search and More as 44 slots, the title 17 over the parent
+     * line "Browser" 12; Back closes the screen. Day and night.
+     */
+    @JvmStatic fun libraryScreens(activity: MainActivity, instrumentation: Instrumentation) {
+        val scale = activity.resources.displayMetrics.scaledDensity
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight) { view, tokens ->
+            for ((page, title) in listOf(LibraryPage.DOWNLOADS to R.string.library_downloads,
+                LibraryPage.DELETE_BROWSING_DATA to R.string.library_clear_data)) {
+                instrumentation.onMain { view.openLibrary(page) }
+                await(instrumentation, "The library page $page did not open") { panel(R.id.library_root)?.isShown == true }
+                instrumentation.waitForIdleSync()
+                instrumentation.onMain {
+                    val root = checkNotNull(panel(R.id.library_root))
+                    val bar = root.findViewById<ViewGroup>(R.id.library_bar)
+                    assertTrue("The v12 detail bar is 56 high (${bar.height})", abs(bar.height - dp(activity, 56)) <= 1)
+                    assertColor("The detail bar is on the v12 page", tokens.page, pixel(bar, bar.width * 3 / 5, dp(activity, 3)))
+                    val slots = descendants(bar).filterIsInstance<ImageButton>().filter { it.isShown }.toList()
+                    assertEquals(3, slots.size)
+                    slots.forEach { target(it, it.contentDescription?.toString()) }
+                    val texts = descendants(bar).filterIsInstance<TextView>().filter { it.isShown && it !is Button }.toList()
+                    assertEquals(activity.getString(title), texts[0].text.toString())
+                    assertEquals(17f * scale, texts[0].textSize, 0.5f)
+                    assertEquals(activity.getString(R.string.b43_library_parent), texts[1].text.toString())
+                    assertEquals(12f * scale, texts[1].textSize, 0.5f)
+                    slots.single { it.contentDescription == activity.getString(R.string.library_back) }.performClick()
+                }
+                await(instrumentation, "Back did not close the library page $page") { panel(R.id.library_root)?.isShown != true }
+            }
+        }
+    }
+
     private fun dialogText(activity: Activity, text: String): TextView? = WindowInspector.getGlobalWindowViews()
         .filter { it !== activity.window.decorView }.asReversed().firstNotNullOfOrNull { root ->
             descendants(root).filterIsInstance<TextView>().firstOrNull { it.isShown && it.text.toString() == text }

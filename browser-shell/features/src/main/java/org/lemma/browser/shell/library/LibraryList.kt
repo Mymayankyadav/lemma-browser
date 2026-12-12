@@ -22,6 +22,13 @@ import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Palette
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12SlotBackground
+import org.lemma.browser.shell.chrome.v12Text
 import java.net.URI
 import java.util.Date
 import kotlin.math.abs
@@ -46,12 +53,20 @@ internal sealed interface LibraryRow {
 
 internal abstract class LibraryListScreen(activity: Activity, title: Int, searchHint: Int) :
     LibraryScreen(activity, title, searchHint) {
-    private val rows = LibraryAdapter(ui) { showActions(it) }
+    /** B43 VP04: the glyph on each row's 36 tile in the v12 look (read when a row is drawn). */
+    protected open val rowIcon: V12Icon? get() = null
+    private val rows = LibraryAdapter(ui, v12, palette, { rowIcon }) { showActions(it) }
     private val list = ListView(ui).apply {
         adapter = rows
         divider = null
         itemsCanFocus = true
         descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        if (v12) {
+            // The rows draw their own cards 16 in from the edges; the press shows on the row, not the list.
+            setPaddingRelative(ui.dp(V12Library.CARD_INSET), 0, ui.dp(V12Library.CARD_INSET), ui.dp(V12Library.CARD_INSET))
+            clipToPadding = false
+            selector = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+        }
     }
 
     init { body.addView(list, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
@@ -64,6 +79,9 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
 
 private class LibraryAdapter(
     private val context: Context,
+    private val v12: Boolean,
+    private val palette: V12Palette,
+    private val icon: () -> V12Icon?,
     private val menu: (List<LibraryAction>) -> Unit,
 ) : BaseAdapter() {
     private var rows = emptyList<LibraryRow>()
@@ -90,16 +108,37 @@ private class LibraryAdapter(
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPaddingRelative(context.dp(16), context.dp(16), context.dp(16), context.dp(8))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
-        }).apply { text = row.label }
+            if (v12) v12CardHeading(palette)
+        }).apply {
+            text = row.label
+            if (v12) {
+                // The heading opens its card (frame `.br-list-region > .br-h2` sits inside the panel).
+                val gap = context.v12CardGap(position)
+                setPaddingRelative(context.dp(16), gap + context.dp(12), context.dp(16), context.dp(4))
+                background = context.v12CardRow(palette, first = true, last = V12Library.edges(rows, position).second, topGap = gap)
+            }
+        }
         is LibraryRow.Message -> (convertView as? TextView ?: context.libraryText(16f, secondary = true).apply {
             setPaddingRelative(context.dp(16), context.dp(24), context.dp(16), context.dp(16))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            if (v12) v12Text(palette.muted, 15f)
         }).apply { text = row.label }
-        is LibraryRow.Item -> (convertView as? LibraryRowView ?: LibraryRowView(context, menu)).apply { bind(row) }
+        is LibraryRow.Item -> (convertView as? LibraryRowView ?: LibraryRowView(context, menu, if (v12) palette else null)).apply {
+            bind(row)
+            if (v12) {
+                val (first, last) = V12Library.edges(rows, position)
+                v12Card(first, last, if (first) context.v12CardGap(position) else 0, icon())
+            }
+        }
     }
 }
 
-private class LibraryRowView(context: Context, showActions: (List<LibraryAction>) -> Unit) : LinearLayout(context) {
+private class LibraryRowView(
+    context: Context,
+    showActions: (List<LibraryAction>) -> Unit,
+    /** The v12 tokens when the v12 look is on; null keeps the earlier look. */
+    private val palette: V12Palette? = null,
+) : LinearLayout(context) {
     private var item: LibraryRow.Item? = null
     private val title = context.libraryText(16f)
     private val details = context.libraryText(14f, secondary = true)
@@ -156,7 +195,29 @@ private class LibraryRowView(context: Context, showActions: (List<LibraryAction>
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         quickButtons.forEach { quickActions.addView(it, LayoutParams(0, WRAP_CONTENT, 1f)) }
         addView(quickActions, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        addView(context.libraryDivider())
+        if (palette == null) addView(context.libraryDivider()) else v12Look(palette)
+    }
+
+    /** Frame `.br-row`: the title 16/630 over the detail 12 muted, the row's own menu as the v12 More slot. */
+    private fun v12Look(palette: V12Palette) {
+        title.v12Text(palette.text, V12Library.TITLE_SP, V12Library.TITLE_WEIGHT)
+        details.v12Text(palette.muted, V12Library.DETAIL_SP)
+        state.v12Text(palette.muted, V12Library.DETAIL_SP)
+        tick.v12Text(palette.text, 15f)
+        tick.buttonTintList = android.content.res.ColorStateList.valueOf(palette.accent)
+        menu.setImageDrawable(V12IconDrawable(context, V12Icon.MENU_V, palette.muted, context.dp(22)))
+        menu.background = v12SlotBackground(palette)
+        quickButtons.forEach { it.v12Button(palette, V12ButtonKind.QUIET) }
+    }
+
+    /** Draws this row's share of its card, with the gap above a card's first row and the 36 tile at its start. */
+    fun v12Card(first: Boolean, last: Boolean, gap: Int, icon: V12Icon?) {
+        val palette = palette ?: return
+        background = context.v12CardRow(palette, first, last, gap)
+        setPadding(0, gap, 0, 0)
+        primary.background = context.v12RowPress(palette, icon)
+        val start = context.dp(12) + if (icon == null) 0 else context.dp(V12Library.TILE + 12)
+        primary.setPaddingRelative(start, context.dp(8), context.dp(8), context.dp(8))
     }
 
     // The primary area keeps its native click and exposes the same swipe operation to TalkBack.

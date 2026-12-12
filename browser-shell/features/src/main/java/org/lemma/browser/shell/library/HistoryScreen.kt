@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.os.Build
 import android.widget.LinearLayout
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.history.HistoryEntry
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.groupHistoryByTopic
@@ -22,6 +23,8 @@ internal class HistoryScreen(
     private val openPrivate: (String) -> Unit,
     private val clearData: () -> Unit,
 ) : LibraryListScreen(activity, R.string.history_visits, R.string.history_search_visits) {
+    override val rowIcon: V12Icon get() = V12Icon.GLOBE
+
     private data class Section(val title: String, val rows: List<HistoryEntry>)
 
     private var request = 0
