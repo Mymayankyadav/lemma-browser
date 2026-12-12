@@ -372,6 +372,34 @@ internal abstract class LibraryScreen(
         contentView.requestFocus()
     }
 
+    /** B43 VP04: a sheet's button in the v12 look (the accent button or the quiet one), 16 in from the edges. */
+    protected fun Button.sheetButton(primary: Boolean): Button = apply {
+        if (!v12) return@apply
+        v12Button(palette, if (primary) V12ButtonKind.PRIMARY else V12ButtonKind.QUIET)
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            marginStart = ui.dp(V12Sheet.INSET)
+            marginEnd = ui.dp(V12Sheet.INSET)
+            topMargin = ui.dp(8)
+        }
+    }
+
+    /** B43 VP04: a sheet's text field in the v12 look (frame native-bookmark-edit: the sunken field, radius 12). */
+    protected fun EditText.sheetField(): EditText = apply {
+        if (!v12) return@apply
+        background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(palette.sunken)
+            cornerRadius = ui.dp(12).toFloat()
+        }
+        v12Text(palette.text, 16f)
+        setHintTextColor(palette.muted)
+        setPaddingRelative(ui.dp(14), 0, ui.dp(14), 0)
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(V12Library.SEARCH_HEIGHT)).apply {
+            marginStart = ui.dp(V12Sheet.INSET)
+            marginEnd = ui.dp(V12Sheet.INSET)
+            topMargin = ui.dp(8)
+        }
+    }
+
     protected fun confirm(title: Int, message: CharSequence, positive: Int, confirmed: () -> Unit) {
         if (v12) return showSheet(ui.getString(title)) { sheet ->
             addView(TextView(ui).apply {

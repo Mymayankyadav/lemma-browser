@@ -8,8 +8,8 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.addressFromInput
+import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.BookmarkFolder
@@ -218,8 +218,8 @@ internal class BookmarksScreen(
                     if (active) loadBookmarks()
                 }
             }
-            addView(save)
-            addView(ui.libraryButton(ui.getString(android.R.string.cancel)) { sheet.dismiss() })
+            addView(save.sheetButton(primary = true))
+            addView(ui.libraryButton(ui.getString(android.R.string.cancel)) { sheet.dismiss() }.sheetButton(primary = false))
         }
     }
 
@@ -239,8 +239,8 @@ internal class BookmarksScreen(
                     if (active && result.isFailure) failed()
                     if (active) loadFolders { render() }
                 }
-            })
-            addView(ui.libraryButton(ui.getString(android.R.string.cancel)) { sheet.dismiss() })
+            }.sheetButton(primary = true))
+            addView(ui.libraryButton(ui.getString(android.R.string.cancel)) { sheet.dismiss() }.sheetButton(primary = false))
         }
     }
 
@@ -297,6 +297,7 @@ internal class BookmarksScreen(
         minimumHeight = ui.dp(48)
         imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        sheetField()
     }
 
     private fun folderName(folder: BookmarkFolder): String =

@@ -159,6 +159,30 @@ internal fun EditText.v12SearchField(palette: V12Palette) {
     compoundDrawablePadding = context.dp(10)
 }
 
+/** Frame native-bookmark-reading's filter chips: accent-soft with accent ink when chosen, outlined otherwise. */
+internal fun android.widget.CompoundButton.v12ChoiceChip(palette: V12Palette) {
+    buttonDrawable = null
+    fun pill(fill: Int, edge: Int) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = context.dp(18).toFloat()
+        if (edge != fill) setStroke(maxOf(1, context.dp(1)), edge)
+    }
+    val shape = android.graphics.drawable.StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_checked), pill(palette.accentSoft, palette.accentSoft))
+        addState(intArrayOf(), pill(palette.surface, palette.border))
+    }
+    // The chip is 36 high inside a 44 target.
+    background = RippleDrawable(ColorStateList.valueOf(palette.ripple),
+        android.graphics.drawable.InsetDrawable(shape, 0, context.dp(4), 0, context.dp(4)), null)
+    v12Text(palette.text, 14f, 600)
+    setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+        intArrayOf(palette.accentInk, palette.text)))
+    gravity = Gravity.CENTER
+    minHeight = context.dp(44)
+    minimumHeight = context.dp(44)
+    setPaddingRelative(context.dp(14), 0, context.dp(14), 0)
+}
+
 /** A card's heading (frame `.br-list-region > .br-h2`, padding 12 12 4). */
 internal fun TextView.v12CardHeading(palette: V12Palette) {
     v12Text(palette.text, V12Library.HEADING_SP, V12Library.HEADING_WEIGHT)

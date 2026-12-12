@@ -52,6 +52,11 @@ internal class ReadingListScreen(
     }
 
     override fun shown() {
+        if (v12) {
+            unreadFilter.v12ChoiceChip(palette)
+            readFilter.v12ChoiceChip(palette)
+            (unreadFilter.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.marginEnd = ui.dp(8)
+        }
         controls.addView(filters)
         files = downloadableCopies(downloads.records())
         observer = downloads.observe { records ->

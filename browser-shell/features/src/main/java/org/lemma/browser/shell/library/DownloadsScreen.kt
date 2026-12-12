@@ -4,18 +4,21 @@ package org.lemma.browser.shell.library
 import android.app.Activity
 import android.net.Uri
 import android.text.format.Formatter
+import android.widget.LinearLayout
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.v12Button
 import org.lemma.browser.shell.features.DownloadCategory
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
 import org.lemma.browser.shell.features.DownloadRecord
 import org.lemma.browser.shell.features.DownloadState
 import org.lemma.browser.shell.features.openWarning
+import org.mozilla.geckoview.GeckoSession
 import java.io.InputStream
 import java.text.NumberFormat
-import org.mozilla.geckoview.GeckoSession
 
 internal class DownloadsScreen(
     activity: Activity,
@@ -34,7 +37,14 @@ internal class DownloadsScreen(
     private val percentage = NumberFormat.getPercentInstance()
 
     override fun shown() {
-        controls.addView(filter)
+        if (v12) {
+            filter.v12Button(palette, V12ButtonKind.OUTLINED)
+            controls.addView(filter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = ui.dp(16)
+                topMargin = ui.dp(8)
+            })
+        } else controls.addView(filter)
         subscription = downloads.observe { records ->
             if (active) {
                 allRecords = records
