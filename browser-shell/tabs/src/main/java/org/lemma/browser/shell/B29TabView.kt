@@ -2240,7 +2240,7 @@ class ManualTabView private constructor(
                 canReload = page?.canReload == true,
                 loading = loading,
                 progress = page?.loadProgress ?: 0,
-                title = page?.title,
+                title = org.lemma.browser.shell.chrome.v12FocusTitle(page?.failure?.let { resources.getString(it.type.title) }, page?.title),
             ),
         )
         val showChrome = fullscreenPage == null && !pictureInPicture

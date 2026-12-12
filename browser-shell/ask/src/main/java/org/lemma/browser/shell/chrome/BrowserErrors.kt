@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.WebRequestError
 
 internal enum class BrowserError(
@@ -42,12 +43,20 @@ internal data class BrowserFailure(
     val reason: String? = null,
 )
 
-internal fun browserErrorPage(activity: Activity, failure: BrowserFailure, primaryAction: () -> Unit): View =
+internal fun browserErrorPage(
+    activity: Activity,
+    failure: BrowserFailure,
+    v12: Boolean = BrowserChromePreferences(activity).v12Look,
+    primaryAction: () -> Unit,
+): View =
     ScrollView(activity).apply {
         id = R.id.browser_error_page
         isFillViewport = true
         val colors = ChromeColors(activity)
-        setBackgroundColor(colors.surface)
+        // B43 (#84): with the v12 look the page takes the v12 tokens and its two buttons are v12 buttons,
+        // not grey platform buttons. Ids, actions and TalkBack states are the same in both looks.
+        val palette = V12Tokens.palette(activity).takeIf { v12 }
+        setBackgroundColor(palette?.page ?: colors.surface)
         addView(LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -57,12 +66,14 @@ internal fun browserErrorPage(activity: Activity, failure: BrowserFailure, prima
                 setText(failure.type.title)
                 setTextColor(colors.ink)
                 textSize = 26f
+                palette?.let { v12Text(it.text, V12_ERROR_TITLE_SP, 600) }
                 if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(TextView(activity).apply {
                 setText(failure.type.message)
                 setTextColor(colors.secondary)
                 textSize = 16f
+                palette?.let { v12Text(it.muted, V12_ERROR_MESSAGE_SP) }
                 setPadding(0, dp(12), 0, dp(12))
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(Button(activity).apply {
@@ -70,6 +81,7 @@ internal fun browserErrorPage(activity: Activity, failure: BrowserFailure, prima
                 setText(failure.type.action)
                 isAllCaps = false
                 minimumHeight = dp(48)
+                palette?.let { v12Button(it, V12ButtonKind.PRIMARY) }
                 setOnClickListener { primaryAction() }
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             val details = TextView(activity).apply {
@@ -81,6 +93,7 @@ internal fun browserErrorPage(activity: Activity, failure: BrowserFailure, prima
                     .joinToString("\n")
                 setTextColor(colors.secondary)
                 textSize = 14f
+                palette?.let { v12Text(it.muted, 14f) }
                 visibility = View.GONE
                 setPadding(0, dp(8), 0, dp(12))
             }
@@ -89,6 +102,7 @@ internal fun browserErrorPage(activity: Activity, failure: BrowserFailure, prima
                 setText(R.string.browser_details)
                 isAllCaps = false
                 minimumHeight = dp(48)
+                palette?.let { v12Button(it, V12ButtonKind.OUTLINED) }
                 if (android.os.Build.VERSION.SDK_INT >= 30) stateDescription = activity.getString(R.string.browser_collapsed)
                 setOnClickListener {
                     val expanded = details.visibility != View.VISIBLE
@@ -97,7 +111,17 @@ internal fun browserErrorPage(activity: Activity, failure: BrowserFailure, prima
                         stateDescription = activity.getString(if (expanded) R.string.browser_expanded else R.string.browser_collapsed)
                     }
                 }
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { if (palette != null) topMargin = dp(8) })
             addView(details, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
+
+/** B43: the v12 error page type (title 24/600, message 15 muted). */
+internal const val V12_ERROR_TITLE_SP = 24f
+internal const val V12_ERROR_MESSAGE_SP = 15f
+
+/**
+ * B43 (#82): the v12 focus bar names an error page by its failure ("You're offline"), never by the
+ * "Loading page" title the tab kept while the load failed.
+ */
+internal fun v12FocusTitle(failureTitle: String?, pageTitle: String?): String? = failureTitle ?: pageTitle

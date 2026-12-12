@@ -30,6 +30,11 @@ internal data class V12Palette(
     val accentSoft: Int,
     val accentInk: Int,
     val onAccent: Int,
+    /** B43: the status tokens of assets-v12 v12.css (errors, a secure connection, Claude rows, warnings). */
+    val danger: Int = 0,
+    val success: Int = 0,
+    val info: Int = 0,
+    val warning: Int = 0,
 )
 
 internal object V12Tokens {
@@ -39,6 +44,7 @@ internal object V12Tokens {
         border = 0xFFD4D1C9.toInt(), hairline = 0xFFE3E0D7.toInt(), text = 0xFF141413.toInt(),
         muted = 0xFF5E5D59.toInt(), tertiary = 0xFF6C6B66.toInt(), accent = 0xFFA8476D.toInt(),
         accentSoft = 0xFFF3E4E8.toInt(), accentInk = 0xFF7E3150.toInt(), onAccent = 0xFFFFFFFF.toInt(),
+        danger = 0xFFB83A2E.toInt(), success = 0xFF3C744A.toInt(), info = 0xFF2F6DB5.toInt(), warning = 0xFF935F04.toInt(),
     )
 
     /** Spec section 1, night column. */
@@ -47,6 +53,7 @@ internal object V12Tokens {
         border = 0xFF50504D.toInt(), hairline = 0xFF3D3D3A.toInt(), text = 0xFFFAF9F5.toInt(),
         muted = 0xFFC2C0B6.toInt(), tertiary = 0xFF9C9A92.toInt(), accent = 0xFFD885A2.toInt(),
         accentSoft = 0xFF443138.toInt(), accentInk = 0xFFF2B8CB.toInt(), onAccent = 0xFF141413.toInt(),
+        danger = 0xFFF28570.toInt(), success = 0xFF8BAF78.toInt(), info = 0xFF96BDE6.toInt(), warning = 0xFFE0A84F.toInt(),
     )
 
     fun palette(context: Context): V12Palette =
@@ -69,6 +76,10 @@ internal enum class V12Icon(val resource: Int) {
     LOCK(R.drawable.v12_icon_lock), UNDO(R.drawable.v12_icon_undo), LIST(R.drawable.v12_icon_list),
     MAP(R.drawable.v12_icon_map), CHEVRON_DOWN(R.drawable.v12_icon_chevron_down),
     CHEVRON_LEFT(R.drawable.v12_icon_chevron_left), CHEVRON_RIGHT(R.drawable.v12_icon_chevron_right),
+    // B43: the few content icons the browser's sheets draw in the frames (rows and chips, never a bar).
+    HISTORY(R.drawable.v12_icon_history), COPY(R.drawable.v12_icon_copy), MIC(R.drawable.v12_icon_mic),
+    CAMERA(R.drawable.v12_icon_camera), LINK(R.drawable.v12_icon_link), IMAGE(R.drawable.v12_icon_image),
+    GLOBE(R.drawable.v12_icon_globe),
 }
 
 /** Where each control sits in the v12 chrome (spec sections 6 to 8). A pure model, so the JVM tests can read it. */
