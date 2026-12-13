@@ -112,7 +112,7 @@ internal class BrowserMenuSheet(
         addView(V12SheetHead(activity, palette, activity.getString(v12MenuTitle(header.title, secure)),
             activity.getString(R.string.browser_menu_close), grabber = !wide, onClose = { dismiss() }).apply {
             v12Expand?.let(::addAction)
-            if (pageOverflow) {
+            if (pageOverflow || contextOptions) {
                 for (control in listOfNotNull(close, v12Expand)) {
                     control.layoutParams = control.layoutParams.apply {
                         width = activity.v12Px(48)
