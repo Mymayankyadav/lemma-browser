@@ -183,12 +183,14 @@ internal class HistoryScreen(
         val title = row.title.ifBlank { row.address }
         val time = if (topics) ui.getString(R.string.library_label_value, ui.libraryDate(row.visitedAt),
             ui.libraryTime(row.visitedAt)) else ui.libraryTime(row.visitedAt)
-        val details = ui.getString(R.string.library_item_details, libraryHost(row.address), time)
-        if (selecting) return LibraryRow.Item(title, details, checked = row.id in selected, open = { tick(row.id) })
+        val combined = ui.getString(R.string.library_item_details, libraryHost(row.address), time)
+        if (selecting) return LibraryRow.Item(title, combined, checked = row.id in selected, open = { tick(row.id) })
+        val details = if (v12) libraryHost(row.address) else combined
         val delete = action(R.string.library_delete) { delete(listOf(row.id)) }
         return LibraryRow.Item(
             title = title,
             details = details,
+            trailingText = time.takeIf { v12 },
             open = { dismiss(); openPage(row.address) },
             longPress = { selecting = true; tick(row.id) },
             swipe = delete,
