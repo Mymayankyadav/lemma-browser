@@ -30,6 +30,11 @@ internal fun companionAddItems(
     if (file) add(CompanionChip.FILE)
 }
 
+/** R20: only another eligible tab in the current group may be offered. */
+internal fun companionOtherTabs(current: CompanionTab, tabs: List<CompanionTab>, eligible: (CompanionTab) -> Boolean): List<CompanionTab> =
+    tabs.filter { it.id != current.id && it.group == current.group && eligible(it) }
+        .groupBy(CompanionTab::id).values.mapNotNull { it.singleOrNull() }
+
 /** Read-only, local probes: no staged chip, relay call or upload is made by opening the menu. */
 internal fun probeCompanionAddItems(
     source: CompanionGecko?, page: CompanionTab, drawing: Boolean, anotherTab: Boolean, file: Boolean,
@@ -82,8 +87,10 @@ internal fun companionAddMenu(
             }
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
-    heading(R.string.b47d_show_claude)
-    chips.forEach { chip -> row(activity.getString(chip.addLabel()), chip.v12Icon()) { onChip(chip) } }
+    if (chips.isNotEmpty()) {
+        heading(R.string.b47d_show_claude)
+        chips.forEach { chip -> row(activity.getString(chip.addLabel()), chip.v12Icon()) { onChip(chip) } }
+    }
     if (tasks.isNotEmpty()) {
         heading(R.string.b47d_ask_claude)
         tasks.forEach { task ->

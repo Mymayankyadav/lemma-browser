@@ -82,6 +82,7 @@ internal class CompanionPanel(
         fun stop()
         fun keep()
         fun addContext()
+        fun hasTaskProvider(): Boolean = false
         fun keyboardVisible(): Boolean = false
         fun dismissIme() = Unit
         fun voiceAvailable(): Boolean = false
@@ -459,7 +460,7 @@ internal class CompanionPanel(
         searchable = allowed
         this.unavailable = unavailable
         modeAvailable = available
-        add.visibility = if (contextAllowed) VISIBLE else GONE
+        add.visibility = if (contextAllowed || (v12 && allowed && actions.hasTaskProvider())) VISIBLE else GONE
         pen.visibility = if (contextAllowed) VISIBLE else GONE
         canOpenChat = reopen
         val next = if (listening) R.string.companion_send else R.string.companion_send_claude
@@ -558,12 +559,16 @@ internal class CompanionPanel(
         voice.isEnabled = !sending
         chips.findViewById<DrawingChip>(R.id.b35_drawing_chip)?.setEditable(!sending)
         chips.findViewById<CompanionPhotoChip>(R.id.companion_photo_chip)?.setEditable(!sending)
+        for (index in 0 until chips.childCount) {
+            (chips.getChildAt(index) as? CompanionImageChip)?.setEditable(!sending)
+        }
         send.isEnabled = !sending && validQuestion(if (preserveWhitespace) text else text.trim())
         send.alpha = if (v12 && !send.isEnabled) 0.4f else 1f
         reflectVisibility()
     }
 
-    fun chips(selected: Map<CompanionChip, List<CaptureDraft>>, previewPhotos: Boolean = false) {
+    fun chips(selected: Map<CompanionChip, List<CaptureDraft>>, previewPhotos: Boolean = false,
+              displayNames: Map<CompanionChip, String> = emptyMap()) {
         chips.removeAllViews()
         for ((chip, drafts) in selected) {
             val drawing = drafts.singleOrNull()?.drawing
@@ -579,7 +584,15 @@ internal class CompanionPanel(
                     .apply { setEditable(!busy) })
                 continue
             }
-            val label = context.getString(if (drafts.any(CaptureDraft::selectionCut)) R.string.companion_cut else chip.label())
+            val label = if (v12) composerChipLabel(context, chip, drafts, displayNames[chip])
+                else context.getString(if (drafts.any(CaptureDraft::selectionCut)) R.string.companion_cut else chip.label())
+            val image = drafts.singleOrNull()?.jpeg?.takeIf { chip == CompanionChip.IMAGE }
+            val p = palette
+            if (p != null && image != null) {
+                chips.addView(CompanionImageChip(context, p, image, label) { if (!busy) actions.dismissChip(chip) }
+                    .apply { setEditable(!busy) })
+                continue
+            }
             chips.addView(action(chip.label()) { if (!busy) actions.dismissChip(chip) }.apply {
                 text = "$label  ×"
                 contentDescription = context.getString(R.string.companion_remove, label)

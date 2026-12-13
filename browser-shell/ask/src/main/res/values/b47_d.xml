@@ -7,4 +7,7 @@
     <string name="b47d_draw_screen">Draw on screen</string>
     <string name="b47d_file_photo">File or photo</string>
     <string name="b47d_voice">Voice input</string>
+    <string name="b47d_this_page">This page</string>
+    <string name="b47d_selection_question">What does this selection mean?</string>
+    <string name="b47d_image_preview">Selected image preview</string>
 </resources>
