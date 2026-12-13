@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
@@ -52,6 +53,9 @@ internal class DriveSetupPanel(
     private val editor: EditText,
     private val v12: Boolean,
 ) {
+    private var outsideDown: Pair<Float, Float>? = null
+    private val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
+
     fun hideKeyboard() = hideSetupKeyboard(editor, view)
 
     fun dismissKeyboard(): Boolean {
@@ -61,11 +65,29 @@ internal class DriveSetupPanel(
     }
 
     fun hideKeyboardOutside(event: MotionEvent) {
-        if (!v12 || event.actionMasked != MotionEvent.ACTION_DOWN || !editor.setupImeVisible()) return
-        val position = IntArray(2).also(editor::getLocationOnScreen)
-        if (event.rawX < position[0] || event.rawX >= position[0] + editor.width ||
-            event.rawY < position[1] || event.rawY >= position[1] + editor.height
-        ) hideSetupKeyboard(editor, view)
+        if (!v12) return
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val position = IntArray(2).also(editor::getLocationOnScreen)
+                outsideDown = if (editor.setupImeVisible() &&
+                    (event.rawX < position[0] || event.rawX >= position[0] + editor.width ||
+                        event.rawY < position[1] || event.rawY >= position[1] + editor.height)
+                ) event.rawX to event.rawY else null
+            }
+            MotionEvent.ACTION_MOVE -> outsideDown?.let { (x, y) ->
+                if (kotlin.math.abs(event.rawX - x) > touchSlop || kotlin.math.abs(event.rawY - y) > touchSlop) {
+                    outsideDown = null
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val down = outsideDown
+                outsideDown = null
+                if (down != null && kotlin.math.abs(event.rawX - down.first) <= touchSlop &&
+                    kotlin.math.abs(event.rawY - down.second) <= touchSlop && editor.setupImeVisible()
+                ) hideSetupKeyboard(editor, view)
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> outsideDown = null
+        }
     }
 }
 
@@ -221,7 +243,7 @@ internal fun DriveChrome.createDriveSetup(
             )
         }
     }
-    for ((minutes, caption) in listOf(15 to "15 min", 30 to "30 min", 60 to if (v12) context.getString(R.string.b47c_setup_hour) else "1 h")) {
+    for ((minutes, caption) in listOf(15 to "15 min", 30 to "30 min", 60 to (if (v12) context.getString(R.string.b47c_setup_hour) else "1 h"))) {
         val option = button(caption, "$minutes minutes") {
             duration = minutes
             markDuration()
@@ -270,7 +292,7 @@ internal fun DriveChrome.createDriveSetup(
 }
 
 /** A native setup-only overlay: the browser's chrome stays in its existing row. */
-internal fun DriveChrome.createV12SetupOverlay(content: LinearLayout, title: String, close: () -> Unit): View {
+internal fun DriveChrome.createV12SetupOverlay(content: LinearLayout, title: String, close: () -> Unit): FrameLayout {
     val header = stack().apply {
         setPadding(dp(16), dp(8), dp(8), 0)
         addView(View(context).apply {
