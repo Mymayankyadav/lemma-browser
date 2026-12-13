@@ -18,7 +18,7 @@ internal fun composerChipLabel(context: Context, chip: CompanionChip, drafts: Li
     if (drafts.any(CaptureDraft::selectionCut)) return context.getString(R.string.companion_cut)
     val named = when (chip) {
         CompanionChip.ELEMENT -> displayName ?: drafts.singleOrNull()?.text
-        CompanionChip.ANOTHER_TAB -> drafts.singleOrNull()?.safeTitle
+        CompanionChip.ANOTHER_TAB -> drafts.singleOrNull()?.let { it.safeTitle.ifBlank { it.safeUrl } }
         else -> null
     }?.replace(Regex("\\s+"), " ")?.filterNot { it.isISOControl() }?.trim()?.limitCharacters(60)
     return named?.takeIf(String::isNotBlank) ?: context.getString(when (chip) {

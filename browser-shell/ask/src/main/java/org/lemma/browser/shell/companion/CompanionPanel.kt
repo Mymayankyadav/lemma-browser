@@ -247,7 +247,7 @@ internal class CompanionPanel(
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        setOnFocusChangeListener { _, focused -> if (focused) actions.expand() }
+        setOnFocusChangeListener { _, focused -> if (focused && !v12) actions.expand() }
     }
     private val originalQuestionMinHeight = question.minHeight
     private val voice = action(R.string.b47d_voice, actions::voice).apply {
@@ -373,6 +373,7 @@ internal class CompanionPanel(
             question.setHintTextColor(p.tertiary)
             question.setPadding(context.dp(4), context.dp(10), context.dp(4), context.dp(10))
             question.minHeight = context.dp(48)
+            question.imeOptions = question.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
             for (button in listOf(add, pen, voice, send)) {
                 button.minHeight = context.dp(48)
                 button.minimumHeight = context.dp(48)
@@ -419,6 +420,7 @@ internal class CompanionPanel(
             question.setHintTextColor(question.hintTextColors)
             voice.visibility = GONE
             question.minHeight = originalQuestionMinHeight
+            question.imeOptions = question.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI.inv()
             for (button in listOf(add, pen, send)) {
                 button.minHeight = context.dp(44)
                 button.minimumHeight = context.dp(44)

@@ -720,7 +720,7 @@ class CompanionBrowser private constructor(
         choose(activity.getString(R.string.companion_tab), candidates.map { it.title.ifBlank { it.address } }) { index ->
             val choice = candidates[index]
             if (composerV12 && (current != tab || !canCompose() || access.captureRefusal(current) != null ||
-                    choice !in otherTabChoices(current))) return@choose
+                    otherTabChoices(current).none { it.id == choice.id && it.address == choice.address })) return@choose
             val loaded = sessions.values.mapNotNull(Session::tab).firstOrNull {
                 it.id == choice.id && it.address == choice.address && (!composerV12 || it.group == current.group)
             }
@@ -971,11 +971,17 @@ class CompanionBrowser private constructor(
     private fun canCompose(): Boolean =
         expanded && !closed && !sending && !preparing && access.refusal(tab) == null
 
+    private fun otherTabChipsAllowed(page: CompanionTab): Boolean = !composerV12 ||
+        chips[CompanionChip.ANOTHER_TAB].orEmpty().all { draft ->
+            draft.page.group == page.group && otherTabChoices(page).any { it.id == draft.page.id && it.address == draft.page.address }
+        }
+
     private fun sendQuestion() {
         syncPage(refreshGroups = true)
         val page = tab ?: return
         if (access.refusal(page) != null) return refreshHeader()
         if (!canCompose() || !ownerCanListen()) return
+        if (!otherTabChipsAllowed(page)) return status(R.string.companion_pick_failed)
         if (sheetHeight == SheetHeight.PEEK && chips.isNotEmpty()) {
             changeHeight(SheetHeight.HALF)
             return
@@ -998,7 +1004,7 @@ class CompanionBrowser private constructor(
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
                 tab == page && ownerCanListen() && access.refusal(page) == null &&
                 (tabs == null || tabs == turnTabs(page, personalTabs(), access)) &&
-                drafts == chips.values.flatten() && drafts.all { draft ->
+                otherTabChipsAllowed(page) && drafts == chips.values.flatten() && drafts.all { draft ->
                     access.captureRefusal(draft.page) == null && bridge(draft.page) != null
                 } && (attached == null ||
                     (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == attached)
@@ -1079,6 +1085,7 @@ class CompanionBrowser private constructor(
         label.whenCompleteAsync({ source, _ ->
             if (closed || stamp != generation || topic != thread.topic) return@whenCompleteAsync
             sending = false
+            if (composerV12 && !otherTabChipsAllowed(page)) return@whenCompleteAsync status(R.string.companion_pick_failed)
             val prompt = handoffPrompt(question, PageLabel(source?.url ?: page.address, source?.title ?: page.title), drafts)
             val outcome = openHandoff(prompt, host.openChat, { link ->
                 activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(link))
@@ -1501,18 +1508,27 @@ class CompanionBrowser private constructor(
         val compact = !side && access.refusal(tab) != null
         val available = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val fullHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val availableHeight = (fullHeight - insetTop - insetBottom).coerceAtLeast(1)
+        // adjustResize may already have moved the wrapper above the keyboard. Only subtract the part
+        // still overlapping it, rather than applying the full IME inset a second time.
+        val keyboard = composerV12 && imeVisible()
+        val bottom = if (keyboard && isLaidOut) {
+            val visible = Rect()
+            getWindowVisibleDisplayFrame(visible)
+            val position = IntArray(2).also(::getLocationOnScreen)
+            if (visible.isEmpty) insetBottom else (position[1] + fullHeight - visible.bottom).coerceIn(0, fullHeight)
+        } else insetBottom
+        val availableHeight = (fullHeight - insetTop - bottom).coerceAtLeast(1)
         val dock = activity.dp(sideWidth).coerceAtMost((available - activity.dp(96)).coerceAtLeast(activity.dp(240)))
         val params = if (side) LayoutParams(dock, LayoutParams.MATCH_PARENT, Gravity.END) else {
             val size = if (compact) LayoutParams.WRAP_CONTENT else when (sheetHeight) {
                 SheetHeight.PEEK -> activity.dp(if (composerV12) 128 else 88)
-                SheetHeight.HALF -> (availableHeight * 0.54f).toInt().coerceAtLeast(activity.dp(180))
+                SheetHeight.HALF -> if (keyboard) availableHeight else (availableHeight * 0.54f).toInt().coerceAtLeast(activity.dp(180))
                 SheetHeight.FULL -> availableHeight
             }
             LayoutParams(LayoutParams.MATCH_PARENT, if (compact) size else size.coerceAtMost(availableHeight), Gravity.BOTTOM)
         }
         params.topMargin = if (side) insetTop else 0
-        params.bottomMargin = insetBottom
+        params.bottomMargin = bottom
         params.marginEnd = if (side) insetEnd else 0
         val previous = panel.layoutParams as LayoutParams
         if (previous.width != params.width || previous.height != params.height || previous.gravity != params.gravity ||
