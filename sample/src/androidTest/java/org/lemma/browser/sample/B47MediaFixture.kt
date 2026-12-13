@@ -11,10 +11,11 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.features.B40BrowserFixtureActivity
 import org.lemma.browser.shell.features.B40MediaSurfaceFixture
 import org.lemma.browser.shell.features.BrowserHandoffDevice
@@ -42,13 +43,12 @@ class B47MediaFixture : InstrumentationTestCase() {
                     val surround = (rotate.parent as View).parent as ViewGroup
                     val top = surround.getChildAt(0) as ViewGroup
                     val exit = top.getChildAt(0) as ImageButton
-                    val palette = if (night) V12Tokens.night else V12Tokens.day
-                    check((top.background as ColorDrawable).color == palette.page)
+                    check((top.background as ColorDrawable).color == pageColor(night))
                     check(exit.contentDescription == activity.getText(R.string.browser_exit_fullscreen))
                     check(exit.width >= dp(activity, 48) && exit.height >= dp(activity, 48))
                     check(rotate.width >= dp(activity, 48) && rotate.height >= dp(activity, 48))
                     check(descendants(top).filterIsInstance<TextView>().any {
-                        it.text.toString() == "Fixture browser media" && it.currentTextColor == palette.text
+                        it.text.toString() == "Fixture browser media" && it.currentTextColor == (if (night) 0xFFFAF9F5.toInt() else 0xFF141413.toInt())
                     })
                     check(descendants(top).filterIsInstance<TextView>().any { it.text.toString() == "127.0.0.1" })
                     check(media.session === session && media.top >= top.bottom)
@@ -87,12 +87,20 @@ class B47MediaFixture : InstrumentationTestCase() {
             try {
                 onMain { check(handoff.show(listOf(device))) }
                 await("Continue on phone mounted in browser") {
-                    text(tabs, activity.getString(R.string.b47j_continue_title)) != null
+                    text(tabs, activity.getString(R.string.b47j_send_to_device, device.name))?.height?.let { it > 0 } == true
                 }
                 onMain {
                     val viewport = media.parent as FrameLayout
                     val overlay = viewport.getChildAt(viewport.childCount - 1)
                     check(overlay !== media)
+                    val scroll = (overlay as ViewGroup).getChildAt(0) as ScrollView
+                    check((scroll.background as ColorDrawable).color == pageColor(night))
+                    val tabHeading = checkNotNull(text(overlay, activity.getString(R.string.b43_tab_to_continue)))
+                    val deviceHeading = checkNotNull(text(overlay, activity.getString(R.string.b43_your_devices)))
+                    val columns = (tabHeading.parent as View).parent as LinearLayout
+                    check((deviceHeading.parent as View).parent === columns)
+                    check(columns.orientation == (if (activity.resources.configuration.screenWidthDp > 700)
+                        LinearLayout.HORIZONTAL else LinearLayout.VERTICAL))
                     check(media.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
                     check(activity.findViewById<View>(R.id.browser_omnibox).isShown)
                     for (label in listOf(R.string.b47j_continue_title, R.string.b43_tab_to_continue,
@@ -134,11 +142,29 @@ class B47MediaFixture : InstrumentationTestCase() {
         }
     }
 
-    private fun withBrowser(night: Boolean, block: (B40BrowserFixtureActivity, ManualTabView) -> Unit) {
+    fun testFlagOffHandoffRemainsDialog() = withBrowser(night = false, look = false) { activity, tabs ->
+        val media = onMain { descendants(tabs).filterIsInstance<GeckoView>().single { it.isShown } }
+        val previous = onMain { media.importantForAccessibility }
+        val handoff = onMain {
+            SendToDevices(activity, tabs, sendToPhone = { _, _ -> error("Unexpected send in flag-off view test") })
+        }
+        try {
+            onMain { check(handoff.show(listOf(BrowserHandoffDevice("legacy-fixture", "Fixture phone")))) }
+            await("legacy handoff dialog focus") { !activity.hasWindowFocus() }
+            onMain {
+                check(media.importantForAccessibility == previous)
+                check(text(tabs, activity.getString(R.string.b47j_continue_title)) == null)
+            }
+        } finally {
+            onMain(handoff::close)
+        }
+    }
+
+    private fun withBrowser(night: Boolean, look: Boolean = true, block: (B40BrowserFixtureActivity, ManualTabView) -> Unit) {
         val runner = instrumentation
         val preferences = BrowserChromePreferences(runner.targetContext)
         val oldLook = preferences.v12Look
-        onMain { preferences.v12Look = true }
+        onMain { preferences.v12Look = look }
         try {
             val activity = runner.startActivitySync(
                 Intent(runner.targetContext, B40BrowserFixtureActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -148,7 +174,7 @@ class B47MediaFixture : InstrumentationTestCase() {
                 onMain {
                     val config = Configuration(saved)
                     config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
-                        if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+                        (if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO)
                     activity.resources.updateConfiguration(config, activity.resources.displayMetrics)
                 }
                 val tabs = onMain { activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView }
@@ -177,6 +203,8 @@ class B47MediaFixture : InstrumentationTestCase() {
         yield(view)
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
     }
+
+    private fun pageColor(night: Boolean) = if (night) 0xFF262624.toInt() else 0xFFFAF9F5.toInt()
 
     private fun dp(activity: B40BrowserFixtureActivity, value: Int) =
         (value * activity.resources.displayMetrics.density).toInt()
