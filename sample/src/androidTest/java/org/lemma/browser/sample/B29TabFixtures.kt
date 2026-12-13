@@ -298,6 +298,36 @@ object B29TabFixtures {
         verifyGroup()
     }
 
+    @JvmStatic fun v12SearchSections(activity: MainActivity, instrumentation: Instrumentation) {
+        showSwitcher(activity, instrumentation)
+        val pinned = onUi(instrumentation) {
+            tabCards(activity).single().also { assertTrue(it.performLongClick()) }.tag
+        }
+        clickLabel(instrumentation, "Pin")
+        onUi(instrumentation) {
+            assertTrue(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
+        }
+        navigate(activity, instrumentation, CATALOGUE)
+        awaitTitle(activity, instrumentation, "Lemma browser fixture")
+        showSwitcher(activity, instrumentation)
+        onUi(instrumentation) {
+            assertTrue(activity.findViewById<View>(R.id.tab_switcher_search).performClick())
+            val field = activity.findViewById<EditText>(R.id.tab_switcher_search_input)
+            field.setText("Lemma browser fixture")
+            val tray = activity.findViewById<View>(R.id.tab_switcher)
+            PersonalTabsFixture.assertVisibleText(tray, activity.getString(R.string.switcher_pinned))
+            PersonalTabsFixture.assertVisibleText(tray, activity.getString(R.string.b47f_matching_tabs, 1))
+            assertEquals(2, tabCards(activity).size)
+            assertEquals(pinned, tabCards(activity).first().tag)
+            assertTrue(tabCards(activity).first().contentDescription.toString().contains("Pinned"))
+            assertTrue(activity.findViewById<View>(R.id.b47f_recently_closed) == null)
+            field.setText("b47-no-such-tab")
+            assertTrue(tabCards(activity).isEmpty())
+            PersonalTabsFixture.assertVisibleText(tray, activity.getString(R.string.b47f_matching_tabs, 0))
+            assertTrue(activity.findViewById<View>(R.id.b47f_recently_closed) == null)
+        }
+    }
+
     private fun createGroup(activity: MainActivity, instrumentation: Instrumentation, pinTabs: Boolean): List<Any> {
         showSwitcher(activity, instrumentation)
         onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_add).performClick() }
