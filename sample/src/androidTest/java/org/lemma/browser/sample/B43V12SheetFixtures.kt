@@ -475,6 +475,27 @@ object B43V12SheetFixtures {
                 }
                 await(instrumentation, "Inline search swallowed Back on $page") { panel(R.id.library_root)?.isShown != true }
             }
+            instrumentation.onMain { view.openLibrary(LibraryPage.READING_LIST) }
+            await(instrumentation, "Reading list header did not open") {
+                dialogText(activity, activity.getString(R.string.library_all_bookmarks)) != null
+            }
+            instrumentation.onMain {
+                val all = checkNotNull(dialogText(activity, activity.getString(R.string.library_all_bookmarks)))
+                target(all, all.text.toString())
+                assertTrue("All bookmarks must be enabled", all.isEnabled)
+                all.performClick()
+            }
+            await(instrumentation, "All bookmarks did not navigate to Bookmarks") {
+                dialogText(activity, activity.getString(R.string.library_save_current_page)) != null
+            }
+            instrumentation.onMain {
+                val root = checkNotNull(panel(R.id.library_root))
+                val save = checkNotNull(dialogText(activity, activity.getString(R.string.library_save_current_page)))
+                target(save, save.text.toString())
+                descendants(root.findViewById<ViewGroup>(R.id.library_bar)).filterIsInstance<ImageButton>()
+                    .single { it.contentDescription == activity.getString(R.string.library_back) }.performClick()
+            }
+            await(instrumentation, "Back did not close Bookmarks after navigation") { panel(R.id.library_root)?.isShown != true }
         }
     }
 
