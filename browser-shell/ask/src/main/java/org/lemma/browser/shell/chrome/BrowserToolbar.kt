@@ -128,6 +128,7 @@ internal class BrowserToolbar(
         setBackgroundColor(colors.surface)
     }
     private var collapsed = false
+    private var v12CollapseAnimator: ValueAnimator? = null
     private var pageChrome: FrameLayout? = null
     private var clearChip: Button? = null
     private var shortcut = ToolbarShortcut.FORWARD
@@ -296,6 +297,7 @@ internal class BrowserToolbar(
         this.shortcut = shortcut
         val nextPalette = if (privateMode) V12Tokens.privatePalette(context) else V12Tokens.palette(context)
         if (layout != layoutKey || (v12 && palette != nextPalette)) {
+            if (this.v12 || v12) resetV12Collapse()
             layoutKey = layout
             palette = nextPalette
             listOf(tabStrip, progress, pill, reload, back, forward, bookmark, ask, tabs, menu).forEach(View::detach)
@@ -613,6 +615,10 @@ internal class BrowserToolbar(
     fun updateCollapse(hide: Boolean, animate: Boolean) {
         collapsed = hide
         placeClearChip()
+        if (v12) {
+            updateV12Collapse(hide, animate)
+            return
+        }
         val reduceMotion = !ValueAnimator.areAnimatorsEnabled()
         listOf(top, bottom).forEach { row ->
             row.animate().cancel()
@@ -638,6 +644,79 @@ internal class BrowserToolbar(
                 .setDuration(170)
                 .withEndAction { if (collapsed) row.visibility = View.GONE }
                 .start()
+        }
+    }
+
+    /**
+     * R19: the one row and the weighted page are siblings in a vertical LinearLayout.
+     * Animate the actual occupied height, not just the pixels, so the page claims the
+     * space on every frame. At the top the children slide upwards; at the bottom the
+     * shrinking row is pushed down by the growing page.
+     */
+    private fun updateV12Collapse(hide: Boolean, animate: Boolean) {
+        val row = if (layoutKey?.first == AddressBarPosition.TOP) top else bottom
+        val other = if (row === top) bottom else top
+        other.visibility = View.GONE
+        val running = v12CollapseAnimator
+        val start = if (running != null) running.animatedValue as Int
+            else if (row.visibility == View.VISIBLE) row.height else 0
+        running?.cancel()
+        v12CollapseAnimator = null
+        row.animate().cancel()
+        row.alpha = 1f
+        row.translationY = 0f
+        val fullHeight = dp(V12Size.BROWSER_ROW) + progress.dp(2)
+        val end = if (hide) 0 else fullHeight
+
+        fun height(visible: Int) {
+            row.layoutParams?.let { params ->
+                params.height = visible
+                row.layoutParams = params
+            }
+            val offset = if (row === top) (visible - fullHeight).toFloat() else 0f
+            for (index in 0 until row.childCount) row.getChildAt(index).translationY = offset
+        }
+        fun finish() {
+            row.visibility = if (hide) View.GONE else View.VISIBLE
+            row.layoutParams?.let { params ->
+                params.height = WRAP_CONTENT
+                row.layoutParams = params
+            }
+            for (index in 0 until row.childCount) row.getChildAt(index).translationY = 0f
+        }
+
+        if (!animate || !ValueAnimator.areAnimatorsEnabled() || start == end || row.layoutParams == null) {
+            finish()
+            return
+        }
+        row.visibility = View.VISIBLE
+        height(start)
+        val animator = ValueAnimator.ofInt(start, end).apply { duration = 170L }
+        v12CollapseAnimator = animator
+        animator.addUpdateListener { animation ->
+            if (v12CollapseAnimator === animation) {
+                height(animation.animatedValue as Int)
+                if (animation.animatedFraction >= 1f) {
+                    v12CollapseAnimator = null
+                    finish()
+                }
+            }
+        }
+        animator.start()
+    }
+
+    private fun resetV12Collapse() {
+        v12CollapseAnimator?.cancel()
+        v12CollapseAnimator = null
+        for (row in listOf(top, bottom)) {
+            row.animate().cancel()
+            row.alpha = 1f
+            row.translationY = 0f
+            row.layoutParams?.let { params ->
+                params.height = WRAP_CONTENT
+                row.layoutParams = params
+            }
+            for (index in 0 until row.childCount) row.getChildAt(index).translationY = 0f
         }
     }
 
