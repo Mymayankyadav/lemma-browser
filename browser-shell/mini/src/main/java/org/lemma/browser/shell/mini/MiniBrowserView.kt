@@ -1003,19 +1003,38 @@ class MiniBrowserView(
             if (askButton.visibility == GONE && (companion != null || host.askTutor != null)) {
                 add(item(R.string.mini_ask, run = ::showAsk))
             }
-            if (tabsButton.visibility == GONE) add(MiniMenuItem(tabCountLabel()) { showTabs(menu) })
+            if (tabsButton.visibility == GONE) add(MiniMenuItem(tabCountLabel(), icon = V12Icon.TABS) { showTabs(menu) })
             add(item(R.string.mini_full_browser) { perform(MiniAction.FULL_SCREEN) })
-            add(item(if (controller.snapshot.state.isDocked) R.string.mini_float else R.string.mini_dock) {
-                perform(MiniAction.DOCK)
+            val docked = controller.snapshot.state.isDocked
+            val v12 = chromePreferences.v12Look
+            val dockLabel = if (docked) R.string.mini_float else if (!v12) R.string.mini_dock
+                else if (isWide()) R.string.mini_dock_to_side else R.string.mini_dock_to_bottom
+            add(item(dockLabel) { perform(MiniAction.DOCK) }.apply {
+                if (v12) accessibilityLabel = context.getString(if (docked) R.string.mini_float else R.string.mini_dock)
             })
-            add(item(R.string.mini_minimise) { perform(MiniAction.MINIMISE) })
-            add(item(R.string.mini_size) { showSizes(menu) })
-            addAll(moveMenuItems())
-            add(item(R.string.mini_make_bigger) { perform(MiniAction.MAKE_BIGGER) })
-            add(item(R.string.mini_make_smaller) { perform(MiniAction.MAKE_SMALLER) })
+            add(item(if (v12) R.string.mini_minimise_to_bubble else R.string.mini_minimise) {
+                perform(MiniAction.MINIMISE)
+            }.apply { if (v12) accessibilityLabel = context.getString(R.string.mini_minimise) })
+            add(item(R.string.mini_size) { showSizes(menu) }.apply {
+                if (v12) segments = inlineSizes()
+            })
+            if (v12) {
+                addAll(moveMenuItems().take(1))
+                add(item(R.string.mini_separate_window) {}.apply { enabled = false })
+            } else {
+                addAll(moveMenuItems())
+                add(item(R.string.mini_make_bigger) { perform(MiniAction.MAKE_BIGGER) })
+                add(item(R.string.mini_make_smaller) { perform(MiniAction.MAKE_SMALLER) })
+            }
             add(item(R.string.desktop_site, desktop) { setDesktopSite(tab.session, !desktop) })
             add(item(R.string.find_in_page, run = ::openFind))
             if (tab.page.address.isNotBlank()) add(item(R.string.share_page, run = ::share))
+            if (v12) {
+                // Keep the existing movement and incremental resize actions below the frame's primary rows.
+                addAll(moveMenuItems().drop(1))
+                add(item(R.string.mini_make_bigger) { perform(MiniAction.MAKE_BIGGER) })
+                add(item(R.string.mini_make_smaller) { perform(MiniAction.MAKE_SMALLER) })
+            }
             if (host.openFullDrive != null) {
                 val taskId = controller.selectedTab?.let(host::driveTaskFor)?.takeIf(String::isNotBlank)
                 if (taskId != null) add(item(R.string.mini_let_claude_drive) { letClaudeDrive(taskId) })
@@ -1023,6 +1042,23 @@ class MiniBrowserView(
             add(item(R.string.mini_close) { perform(MiniAction.CLOSE) })
         }
         showItems(menu, actions, mainMenu = true)
+    }
+
+    private fun inlineSizes(): List<MiniMenuItem> {
+        val layout = controller.snapshot.layout
+        val fraction = layout.dockFraction
+        val height = layout.bounds?.height ?: 340f
+        val distances = if (fraction != null) listOf(0.35f, 0.50f, 0.65f).map {
+            kotlin.math.abs(it - fraction)
+        } else listOf(220f, 340f, 480f).map { kotlin.math.abs(it - height) }
+        val selected = distances.indices.minByOrNull { distances[it] }
+        val labels = listOf(R.string.mini_size_small, R.string.mini_size_medium, R.string.mini_size_large)
+        val splitLabels = listOf(R.string.mini_split_small, R.string.mini_split_medium, R.string.mini_split_large)
+        return quickSizes.mapIndexed { index, action ->
+            item(labels[index], selected == index) { perform(action) }.apply {
+                if (fraction != null) accessibilityLabel = context.getString(splitLabels[index])
+            }
+        }
     }
 
     private fun showResizeSizes(): Unit = showSizes(resize)
@@ -1195,7 +1231,7 @@ class MiniBrowserView(
     private fun buttonSize() = LinearLayout.LayoutParams(context.miniPx(TARGET), context.miniPx(TARGET))
     private fun item(label: Int, checked: Boolean? = null, run: () -> Unit) = MiniMenuItem(
         context.getString(label), checked, when (label) {
-            R.string.mini_full_browser -> V12Icon.EXTERNAL
+            R.string.mini_full_browser, R.string.mini_separate_window -> V12Icon.EXTERNAL
             R.string.mini_float, R.string.mini_dock, R.string.mini_minimise, R.string.mini_restore -> V12Icon.MINI
             R.string.mini_size -> V12Icon.ZOOM
             R.string.mini_make_bigger -> V12Icon.PLUS
@@ -1206,10 +1242,22 @@ class MiniBrowserView(
             R.string.mini_close -> V12Icon.CLOSE
             R.string.mini_back -> V12Icon.BACK
             R.string.reload_page -> V12Icon.RELOAD
-            R.string.mini_ask, R.string.mini_ask_tutor, R.string.mini_ask_claude -> V12Icon.ASK
+            R.string.mini_ask, R.string.mini_ask_tutor, R.string.mini_ask_claude, R.string.mini_let_claude_drive -> V12Icon.ASK
             else -> null
         }, run,
-    )
+    ).apply {
+        symbol = when (label) {
+            R.string.mini_full_browser -> MiniSymbol.EXPAND
+            R.string.mini_float -> MiniSymbol.FLOAT
+            R.string.mini_dock, R.string.mini_dock_to_bottom, R.string.mini_dock_to_side -> MiniSymbol.DOCK
+            R.string.mini_minimise, R.string.mini_minimise_to_bubble -> MiniSymbol.MINIMISE
+            R.string.mini_move_top -> MiniSymbol.MOVE_UP
+            R.string.mini_move_bottom -> MiniSymbol.MOVE_DOWN
+            R.string.mini_move_left -> MiniSymbol.MOVE_LEFT
+            R.string.mini_move_right -> MiniSymbol.MOVE_RIGHT
+            else -> null
+        }
+    }
 
     private fun button(symbol: MiniSymbol, label: Int, color: Int = colors.ink, run: () -> Unit) =
         miniButton(context, colors, symbol, label, color) { if (isInteractive()) run() }
