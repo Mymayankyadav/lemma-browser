@@ -130,6 +130,37 @@ class B30MenuRegistryTest {
         assertEquals(1, zoomCalls)
     }
 
+    @Test fun v12SelectionFrameOrderPreservesEveryLiveActionAndLegacyOrder() {
+        val registry = fullRegistry()
+        val legacy = listOf(MenuIds.SelectionCopy, MenuIds.SelectionSearch, MenuIds.SelectionAsk, MenuIds.SelectionExplain,
+            MenuIds.SelectionTranslate, MenuIds.SelectionDefine, MenuIds.Highlight, MenuIds.MakeCard,
+            MenuIds.SelectionShare, MenuIds.SelectionSelectAll)
+        val frame = listOf(MenuIds.SelectionCopy, MenuIds.SelectionSearch, MenuIds.SelectionAsk, MenuIds.SelectionExplain,
+            MenuIds.SelectionTranslate, MenuIds.Highlight, MenuIds.MakeCard, MenuIds.SelectionDefine,
+            MenuIds.SelectionShare, MenuIds.SelectionSelectAll)
+        val extension = MenuAction("selection.fixture-extra", MenuGroup.SELECTION, "Extra") { }
+        registry.register(MenuTarget.SELECTION, extension)
+        assertEquals(legacy + extension.id, registry.ids(selection))
+        assertEquals(legacy + extension.id, registry.actions(selection, v12Look = false).map(MenuAction::id))
+        val v12 = registry.actions(selection, v12Look = true)
+        assertEquals(frame + extension.id, v12.map(MenuAction::id))
+        assertEquals(v12.map(MenuAction::id), V12SelectionBar.rows(registry.ids(selection)).flatten())
+
+        val private = selection.copy(isPrivate = true)
+        assertEquals(listOf(MenuIds.SelectionCopy, MenuIds.SelectionSearch, MenuIds.SelectionTranslate,
+            MenuIds.SelectionShare, MenuIds.SelectionSelectAll), registry.actions(private, v12Look = true).map(MenuAction::id))
+        for (context in listOf(page, link, image, media)) {
+            assertEquals(registry.ids(context), registry.actions(context, v12Look = true).map(MenuAction::id))
+        }
+        val requests = mutableListOf<MenuAskRequest>()
+        registry.host.askAbout = { requests += it }
+        for (id in listOf(MenuIds.SelectionAsk, MenuIds.SelectionExplain, MenuIds.SelectionDefine)) {
+            registry.actions(selection, v12Look = true).single { it.id == id }.handler(selection)
+        }
+        assertEquals(listOf(MenuAskIntent.ASK, MenuAskIntent.EXPLAIN, MenuAskIntent.DEFINE)
+            .map { MenuAskRequest(selection, it) }, requests)
+    }
+
     @Test fun pagePictureInPictureDispatchesWithoutAMediaElement() {
         val pinned = mutableListOf<MenuContext>()
         val registry = MenuRegistry().apply { register(MenuIds.PagePictureInPicture) { pinned += it } }
