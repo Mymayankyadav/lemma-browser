@@ -372,6 +372,7 @@ class ManualTabView private constructor(
         onDismiss = ::afterOmniboxDismissed,
         askActions = ask?.actions,
         onQueryChanged = { query -> ask?.update(addressBarInput(query)) },
+        reloadPage = ::reloadOrStop,
     )
 
     data class SelectedTab(val id: String, val address: String)
@@ -887,7 +888,10 @@ class ManualTabView private constructor(
             hideFind()
             return true
         }
-        return backInTab()
+        if (backInTab()) return true
+        if (!chromePreferences.v12Look) return false
+        leaveBrowser()
+        return true
     }
 
     private fun backInTab(): Boolean {

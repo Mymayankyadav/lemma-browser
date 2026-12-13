@@ -185,7 +185,8 @@ internal class BrowserToolbar(
     private val bookmark = iconButton(R.id.browser_bookmark) { actions.bookmark() }
     private val ask = iconButton(R.id.browser_ask) { button ->
         val entry = button.companionEntry?.takeIf { !privateMode && it.canSend }
-        if (entry == null) actions.ask() else entry.open("")
+        if (entry != null) entry.open("")
+        else if (!v12 || privateMode) actions.ask()
     }.also { button ->
         if (!privateMode && context is Activity) CompanionBrowser.mountDefaultOnAttach(button, context)
     }
