@@ -236,6 +236,7 @@ internal object B45WorkflowFixture {
 
     @JvmStatic
     fun drive(activity: MainActivity, test: Instrumentation) {
+        B47DrivePillFixture.run(activity, test)
         val page = URI("$ROOT/bf2-input.html")
         val installed = CompletableFuture<WebExtension>()
         val runtime = test.onUi { DriveRuntimeFixture.runtime(activity) }
