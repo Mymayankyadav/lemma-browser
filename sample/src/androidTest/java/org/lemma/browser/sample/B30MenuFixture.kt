@@ -125,6 +125,31 @@ object B30MenuFixture {
             check(instrumentation.onUi { run.tray.selectedPersonalTab() } == beforeSearch)
             run.node("2 tabs")
 
+            // The v12 inline provider controls must keep the same private-address rejection.
+            val prefs = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity)
+            val oldLook = instrumentation.onUi { prefs.v12Look }
+            val oldProvider = instrumentation.onUi { run.tray.menuHost.defaultImageSearch }
+            try {
+                instrumentation.onUi {
+                    prefs.v12Look = true
+                    run.tray.menuHost.defaultImageSearch = org.lemma.browser.shell.MenuImageSearchProvider.GOOGLE_LENS
+                }
+                run.openContext("image", ContextElement.TYPE_IMAGE)
+                run.node("Search with Google Lens", ShellR.id.browser_menu_sheet)
+                run.node("Bing", ShellR.id.browser_menu_sheet)
+                run.node("TinEye", ShellR.id.browser_menu_sheet)
+                run.node("Yandex", ShellR.id.browser_menu_sheet)
+                val beforeInline = instrumentation.onUi { run.tray.selectedPersonalTab() }
+                run.click("Bing", ShellR.id.browser_menu_sheet)
+                run.node("Image search requires a public image address")
+                check(instrumentation.onUi { run.tray.selectedPersonalTab() } == beforeInline)
+            } finally {
+                instrumentation.onUi {
+                    prefs.v12Look = oldLook
+                    run.tray.menuHost.defaultImageSearch = oldProvider
+                }
+            }
+
             for (format in listOf("svg-image", "avif-image")) {
                 run.openContext(format, ContextElement.TYPE_IMAGE)
                 run.click("Download image", ShellR.id.browser_menu_sheet)
