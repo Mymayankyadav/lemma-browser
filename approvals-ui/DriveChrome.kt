@@ -76,7 +76,7 @@ class DriveChrome(
         visibility = GONE
         addView(handOff, LayoutParams(MATCH, WRAP))
     }
-    private val toolbar = DriveInputFrame(context, ownerInput)
+    private val toolbar = DriveInputFrame(context, ownerInput, ::openPillOnTouch, ::openPillOnKey)
     private val tabTray = DriveInputFrame(context, ownerInput, ::stopOnTrayTouch, ::stopOnTrayKey).apply { visibility = GONE }
     private val trayColumn = stack()
     private val trayStatus = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
@@ -114,6 +114,11 @@ class DriveChrome(
     private var client = "Claude"
     private var task = ""
     private var sessionEnd = 0L
+    private var sessionPillListener: ((View?) -> Unit)? = null
+    private var sessionPill: V12SessionPill? = null
+    private var watchPresentation: WatchSessionPresentation? = null
+    private var pillWatch: WatchSessionPresentation? = null
+    private var sessionActionsVisible = false
     private var rev = 0L
     private var bandDetail: TextView? = null
     private var v8Band: V8DriveBand? = null
@@ -164,6 +169,26 @@ class DriveChrome(
     fun setToolbar(view: View?) {
         toolbar.removeAllViews()
         if (view != null) toolbar.addView(view, LayoutParams(MATCH, WRAP))
+    }
+
+    /**
+     * The v12 host mounts this view in the toolbar's Ask slot; null restores Ask.
+     * Until the host supplies a listener, retain the existing Drive controls.
+     */
+    fun setSessionPillListener(listener: ((View?) -> Unit)?) {
+        if (sessionPillListener === listener) return
+        clearSessionPill()
+        sessionPillListener = listener
+        if (surfaceOptions.v12 && (state.mode == DriveMode.DRIVING ||
+                state.mode == DriveMode.STOPPED && watchPresentation != null)
+        ) render()
+    }
+
+    /** The independent Watch host supplies display state and its existing owner controls. */
+    fun setWatchSessionPresentation(presentation: WatchSessionPresentation?) {
+        if (watchPresentation == presentation) return
+        watchPresentation = presentation
+        if (surfaceOptions.v12 && state.mode == DriveMode.STOPPED && setup == null) render()
     }
 
     /** B34 may mount the owner-handoff reason in its Companion strip. Null uses the
@@ -356,10 +381,20 @@ class DriveChrome(
             revealPaymentCheckout()
             return true
         }
+        if (sessionActionsVisible) {
+            clearSheet()
+            return true
+        }
         if (setup == null) return false
+        if (setup?.panel?.dismissKeyboard() == true) return true
         setup = null
         render()
         return true
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (surfaceOptions.v12) setup?.panel?.hideKeyboardOutside(event)
+        return super.dispatchTouchEvent(event)
     }
 
     fun tabBadge(tab: DriveTab): View = if (tab.openedByChat) {
@@ -405,6 +440,7 @@ class DriveChrome(
         toastLayer.removeAllViews()
         activityObservation?.close()
         activityObservation = null
+        clearSessionPill()
         clearSheet()
         rev++
         super.onDetachedFromWindow()
@@ -424,7 +460,9 @@ class DriveChrome(
         highlight.set(null, null, palette.trustYours)
         val visible = sessionEnd > 0 && state.mode != DriveMode.STOPPED
         paymentLaunch.update(paymentPrompt?.takeIf { usesV8Surfaces && visible && paymentCheckoutVisible && !it.canRetry })
-        bandInput.visibility = if (visible) VISIBLE else GONE
+        val pillReplacesBand = renderSessionPill(visible)
+        bandInput.visibility = if (visible && !pillReplacesBand) VISIBLE else GONE
+        band.visibility = if (pillReplacesBand) GONE else VISIBLE
         bandStop = null
         handOffOverlay.visibility = GONE
         companionStrip.visibility = GONE
@@ -441,11 +479,13 @@ class DriveChrome(
                 } else showPaymentBand(payment)
             } else {
                 when (state.mode) {
-                    DriveMode.DRIVING -> highlight.set(palette.trustAi, null, palette.trustYours)
+                    DriveMode.DRIVING -> highlight.set(if (pillReplacesBand) null else palette.trustAi, null, palette.trustYours)
                     DriveMode.YOUR_TURN -> state.handOff?.let(::showHandOff)
                     else -> Unit
                 }
-                if (usesV8Surfaces) showV8Band() else showBand()
+                if (!pillReplacesBand) {
+                    if (usesV8Surfaces) showV8Band() else showBand()
+                }
             }
         }
         val approval = state.approval
@@ -476,7 +516,7 @@ class DriveChrome(
             }
             setup != null -> {
                 val current = checkNotNull(setup)
-                val panel = createDriveSetup(current.request, current.draft) start@{ selection ->
+                val panel = createDriveSetup(current.request, current.draft, surfaceOptions.v12) start@{ selection ->
                     if (rev != version || setup !== current) return@start
                     if (!current.start(selection) || setup !== current) return@start
                     setup = null
@@ -486,7 +526,96 @@ class DriveChrome(
                 modal(panel.view, "Let $client drive")
             }
         }
-        if ((visible || passkey != null) && ticker == null) tick(version)
+        if ((visible || passkey != null || sessionPill != null) && ticker == null) tick(version)
+    }
+
+    /** Only the running indicator is replaced. Paused, review and payment controls stay as before. */
+    private fun renderSessionPill(visible: Boolean): Boolean {
+        val driving = visible && state.mode == DriveMode.DRIVING && paymentPrompt == null &&
+            state.approval == null && passkey == null
+        val watching = watchPresentation?.takeIf {
+            state.mode == DriveMode.STOPPED && setup == null && passkey == null && paymentPrompt == null
+        }
+        val listener = sessionPillListener
+        if (!surfaceOptions.v12 || listener == null || !driving && watching == null) {
+            clearSessionPill()
+            return false
+        }
+        pillWatch = watching
+        val colors = surfaceOptions.palette(context)
+        val previous = sessionPill
+        val shown = previous ?: V12SessionPill(context) { openSessionPill(PauseReason.TOUCH) }
+        shown.applyPalette(colors)
+        sessionPill = shown
+        updateSessionPill(scheduler.nowMillis())
+        page.foreground = GradientDrawable().apply {
+            setColor(android.graphics.Color.TRANSPARENT)
+            setStroke(dp(3), colors.actionBg.toInt())
+        }
+        if (previous == null) listener(shown)
+        return driving
+    }
+
+    private fun clearSessionPill() {
+        if (sessionPill == null) return
+        sessionPill = null
+        pillWatch = null
+        page.foreground = null
+        sessionPillListener?.invoke(null)
+    }
+
+    private fun updateSessionPill(now: Long): Long? {
+        val shown = sessionPill ?: return null
+        val watch = pillWatch
+        val remaining = (watch?.expiresAt ?: sessionEnd) - now
+        shown.update(watch?.client ?: client, watch != null, remaining)
+        return sessionPillNextUpdate(remaining)
+    }
+
+    private fun openPillOnTouch(event: MotionEvent): Boolean {
+        val shown = sessionPill ?: return false
+        if (!hit(toolbar, shown, event)) return false
+        openSessionPill(PauseReason.TOUCH)
+        return true
+    }
+
+    private fun openPillOnKey(event: KeyEvent): Boolean {
+        if (sessionPill?.hasFocus() != true || !isActivationKey(event)) return false
+        openSessionPill(PauseReason.KEY)
+        return true
+    }
+
+    private fun openSessionPill(reason: PauseReason) {
+        if (sessionPill == null || sheet != null) return
+        val watch = pillWatch
+        val expiresAt = sessionEnd
+        // A native chrome gesture still goes through the existing owner-input pause boundary.
+        // Capture the indicator first: the pause can synchronously remove it from the toolbar.
+        ownerInput(reason)
+        if (!surfaceOptions.v12 || sessionPillListener == null || sheet != null ||
+            paymentPrompt != null || state.approval != null || passkey != null
+        ) return
+        if (watch != null) {
+            if (watchPresentation !== watch || state.mode != DriveMode.STOPPED || setup != null) return
+        } else if (sessionEnd != expiresAt || state.mode !in setOf(DriveMode.DRIVING, DriveMode.YOU_ARE_DRIVING)) return
+
+        val version = rev
+        fun choose(action: () -> Unit) {
+            if (rev != version || !sessionActionsVisible) return
+            clearSheet()
+            action()
+        }
+        val takeOverText = context.getString(R.string.b47c_take_over)
+        val stopText = context.getString(if (watch != null) R.string.b47c_stop_watching else R.string.b47c_stop)
+        val body = sheetBody().apply {
+            addView(button(takeOverText, takeOverText) { choose(watch?.takeOver ?: takeOver) },
+                LinearLayout.LayoutParams(MATCH, dp(48)))
+            addView(button(stopText, stopText, danger = true) { choose(watch?.stop ?: stop) },
+                LinearLayout.LayoutParams(MATCH, dp(48)))
+        }
+        sessionActionsVisible = true
+        val title = context.getString(if (watch != null) R.string.b47c_watch_title else R.string.b47c_drive_title)
+        modal(body, title, surfaceId = R.id.b47c_session_sheet)
     }
 
     private fun v8BandPresentation(now: Long): DriveBandPresentation? {
@@ -780,7 +909,7 @@ class DriveChrome(
     }
 
     private fun paintDrivingTarget(target: StepTarget, bounds: RectF?) {
-        highlight.set(palette.trustAi, bounds, palette.trustAi,
+        highlight.set(if (sessionPill != null) null else palette.trustAi, bounds, palette.trustAi,
             bounds?.let { target.name.ifBlank { target.role.ifBlank { "Selected element" } } }, palette.textOnAction)
     }
 
@@ -962,6 +1091,7 @@ class DriveChrome(
     private fun tick(version: Long) {
         if (rev != version) return
         val now = scheduler.nowMillis()
+        val pillDelay = updateSessionPill(now)
         if (usesV8Surfaces) {
             if (yourTurnTimeout.expired(now)) {
                 takeOver()
@@ -1001,7 +1131,7 @@ class DriveChrome(
             approval != null || passkeySheet != null || tracking -> 100L
             else -> 1_000L
         }
-        if (isAttachedToWindow) ticker = scheduler.after(interval) {
+        if (isAttachedToWindow) ticker = scheduler.after(minOf(interval, pillDelay ?: interval)) {
             tick(version)
         }
     }
@@ -1079,6 +1209,7 @@ class DriveChrome(
             current.panel = null
         }
         positionSheet = null
+        sessionActionsVisible = false
         sheet?.let(::removeView)
         sheet = null
         passkeySheet = null
