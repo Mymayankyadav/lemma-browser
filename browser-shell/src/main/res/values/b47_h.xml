@@ -18,4 +18,14 @@
     <string name="b47h_clear_personal_history">Clear Personal history</string>
     <string name="b47h_all_visits">All visits</string>
     <string name="b47h_open_new_tab">Open new tab</string>
+    <string name="b47h_pdf_preview">Saved PDF preview</string>
+    <string name="b47h_pdf_page">Page %1$d of %2$d</string>
+    <string name="b47h_pdf_previous">Previous page</string>
+    <string name="b47h_pdf_next">Next page</string>
+    <string name="b47h_pdf_unavailable">Preview unavailable. Open with a PDF viewer.</string>
+    <string name="b47h_pdf_image">PDF page %1$d of %2$d</string>
+    <string name="b47h_timeout_title">The page took too long to load</string>
+    <string name="b47h_timeout_detail">Check your connection and try loading the page again.</string>
+    <item type="id" name="b47h_pdf_preview_root" />
+    <item type="id" name="b47h_pdf_page_image" />
 </resources>
