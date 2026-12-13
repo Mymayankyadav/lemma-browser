@@ -172,6 +172,9 @@ internal abstract class LibraryScreen(
         addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         addView(notices, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
+    private var detail: View? = null
+    private var detailClosed: (() -> Unit)? = null
+    private var detailVisibility = emptyList<Pair<View, Int>>()
     private var child: Dialog? = null
     private val expireUndo = Runnable { clearUndo() }
     protected var active = false
@@ -200,7 +203,7 @@ internal abstract class LibraryScreen(
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = ui.dp(4) })
         if (!inlineSearch) addView(searchButton, slot())
         addView(v12IconButton(ui, palette, V12Icon.MENU_V, ui.getString(R.string.library_more_options)) {
-            showActions(topActions())
+            if (detail == null) showActions(topActions())
         }, slot())
     }
 
@@ -254,12 +257,16 @@ internal abstract class LibraryScreen(
 
     private fun back() {
         if (!active) return
+        if (detail != null) {
+            closeDetail()
+            return
+        }
         if (search.visibility == View.VISIBLE && !(v12 && inlineSearch)) toggleSearch()
         else if (!goUp()) dismiss()
     }
 
     private fun toggleSearch() {
-        if (v12 && inlineSearch) return
+        if (detail != null || v12 && inlineSearch) return
         if (search.visibility == View.VISIBLE) {
             hideKeyboard()
             root.requestFocus()
@@ -299,6 +306,34 @@ internal abstract class LibraryScreen(
             })
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         })
+    }
+
+    /** A v12 form replaces the list under the existing detail bar, retaining its scroll and search state. */
+    protected fun showDetail(title: Int, content: View, onClosed: () -> Unit) {
+        check(v12 && detail == null)
+        detailVisibility = (listOf(controls, search, belowSearch) +
+            (0 until body.childCount).map { body.getChildAt(it) }).map { it to it.visibility }
+        detailVisibility.forEach { (view, _) -> view.visibility = View.GONE }
+        detail = content
+        detailClosed = onClosed
+        pageHeading.setText(title)
+        body.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        root.requestFocus()
+    }
+
+    protected val detailShowing: Boolean get() = detail != null
+
+    protected fun closeDetail() {
+        val view = detail ?: return
+        hideKeyboard()
+        root.requestFocus()
+        body.removeView(view)
+        detail = null
+        detailVisibility.forEach { (hidden, visibility) -> hidden.visibility = visibility }
+        detailVisibility = emptyList()
+        val closed = detailClosed
+        detailClosed = null
+        closed?.invoke()
     }
 
     protected fun savedPages(count: Int): String =
