@@ -26,6 +26,8 @@ import android.widget.TextView
 import org.lemma.browser.shell.GeckoPageFrame
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import kotlin.math.roundToInt
 
@@ -72,7 +74,17 @@ internal fun miniButton(
     onClick: () -> Unit,
 ): ImageButton = ImageButton(context).apply {
     background = colors.ripple(context)
-    setImageDrawable(MiniIcon(context, symbol, color))
+    val icon = when (symbol) {
+        MiniSymbol.BACK -> V12Icon.BACK
+        MiniSymbol.RELOAD -> V12Icon.RELOAD
+        MiniSymbol.CLOSE -> V12Icon.CLOSE
+        MiniSymbol.ASK -> V12Icon.ASK
+        MiniSymbol.GLOBE -> V12Icon.GLOBE
+        else -> null
+    }
+    setImageDrawable(if (colors.palette != null && icon != null)
+        V12IconDrawable(context, icon, color, context.miniPx(22))
+    else MiniIcon(context, symbol, color))
     contentDescription = context.getString(label)
     tooltipText = contentDescription
     scaleType = ImageView.ScaleType.CENTER
@@ -82,7 +94,7 @@ internal fun miniButton(
     setOnClickListener { onClick() }
 }
 
-internal enum class MiniSymbol { BACK, RELOAD, EXPAND, CLOSE, ASK, MENU, GLOBE, RESIZE, UP, DOWN }
+internal enum class MiniSymbol { BACK, RELOAD, EXPAND, CLOSE, ASK, MENU, GLOBE, RESIZE, UP, DOWN, DOCK, FLOAT, MINIMISE, MOVE_UP, MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT }
 
 internal class MiniIcon(context: Context, private val symbol: MiniSymbol, color: Int) : Drawable() {
     private val size = context.miniPx(22)
@@ -142,6 +154,29 @@ internal class MiniIcon(context: Context, private val symbol: MiniSymbol, color:
             MiniSymbol.RESIZE -> {
                 stroke(canvas, 6f, 18f, 18f, 6f)
                 stroke(canvas, 12f, 18f, 18f, 12f)
+            }
+            MiniSymbol.DOCK, MiniSymbol.FLOAT -> {
+                canvas.drawRoundRect(4f, 4f, 20f, 20f, 2f, 2f, paint)
+                if (symbol == MiniSymbol.DOCK) stroke(canvas, 4f, 15f, 20f, 15f)
+                else canvas.drawRoundRect(9f, 10f, 17f, 17f, 1f, 1f, paint)
+            }
+            MiniSymbol.MINIMISE -> {
+                stroke(canvas, 5f, 19f, 10f, 14f, 5f, 14f)
+                stroke(canvas, 10f, 14f, 10f, 19f)
+                stroke(canvas, 19f, 5f, 14f, 10f, 19f, 10f)
+                stroke(canvas, 14f, 10f, 14f, 5f)
+            }
+            MiniSymbol.MOVE_UP, MiniSymbol.MOVE_DOWN, MiniSymbol.MOVE_LEFT, MiniSymbol.MOVE_RIGHT -> {
+                canvas.save()
+                canvas.rotate(when (symbol) {
+                    MiniSymbol.MOVE_DOWN -> 180f
+                    MiniSymbol.MOVE_LEFT -> -90f
+                    MiniSymbol.MOVE_RIGHT -> 90f
+                    else -> 0f
+                }, 12f, 12f)
+                stroke(canvas, 5f, 11f, 12f, 4f, 19f, 11f)
+                stroke(canvas, 12f, 4f, 12f, 20f)
+                canvas.restore()
             }
             MiniSymbol.UP -> stroke(canvas, 6f, 15f, 12f, 9f, 18f, 15f)
             MiniSymbol.DOWN -> stroke(canvas, 6f, 9f, 12f, 15f, 18f, 9f)
