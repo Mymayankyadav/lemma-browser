@@ -8,4 +8,14 @@
     <string name="b47i_memory_kept">Memory kept.</string>
     <string name="b47i_suggestion_removed">Suggestion removed.</string>
     <string name="b47i_memory_removed">Memory removed.</string>
+    <string name="b47i_pins_intro">Find answers you saved while browsing.</string>
+    <string name="b47i_ask_question">Ask a question</string>
+    <string name="b47i_pins_search">Search pinned answers</string>
+    <string name="b47i_pins_empty_title">No pinned answers yet</string>
+    <string name="b47i_pins_empty_body">Pin an answer from an attached chat to save it here.</string>
+    <string name="b47i_ask_page">Ask about this page</string>
+    <string name="b47i_answer_pinned">Answer pinned.</string>
+    <string name="b47i_pins_no_match">No matching pinned answers.</string>
+    <string name="b47i_unpin_named">Unpin %1$s</string>
+    <string name="b47i_chatgpt_answer">ChatGPT answer</string>
 </resources>
