@@ -8,9 +8,11 @@ import kotlin.Unit;
 import org.lemma.browser.shell.chrome.BrowserError;
 import org.lemma.browser.shell.chrome.BrowserErrorsKt;
 import org.lemma.browser.shell.chrome.BrowserFailure;
+import org.lemma.browser.shell.chrome.BrowserNavigationRules;
 import org.lemma.browser.shell.features.DownloadController;
 import org.lemma.browser.shell.history.HistoryStore;
 import org.lemma.browser.shell.library.BookmarksScreen;
+import org.lemma.browser.shell.library.DownloadsScreen;
 import org.lemma.browser.shell.library.ReadingListScreen;
 import org.mozilla.geckoview.WebRequestError;
 
@@ -28,6 +30,14 @@ public final class B47LibraryFixtureBridge {
     public static AutoCloseable showReadingList(Activity activity, HistoryStore store) {
         ReadingListScreen screen = new ReadingListScreen(activity, store, DownloadController.forContext(activity),
                 () -> null, ignored -> Unit.INSTANCE, null);
+        screen.show();
+        return screen::dismiss;
+    }
+
+    public static AutoCloseable showDownloads(Activity activity) {
+        DownloadsScreen screen = new DownloadsScreen(activity, DownloadController.forContext(activity),
+                () -> null, (address, callback) -> Unit.INSTANCE, address -> null,
+                (BrowserNavigationRules) address -> null);
         screen.show();
         return screen::dismiss;
     }
