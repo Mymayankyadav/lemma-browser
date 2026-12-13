@@ -113,7 +113,7 @@ internal class ReaderWindow(
             isEnabled = false
             if (v12) {
                 v12RoundedButton(palette, V12ButtonKind.OUTLINED)
-                v12Text(palette.text, 14f, 600)
+                textSize = 14f
                 val book = V12IconDrawable(activity, V12Icon.READING, palette.text, activity.dp(18))
                 book.setBounds(0, 0, book.intrinsicWidth, book.intrinsicHeight)
                 setCompoundDrawablesRelative(book, null, null, null)

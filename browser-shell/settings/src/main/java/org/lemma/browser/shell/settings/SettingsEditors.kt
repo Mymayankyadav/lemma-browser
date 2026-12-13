@@ -121,7 +121,10 @@ internal class SettingsEditors(
         })
     }
 
-    fun choose(title: String, choices: List<Choice>, remove: (() -> Unit)? = null, page: Boolean = true) {
+    fun choose(title: String, choices: List<Choice>, remove: (() -> Unit)? = null) =
+        chooseEditor(title, choices, remove, page = remove == null)
+
+    private fun chooseEditor(title: String, choices: List<Choice>, remove: (() -> Unit)?, page: Boolean) {
         val body = activity.settingsColumn()
         for (choice in choices) {
             body.addView(RadioButton(v12DialogContext(activity)).apply {
@@ -303,7 +306,7 @@ internal class SettingsEditors(
     ) {
         val choices = states.map { (state, label) -> Choice(label, state == current) { apply(state) } }
         val editorTitle = text(R.string.b32_settings_summary_pair, title, origin.value)
-        choose(editorTitle, choices, remove = if (current == null) null else ({ apply(null) }), page = false)
+        chooseEditor(editorTitle, choices, remove = if (current == null) null else ({ apply(null) }), page = false)
     }
 
     private fun changePermissionException(
