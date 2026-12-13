@@ -89,6 +89,8 @@ internal class CompanionPanel(
         fun send()
         fun expand()
         fun reveal(page: CompanionTab, reference: CompanionReference)
+        fun canOpenLink(page: CompanionTab, link: CompanionLink): Boolean = false
+        fun openLink(page: CompanionTab, link: CompanionLink) = Unit
         fun copy(answer: CompanionSay)
         fun pin(page: CompanionTab, answer: CompanionSay, auto: Boolean = false, button: Button? = null)
         fun pinState(page: CompanionTab, answer: CompanionSay, button: Button)
@@ -604,6 +606,16 @@ internal class CompanionPanel(
             messages.addView(action(R.string.companion_show) { actions.reveal(sources[ref.elementId] ?: page, ref) }.apply {
                 if (p != null) v12Chip(p, on = true, icon = V12Icon.PREVIEW)
             })
+        }
+        if (v12Palette != null) {
+            for (link in answer.links.distinct().filter { actions.canOpenLink(page, it) }.take(50)) {
+                messages.addView(action(R.string.companion_show) { actions.openLink(page, link) }.apply {
+                    text = link.label
+                    contentDescription = link.label
+                    minHeight = context.dp(48)
+                    minimumHeight = context.dp(48)
+                })
+            }
         }
         val row = LinearLayout(context)
         row.addView(action(R.string.ask_copy) { actions.copy(answer) })

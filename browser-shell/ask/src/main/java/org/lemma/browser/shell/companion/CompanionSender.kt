@@ -30,6 +30,7 @@ internal class CompanionSender(
         val captures: List<UUID>,
         val id: UUID,
         val label: PageLabel,
+        val tabs: List<CompanionTurnTab>?,
     )
 
     private var retry: Pending? = null
@@ -53,6 +54,17 @@ internal class CompanionSender(
         pageLabel: PageLabel,
         onCapturesSent: ((List<SentCapture>) -> Unit)?,
         stillAllowed: () -> Boolean,
+    ): CompletionStage<SendResult> = send(page, question, drafts, attachment, pageLabel, onCapturesSent, null, stillAllowed)
+
+    fun send(
+        page: CompanionTab,
+        question: String,
+        drafts: List<CaptureDraft>,
+        attachment: CompanionAttachment?,
+        pageLabel: PageLabel,
+        onCapturesSent: ((List<SentCapture>) -> Unit)?,
+        tabs: List<CompanionTurnTab>?,
+        stillAllowed: () -> Boolean,
     ): CompletionStage<SendResult> {
         require(validQuestion(question) && drafts.size <= COMPANION_MAX_ATTACHMENTS)
         require(stillAllowed())
@@ -64,16 +76,16 @@ internal class CompanionSender(
             val sentAt = now()
             val send = retry?.takeIf {
                 it.authority == authority && it.page == page && it.question == question && it.label == label &&
-                    it.drafts == drafts && sentAt < it.sentAt.plusSeconds(240)
-            } ?: Pending(authority, page, question, drafts, sentAt, drafts.map { UUID.randomUUID() }, UUID.randomUUID(), label)
+                    it.drafts == drafts && it.tabs == tabs && sentAt < it.sentAt.plusSeconds(240)
+            } ?: Pending(authority, page, question, drafts, sentAt, drafts.map { UUID.randomUUID() }, UUID.randomUUID(), label, tabs?.toList())
             retry = send
             // Build every payload before uploading any of them. A refused chip cannot cause a partial Send.
             val uploads = send.drafts.mapIndexed { index, draft ->
                 CompanionWire.prepareCapture(authority, send.captures[index], draft, send.sentAt)
             }
             val finalRequest = if (attachment == null) {
-                CompanionWire.turn(authority, send.id, send.question, send.captures, label, send.sentAt)
-            } else CompanionWire.ownerMessage(send.question, send.captures)
+                CompanionWire.turn(authority, send.id, send.question, send.captures, label, send.sentAt, send.tabs)
+            } else CompanionWire.ownerMessage(send.question, send.captures, send.tabs)
 
             var chain: CompletionStage<String?> = CompletableFuture.completedFuture(null)
             for (capture in uploads) {

@@ -14,6 +14,7 @@ import org.lemma.browser.shell.companion.CaptureVideo;
 import org.lemma.browser.shell.companion.CompanionAttachment;
 import org.lemma.browser.shell.companion.CompanionSender;
 import org.lemma.browser.shell.companion.CompanionTab;
+import org.lemma.browser.shell.companion.CompanionTurnTab;
 import org.lemma.browser.shell.companion.CompanionWire;
 import org.lemma.browser.shell.companion.PageLabel;
 
@@ -62,6 +63,15 @@ final class B34ContractFixture {
         assertNotNull(answer);
         assertEquals("pm:fixture", answer.getReferences().get(0).getElementId());
         assertNull(answer.getReferences().get(0).getQuote());
+        var linked = CompanionWire.INSTANCE.readSay(new JSONObject(
+            "{\"kind\":\"say\",\"text\":\"Open the lecture\",\"links\":[{\"label\":\"Tab 2\",\"tab_ref\":\"lecture-2\"},{\"label\":\"Go to 12:31\",\"url\":\"https://reference.fixture.invalid/lecture\",\"seek_seconds\":751}]}"));
+        assertNotNull(linked);
+        assertEquals("lecture-2", linked.getLinks().get(0).getTabRef());
+        assertEquals(Double.valueOf(751), linked.getLinks().get(1).getSeekSeconds());
+        assertNull(CompanionWire.INSTANCE.readSay(new JSONObject(
+            "{\"kind\":\"say\",\"text\":\"Bad target\",\"links\":[{\"label\":\"Bad\",\"tab_ref\":\"x\",\"url\":\"https://reference.fixture.invalid/\"}]}")));
+        assertNull(CompanionWire.INSTANCE.readSay(new JSONObject(
+            "{\"kind\":\"say\",\"text\":\"Bad time\",\"links\":[{\"label\":\"Bad\",\"tab_ref\":\"x\",\"seek_seconds\":-1}]}")));
         assertNull(CompanionWire.INSTANCE.readSay(new JSONObject(
             "{\"kind\":\"say\",\"text\":\"Invalid quote\",\"refs\":[{\"n\":1,\"element_id\":\"pm:fixture\",\"quote\":null}]}")));
     }
@@ -93,6 +103,24 @@ final class B34ContractFixture {
         assertTrue(handoffCapture.getString("image_base64").length() > 30);
         assertEquals("handoff_turn", handoffTurn.getString("kind"));
         assertEquals(captureId, handoffTurn.getJSONObject("turn").getJSONArray("capture_ids").getString(0));
+
+        var tabs = List.of(new CompanionTurnTab(page.getId(), page.getTitle(), "https://courses.example.invalid", true),
+            new CompanionTurnTab("other-tab", "Other", "https://reference.fixture.invalid", false));
+        var tabFake = new SampleCompanion();
+        tabFake.ownerVisibility(true);
+        var tabSender = new CompanionSender(tabFake, Runnable::run, Instant::now);
+        tabSender.send(page, "Compare tabs", List.of(), null, label, null, tabs, () -> true)
+            .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        var handoffTabs = new JSONObject(tabFake.getCaptureRequests().get(0)).getJSONObject("turn").getJSONArray("tabs");
+        assertEquals(2, handoffTabs.length());
+        assertEquals(page.getId(), handoffTabs.getJSONObject(0).getString("tab_ref"));
+        assertEquals("https://courses.example.invalid", handoffTabs.getJSONObject(0).getString("origin"));
+        assertTrue(handoffTabs.getJSONObject(0).getBoolean("active"));
+        var liveAttachment = tabFake.confirm("ungrouped", 720);
+        tabSender.send(page, "Compare live tabs", List.of(), liveAttachment, label, null, tabs, () -> true)
+            .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        var liveTabs = tabFake.getMessages().values().iterator().next().getJSONObject("payload").getJSONArray("tabs");
+        assertEquals(handoffTabs.toString(), liveTabs.toString());
 
         CompanionAttachment attached = fake.confirm("ungrouped", 720);
         var captions = IntStream.range(0, 60).mapToObj(time ->
