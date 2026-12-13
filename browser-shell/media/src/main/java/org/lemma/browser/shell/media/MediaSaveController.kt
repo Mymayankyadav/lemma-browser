@@ -180,7 +180,15 @@ internal class MediaSaveController(private val activity: Activity, private val h
                         setColor(palette.sunken)
                         cornerRadius = activity.v12Px(9).toFloat()
                     }
-                    contentDescription = listOfNotNull(items[index], detail).joinToString(", ")
+                    iconView?.let { tile ->
+                        tile.layoutParams = tile.layoutParams.apply {
+                            width = activity.v12Px(36)
+                            height = activity.v12Px(36)
+                        }
+                        tile.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    }
+                    contentDescription = items[index]
+                    if (android.os.Build.VERSION.SDK_INT >= 30) stateDescription = detail
                     titleView.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     detailView?.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     isFocusable = true
