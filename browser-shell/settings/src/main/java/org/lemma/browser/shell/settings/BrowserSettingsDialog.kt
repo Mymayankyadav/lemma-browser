@@ -4,7 +4,10 @@ package org.lemma.browser.shell.settings
 import android.app.Activity
 import android.app.Dialog
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.Window
 import android.view.WindowManager
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.GeckoSession
 
 /** Shared native Settings window for shells that own their Gecko session. */
@@ -15,7 +18,9 @@ internal fun openBrowserSettingsDialog(
     getSession: () -> GeckoSession?,
     onDismiss: () -> Unit,
 ): Dialog {
+    val v12 = BrowserChromePreferences(activity).v12Look
     val dialog = Dialog(activity)
+    if (v12) dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
     val view = BrowserSettingsView(activity, preferences, host) { dialog.dismiss() }
     if (!host.privateMode && host.safeBrowsing == null) view.useSafeBrowsingStatus { result ->
         readSafeBrowsingStatus(activity, getSession(), result)
@@ -24,10 +29,10 @@ internal fun openBrowserSettingsDialog(
     dialog.setOnDismissListener { onDismiss() }
     if (host.privateMode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     dialog.show()
-    if (org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity).v12Look) {
+    if (v12) {
         // B46: the v12 settings page is full-bleed, not the platform dialog's inset card.
         dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(
-            org.lemma.browser.shell.chrome.V12Tokens.palette(activity).surface))
+            V12Tokens.palette(activity).page))
     }
     dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
     return dialog

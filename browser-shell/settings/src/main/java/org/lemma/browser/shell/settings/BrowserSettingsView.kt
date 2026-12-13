@@ -95,7 +95,7 @@ class BrowserSettingsView(
         val header = (if (v12) v12GroupHeading(activity, palette, group.title).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
         } else activity.settingsHeading(group.title, 16f)).apply {
-            setPaddingRelative(dp(16), dp(20), dp(16), dp(6))
+            setPaddingRelative(dp(16), dp(if (v12) 18 else 20), dp(16), dp(6))
         }
         content.addView(header, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         DisplayGroup(group.title, header, group.rows.map { row ->
@@ -126,7 +126,7 @@ class BrowserSettingsView(
         addView(search, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             marginStart = dp(if (v12) 16 else 12)
             marginEnd = dp(if (v12) 16 else 12)
-            if (v12) topMargin = dp(12)
+            if (v12) topMargin = dp(4)
         })
         content.addView(noResults, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(scroll, LayoutParams(MATCH_PARENT, 0, 1f))
@@ -150,7 +150,7 @@ class BrowserSettingsView(
     }
 
     /**
-     * Spec section 6's detail bar for the Settings stack (frame v9-b14-settings-browser): Back (44), the title 17/600
+     * Spec section 6's detail bar for the Settings stack (frame v9-b14-settings-browser): Back (48), the title 17/600
      * over the parent line "Settings" (12 muted), 56 high on a phone and 64 wide.
      */
     private fun v12Bar() = LinearLayout(activity).apply {
@@ -161,7 +161,7 @@ class BrowserSettingsView(
         addView(v12IconButton(activity, palette, V12Icon.BACK, text(R.string.b32_settings_back)) {
             hideKeyboard()
             onClose()
-        }, LayoutParams(dp(V12Sheet.SLOT), dp(V12Sheet.SLOT)))
+        }, LayoutParams(dp(48), dp(48)))
         addView(activity.settingsColumn().apply {
             addView(activity.settingsHeading(text(R.string.b43_browser_settings_title), 17f).apply {
                 v12Text(palette.text, 17f, 600)
@@ -344,7 +344,7 @@ private class DisplayRow(
         }
         toggle?.let { addView(it, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = activity.settingsDp(12) }) }
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        if (palette != null) minimumHeight = activity.settingsDp(56)
+        if (palette != null) minimumHeight = activity.settingsDp(52)
         row.open?.let { open ->
             val background = TypedValue()
             if (palette != null) this.background = v12RowBackground(palette)

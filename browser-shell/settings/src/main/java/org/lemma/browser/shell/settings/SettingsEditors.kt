@@ -2,6 +2,9 @@
 package org.lemma.browser.shell.settings
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.v12RoundedButton
+import org.lemma.browser.shell.chrome.v12SheetDialog
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
@@ -17,6 +20,7 @@ import org.lemma.browser.shell.chrome.v12Text
 import android.view.Gravity
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.text.InputType
@@ -42,7 +46,7 @@ internal class SettingsEditors(
     private val showChange: (String, () -> Unit) -> Unit,
     private val showFailure: (String) -> Unit,
 ) {
-    private var dialog: AlertDialog? = null
+    private var dialog: Dialog? = null
     private val v12 get() = v12DialogsOn(activity)
     private val palette get() = V12Tokens.palette(activity)
 
@@ -74,6 +78,33 @@ internal class SettingsEditors(
     }
 
     private fun confirmAutoplayReload(apply: () -> Unit) {
+        if (v12) {
+            close()
+            val body = activity.settingsColumn().apply {
+                val inset = activity.settingsDp(16)
+                setPaddingRelative(inset, activity.settingsDp(12), inset, inset)
+                addView(editorText(text(R.string.b32_autoplay_reload_message), 15f).apply {
+                    v12Text(palette.muted, 15f)
+                })
+            }
+            val sheet = v12SheetDialog(activity, palette, text(R.string.b32_autoplay_reload_title),
+                text(R.string.b43_close), body, secure = false, centerWide = true, closeTarget = 48)
+            body.addView(activity.settingsButton(text(R.string.b32_autoplay_apply_reload)) {
+                sheet.dismiss()
+                apply()
+            }.apply {
+                id = android.R.id.button1
+                v12RoundedButton(palette, V12ButtonKind.PRIMARY)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.settingsDp(16) })
+            body.addView(activity.settingsButton(text(android.R.string.cancel), sheet::dismiss).apply {
+                id = android.R.id.button2
+                v12RoundedButton(palette, V12ButtonKind.QUIET)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.settingsDp(4) })
+            dialog = sheet
+            sheet.setOnDismissListener { if (dialog === sheet) dialog = null }
+            sheet.show()
+            return
+        }
         val body = activity.settingsColumn().apply {
             addView(editorText(text(R.string.b32_autoplay_reload_message), 16f))
         }
@@ -90,7 +121,7 @@ internal class SettingsEditors(
         })
     }
 
-    fun choose(title: String, choices: List<Choice>, remove: (() -> Unit)? = null) {
+    fun choose(title: String, choices: List<Choice>, remove: (() -> Unit)? = null, page: Boolean = true) {
         val body = activity.settingsColumn()
         for (choice in choices) {
             body.addView(RadioButton(v12DialogContext(activity)).apply {
@@ -113,7 +144,7 @@ internal class SettingsEditors(
             close()
             remove()
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        show(title, body, page = remove == null)
+        show(title, body, page = page)
     }
 
     fun actions(title: String, actions: List<Pair<String, () -> Unit>>) {
@@ -272,7 +303,7 @@ internal class SettingsEditors(
     ) {
         val choices = states.map { (state, label) -> Choice(label, state == current) { apply(state) } }
         val editorTitle = text(R.string.b32_settings_summary_pair, title, origin.value)
-        choose(editorTitle, choices, remove = if (current == null) null else ({ apply(null) }))
+        choose(editorTitle, choices, remove = if (current == null) null else ({ apply(null) }), page = false)
     }
 
     private fun changePermissionException(
@@ -390,6 +421,7 @@ internal class SettingsEditors(
         window.show()
         if (fullPage) window.window?.apply {
             setBackgroundDrawable(ColorDrawable(palette.page))
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setLayout(MATCH_PARENT, MATCH_PARENT)
         }
         return window
