@@ -348,6 +348,7 @@ object MenuIds {
     const val PinnedAnswers = "lemma.pinned-answers"
     const val BrowsingMemories = "lemma.browsing-memories"
     const val DriveTasks = "lemma.drive-tasks"
+    const val MoreTools = "page.more-tools"
     const val Settings = "lemma.settings"
     const val BackToWorkspace = "lemma.back-to-workspace"
     const val QuickDelete = "browsing.quick-delete"
@@ -403,7 +404,7 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
 
     /** Add a row after the reserved rows in the given group. Extensions are personal by default. */
     fun register(target: MenuTarget, action: MenuAction, privateAllowed: Boolean = false) {
-        require(action.id.isNotBlank() && action.id !in knownMenuSlots) { "Invalid extension ID: ${action.id}" }
+        require(action.id.isNotBlank() && action.id !in knownMenuSlots && action.id != MenuIds.MoreTools) { "Invalid extension ID: ${action.id}" }
         require(menuSlots.getValue(target).any { it.group == action.group }) { "Invalid group for $target" }
         val privateGroup = target != MenuTarget.PAGE || action.group in privatePageGroups
         extensions[action.id] = MenuExtension(
@@ -654,8 +655,24 @@ internal object V12BrowserOverflow {
     val rows = listOf(MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History,
         MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings)
 
-    fun actions(offered: List<MenuAction>): List<MenuAction> {
-        val byId = offered.associateBy(MenuAction::id)
-        return (icons + rows).mapNotNull(byId::get)
+    val moreTools = listOf(MenuIds.Bookmarks, MenuIds.ReadingList, MenuIds.RecentTabs,
+        MenuIds.OpenPageInMiniBrowser, MenuIds.PageTranslate, MenuIds.PageListen, MenuIds.ReaderView,
+        MenuIds.PagePictureInPicture, MenuIds.Zoom, MenuIds.Print, MenuIds.AddToHomeScreen,
+        MenuIds.OpenInApp, MenuIds.PinnedAnswers, MenuIds.BrowsingMemories, MenuIds.DriveTasks, MenuIds.QuickDelete)
+
+    fun actions(offered: List<MenuAction>): List<MenuAction> = ordered(icons + rows, offered)
+
+    fun moreActions(offered: List<MenuAction>): List<MenuAction> = ordered(moreTools, offered)
+
+    /** The synthetic navigation row belongs to the sheet, not to the action registry. */
+    fun pageOneIds(offered: List<MenuAction>): List<String> {
+        val ids = actions(offered).map(MenuAction::id)
+        if (moreActions(offered).isEmpty()) return ids
+        return ids.filterNot { it == MenuIds.Settings } + MenuIds.MoreTools + ids.filter { it == MenuIds.Settings }
+    }
+
+    private fun ordered(ids: List<String>, offered: List<MenuAction>): List<MenuAction> {
+        val byId = offered.filterNot { it.group == MenuGroup.WITH_CLAUDE }.associateBy(MenuAction::id)
+        return ids.mapNotNull(byId::get)
     }
 }
