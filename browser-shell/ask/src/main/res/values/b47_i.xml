@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b47i_attached_chat">Attached chat</string>
+    <string name="b47i_back_browser">Back to Browser</string>
+    <string name="b47i_pin_answer">Pin answer</string>
+    <string name="b47i_unpin_answer">Unpin answer</string>
+    <string name="b47i_back_memories">Back to Browsing memories</string>
+    <string name="b47i_memory_kept">Memory kept.</string>
+    <string name="b47i_suggestion_removed">Suggestion removed.</string>
+    <string name="b47i_memory_removed">Memory removed.</string>
+</resources>
