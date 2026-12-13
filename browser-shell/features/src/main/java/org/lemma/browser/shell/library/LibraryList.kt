@@ -105,48 +105,44 @@ private class LibraryAdapter(
     override fun getItemId(position: Int) = position.toLong()
     override fun areAllItemsEnabled() = false
     override fun isEnabled(position: Int) = rows[position] is LibraryRow.Item
-    override fun getViewTypeCount() = 4
+    override fun getViewTypeCount() = if (v12) 4 else 3
     override fun getItemViewType(position: Int) = when (val row = rows[position]) {
         is LibraryRow.Heading -> 0
-        is LibraryRow.Message -> if (v12 && row.artwork) 3 else 1
-        is LibraryRow.Item -> 2
-    }
-
-    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = when (val row = rows[position]) {
-        is LibraryRow.Heading -> (convertView as? TextView ?: context.libraryText(14f, secondary = true).apply {
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPaddingRelative(context.dp(16), context.dp(16), context.dp(16), context.dp(8))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
-            if (v12) v12CardHeading(palette)
-        }).apply {
-            text = row.label
-            if (v12) {
-                // The heading opens its card (frame `.br-list-region > .br-h2` sits inside the panel).
-                val gap = context.v12CardGap(position)
-                setPaddingRelative(context.dp(16), gap + context.dp(12), context.dp(16), context.dp(4))
-                background = context.v12CardRow(palette, first = true, last = V12Library.edges(rows, position).second, topGap = gap)
-            }
-        }
         is LibraryRow.Message -> if (v12 && row.artwork) {
             (convertView as? LinearLayout ?: LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPaddingRelative(context.dp(16), context.dp(24), context.dp(16), context.dp(16))
+                setPaddingRelative(0, context.dp(24), 0, context.dp(16))
                 addView(android.widget.ImageView(context).apply {
-                    setImageDrawable(V12IconDrawable(context, icon() ?: V12Icon.GLOBE, palette.accentInk, context.dp(64)))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        setColor(palette.accentSoft)
-                        cornerRadius = context.dp(24).toFloat()
-                    }
-                    scaleType = android.widget.ImageView.ScaleType.CENTER
+                    id = R.id.b47h_empty_artwork
+                    scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }, LinearLayout.LayoutParams(context.dp(144), context.dp(112)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-                addView(context.libraryText(18f).apply {
-                    v12Text(palette.text, 18f, 600)
-                    setPaddingRelative(context.dp(16), context.dp(18), context.dp(16), context.dp(18))
+                addView(LinearLayout(context).apply {
+                    id = R.id.b47h_empty_card
+                    orientation = LinearLayout.VERTICAL
+                    setPaddingRelative(context.dp(16), context.dp(16), context.dp(16), context.dp(16))
                     background = context.v12CardRow(palette, true, true)
-                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                    addView(context.libraryText(18f).apply {
+                        v12Text(palette.text, 18f, 600)
+                        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                    })
+                    addView(context.libraryText(14f, secondary = true).apply {
+                        v12Text(palette.muted, 14f)
+                        setPadding(0, context.dp(16), 0, 0)
+                    })
                 }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(24) })
-            }).apply { (getChildAt(1) as TextView).text = row.label }
+            }).apply {
+                val history = row.label == context.getString(R.string.library_history_empty)
+                (getChildAt(0) as android.widget.ImageView).setImageDrawable(
+                    if (history) V12HistoryEmptyArtwork(context) else V12IconDrawable(context, icon() ?: V12Icon.GLOBE, palette.accentInk, context.dp(64))
+                )
+                val card = getChildAt(1) as LinearLayout
+                (card.getChildAt(0) as TextView).text = if (history) context.getString(R.string.b47h_history_empty_title) else row.label
+                (card.getChildAt(1) as TextView).apply {
+                    setText(R.string.b47h_history_empty_detail)
+                    visibility = if (history) View.VISIBLE else View.GONE
+                }
+            }
         } else (convertView as? TextView ?: context.libraryText(16f, secondary = true).apply {
             setPaddingRelative(context.dp(16), context.dp(24), context.dp(16), context.dp(16))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
