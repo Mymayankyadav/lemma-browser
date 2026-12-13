@@ -14,6 +14,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
 import android.view.View
 import android.view.ViewGroup
@@ -23,6 +24,7 @@ import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.omnibox.AddressBarPosition
@@ -200,9 +202,73 @@ object B42V12ChromeFixtures {
             await(instrumentation, "Address panel closes first") {
                 !activity.findViewById<View>(R.id.omnibox_overlay).isShown
             }
+            exercisePrivateRow(activity, instrumentation, server.address)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             await(instrumentation, "Back returns to native new tab history rather than leaving") {
                 activity.findViewById<View>(R.id.new_tab_search)?.isShown == true && !activity.isFinishing
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await(instrumentation, "Back with no history calls the same Activity exit as Close") {
+                activity.isFinishing
+            }
+        }
+    }
+
+    // Private uses a dedicated process. Inspect the actual window rather than constructing
+    // a Private shell inside the Personal process.
+    @Suppress("DEPRECATION")
+    private fun exercisePrivateRow(activity: MainActivity, instrumentation: Instrumentation, address: String) {
+        fun controls(id: Int): List<AccessibilityNodeInfo> {
+            val root = instrumentation.uiAutomation.rootInActiveWindow ?: return emptyList()
+            return try {
+                root.findAccessibilityNodeInfosByViewId(activity.resources.getResourceName(id))
+                    .filter { node ->
+                        if (node.isVisibleToUser) true else {
+                            node.recycle()
+                            false
+                        }
+                    }
+            } finally { root.recycle() }
+        }
+        fun visible(id: Int): Boolean {
+            val nodes = controls(id)
+            return nodes.isNotEmpty().also { nodes.forEach(AccessibilityNodeInfo::recycle) }
+        }
+        fun click(id: Int, label: String? = null) {
+            val nodes = controls(id)
+            try {
+                val node = nodes.firstOrNull { label == null || it.contentDescription?.toString() == label }
+                assertTrue("Private control $id is available", node != null)
+                assertTrue(checkNotNull(node).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            } finally { nodes.forEach(AccessibilityNodeInfo::recycle) }
+        }
+        fun awaitWindow(message: String, condition: () -> Boolean) {
+            val deadline = SystemClock.elapsedRealtime() + 15_000
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (condition()) return
+                SystemClock.sleep(50)
+            }
+            assertTrue(message, condition())
+        }
+
+        instrumentation.onMain { PrivateTabsActivity.open(activity, address) }
+        try {
+            awaitWindow("Private v12 browser row is visible") {
+                !instrumentation.onMain { activity.hasWindowFocus() } &&
+                    visible(R.id.browser_v12_close) && visible(R.id.browser_omnibox) &&
+                    visible(R.id.browser_tabs) && visible(R.id.browser_menu)
+            }
+            assertFalse("Private never exposes the Ask slot", visible(R.id.browser_ask))
+            assertFalse("Private has no second toolbar", visible(R.id.browser_v12_band))
+            // Remove this fixture's tab rather than leaving it in the retained Private task.
+            click(R.id.browser_tabs)
+            awaitWindow("Private switcher opens") { visible(R.id.tab_switcher_close_tab) }
+            click(R.id.tab_switcher_close_tab)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await(instrumentation, "Private Back returns to Personal") { activity.hasWindowFocus() }
+        } finally {
+            if (!instrumentation.onMain { activity.hasWindowFocus() }) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             }
         }
     }
