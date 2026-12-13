@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.graphics.RectF
 import android.text.InputFilter
 import android.view.Gravity
@@ -18,9 +19,19 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.TextView
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12Chip
+import org.lemma.browser.shell.chrome.v12Px
+import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
 internal class DrawOverlay(
     context: Context,
@@ -29,7 +40,38 @@ internal class DrawOverlay(
     private val gestureEnded: (DrawOverlay) -> Unit,
     private val cancel: () -> Unit,
     private val ask: (RedactedDrawingFrame, List<DrawingStroke>) -> Unit,
+    /** B45: the page viewport before the frozen frame is there; null while the page cannot be mapped. */
+    private val liveViewport: () -> PageBox? = { null },
+    /** B45: Ask was tapped before the frame arrived; capture again and finish when it is there. */
+    private val awaitFrame: () -> Unit = {},
+    private val retry: () -> Unit = {},
 ) : FrameLayout(context), AutoCloseable {
+    private val v12 = BrowserChromePreferences(context).v12Look
+    private val palette = V12Tokens.palette(context)
+    private val gate = DrawAskGate()
+    private var inkBox: PageBox? = null
+    private var wait: DrawWait? = DrawWait.CAPTURING
+    private var failed = false
+    private var moved = false
+    /** A two-finger gesture moved the page: the live viewport is not the one the ink was drawn in until a new frame is there. */
+    private var stale = false
+    private val status = TextView(context).apply {
+        id = R.id.b45_draw_status
+        if (v12) v12Text(palette.muted, 13f) else setTextSize(13f)
+        setPadding(context.v12Px(12), context.v12Px(4), context.v12Px(12), context.v12Px(4))
+        gravity = Gravity.CENTER_VERTICAL
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val retryButton: Button = action(R.string.b45_draw_retry) {
+        failed = false
+        moved = false
+        wait = DrawWait.CAPTURING
+        redraw()
+        retry()
+    }.apply {
+        visibility = View.GONE
+        if (v12) v12Button(palette, V12ButtonKind.OUTLINED)
+    }
     private val history = DrawingHistory()
     private val density = resources.displayMetrics.density
     private val penColors = listOf(0xffa8476d.toInt(), 0xff007e73.toInt(), 0xff292829.toInt())
@@ -44,9 +86,18 @@ internal class DrawOverlay(
     private val toolButtons = linkedMapOf<Button, Pair<DrawingTool, Int?>>()
 
     private val askButton = action(R.string.b35_ask) {
-        val ready = frame ?: return@action
-        ask(ready, history.strokes)
-    }
+        val ready = frame
+        when (gate.tap(ready != null, inkOnPage())) {
+            AskTap.ASK_NOW -> ask(checkNotNull(ready), history.strokes)
+            AskTap.WAIT_FOR_FRAME -> {
+                failed = false
+                moved = false
+                redraw()
+                awaitFrame()
+            }
+            AskTap.NOTHING -> Unit
+        }
+    }.apply { id = R.id.b45_draw_ask }
     private val undoButton = action(R.string.b35_undo) {
         history.undo()
         redraw()
@@ -56,11 +107,14 @@ internal class DrawOverlay(
         private val imageArea = Rect()
 
         override fun onDraw(canvas: Canvas) {
-            val frozen = frame ?: return
-            imageArea.set(0, 0, width, height)
-            canvas.drawBitmap(frozen.pixels, null, imageArea, bitmapPaint)
+            val frozen = frame
+            if (frozen != null) {
+                imageArea.set(0, 0, width, height)
+                canvas.drawBitmap(frozen.pixels, null, imageArea, bitmapPaint)
+            }
+            val page = currentViewport() ?: return
             val finished = history.strokes.filterNot(erased::contains)
-            paintStrokes(canvas, finished + listOfNotNull(stroke()), frozen.page.viewport, size())
+            paintStrokes(canvas, finished + listOfNotNull(stroke()), page, size())
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -87,16 +141,32 @@ internal class DrawOverlay(
         selector(tools, R.string.b35_text, DrawingTool.TEXT)
         selector(tools, R.string.b35_eraser, DrawingTool.ERASER)
         tools.addView(undoButton)
+        val cancelButton = action(R.string.b35_cancel, cancel).apply { id = R.id.b45_draw_cancel }
         val scrollTools = HorizontalScrollView(context).apply {
             isFillViewport = false
+            isHorizontalScrollBarEnabled = false
             addView(tools)
         }
         val strip = LinearLayout(context).apply {
-            val tokens = marksColors(context)
-            setBackgroundColor(tokens.surfaceRaised.toInt())
-            addView(scrollTools, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(action(R.string.b35_cancel, cancel))
-            addView(askButton)
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(if (v12) palette.surface else marksColors(context).surfaceRaised.toInt())
+            addView(scrollTools, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            val actions = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(status, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(retryButton)
+                addView(cancelButton)
+                addView(askButton)
+            }
+            addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            if (v12) {
+                setPadding(context.v12Px(8), context.v12Px(4), context.v12Px(8), context.v12Px(8))
+                tools.setPadding(0, 0, 0, context.v12Px(4))
+                cancelButton.v12Button(palette, V12ButtonKind.OUTLINED)
+                askButton.v12Button(palette, V12ButtonKind.PRIMARY)
+                (cancelButton.layoutParams as LinearLayout.LayoutParams).marginStart = context.v12Px(8)
+                (askButton.layoutParams as LinearLayout.LayoutParams).marginStart = context.v12Px(8)
+            }
         }
         addView(strip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
         redraw()
@@ -107,7 +177,42 @@ internal class DrawOverlay(
             frame?.close()
             frame = next
         }
+        if (next != null) {
+            stale = false
+            failed = false
+            wait = null
+            when (gate.frameArrived(inkBox, next.page.viewport)) {
+                FrameArrival.ASK_NOW -> {
+                    redraw()
+                    ask(next, history.strokes)
+                    return
+                }
+                FrameArrival.PAGE_MOVED -> moved = true
+                FrameArrival.SHOWN -> Unit
+            }
+        }
         redraw()
+    }
+
+    /** The page is not readable yet (or not settled): say so on the toolbar while the owner can already draw. */
+    fun waiting(reason: DrawWait) {
+        if (frame != null) return
+        wait = reason
+        redraw()
+    }
+
+    /** The capture ran out of attempts. The strokes stay; Ask or Try again captures once more. */
+    fun captureFailed() {
+        gate.failed()
+        failed = true
+        redraw()
+    }
+
+    private fun currentViewport(): PageBox? = inkViewport(frame?.page?.viewport, if (stale) null else liveViewport())
+
+    private fun inkOnPage(): Boolean {
+        val viewport = currentViewport() ?: return false
+        return history.strokes.any { it.bounds.intersects(viewport) }
     }
 
     private fun action(label: Int, callback: () -> Unit) = Button(context).apply {
@@ -122,19 +227,43 @@ internal class DrawOverlay(
             if (pen != null) color = pen
             redraw()
         }
-        pen?.let(button::setTextColor)
+        if (pen != null && !v12) button.setTextColor(pen)
         toolButtons[button] = select to pen
         row.addView(button)
+        if (v12) styleTool(button, on = false, pen = pen)
+    }
+
+    private fun styleTool(button: Button, on: Boolean, pen: Int?) {
+        button.v12Chip(palette, on)
+        if (pen != null) {
+            val dot = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pen)
+                setSize(context.v12Px(12), context.v12Px(12))
+            }
+            dot.setBounds(0, 0, context.v12Px(12), context.v12Px(12))
+            button.setCompoundDrawablesRelative(dot, null, null, null)
+        }
     }
 
     private fun redraw() {
-        val viewport = frame?.page?.viewport
-        askButton.isEnabled = viewport != null && history.strokes.any { it.bounds.intersects(viewport) }
+        askButton.isEnabled = askEnabled(inkOnPage(), gate.awaiting)
         for ((button, choice) in toolButtons) {
             val selected = choice.first == tool && (choice.second == null || choice.second == color)
             button.isSelected = selected
-            button.setBackgroundColor(if (selected) marksColors(context).selectionSubtle.toInt() else Color.TRANSPARENT)
+            if (v12) styleTool(button, selected, choice.second)
+            else button.setBackgroundColor(if (selected) marksColors(context).selectionSubtle.toInt() else Color.TRANSPARENT)
         }
+        val message = when {
+            moved -> R.string.b45_draw_moved
+            failed -> R.string.b45_draw_failed
+            gate.awaiting -> R.string.b45_draw_asking
+            frame == null -> wait?.message
+            else -> null
+        }
+        status.text = message?.let(context::getString).orEmpty()
+        status.visibility = if (message == null) View.GONE else View.VISIBLE
+        retryButton.visibility = if (failed || moved) View.VISIBLE else View.GONE
         pad.invalidate()
     }
 
@@ -183,8 +312,9 @@ internal class DrawOverlay(
     }
 
     private fun sample(x: Float, y: Float) {
-        val viewport = frame?.page?.viewport ?: return
+        val viewport = currentViewport() ?: return
         if (pad.width <= 0 || pad.height <= 0) return
+        if (history.strokes.isEmpty() && points.isEmpty()) inkBox = viewport
         val point = DrawPoint(viewport.left + x.coerceIn(0f, pad.width.toFloat()) / pad.width * viewport.width,
             viewport.top + y.coerceIn(0f, pad.height.toFloat()) / pad.height * viewport.height)
         if (tool == DrawingTool.ERASER) {
@@ -198,7 +328,7 @@ internal class DrawOverlay(
     }
 
     private fun stroke(): DrawingStroke? {
-        val viewport = frame?.page?.viewport ?: return null
+        val viewport = currentViewport() ?: return null
         if (points.isEmpty() || pad.width <= 0 || tool in setOf(DrawingTool.TEXT, DrawingTool.ERASER)) return null
         val strokeWidth = viewport.width / pad.width * density
         val width = strokeWidth * if (tool == DrawingTool.HIGHLIGHTER) 14 else 3
@@ -208,7 +338,7 @@ internal class DrawOverlay(
     }
 
     private fun labelAt(point: DrawPoint) {
-        val viewport = frame?.page?.viewport ?: return
+        val viewport = currentViewport() ?: return
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 16 * density }
         val input = EditText(context).apply {
             setSingleLine(true)
@@ -240,6 +370,7 @@ internal class DrawOverlay(
     /** Forward only a multi-finger gesture. Cancel it as soon as only one finger would remain. */
     private fun beginGesture(event: MotionEvent) {
         gestureStarted()
+        stale = true
         showFrame(null)
         val first = if (event.actionIndex == 0) 1 else 0
         val property = MotionEvent.PointerProperties().also { event.getPointerProperties(first, it) }

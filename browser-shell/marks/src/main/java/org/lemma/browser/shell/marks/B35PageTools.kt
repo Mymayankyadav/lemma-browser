@@ -130,6 +130,9 @@ class B35PageTools(
             gestureEnded = { active -> queueCapture(active, captureRevision, attempts = 25) },
             cancel = ::cancelDrawing,
             ask = ::finishDrawing,
+            liveViewport = ::liveDrawingViewport,
+            awaitFrame = { drawing?.let { restartCapture(it) } },
+            retry = { drawing?.let { restartCapture(it) } },
         )
         drawing = overlay
         geckoAccessibility = gecko.importantForAccessibility
@@ -229,12 +232,27 @@ class B35PageTools(
         captureRetry = null
     }
 
+    /** B45: the viewport of the page the owner sees, once the page is read and laid out under the overlay. */
+    private fun liveDrawingViewport(): PageBox? {
+        if (closed || !usable()) return null
+        val page = companion.pageState().page?.viewport ?: return null
+        return page.takeIf { matchesSurface(it) }
+    }
+
+    /** B45: capture again (Ask tapped before the frame was there, or Try again after it failed). */
+    private fun restartCapture(overlay: DrawOverlay) {
+        if (drawing !== overlay || closed) return
+        retireCapture()
+        captureDrawing(overlay, captureRevision, attempts = 25)
+    }
+
     private fun queueCapture(overlay: DrawOverlay, revision: Long, attempts: Int) {
         if (drawing !== overlay || revision != captureRevision || closed) return
         captureRetry?.let(main::removeCallbacks)
         if (attempts == 0) {
+            // B45: the strokes stay and the toolbar says why; it no longer closes the drawing or waits without a word.
             notify(R.string.b35_capture_unavailable)
-            cancelDrawing()
+            overlay.captureFailed()
             return
         }
         val retry = Runnable {
@@ -257,7 +275,11 @@ class B35PageTools(
         if (page == null || !usable() ||
             surface != PageBox(0.0, 0.0, gecko.width.toDouble(), gecko.height.toDouble()) ||
             !matchesSurface(page.viewport)) {
-            if (attempts == 0) waitingForGeometry = true else queueCapture(overlay, revision, attempts)
+            overlay.waiting(drawWait(pageRead = page != null, surfaceMatches = page != null && usable() && matchesSurface(page.viewport)))
+            if (attempts == 0) {
+                waitingForGeometry = true
+                overlay.captureFailed()
+            } else queueCapture(overlay, revision, attempts)
             return
         }
         val documentId = page.documentId
