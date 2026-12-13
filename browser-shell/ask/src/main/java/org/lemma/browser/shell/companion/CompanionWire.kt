@@ -152,7 +152,7 @@ internal object CompanionWire {
             .put("kind", kind)
 
     fun readSay(value: JSONObject): CompanionSay? {
-        if (!value.fields(setOf("kind", "text"), setOf("refs")) || value.opt("kind") != "say") return null
+        if (!value.fields(setOf("kind", "text"), setOf("refs", "links")) || value.opt("kind") != "say") return null
         val text = value.string("text")?.takeIf { it.isNotBlank() && it.characters() <= 4_000 } ?: return null
         val raw = value.optJSONArray("refs")
         if (value.has("refs") && raw == null) return null
@@ -165,7 +165,23 @@ internal object CompanionWire {
             CompanionReference(n, id, quote)
         }
         if (raw != null && refs == null) return null
-        return CompanionSay(text, refs.orEmpty())
+        val rawLinks = value.optJSONArray("links")
+        if (value.has("links") && rawLinks == null) return null
+        val links = rawLinks?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                array.optJSONObject(index)?.let(::readLink)
+            }
+        }.orEmpty()
+        return CompanionSay(text, refs.orEmpty(), links)
+    }
+
+    private fun readLink(value: JSONObject): CompanionLink? {
+        if (!value.fields(setOf("label"), setOf("tab_ref", "url", "seek_seconds"))) return null
+        val label = value.string("label") ?: return null
+        val tabRef = if (value.has("tab_ref")) value.string("tab_ref") ?: return null else null
+        val url = if (value.has("url")) value.string("url") ?: return null else null
+        val seek = if (value.has("seek_seconds")) (value.opt("seek_seconds") as? Number)?.toDouble() ?: return null else null
+        return CompanionLink(label, tabRef, url, seek).takeIf(CompanionLink::valid)
     }
 
     fun readTurn(value: JSONObject): Turn? {
