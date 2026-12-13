@@ -1067,7 +1067,7 @@ class MiniBrowserView(
         val distances = if (fraction != null) listOf(0.35f, 0.50f, 0.65f).map {
             kotlin.math.abs(it - fraction)
         } else listOf(220f, 340f, 480f).map { kotlin.math.abs(it - height) }
-        val selected = if (v12) quickSizes.indexOf(controller.selectedQuickSize()) else distances.indices.minByOrNull { distances[it] }
+        val selected = if (v12) quickSizes.indexOfFirst { it == controller.selectedQuickSize() } else distances.indices.minByOrNull { distances[it] }
         val labels = listOf(R.string.mini_size_small, R.string.mini_size_medium, R.string.mini_size_large)
         val splitLabels = listOf(R.string.mini_split_small, R.string.mini_split_medium, R.string.mini_split_large)
         return quickSizes.mapIndexed { index, action ->
