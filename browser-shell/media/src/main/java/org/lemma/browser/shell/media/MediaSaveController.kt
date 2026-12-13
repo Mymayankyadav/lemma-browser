@@ -2,15 +2,19 @@
 package org.lemma.browser.shell.media
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12Row
+import org.lemma.browser.shell.chrome.v12GroupHeading
+import org.lemma.browser.shell.chrome.v12SheetDialog
+import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12DialogContext
 import org.lemma.browser.shell.chrome.v12DialogsOn
-import org.lemma.browser.shell.chrome.v12SheetWidth
 import org.lemma.browser.shell.chrome.v12Px
 import org.lemma.browser.shell.chrome.v12Text
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.view.Gravity
@@ -96,7 +100,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
     private val inbox = MediaCaptureInbox(activity.applicationContext)
     private val audit = File(activity.noBackupFilesDir, "media-save-audit.jsonl")
     private val disk = Executors.newSingleThreadExecutor()
-    private var dialog: AlertDialog? = null
+    private var dialog: Dialog? = null
     private var closed = false
 
     fun show(page: MediaSavePage, momentOnly: Boolean = false) {
@@ -134,13 +138,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 MediaOption.WHY -> R.string.browser_media_why
             })
         }
-        val builder = V12AlertBuilder(activity).setCustomTitle(TextView(activity).apply {
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            setPadding(padding, padding, padding, padding / 2)
-            textSize = 20f
-            if (v12DialogsOn(activity)) v12Text(V12Tokens.palette(activity).text, 18f, 600)
-            text = listOfNotNull(activity.getString(R.string.browser_media_save_options), licenceLabel(page, media)).joinToString("\n")
-        }).setAdapter(ArrayAdapter(v12DialogContext(activity), android.R.layout.simple_list_item_1, items)) { _, index ->
+        fun select(index: Int) {
             activity.window.decorView.post {
                 if (page.current() && !closed) when (options[index]) {
                     MediaOption.SITE_DOWNLOAD -> chooseSiteDownload(page, media)
@@ -154,14 +152,68 @@ internal class MediaSaveController(private val activity: Activity, private val h
                         .setPositiveButton(android.R.string.ok, null).create())
                 }
             }
+        }
+        if (v12DialogsOn(activity)) {
+            val palette = V12Tokens.palette(activity)
+            val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            body.addView(v12GroupHeading(activity, palette, activity.getString(R.string.browser_media_save_options)))
+            val sheet = v12SheetDialog(activity, palette, "Claude", activity.getString(android.R.string.cancel), body, secure = false)
+            options.forEachIndexed { index, option ->
+                val icon = when (option) {
+                    MediaOption.SITE_DOWNLOAD -> V12Icon.DOWNLOAD
+                    MediaOption.SAVE_FILE -> if (media.video) V12Icon.PREVIEW else V12Icon.LISTEN
+                    MediaOption.APP -> V12Icon.EXTERNAL
+                    MediaOption.CAPTIONS -> V12Icon.LIST
+                    MediaOption.MOMENT -> V12Icon.BOOKMARK
+                    MediaOption.LOOKUP -> V12Icon.ASK
+                    MediaOption.WHY -> V12Icon.HELP
+                }
+                val detail = when (option) {
+                    MediaOption.SITE_DOWNLOAD, MediaOption.SAVE_FILE -> licenceLabel(page, media)
+                    MediaOption.CAPTIONS -> media.captions.joinToString(", ").takeIf(String::isNotBlank)
+                    else -> null
+                }
+                body.addView(V12Row(activity, palette, icon, items[index], detail, V12Sheet.LIST_ROW,
+                    iconColor = if (option == MediaOption.LOOKUP) palette.info else palette.muted).apply {
+                    iconView?.background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(palette.sunken)
+                        cornerRadius = activity.v12Px(9).toFloat()
+                    }
+                    contentDescription = listOfNotNull(items[index], detail).joinToString(", ")
+                    titleView.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    detailView?.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    isFocusable = true
+                    setOnClickListener {
+                        if (dialog === sheet) {
+                            sheet.dismiss()
+                            select(index)
+                        }
+                    }
+                })
+            }
+            licenceLabel(page, media)?.let { licence ->
+                body.addView(v12Hairline(activity, palette))
+                body.addView(TextView(activity).apply {
+                    text = licence
+                    v12Text(palette.muted, V12Sheet.ROW_DETAIL_SP)
+                    setPaddingRelative(activity.v12Px(16), activity.v12Px(12), activity.v12Px(16), activity.v12Px(12))
+                })
+            }
+            showDialog(sheet)
+            return
+        }
+        val builder = V12AlertBuilder(activity).setCustomTitle(TextView(activity).apply {
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding, padding, padding / 2)
+            textSize = 20f
+            text = listOfNotNull(activity.getString(R.string.browser_media_save_options), licenceLabel(page, media)).joinToString("\n")
+        }).setAdapter(ArrayAdapter(v12DialogContext(activity), android.R.layout.simple_list_item_1, items)) { _, index ->
+            select(index)
         }.setNegativeButton(android.R.string.cancel, null)
         showDialog(builder.create())
         dialog?.window?.apply {
-            val wide = v12DialogsOn(activity) && V12Sheet.wide(activity)
-            setGravity(if (wide) Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL else Gravity.BOTTOM)
-            if (wide) attributes = attributes.apply { y = activity.v12Px(V12Sheet.PANEL_MARGIN) }
-            setLayout(if (wide) v12SheetWidth(activity, wide) else ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
@@ -404,7 +456,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
         return activity.getString(label)
     }
 
-    private fun showDialog(next: AlertDialog) {
+    private fun showDialog(next: Dialog) {
         if (closed || activity.isFinishing || activity.isDestroyed) return
         dismiss()
         dialog = next
