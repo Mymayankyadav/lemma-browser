@@ -13,6 +13,7 @@ import org.lemma.browser.shell.chrome.V12Row
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12SheetDialog
 import org.lemma.browser.shell.chrome.v12Text
+import java.util.concurrent.CompletableFuture
 
 /** Only locally available context appears. The actual picker rechecks authority at selection. */
 internal fun companionAddItems(
@@ -27,6 +28,22 @@ internal fun companionAddItems(
     add(CompanionChip.WHOLE_PAGE)
     if (anotherTab) add(CompanionChip.ANOTHER_TAB)
     if (file) add(CompanionChip.FILE)
+}
+
+/** Read-only, local probes: no staged chip, relay call or upload is made by opening the menu. */
+internal fun probeCompanionAddItems(
+    source: CompanionGecko?, page: CompanionTab, drawing: Boolean, anotherTab: Boolean, file: Boolean,
+): CompletableFuture<List<CompanionChip>> {
+    val selected = source?.prepare(page, CaptureRequest.Selection(), null)?.handle { _, error -> error == null }
+        ?: CompletableFuture.completedFuture(false)
+    fun has(kind: String) = source?.picker(page, kind)?.handle { map, error -> error == null && map.entries.isNotEmpty() }
+        ?: CompletableFuture.completedFuture(false)
+    val element = has("element")
+    val image = has("image")
+    val video = has("video")
+    return CompletableFuture.allOf(selected, element, image, video).thenApply {
+        companionAddItems(selected.join(), element.join(), image.join(), video.join(), drawing, anotherTab, file)
+    }
 }
 
 private fun CompanionChip.addLabel(): Int = when (this) {

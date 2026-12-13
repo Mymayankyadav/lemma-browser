@@ -261,7 +261,6 @@ internal class CompanionPanel(
     private var unavailable: AskUnavailable? = null
     private var busy = false
     private var hasChips = false
-    private var contextAllowed = true
     private var listening = false
     private var canKeep = true
     private var canStop = false
@@ -307,6 +306,7 @@ internal class CompanionPanel(
         val changed = (next != null) != v12 || next !== palette
         palette = next
         if (changed) restyle()
+        if (v12) voice.visibility = if (actions.voiceAvailable()) VISIBLE else GONE
     }
 
     fun setSide(docked: Boolean) {
@@ -417,6 +417,11 @@ internal class CompanionPanel(
             composer.setPadding(0, 0, 0, 0)
             question.setHintTextColor(question.hintTextColors)
             voice.visibility = GONE
+            question.minHeight = 0
+            for (button in listOf(add, pen, send)) {
+                button.minHeight = context.dp(44)
+                button.minimumHeight = context.dp(44)
+            }
             send.setCompoundDrawables(null, null, null, null)
             send.setText(sendLabel)
             send.contentDescription = null
@@ -430,6 +435,7 @@ internal class CompanionPanel(
     }
 
     private fun placeComposer(v12: Boolean) {
+        if (!v12 && composer.childCount == 4 && composer.getChildAt(1) === pen) return
         composer.removeAllViews()
         composer.addView(add)
         if (!v12) composer.addView(pen)
@@ -452,7 +458,6 @@ internal class CompanionPanel(
         searchable = allowed
         this.unavailable = unavailable
         modeAvailable = available
-        this.contextAllowed = contextAllowed
         add.visibility = if (contextAllowed) VISIBLE else GONE
         pen.visibility = if (contextAllowed) VISIBLE else GONE
         canOpenChat = reopen
@@ -463,7 +468,7 @@ internal class CompanionPanel(
         }
         if (!allowed) {
             val copy = unavailable.copy()
-            emptyTitle.text = context.getString(copy.title)
+            emptyTitle.text = context.getString(if (v12) R.string.b45_unavailable_title else copy.title)
             emptyDetail.text = context.getString(copy.detail)
         }
         reflectVisibility()

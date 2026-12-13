@@ -4,15 +4,19 @@ package org.lemma.browser.sample
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.ViewGroup
 import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.inspector.WindowInspector
 import android.widget.EditText
 import android.widget.ImageView
@@ -27,6 +31,10 @@ import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.companion.CompanionHost
+import org.lemma.browser.shell.companion.CompanionTab
+import org.lemma.browser.shell.companion.CompanionTask
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.settings.AskSharing
 import org.lemma.browser.shell.settings.BrowserPreferences
 import org.lemma.browser.lookups.ImageExifReader
@@ -545,7 +553,168 @@ object B34CompanionFixture {
         assertLocal()
     }
 
-    internal fun withHttpsPage(activity: MainActivity, test: Instrumentation, run: (Bf4PasskeyTlsFixture, String) -> Unit) {
+
+    /** R20: exercise an actual visible IME, both ways of hiding it, the subsequent Back and a reopened group draft. */
+    @JvmStatic fun exerciseComposerKeyboard(activity: MainActivity, test: Instrumentation) {
+        val prefs = BrowserChromePreferences(activity)
+        val previous = onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+        val question = "Keep my unsent question"
+        fun panel() = activity.findViewById<View>(R.id.companion_panel)
+        fun field() = activity.findViewById<EditText>(R.id.companion_compose)
+        fun imeVisible() = field().rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+        fun showKeyboard() {
+            onUi(test) {
+                check(field().requestFocus())
+                activity.getSystemService(InputMethodManager::class.java).showSoftInput(field(), InputMethodManager.SHOW_IMPLICIT)
+            }
+            await(test) { imeVisible() }
+        }
+        try {
+            onUi(test) { activity.companion.open() }
+            await(test) { panel().isShown && field().isShown && panel().height > 0 }
+            val initialHeight = onUi(test) {
+                val input = field()
+                val composer = input.parent as ViewGroup
+                check(composer.getChildAt(1) === input)
+                check(composer.getChildAt(2).id == R.id.b35_composer_pen)
+                check(composer.getChildAt(composer.childCount - 1).id == R.id.companion_send)
+                check(!activity.findViewById<View>(R.id.companion_send).isEnabled)
+                input.setText(question)
+                check(activity.findViewById<View>(R.id.companion_send).isEnabled)
+                panel().height
+            }
+            showKeyboard()
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await(test) { !imeVisible() && panel().isShown && field().text.toString() == question && panel().height == initialHeight }
+
+            showKeyboard()
+            val target = onUi(test) {
+                val label = activity.findViewById<View>(R.id.companion_state)
+                val rect = Rect()
+                check(label.getGlobalVisibleRect(rect)) { "Companion header is not visible above the keyboard" }
+                rect
+            }
+            val start = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, target.exactCenterX(), target.exactCenterY(), 0)
+                try { test.sendPointerSync(event) } finally { event.recycle() }
+            }
+            await(test) { !imeVisible() && panel().isShown && field().text.toString() == question && panel().height == initialHeight }
+
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            val docked = activity.resources.configuration.let {
+                it.smallestScreenWidthDp >= 600 || it.orientation == Configuration.ORIENTATION_LANDSCAPE
+            }
+            await(test) {
+                if (docked) !panel().isShown else panel().isShown && panel().height < initialHeight && field().text.toString() == question
+            }
+            onUi(test) {
+                if (panel().isShown) check(activity.companion.hide())
+                activity.companion.open()
+                check(field().text.toString() == question)
+            }
+            onUi(test) {
+                activity.companion.hide()
+                activity.tray.openTabSwitcher()
+                check(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
+            }
+            await(test) { activity.tray.selectedPersonalTab() == null }
+            onUi(test) { activity.companion.open() }
+            await(test) {
+                panel().isShown && !field().isShown &&
+                    textPresent(activity.companion, activity.getString(R.string.b45_unavailable_title)) &&
+                    textPresent(activity.companion, activity.getString(R.string.b45_unavailable_page))
+            }
+        } finally {
+            onUi(test) {
+                activity.companion.hide()
+                prefs.v12Look = previous
+            }
+        }
+    }
+
+    /** R20: a fake native host supplies real task rows; opening the menu does not execute them. */
+    @JvmStatic fun exerciseGroupedComposerMenu(activity: MainActivity, test: Instrumentation) {
+        val prefs = BrowserChromePreferences(activity)
+        val previous = onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+        var offerTasks = true
+        var other: CompanionTab? = null
+        val invoked = mutableListOf<String>()
+        val tasks = listOf("drive" to "Drive", "watch" to "Watch", "research" to "Research",
+            "saveOptions" to "Save options", "imageSources" to "Image sources").map { (id, label) ->
+            CompanionTask(id, label) { invoked.add(id) }
+        }
+        val wrapper = onUi(test) {
+            activity.companion.close()
+            CompanionBrowser.personal(activity, CATALOGUE, CompanionHost(
+                personalTabs = { listOfNotNull(other) },
+                pickFile = { _, _ -> error("File chooser must not run until tapped") },
+                askClaudeTo = { if (offerTasks) tasks else emptyList() },
+            )).also { activity.setContentView(it) }
+        }
+        try {
+            withHttpsPageFor(activity, test, wrapper) { _, address ->
+                onUi(test) {
+                    other = CompanionTab("fixture-other", "fixture-group", address)
+                    wrapper.open()
+                }
+                fun menuRoot(): View? = WindowInspector.getGlobalWindowViews().firstOrNull {
+                    textPresent(it, activity.getString(R.string.b47d_add_message))
+                }
+                fun openMenu() {
+                    onUi(test) { check(checkNotNull(described(wrapper, "Add context")).performClick()) }
+                    await(test) { menuRoot() != null }
+                }
+                fun contains(root: View, label: String): Boolean {
+                    if (root is TextView && root.text.toString() == label) return true
+                    return root is ViewGroup && (0 until root.childCount).any { contains(root.getChildAt(it), label) }
+                }
+                fun row(root: View, label: String): View? {
+                    if (root.isClickable && root.contentDescription == label) return root
+                    if (root is ViewGroup) for (i in 0 until root.childCount) row(root.getChildAt(i), label)?.let { return it }
+                    return null
+                }
+                openMenu()
+                onUi(test) {
+                    val root = checkNotNull(menuRoot())
+                    check(contains(root, "Show Claude") && contains(root, "Ask Claude to"))
+                    for (label in listOf("Part of page", "Image", "Draw on screen", "Whole page", "Another tab", "File or photo")) {
+                        check(row(root, label) != null) { "Missing offered context: $label" }
+                    }
+                    for (label in listOf("Selection", "Video moment")) {
+                        check(row(root, label) == null) { "Unavailable context offered: $label" }
+                    }
+                    for (task in tasks) check(row(root, task.label) != null) { "Missing host task: ${task.label}" }
+                    check(invoked.isEmpty())
+                    check(checkNotNull(row(root, "Drive")).performClick())
+                    check(invoked == listOf("drive"))
+                    offerTasks = false
+                }
+                await(test) { menuRoot() == null }
+                openMenu()
+                onUi(test) {
+                    val root = checkNotNull(menuRoot())
+                    check(contains(root, "Show Claude") && !contains(root, "Ask Claude to"))
+                    for (task in tasks) check(row(root, task.label) == null)
+                    check(checkNotNull(row(root, "Whole page")).performClick())
+                }
+                await(test) { described(wrapper, "Remove Whole page") != null }
+                onUi(test) {
+                    check(checkNotNull(described(wrapper, "Remove Whole page")).performClick())
+                    check(described(wrapper, "Remove Whole page") == null)
+                    check(invoked == listOf("drive"))
+                }
+            }
+        } finally {
+            onUi(test) { wrapper.close(); prefs.v12Look = previous }
+        }
+    }
+
+    internal fun withHttpsPage(activity: MainActivity, test: Instrumentation, run: (Bf4PasskeyTlsFixture, String) -> Unit) =
+        withHttpsPageFor(activity, test, activity.companion, run)
+
+    private fun withHttpsPageFor(activity: MainActivity, test: Instrumentation, wrapper: CompanionBrowser,
+                                 run: (Bf4PasskeyTlsFixture, String) -> Unit) {
         Bf4PasskeyTlsFixture().use { tls ->
             tls.verifyHandshake()
             val page = tls.registerPage(URI(CATALOGUE + "b34-companion.html"))
@@ -555,11 +724,26 @@ object B34CompanionFixture {
                 if (view is ViewGroup) for (index in 0 until view.childCount) gecko(view.getChildAt(index))?.let { return it }
                 return null
             }
-            val session = onUi(test) { checkNotNull(gecko(activity.tray)?.session) }
+            val session = onUi(test) { checkNotNull(gecko(wrapper.browser)?.session) }
             val delegates = onUi(test) { Triple(session.navigationDelegate, session.progressDelegate, session.contentDelegate) }
             try {
                 onUi(test) { tls.attachCertificate(session, page, "B34 Companion fixture", ready) }
-                navigate(activity, test, page.toASCIIString(), diagnostics = tls::diagnostics)
+                if (wrapper === activity.companion) {
+                    navigate(activity, test, page.toASCIIString(), diagnostics = tls::diagnostics)
+                } else {
+                    onUi(test) {
+                        wrapper.browser.openOmnibox()
+                        activity.findViewById<EditText>(R.id.browser_address).apply {
+                            check(requestFocus())
+                            setText(page.toASCIIString())
+                            onEditorAction(EditorInfo.IME_ACTION_GO)
+                        }
+                    }
+                    await(test, 15_000, failureDetail = tls::diagnostics) {
+                        wrapper.browser.selectedPersonalTab()?.address == page.toASCIIString() &&
+                            activity.title.toString() == "B34 Companion fixture"
+                    }
+                }
                 try {
                     ready.get(12, TimeUnit.SECONDS)
                 } catch (timeout: TimeoutException) {
@@ -572,7 +756,7 @@ object B34CompanionFixture {
                     session.contentDelegate = delegates.third
                 }
             }
-            B34GeckoFixture.awaitLabel(activity.companion, test, page.toASCIIString())
+            B34GeckoFixture.awaitLabel(wrapper, test, page.toASCIIString())
             run(tls, page.toASCIIString())
         }
     }
@@ -688,6 +872,23 @@ object B34CompanionFixture {
             return result.get(3, TimeUnit.SECONDS)
         } catch (failure: ExecutionException) {
             throw failure.cause ?: failure
+        }
+    }
+}
+
+/** Discovered by the existing device runner; no new runner or dependency. */
+class B47ComposerFixtureTest : GuardedBrowserFixtureTest() {
+    fun testB47DKeyboardDraftAndUnavailablePage() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshTabs(test, { activity }) { owner, _, _ ->
+            B34CompanionFixture.exerciseComposerKeyboard(owner, test)
+        }
+    }
+
+    fun testB47DGroupedAddMenu() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshTabs(test, { activity }) { owner, _, _ ->
+            B34CompanionFixture.exerciseGroupedComposerMenu(owner, test)
         }
     }
 }
