@@ -140,6 +140,22 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
                 checks().any { it.text.toString() == activity.getString(id) && it.isEnabled }
             } }
         }
+        // Confirm is still a separate, explicit owner action. Cancel without deleting anything.
+        onMain { junit.framework.Assert.assertTrue(named(root, activity.getString(R.string.library_delete_data)).performClick()) }
+        val confirmTitle = awaitValue("Delete confirmation") { dialogText(activity.getString(R.string.library_confirm_clear)) }
+        onMain {
+            val confirmRoot = confirmTitle.rootView
+            val confirm = confirmRoot.findViewById<TextView>(android.R.id.button1)
+            val cancel = confirmRoot.findViewById<TextView>(android.R.id.button2)
+            junit.framework.Assert.assertEquals(activity.getString(R.string.library_delete_data), confirm.text.toString())
+            junit.framework.Assert.assertEquals(activity.getString(android.R.string.cancel), cancel.text.toString())
+            target(confirm)
+            target(cancel)
+            junit.framework.Assert.assertTrue(cancel.performClick())
+        }
+        awaitValue("Confirmation dismissed") {
+            true.takeIf { dialogText(activity.getString(R.string.library_confirm_clear)) == null }
+        }
         onMain { junit.framework.Assert.assertTrue(named(root, activity.getString(R.string.b43_close)).performClick()) }
     }
 

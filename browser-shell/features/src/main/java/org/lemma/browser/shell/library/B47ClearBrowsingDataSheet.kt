@@ -125,30 +125,30 @@ internal fun createB47ClearBrowsingDataSheet(
         val confirmedRange = range
         val summary = activity.getString(confirmedRange.b47Label()) + "\n\n" + names(types, "\n")
         fun beginDeletion() {
-                waiting = true
-                feedback.setText(R.string.library_data_deleting)
-                feedback.visibility = View.VISIBLE
-                render()
-                clear(confirmedRange, types) { result ->
-                    activity.runOnUiThread {
-                        if (sheet.isShowing) {
-                            waiting = false
-                            render()
-                            feedback.text = result.fold(
-                                onSuccess = { report ->
-                                    if (report.successful) activity.getString(R.string.library_data_deleted)
-                                    else {
-                                        val failure = activity.getString(R.string.library_data_partial,
-                                            names(report.failures.keys + report.allTimeOnly, ", "))
-                                        if (report.cleared.isEmpty()) failure
-                                        else activity.getString(R.string.library_data_partial_success,
-                                            names(report.cleared, ", ")) + "\n" + failure
-                                    }
-                                },
-                                onFailure = { activity.getString(R.string.library_data_failed) })
-                        }
+            waiting = true
+            feedback.setText(R.string.library_data_deleting)
+            feedback.visibility = View.VISIBLE
+            render()
+            clear(confirmedRange, types) { result ->
+                activity.runOnUiThread {
+                    if (sheet.isShowing) {
+                        waiting = false
+                        render()
+                        feedback.text = result.fold(
+                            onSuccess = { report ->
+                                if (report.successful) activity.getString(R.string.library_data_deleted)
+                                else {
+                                    val failure = activity.getString(R.string.library_data_partial,
+                                        names(report.failures.keys + report.allTimeOnly, ", "))
+                                    if (report.cleared.isEmpty()) failure
+                                    else activity.getString(R.string.library_data_partial_success,
+                                        names(report.cleared, ", ")) + "\n" + failure
+                                }
+                            },
+                            onFailure = { activity.getString(R.string.library_data_failed) })
                     }
                 }
+            }
         }
         if (V12Sheet.wide(activity)) {
             val confirmationBody = LinearLayout(activity).apply {
