@@ -418,11 +418,15 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
         extensions.remove(id)
     }
 
+    /**
+     * The rows offered for [context]. B44 (#87): a Menu never lists two rows with one label; a host or feature row
+     * that repeats a reserved row's label (the host's own "Open in mini browser") is dropped and the reserved row stays.
+     */
     fun actions(context: MenuContext): List<MenuAction> = slots(context.target).mapNotNull { slot ->
         if (resolve(slot, context) == null) return@mapNotNull null
         val group = if (context.isPrivate && slot.id == MenuIds.BackToWorkspace) MenuGroup.WORKSPACE else slot.group
         MenuAction(slot.id, group, slot.label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }
-    }
+    }.distinctBy { it.label.trim().lowercase() }
 
     fun isAvailable(id: String, context: MenuContext): Boolean =
         slots(context.target).firstOrNull { it.id == id }?.let { resolve(it, context) } != null

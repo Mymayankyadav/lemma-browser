@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** B44 (#86): a session closes only after the extension ports it owns have disconnected. */
+class PortDrainTest {
+    private val scheduled = mutableListOf<Pair<Runnable, Long>>()
+    private val log = mutableListOf<String>()
+    private fun drain() = PortDrain<String>({ task, delay -> scheduled += task to delay })
+
+    @Test fun aSessionWithoutPortsClosesAtOnce() {
+        drain().closeThen({ log += "retire $it" }) { log += "close" }
+        assertEquals(listOf("close"), log)
+    }
+
+    @Test fun theSessionClosesOnlyAfterEveryPortHasDisconnected() {
+        val drain = drain()
+        drain.track("icon"); drain.track("menu")
+        drain.closeThen({ log += "retire $it" }) { log += "close" }
+        assertEquals(listOf("retire icon", "retire menu"), log)
+        drain.gone("icon")
+        assertFalse("close" in log)
+        drain.gone("menu")
+        assertEquals(listOf("retire icon", "retire menu", "close"), log)
+    }
+
+    @Test fun aPeerThatNeverAnswersCannotKeepTheSessionOpenAndTheCloseRunsOnce() {
+        val drain = drain()
+        drain.track("video")
+        drain.closeThen({}) { log += "close" }
+        assertEquals(PortDrain.TIMEOUT_MS, scheduled.single().second)
+        scheduled.single().first.run()
+        assertEquals(listOf("close"), log)
+        drain.gone("video")
+        scheduled.single().first.run()
+        assertEquals(listOf("close"), log)
+    }
+
+    @Test fun aDisconnectThatArrivesDuringRetirementStillClosesOnce() {
+        val drain = drain()
+        drain.track("icon")
+        drain.closeThen({ drain.gone(it) }) { log += "close" }
+        assertEquals(listOf("close"), log)
+        assertTrue(drain.pending == 0)
+    }
+}
