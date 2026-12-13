@@ -18,7 +18,6 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.CompoundButton
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -242,7 +241,7 @@ internal fun v12TranslationNote(context: Context, palette: V12Palette): View = L
  * the menu shadow, opened under [anchor] with its end edge [endGap] inside the anchor's end. Touching outside closes it.
  */
 internal fun v12Popover(activity: Activity, palette: V12Palette, content: View, anchor: View, width: Int = 270,
-    endGap: Int = 6): PopupWindow {
+    endGap: Int = 6, topGap: Int = 0): PopupWindow {
     val shown = minOf(activity.dp(width), activity.resources.displayMetrics.widthPixels - activity.dp(20))
     // Gravity.END follows the anchor's direction, but the offset is in screen pixels.
     val towardStart = if (anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL) 1 else -1
@@ -254,7 +253,7 @@ internal fun v12Popover(activity: Activity, palette: V12Palette, content: View, 
         })
         elevation = activity.dp(8).toFloat()
         isOutsideTouchable = true
-        showAsDropDown(anchor, towardStart * activity.dp(endGap), 0, Gravity.END)
+        showAsDropDown(anchor, towardStart * activity.dp(endGap), activity.dp(topGap), Gravity.END)
     }
 }
 
@@ -321,7 +320,7 @@ internal fun v12Stepper(context: Context, palette: V12Palette, icon: V12Icon, la
 
 /**
  * The frame's segmented control (`.seg`): the choices as radio buttons on a sunken pill, the current one on the
- * surface in the text ink. Each keeps a 44 target (the pill is drawn 34 high inside it).
+ * surface in the text ink. Each keeps a 48 target with a smaller visible selected pill.
  */
 internal fun v12Segments(context: Context, palette: V12Palette, labels: List<String>, selected: Int,
     changed: (Int) -> Unit): RadioGroup = RadioGroup(context).apply {
@@ -347,11 +346,13 @@ internal fun v12Segments(context: Context, palette: V12Palette, labels: List<Str
                 }, 0, context.dp(5), 0, context.dp(5)))
                 addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
             }
-            minHeight = context.dp(44)
-            minimumHeight = context.dp(44)
-            setPaddingRelative(context.dp(10), 0, context.dp(10), 0)
+            minHeight = context.dp(48)
+            minimumHeight = context.dp(48)
+            minWidth = context.dp(48)
+            minimumWidth = context.dp(48)
+            setPaddingRelative(context.dp(8), 0, context.dp(8), 0)
             isChecked = index == selected
-        }, RadioGroup.LayoutParams(WRAP_CONTENT, context.dp(44)))
+        }, RadioGroup.LayoutParams(WRAP_CONTENT, context.dp(48)))
     }
     setOnCheckedChangeListener { group, id -> group.indexOfChild(group.findViewById(id)).takeIf { it >= 0 }?.let(changed) }
 }
@@ -379,11 +380,11 @@ internal fun v12ThemeTiles(context: Context, palette: V12Palette, selected: Read
                 addState(intArrayOf(android.R.attr.state_checked), tile(palette.accent, context.dp(2)))
                 addState(intArrayOf(), tile(palette.border, maxOf(1, context.dp(1))))
             }
-            minHeight = context.dp(44)
-            minimumHeight = context.dp(44)
+            minHeight = context.dp(48)
+            minimumHeight = context.dp(48)
             isChecked = theme == selected
             setOnCheckedChangeListener { _, checked -> if (checked) changed(theme) }
-        }, RadioGroup.LayoutParams(0, context.dp(44), 1f).apply {
+        }, RadioGroup.LayoutParams(0, context.dp(48), 1f).apply {
             if (index < V12ReaderTiles.order.lastIndex) marginEnd = context.dp(8)
         })
     }
