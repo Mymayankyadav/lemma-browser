@@ -213,8 +213,8 @@ internal class FindBar(
         }
         if (on) {
             val palette = V12Tokens.palette(context)
-            setBackgroundColor(palette.page)
-            searchIcon.setImageDrawable(V12IconDrawable(context, V12Icon.SEARCH, palette.accent, context.v12Px(V12Size.OMNIBOX_ICON)))
+            setBackgroundColor(if (V12Sheet.night(context)) palette.surface else palette.page)
+            searchIcon.setImageDrawable(V12IconDrawable(context, V12Icon.SEARCH, palette.accent, context.v12Px(16)))
             search.background = null
             search.v12Text(palette.text, 16f)
             search.setHintTextColor(palette.tertiary)
@@ -226,7 +226,7 @@ internal class FindBar(
             status.maxWidth = context.v12Px(72)
             listOf(previous to V12Icon.CHEVRON_DOWN, next to V12Icon.CHEVRON_DOWN, more to V12Icon.MORE, closeButton to V12Icon.CLOSE)
                 .forEach { (button, icon) ->
-                    button.setImageDrawable(V12IconDrawable(context, icon, palette.text, context.v12Px(V12Size.ICON)))
+                    button.setImageDrawable(V12IconDrawable(context, icon, palette.muted, context.v12Px(V12Size.ICON)))
                     button.background = v12SlotBackground(palette)
                     button.scaleType = ImageView.ScaleType.CENTER
                     button.minimumWidth = context.v12Px(V12Sheet.ROW)

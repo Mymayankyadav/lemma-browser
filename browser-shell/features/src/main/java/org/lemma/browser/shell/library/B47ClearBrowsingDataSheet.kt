@@ -18,7 +18,7 @@ import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.chrome.V12Tokens
-import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12RoundedButton
 import org.lemma.browser.shell.chrome.v12DialogsOn
 import org.lemma.browser.shell.chrome.v12RowBackground
 import org.lemma.browser.shell.chrome.v12SheetDialog
@@ -41,13 +41,13 @@ internal fun createB47ClearBrowsingDataSheet(
         setPaddingRelative(activity.dp(16), activity.dp(4), activity.dp(16), activity.dp(12))
     }
     val sheet = v12SheetDialog(activity, palette, activity.getString(R.string.library_clear_data),
-        activity.getString(R.string.b43_close), body, secure = false)
+        activity.getString(R.string.b43_close), body, secure = false, centerWide = true, closeTarget = 48)
     var range = ClearDataRange.LAST_15_MINUTES
     val selected = ClearDataPolicy.defaults(range).toMutableSet()
     var waiting = false
     var child: AlertDialog? = null
     val rangeControl = activity.libraryButton(activity.getString(range.b47Label())) {}.apply {
-        v12Button(palette, V12ButtonKind.OUTLINED)
+        v12RoundedButton(palette, V12ButtonKind.OUTLINED, radius = 12)
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         val arrow = V12IconDrawable(activity, V12Icon.CHEVRON_DOWN, palette.muted, activity.dp(16))
         arrow.setBounds(0, 0, arrow.intrinsicWidth, arrow.intrinsicHeight)
@@ -56,7 +56,9 @@ internal fun createB47ClearBrowsingDataSheet(
     }
     val checks = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     val delete = activity.libraryButton(activity.getString(R.string.library_delete_data)) {}.apply {
-        v12Button(palette, V12ButtonKind.PRIMARY)
+        v12RoundedButton(palette, V12ButtonKind.PRIMARY)
+        text = activity.getString(R.string.library_delete)
+        contentDescription = activity.getString(R.string.library_delete_data)
     }
     val feedback = TextView(activity).apply {
         v12Text(palette.muted, 13f)

@@ -39,6 +39,7 @@ import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Button
 import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12RoundedButton
 import org.lemma.browser.shell.chrome.v12SheetBody
 import org.lemma.browser.shell.chrome.v12SheetSize
 import org.lemma.browser.shell.chrome.v12SheetWindow
@@ -215,7 +216,11 @@ internal class SiteInformationSheet(
         rows.addView(horizontalRow().apply {
             setPaddingRelative(0, dp(8), dp(V12Sheet.INSET), dp(12))
             addView(button(R.string.b46_site_info_done) { dialog.dismiss() }.apply {
-                v12Button(palette, V12ButtonKind.PRIMARY)
+                v12RoundedButton(palette, V12ButtonKind.PRIMARY)
+                val check = V12IconDrawable(activity, V12Icon.CHECK, palette.onAccent, dp(18))
+                check.setBounds(0, 0, check.intrinsicWidth, check.intrinsicHeight)
+                setCompoundDrawablesRelative(check, null, null, null)
+                compoundDrawablePadding = dp(8)
             })
         })
         rows.addView(v12Hairline(activity, palette))
@@ -228,7 +233,7 @@ internal class SiteInformationSheet(
             v12SheetBody(palette, wide)
         }
         panel.addView(V12SheetHead(activity, palette, activity.getString(R.string.b32_siteinfo_title),
-            activity.getString(R.string.b32_siteinfo_close), grabber = !wide, onClose = { dialog.dismiss() }))
+            activity.getString(R.string.b32_siteinfo_close), grabber = !wide, onClose = { dialog.dismiss() }, closeTarget = 48))
         val visible = android.graphics.Rect().also(activity.window.decorView::getWindowVisibleDisplayFrame)
         val available = listOf(visible.height(), dp(activity.resources.configuration.screenHeightDp))
             .filter { it > 0 }.minOrNull() ?: activity.resources.displayMetrics.heightPixels
