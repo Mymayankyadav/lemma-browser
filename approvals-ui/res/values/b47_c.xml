@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="b47c_session_pill" />
+    <item type="id" name="b47c_session_sheet" />
+    <string name="b47c_pill_label">✦ %1$s</string>
+    <string name="b47c_minutes">%1$d min</string>
+    <string name="b47c_watching">Watching · %1$s</string>
+    <string name="b47c_ending">Ending</string>
+    <plurals name="b47c_minutes_left">
+        <item quantity="one">%d minute left</item>
+        <item quantity="other">%d minutes left</item>
+    </plurals>
+    <string name="b47c_driving_description">%1$s is driving, %2$s. Take over or stop.</string>
+    <string name="b47c_watching_description">%1$s is watching, %2$s. Take over or stop.</string>
+    <string name="b47c_drive_title">Drive session</string>
+    <string name="b47c_watch_title">Watch session</string>
+    <string name="b47c_take_over">Take over</string>
+    <string name="b47c_stop">Stop</string>
+    <string name="b47c_stop_watching">Stop watching</string>
+</resources>
