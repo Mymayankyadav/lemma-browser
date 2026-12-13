@@ -12,6 +12,7 @@ import org.lemma.browser.shell.companion.CaptureDraft;
 import org.lemma.browser.shell.companion.CaptureKind;
 import org.lemma.browser.shell.companion.CaptureVideo;
 import org.lemma.browser.shell.companion.CompanionAttachment;
+import org.lemma.browser.shell.companion.CompanionAsk;
 import org.lemma.browser.shell.companion.CompanionSender;
 import org.lemma.browser.shell.companion.CompanionTab;
 import org.lemma.browser.shell.companion.CompanionTurnTab;
@@ -76,7 +77,39 @@ final class B34ContractFixture {
             "{\"kind\":\"say\",\"text\":\"Invalid quote\",\"refs\":[{\"n\":1,\"element_id\":\"pm:fixture\",\"quote\":null}]}")));
     }
 
+    static void conversationDecoder() throws Exception {
+        var expiry = Instant.parse("2026-12-14T00:00:00Z");
+        var question = new JSONObject().put("id", "ask-1").put("question", "Which lecture?")
+            .put("choices", new JSONArray(List.of("One", "Two"))).put("allow_text", true)
+            .put("expires_at", expiry.toString()).put("future_field", 1);
+        var step = new JSONObject().put("kind", "say").put("text", "Please choose")
+            .put("ask_owner", question).put("unknown", true)
+            .put("links", new JSONArray().put(new JSONObject().put("label", "Tab 2").put("tab_ref", "lecture-2")
+                .put("future_field", 1)).put(new JSONObject().put("label", "Bad")))
+            .put("refs", new JSONArray().put(new JSONObject().put("n", 1).put("element_id", "pm:fixture")).put(42));
+        var decoded = CompanionWire.INSTANCE.readConversationSay(step);
+        assertNotNull(decoded);
+        assertNotNull(decoded.getAsk());
+        assertEquals("ask-1", decoded.getAsk().getId());
+        assertEquals(List.of("One", "Two"), decoded.getAsk().getChoices());
+        assertEquals(expiry, decoded.getAsk().getExpiresAt());
+        assertTrue(decoded.getAsk().expired(expiry));
+        assertEquals(1, decoded.getLinks().size());
+        assertEquals(1, decoded.getReferences().size());
+        for (var bad : List.of(
+            new JSONObject(question.toString()).put("choices", new JSONArray(List.of("1", "2", "3", "4"))),
+            new JSONObject(question.toString()).put("question", " "),
+            new JSONObject(question.toString()).put("expires_at", "not a date"),
+            new JSONObject(question.toString()).put("allow_text", "true"))) {
+            var remaining = CompanionWire.INSTANCE.readConversationSay(new JSONObject(step.toString()).put("ask_owner", bad));
+            assertNotNull(remaining);
+            assertNull(remaining.getAsk());
+            assertEquals(1, remaining.getLinks().size());
+        }
+    }
+
     static void transport() throws Exception {
+        conversationDecoder();
         var fake = new SampleCompanion();
         fake.ownerVisibility(true);
         var sender = new CompanionSender(fake, Runnable::run, Instant::now);
@@ -121,6 +154,25 @@ final class B34ContractFixture {
             .toCompletableFuture().get(2, TimeUnit.SECONDS);
         var liveTabs = tabFake.getMessages().values().iterator().next().getJSONObject("payload").getJSONArray("tabs");
         assertEquals(handoffTabs.toString(), liveTabs.toString());
+        assertTrue(!tabFake.getMessages().values().iterator().next().getJSONObject("payload").has("answer_to"));
+        var ask = new CompanionAsk("ask-1", "Which lecture?", List.of("One", "Two"), false, Instant.now().plusSeconds(120));
+        tabSender.answer(page, ask, "One", liveAttachment, tabs, () -> true)
+            .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        var reply = tabFake.getMessages().values().stream().map(e -> e.optJSONObject("payload"))
+            .filter(e -> e.has("answer_to")).findFirst().orElseThrow();
+        assertEquals("ask-1", reply.getString("answer_to"));
+        assertEquals("One", reply.getString("text"));
+        assertEquals(0, reply.getJSONArray("capture_ids").length());
+        assertEquals(liveTabs.toString(), reply.getJSONArray("tabs").toString());
+        var beforeAuth = tabFake.getAuthorizations();
+        var beforeMessages = tabFake.getMessages().size();
+        var beforeCaptures = tabFake.getCaptureRequests().size();
+        var expired = new CompanionAsk("ask-2", "Which?", List.of("One"), false, Instant.now().minusSeconds(1));
+        assertTrue(tabSender.answer(page, expired, "One", liveAttachment, tabs, () -> true)
+            .toCompletableFuture().isCompletedExceptionally());
+        assertEquals(beforeAuth, tabFake.getAuthorizations());
+        assertEquals(beforeMessages, tabFake.getMessages().size());
+        assertEquals(beforeCaptures, tabFake.getCaptureRequests().size());
 
         CompanionAttachment attached = fake.confirm("ungrouped", 720);
         var captions = IntStream.range(0, 60).mapToObj(time ->

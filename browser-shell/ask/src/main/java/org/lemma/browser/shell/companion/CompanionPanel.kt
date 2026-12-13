@@ -556,6 +556,7 @@ internal class CompanionPanel(
 
     fun groupSummary(group: String, count: Int) {
         palette?.let { groupLine.conversationGroup(it, group, count) }
+        reflectVisibility()
     }
 
     fun hasPeekQuestion(): Boolean = v12 && lastAsk?.let { !actions.answered(it) } == true
@@ -571,7 +572,9 @@ internal class CompanionPanel(
         lastLine.text = thread.lastOrNull { it.answer != null }?.answer?.text?.lineSequence()?.firstOrNull().orEmpty()
         messages.removeAllViews()
         peekAsk.removeAllViews()
-        lastAsk = if (v12) thread.lastOrNull { it.answer != null }?.takeIf { it.answer?.ask != null } else null
+        lastAsk = if (v12) thread.lastOrNull { message ->
+            message.answer?.ask?.let { !it.expired(java.time.Instant.now()) && !actions.answered(message) } == true
+        } ?: thread.lastOrNull { it.answer != null }?.takeIf { it.answer?.ask != null } else null
         lastAsk?.let { message ->
             message.answer?.ask?.let { ask -> peekAsk.addView(askCard(message, ask, peek = true)) }
         }
@@ -662,6 +665,9 @@ internal class CompanionPanel(
         val p = palette
         val body = searchable && !showingPeek
         val questionPeek = searchable && showingPeek && hasPeekQuestion()
+        val waitingForAnswer = v12 && lastAsk?.let { message ->
+            message.answer?.ask?.let { !it.expired(java.time.Instant.now()) && !actions.answered(message) } == true
+        } == true
         peekAsk.visibility = if (questionPeek) VISIBLE else GONE
         groupLine.visibility = if (p != null && searchable && !showingPeek && groupLine.text.isNotEmpty()) VISIBLE else GONE
         // The v12 head carries Close; an unavailable page keeps it too, so the sheet can always be dismissed.
@@ -672,12 +678,12 @@ internal class CompanionPanel(
         scroll.visibility = if (body) VISIBLE else GONE
         empty.visibility = if (!searchable && !showingPeek) VISIBLE else GONE
         lastLine.visibility = if (searchable && showingPeek && lastLine.text.isNotEmpty()) VISIBLE else GONE
-        modeAction.visibility = if (body && !listening && modeAvailable && canKeep) VISIBLE else GONE
-        openChat.visibility = if (body && canOpenChat) VISIBLE else GONE
+        modeAction.visibility = if (body && !waitingForAnswer && !listening && modeAvailable && canKeep) VISIBLE else GONE
+        openChat.visibility = if (body && !waitingForAnswer && canOpenChat) VISIBLE else GONE
         statusCard.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         status.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
-        chipsScroll.visibility = if (searchable && !showingPeek && (hasChips || (p != null && contextAllowed))) VISIBLE else GONE
-        composer.visibility = if (searchable && !questionPeek && !(v12 && lastAsk?.let { actions.canAnswer(it) } == true)) VISIBLE else GONE
+        chipsScroll.visibility = if (searchable && !waitingForAnswer && !showingPeek && (hasChips || (p != null && contextAllowed))) VISIBLE else GONE
+        composer.visibility = if (searchable && !questionPeek && !waitingForAnswer) VISIBLE else GONE
         // B45: Send to Claude always reaches Claude; without Lemma's own transport it uses the hand-off link.
         send.visibility = VISIBLE
         // The earlier look keeps its legacy header text; the v12 one shows the state under the avatar.

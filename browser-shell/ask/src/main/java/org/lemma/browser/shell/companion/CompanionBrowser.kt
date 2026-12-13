@@ -1158,8 +1158,10 @@ class CompanionBrowser private constructor(
                     return
                 }
                 val active = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
-                val route = thread.liveReply?.takeIf { active != null && active.sessionId == event.sessionId &&
-                    ownerCanListen() && it.topic == thread.topic } ?: return
+                if (active == null || active.sessionId != event.sessionId || !ownerCanListen()) return
+                val route = thread.liveReply?.takeIf { it.topic == thread.topic }
+                    ?: tab?.takeIf { v12Look && answer.ask != null && it.group == event.group }
+                        ?.let { CompanionAnswerRoute(thread.topic, it, emptyMap()) } ?: return
                 if (access.refusal(route.page) != null) return
                 thread.receive(answer, route, askAttachment = if (v12Look) active else null)
                 if (route.page.group == tab?.group) refreshMessages()
@@ -1219,7 +1221,8 @@ class CompanionBrowser private constructor(
         val current = tab ?: return null
         if (!v12Look || current.group != page.group || access.refusal(current) != null || access.refusal(page) != null) return null
         return resolveConversationLink(link, current.group, sent, personalTabs(), access,
-            canReopen = { it.group == "ungrouped" && host.groupForTab == null }, canSeek = false)
+            canReopen = { original -> original.group == "ungrouped" && host.groupForTab == null &&
+                host.personalTabs == null && omnibox?.personalTabs()?.none { it.id == original.id } == true }, canSeek = false)
     }
 
     private fun openConversationLink(page: CompanionTab, link: CompanionLink, sent: List<CompanionTab>) {
@@ -1265,8 +1268,15 @@ class CompanionBrowser private constructor(
         val thread = thread(page)
         val topic = thread.topic
         val stamp = generation
-        val tabs = turnTabs(page, personalTabs(), access)
+        val availableTabs = personalTabs()
+        val tabs = turnTabs(page, availableTabs, access)
         if (tabs.count(CompanionTurnTab::active) != 1) return status(R.string.companion_send_failed)
+        val previous = thread.liveReply
+        val route = CompanionAnswerRoute(topic, page, previous?.sources.orEmpty(), tabs.mapNotNull { item ->
+            if (item.active) page.copy(title = item.title)
+            else availableTabs.singleOrNull { it.id == item.tabRef }
+        })
+        thread.liveReply = route
         thread.answeringAsks.add(ask.id)
         sending = true
         panelDraft()
@@ -1285,6 +1295,8 @@ class CompanionBrowser private constructor(
             if (failure == null) {
                 thread.answeredAsks.add(ask.id)
                 thread.messages.add(CompanionMessage(question = reply, page = page))
+            } else if (thread.liveReply == route) {
+                thread.liveReply = previous
             }
             if (stamp == generation) {
                 sending = false
@@ -1292,6 +1304,8 @@ class CompanionBrowser private constructor(
                 else status(null)
                 refreshMessages()
                 panelDraft()
+            } else if (failure == null && tab?.group == page.group) {
+                refreshMessages()
             }
         }, main)
     }

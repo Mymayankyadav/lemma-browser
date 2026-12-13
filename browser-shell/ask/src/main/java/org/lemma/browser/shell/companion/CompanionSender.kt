@@ -75,9 +75,13 @@ internal class CompanionSender(
         tabs: List<CompanionTurnTab>, stillAllowed: () -> Boolean,
     ): CompletionStage<SendResult> {
         fun allowed() = ask.accepts(reply, now()) && stillAllowed()
-        if (!allowed()) return CompletableFuture<SendResult>().apply { completeExceptionally(IllegalStateException("Question unavailable")) }
-        return sendInternal(page, reply, emptyList(), attachment, PageLabel(page.address, page.title),
-            null, tabs, ask.id, ::allowed)
+        return try {
+            check(allowed()) { "Question unavailable" }
+            sendInternal(page, reply, emptyList(), attachment, PageLabel(page.address, page.title),
+                null, tabs, ask.id, ::allowed)
+        } catch (failure: Exception) {
+            CompletableFuture<SendResult>().apply { completeExceptionally(failure) }
+        }
     }
 
     private fun sendInternal(
