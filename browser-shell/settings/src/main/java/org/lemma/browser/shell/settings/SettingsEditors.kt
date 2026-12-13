@@ -9,12 +9,15 @@ import org.lemma.browser.shell.chrome.V12Row
 import org.lemma.browser.shell.chrome.v12DialogContext
 import org.lemma.browser.shell.chrome.v12GroupHeading
 import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12IconButton
+import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.v12DialogsOn
 import org.lemma.browser.shell.chrome.v12RowBackground
 import org.lemma.browser.shell.chrome.v12Text
 import android.view.Gravity
 import android.app.Activity
 import android.app.AlertDialog
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.text.InputType
 import android.view.View
@@ -110,7 +113,7 @@ internal class SettingsEditors(
             close()
             remove()
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        show(title, body)
+        show(title, body, page = remove == null)
     }
 
     fun actions(title: String, actions: List<Pair<String, () -> Unit>>) {
@@ -187,7 +190,7 @@ internal class SettingsEditors(
         body.addView(value, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         body.addView(slider, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         body.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        show(title, body, text(R.string.b32_settings_save)) { _ ->
+        show(title, body, text(R.string.b32_settings_save), page = true) { _ ->
             save(BrowserPreferences.TextSizePercent, 50 + slider.progress * 10, title)
         }
     }
@@ -209,7 +212,7 @@ internal class SettingsEditors(
                 true
             }
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        show(title, body)
+        show(title, body, page = true)
     }
 
     fun permission(
@@ -252,7 +255,7 @@ internal class SettingsEditors(
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         populate(emptyMap())
-        val window = show(title, body)
+        val window = show(title, body, page = true)
         siteSettings?.existingExceptions(permission) { native ->
             activity.runOnUiThread {
                 if (dialog === window && window.isShowing && native.isNotEmpty()) populate(native)
@@ -318,7 +321,7 @@ internal class SettingsEditors(
                 true
             }
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        show(title, body)
+        show(title, body, page = true)
     }
 
     private fun emptyExceptions(body: LinearLayout) {
@@ -355,23 +358,26 @@ internal class SettingsEditors(
         title: String,
         body: LinearLayout,
         positive: String? = null,
+        page: Boolean = false,
         commit: ((AlertDialog) -> Unit)? = null,
     ): AlertDialog {
         close()
-        val heading = activity.settingsHeading(title, 20f).apply {
+        val fullPage = v12 && page
+        val heading = if (fullPage) detailBar(title) else activity.settingsHeading(title, 20f).apply {
             if (v12) v12Text(palette.text, 18f, 600)
             val inset = activity.settingsDp(if (v12) 16 else 24)
             setPaddingRelative(inset, activity.settingsDp(18), inset, activity.settingsDp(8))
         }
         val window = V12AlertBuilder(activity).setCustomTitle(heading).setView(ScrollView(activity).apply {
             if (v12) {
-                setBackgroundColor(palette.surface)
+                setBackgroundColor(if (fullPage) palette.page else palette.surface)
                 addView(LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     addView(v12Hairline(activity, palette))
                     addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 })
-                setPaddingRelative(activity.settingsDp(8), 0, activity.settingsDp(8), activity.settingsDp(8))
+                val inset = if (fullPage) 0 else activity.settingsDp(8)
+                setPaddingRelative(inset, 0, inset, activity.settingsDp(8))
             } else {
                 addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 setPaddingRelative(activity.settingsDp(24), 0, activity.settingsDp(24), activity.settingsDp(4))
@@ -382,7 +388,32 @@ internal class SettingsEditors(
         dialog = window
         window.setOnDismissListener { if (dialog === window) dialog = null }
         window.show()
+        if (fullPage) window.window?.apply {
+            setBackgroundDrawable(ColorDrawable(palette.page))
+            setLayout(MATCH_PARENT, MATCH_PARENT)
+        }
         return window
+    }
+
+    /** Keep the editor's existing actions and dismissal contract, but give list pages the Settings detail bar. */
+    private fun detailBar(title: String): View = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        val wide = V12Sheet.wide(activity)
+        minimumHeight = activity.settingsDp(if (wide) 64 else 56)
+        setPaddingRelative(activity.settingsDp(8), 0, activity.settingsDp(16), 0)
+        addView(v12IconButton(activity, palette, V12Icon.BACK, text(R.string.b32_settings_back)) {
+            close()
+        }, LinearLayout.LayoutParams(activity.settingsDp(48), activity.settingsDp(48)))
+        addView(activity.settingsColumn().apply {
+            addView(activity.settingsHeading(title, 17f).apply {
+                v12Text(palette.text, 17f, 600)
+                maxLines = 2
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(activity.settingsText(text(R.string.b43_browser_settings_title), 12f).apply {
+                v12Text(palette.muted, 12f)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
     }
 
     private fun editorText(label: String, size: Float) = activity.settingsText(label, size).apply {

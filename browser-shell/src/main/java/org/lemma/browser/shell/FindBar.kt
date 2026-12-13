@@ -137,7 +137,7 @@ internal class FindBar(
         })
     }
 
-    /** The status line: the platform look writes each message in full; v12 writes a count as "1 of 5". */
+    /** The status line: the platform look writes each message in full; v12 writes a count as "1/5". */
     private fun show(value: FindStatus) {
         shown = value
         val full = when (value) {
@@ -148,7 +148,7 @@ internal class FindBar(
             is FindStatus.Count -> resources.getString(R.string.find_count, value.current, value.total)
         }
         if (v12 == true && value is FindStatus.Count) {
-            status.text = resources.getString(R.string.b43_find_count_short, value.current, value.total)
+            status.text = resources.getString(R.string.b47g_find_count_short, value.current, value.total)
             // TalkBack still hears "1 of 5 matches".
             status.contentDescription = full
         } else {
@@ -200,7 +200,7 @@ internal class FindBar(
     /**
      * B43: arranges the same field, status and buttons in the platform look (the field, then the buttons, then the
      * status) or as the v12 row of frame native-find: the accent search icon, the field without an underline, the
-     * count, Previous and Next as chevrons, Find options and Close in 44 slots, and a hairline under the row.
+     * count, Previous and Next as chevrons, Find options and Close in 48 dp slots, and a hairline under the row.
      */
     private fun applyLook(on: Boolean) {
         if (v12 == on) return
