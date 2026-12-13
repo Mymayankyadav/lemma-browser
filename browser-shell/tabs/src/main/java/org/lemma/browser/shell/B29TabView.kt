@@ -343,7 +343,10 @@ class ManualTabView private constructor(
     private var newTabHooks = if (privateMode) NewTabHooks(privateTabLock = privateLock) else NewTabHooks()
     private val navigationRules = HostNavigationPolicy(resources.getString(R.string.browser_rule_unavailable))
     private val homePage = lazy {
-        NewTabPage(activity, privateMode, history, ::openOmnibox, ::openHomeLink).apply {
+        NewTabPage(activity, privateMode, history, ::openOmnibox, ::openHomeLink,
+            onPrivateTabs = if (privateMode) ::openTabSwitcher else null,
+            onPersonalTabs = if (privateMode) ({ if (!privateLocked && !closed) leavePrivate() }) else null,
+        ).apply {
             setHooks(newTabHooks)
         }
     }

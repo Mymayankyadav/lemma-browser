@@ -26,6 +26,9 @@
         <item quantity="one">%d unread item</item>
         <item quantity="other">%d unread items</item>
     </plurals>
+    <string name="b46_private_home_history">Visits in this tab stay out of your Personal history.</string>
+    <item name="b46_home_private_tabs" type="id" />
+    <item name="b46_home_personal_tabs" type="id" />
     <string name="new_tab_private_title">You’re browsing in Private</string>
     <string name="new_tab_private_history">Private visits stay out of browsing history.</string>
     <string name="new_tab_private_cookies">Cookies clear when you close all Private tabs.</string>
