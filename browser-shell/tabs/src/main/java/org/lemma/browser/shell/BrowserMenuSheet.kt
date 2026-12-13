@@ -207,7 +207,7 @@ internal class BrowserMenuSheet(
                     val checked = switchStates[action.id]
                     if (checked != null) addSwitch(action, checked, clicked)
                     else if (contextOptions && action.id == MenuIds.SearchImage && imageSearch != null) {
-                        addImageProviders(action, imageSearch!!)
+                        addImageProviders(imageSearch!!)
                     } else addV12Row(action.label, v12MenuIcon(action.id), claude = group == MenuGroup.WITH_CLAUDE ||
                         action.id in v12ClaudeMenuIds) { clicked(action) }
                 }
@@ -426,11 +426,12 @@ internal class BrowserMenuSheet(
         sizeToWindow()
     }
 
-    private fun addImageProviders(action: MenuAction, search: Pair<MenuImageSearchProvider, (MenuImageSearchProvider) -> Unit>) {
+    private fun addImageProviders(search: Pair<MenuImageSearchProvider, (MenuImageSearchProvider) -> Unit>) {
         val (preferred, select) = search
         val providers = MenuImageSearchProvider.ordered(preferred)
-        controls.addView(V12Row(activity, palette, V12Icon.CAMERA, "Search with ${preferred.label}").apply {
-            contentDescription = "${action.label} ${preferred.label}"
+        val primary = activity.getString(R.string.b46_image_search_with, preferred.label)
+        controls.addView(V12Row(activity, palette, V12Icon.CAMERA, primary).apply {
+            contentDescription = primary
             titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable = true
             setOnClickListener { select(preferred) }
