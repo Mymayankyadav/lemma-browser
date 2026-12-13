@@ -8,6 +8,16 @@ public final class B47TabsFixtureTest extends GuardedBrowserFixtureTest {
                 (activity, context, snapshot) -> B29TabFixtures.v12SearchSections(activity, getInstrumentation()));
     }
 
+    public void testV12NewTabView() throws Exception {
+        PersonalTabsFixture.withFreshV12Tabs(getInstrumentation(), this::getActivity,
+                (activity, context, snapshot) -> B29TabFixtures.v12NewTabView(activity, getInstrumentation()));
+    }
+
+    public void testV12ThumbnailAfterAppReturn() throws Exception {
+        PersonalTabsFixture.withFreshV12Tabs(getInstrumentation(), this::getActivity,
+                (activity, context, snapshot) -> B29TabFixtures.v12ThumbnailAfterAppReturn(activity, getInstrumentation()));
+    }
+
     public void testV12RecentlyClosedRestoresOriginalTab() throws Exception {
         PersonalTabsFixture.withFreshV12Tabs(getInstrumentation(), this::getActivity,
                 (activity, context, snapshot) -> B33ClosedTabFixture.restoreFromV12Search(activity, getInstrumentation()));

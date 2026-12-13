@@ -3,12 +3,14 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.app.NotificationManager
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.util.Base64
 import android.util.TypedValue
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -29,6 +31,10 @@ import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabLockView
 import org.lemma.browser.shell.TabGroupColour
 import org.lemma.browser.shell.tabs.TabDatabase
+import org.lemma.browser.shell.newtab.NewTabHooks
+import org.lemma.browser.shell.newtab.NewTabPreferences
+import org.lemma.browser.shell.newtab.NewTabReadingList
+import org.lemma.browser.shell.newtab.NewTabShortcutMode
 import org.mozilla.geckoview.GeckoView
 import java.io.File
 import java.net.InetAddress
@@ -328,6 +334,93 @@ object B29TabFixtures {
         }
     }
 
+    /** Walk 15: inspect the new tab itself, independently of the Companion/omnibox entry. */
+    @JvmStatic fun v12NewTabView(activity: MainActivity, instrumentation: Instrumentation) {
+        val mode = NewTabPreferences.shortcutMode(activity)
+        var readingOpened = 0
+        try {
+            onUi(instrumentation) {
+                NewTabPreferences.setShortcutMode(activity, NewTabShortcutMode.MY_SHORTCUTS)
+                activity.tray.setNewTabHooks(NewTabHooks(readingList = NewTabReadingList({ 2 }) { readingOpened++ }))
+            }
+            showSwitcher(activity, instrumentation)
+            onUi(instrumentation) { assertTrue(activity.findViewById<View>(R.id.tab_switcher_add).performClick()) }
+            instrumentation.waitForIdleSync()
+            onUi(instrumentation) { assertTrue(activity.tray.onBackPressed()) }
+            awaitView(activity, instrumentation, R.id.new_tab_search)
+            onUi(instrumentation) {
+                val page = activity.findViewById<View>(R.id.new_tab_layout)
+                val wide = activity.resources.configuration.screenWidthDp >= 600
+                val search = page.findViewById<TextView>(R.id.new_tab_search)
+                val expectedSearch = if (wide) R.string.b47f_wide_search else R.string.new_tab_search_hint
+                assertEquals(activity.getString(expectedSearch), search.text.toString())
+                val dp = activity.resources.displayMetrics.density
+                assertTrue("Search target is too small", search.height + 1 >= 48 * dp)
+                assertTrue("Search field exceeds the frame width", (search.parent as View).width <=
+                    (if (wide) 536 else 300) * dp + 1 || activity.resources.configuration.fontScale > 1.3f)
+                PersonalTabsFixture.assertVisibleText(page, activity.getString(
+                    if (wide) R.string.b47f_personal_space else R.string.new_tab_wordmark))
+                assertTrue(page.findViewById<View>(R.id.new_tab_shortcuts).isShown)
+                assertTrue(page.findViewById<View>(R.id.b46_new_tab_shortcut_mode).isShown)
+                val continueSection = page.findViewById<View>(R.id.new_tab_continue)
+                PersonalTabsFixture.assertVisibleText(continueSection, activity.getString(R.string.new_tab_continue_heading))
+                val reading = views(continueSection).single {
+                    it.isClickable && it.contentDescription?.toString()?.startsWith(
+                        activity.getString(R.string.new_tab_reading_list)) == true
+                }
+                assertTrue("Continue reading is not actionable", reading.performClick())
+                assertEquals(1, readingOpened)
+                assertTrue(search.performClick())
+                assertTrue(activity.findViewById<EditText>(R.id.browser_address).isShown)
+            }
+        } finally {
+            onUi(instrumentation) { NewTabPreferences.setShortcutMode(activity, mode) }
+        }
+    }
+
+    /** Walk 40: a current Gecko thumbnail, not a placeholder or a stale pre-return bitmap. */
+    @JvmStatic fun v12ThumbnailAfterAppReturn(activity: MainActivity, instrumentation: Instrumentation) =
+        FixturePages().use { pages ->
+            navigate(activity, instrumentation, pages.origin + "/preview-before")
+            awaitTitle(activity, instrumentation, "B47 preview before")
+            showSwitcher(activity, instrumentation)
+            awaitCondition { onUi(instrumentation) { thumbnailMatches(activity, Color.rgb(22, 122, 81)) } }
+            onUi(instrumentation) { assertTrue(tabCards(activity).single().performClick()) }
+
+            navigate(activity, instrumentation, pages.origin + "/preview-after")
+            awaitTitle(activity, instrumentation, "B47 preview after")
+            awaitCondition { onUi(instrumentation) { activity.hasWindowFocus() } }
+            onUi(instrumentation) { activity.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            awaitCondition {
+                onUi(instrumentation) { !activity.hasWindowFocus() } &&
+                    instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString() == "com.android.settings"
+            }
+            // Return from a real different application, as in the walk. Input is sent by UiAutomation.
+            instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").use { }
+            awaitCondition { onUi(instrumentation) { activity.hasWindowFocus() } }
+            awaitTitle(activity, instrumentation, "B47 preview after")
+            showSwitcher(activity, instrumentation)
+            awaitCondition { onUi(instrumentation) { thumbnailMatches(activity, Color.rgb(178, 76, 48)) } }
+            onUi(instrumentation) {
+                assertFalse("The old document remained in the switcher", thumbnailMatches(activity, Color.rgb(22, 122, 81)))
+            }
+        }
+
+    private fun thumbnailMatches(activity: MainActivity, expected: Int): Boolean {
+        val preview = activity.findViewById<ImageView>(R.id.b47f_tab_preview) ?: return false
+        val frame = (preview.drawable as? BitmapDrawable)?.bitmap ?: return false
+        if (!preview.isShown || frame.isRecycled || frame.width == 0 || frame.height == 0) return false
+        var matching = 0
+        for (y in 1..8) for (x in 1..8) {
+            val pixel = frame.getPixel(x * (frame.width - 1) / 9, y * (frame.height - 1) / 9)
+            if (Color.alpha(pixel) == 255 &&
+                kotlin.math.abs(Color.red(pixel) - Color.red(expected)) <= 12 &&
+                kotlin.math.abs(Color.green(pixel) - Color.green(expected)) <= 12 &&
+                kotlin.math.abs(Color.blue(pixel) - Color.blue(expected)) <= 12) matching++
+        }
+        return matching >= 48
+    }
+
     private fun createGroup(activity: MainActivity, instrumentation: Instrumentation, pinTabs: Boolean): List<Any> {
         showSwitcher(activity, instrumentation)
         onUi(instrumentation) { activity.findViewById<View>(R.id.tab_switcher_add).performClick() }
@@ -576,6 +669,8 @@ object B29TabFixtures {
                         "/first" -> FIRST
                         "/second" -> SECOND
                         "/media" -> MEDIA
+                        "/preview-before" -> PREVIEW_BEFORE
+                        "/preview-after" -> PREVIEW_AFTER
                         else -> null
                     }
                     val body = if (icon) Base64.decode(ICON_PNG, Base64.DEFAULT)
@@ -592,6 +687,12 @@ object B29TabFixtures {
         override fun close() { closed = true; listener.close(); server.join(1_000) }
     }
 
+    private const val PREVIEW_BEFORE = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>B47 preview before</title><style>html,body{background:#167a51;color:white;min-height:100%}</style>
+        <h1>Before</h1>"""
+    private const val PREVIEW_AFTER = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>B47 preview after</title><style>html,body{background:#b24c30;color:white;min-height:100%}</style>
+        <h1>After</h1>"""
     private const val GROUP_NAME = "Fixture study"
     private const val MEDIA = """<!doctype html><meta charset="utf-8">
         <title>Fixture browser media</title><button>Play fixture audio</button>
