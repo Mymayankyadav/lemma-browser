@@ -1138,6 +1138,7 @@ class DriveChrome(
         val interval = when {
             enableAt != null && now < enableAt -> minOf(100L, enableAt - now)
             approval != null || passkeySheet != null || tracking -> 100L
+            pillDelay != null -> pillDelay
             else -> 1_000L
         }
         if (isAttachedToWindow) ticker = scheduler.after(minOf(interval, pillDelay ?: interval)) {
