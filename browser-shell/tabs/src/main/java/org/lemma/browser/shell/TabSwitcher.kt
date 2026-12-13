@@ -46,7 +46,6 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.TabSwitcherIcon.*
-import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12SheetDialog
 import org.lemma.browser.shell.chrome.v12Hairline
 

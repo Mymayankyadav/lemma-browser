@@ -85,8 +85,8 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
             // m05: inset panel, no grabber or divider below its title.
             head.getChildAt(1).visibility = View.GONE
             head.close.layoutParams = head.close.layoutParams.apply {
-                width = context.miniPx(48)
-                height = context.miniPx(48)
+                this.width = context.miniPx(48)
+                this.height = context.miniPx(48)
             }
             val maxScroll = (activity.resources.displayMetrics.heightPixels * 55 / 100 -
                 context.miniPx(V12Sheet.HEAD)).coerceAtLeast(context.miniPx(48))
