@@ -31,8 +31,12 @@ internal class BrowserLibrary(
     fun show(page: LibraryPage, fromHistory: Boolean = false) {
         close()
         screen = when (page) {
-            LibraryPage.BOOKMARKS -> BookmarksScreen(activity, history, openHere, openGroup)
-            LibraryPage.READING_LIST -> ReadingListScreen(activity, history, downloads, currentPage, openHere)
+            LibraryPage.BOOKMARKS -> BookmarksScreen(activity, history, openHere, openGroup, currentPage) {
+                show(LibraryPage.READING_LIST)
+            }
+            LibraryPage.READING_LIST -> ReadingListScreen(activity, history, downloads, currentPage, openHere) {
+                show(LibraryPage.BOOKMARKS)
+            }
             LibraryPage.HISTORY -> HistoryScreen(activity, history, openHere, openTabs, openPrivate) {
                 show(LibraryPage.DELETE_BROWSING_DATA, fromHistory = true)
             }
