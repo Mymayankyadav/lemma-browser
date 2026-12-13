@@ -24,10 +24,13 @@ import org.lemma.browser.approvals.LemmaColors
 import org.lemma.browser.core.R as CoreR
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Size
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.v12IconButton
+import org.lemma.browser.shell.chrome.v12Switch
 import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.features.BrowserContentOverlay
 import org.lemma.browser.shell.features.BrowserUndoSnackbar
@@ -74,8 +77,10 @@ internal class MemoryPages(
         /** B43 VP05: the v12 detail bar over the pages while v12 is on (frames native-browsing-memories, -memory-*). */
         private val v12 = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity).v12Look
         private val palette = V12Tokens.palette(activity)
+        private val wide = V12Sheet.wide(activity)
+        private var resultNotice: Int? = null
         private val barTitle = TextView(activity).apply {
-            v12Text(palette.text, 17f, 600)
+            v12Text(palette.text, if (wide) 20f else 17f, 600)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
@@ -90,10 +95,9 @@ internal class MemoryPages(
         private fun v12Bar() = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(palette.page)
-            val wide = V12Sheet.wide(activity)
-            minimumHeight = dp(if (wide) 64 else 56)
+            minimumHeight = dp(if (wide) V12Size.FOCUS_BAR_WIDE else V12Size.FOCUS_BAR_PHONE)
             setPaddingRelative(dp(if (wide) 24 else 8), 0, dp(if (wide) 14 else 8), 0)
-            addView(barBack, LinearLayout.LayoutParams(dp(V12Sheet.SLOT), dp(V12Sheet.SLOT)))
+            addView(barBack, LinearLayout.LayoutParams(dp(48), dp(48)))
             addView(stack().apply {
                 addView(barTitle, LinearLayout.LayoutParams(MATCH, WRAP))
                 addView(TextView(activity).apply {
@@ -110,6 +114,11 @@ internal class MemoryPages(
                 showError()
                 if (session === this) session = null
                 return
+            }
+            if (v12) {
+                root.setBackgroundColor(palette.page)
+                val inset = dp(if (wide) 32 else 16)
+                content.setPadding(inset, inset, inset, dp(80))
             }
             if (v12) root.addView(stack().apply {
                 addView(v12Bar(), LinearLayout.LayoutParams(MATCH, WRAP))
@@ -136,7 +145,12 @@ internal class MemoryPages(
 
         private fun renderInbox(state: MemoryInboxState) {
             page(R.string.memory_browsing, activity.getString(R.string.memory_intro))
-            content.place(button(R.string.memory_categories) { categories(state.categories) }, 8, WRAP)
+            val categoryButton = button(R.string.memory_categories) { categories(state.categories) }
+            if (v12) categoryButton.addGlyph(V12Icon.FILTER)
+            paneAction(categoryButton)
+            if (v12) resultNotice?.let { label ->
+                content.place(notice(label, V12Icon.CHECK), 20)
+            }
             val drafts = state.visibleDrafts
             if (drafts.isNotEmpty()) {
                 val heading = row()
@@ -145,7 +159,12 @@ internal class MemoryPages(
                 content.place(heading, 28)
                 drafts.forEach { draft -> content.place(suggestion(draft), 12) }
             } else if (state.kept.isEmpty()) {
-                content.place(body(activity.getString(R.string.memory_empty), 14f, colors.textSecondary), 28)
+                content.place(body(activity.getString(R.string.memory_empty), 14f, colors.textSecondary).apply {
+                    if (v12) {
+                        boxPadding(16, 16)
+                        background = shape(palette.surface.toLong(), 16, palette.border.toLong())
+                    }
+                }, 28)
             }
             if (state.kept.isNotEmpty()) {
                 content.place(section(R.string.memory_saved_memories), 28)
@@ -156,7 +175,8 @@ internal class MemoryPages(
                 }
                 content.place(saved, 16)
             }
-            val privacy = body(activity.getString(R.string.memory_private_notice), 14f, colors.textSecondary).apply {
+            val privacy = if (v12) notice(R.string.memory_private_notice, V12Icon.SHIELD)
+            else body(activity.getString(R.string.memory_private_notice), 14f, colors.textSecondary).apply {
                 boxPadding(14, 12)
                 background = shape(colors.surfaceMuted, 12)
             }
@@ -168,12 +188,14 @@ internal class MemoryPages(
             place(categoryTag(draft.category), width = WRAP)
             place(body(draft.text, 17f, colors.textPrimary, strong = true), 16)
             place(body(activity.getText(R.string.memory_reason), 14f, colors.textSecondary), 6)
-            place(button(R.string.memory_review_suggestion, primary = true) { detail(draft, false) }, 16, WRAP)
+            place(button(R.string.memory_review_suggestion, primary = true) { detail(draft, false) }.apply {
+                if (v12) addGlyph(V12Icon.CHEVRON_RIGHT, palette.onAccent)
+            }, 16, WRAP)
         }
 
         private fun savedRow(memory: BrowsingMemory) = row().apply {
             boxPadding(12, 10)
-            minimumHeight = dp(64)
+            minimumHeight = dp(if (v12) 56 else 64)
             background = ripple(null, 12)
             addView(categoryIcon(memory.category))
             addView(stack().apply {
@@ -189,8 +211,13 @@ internal class MemoryPages(
         private fun detail(memory: BrowsingMemory, saved: Boolean) {
             showPane(if (saved) R.string.memory_saved_memory else R.string.memory_review_title,
                 activity.getString(R.string.memory_from_personal, label(memory.category)))
-            content.place(button(R.string.memory_all, plain = true, action = ::showInbox), 8, WRAP)
-            val details = card().apply { boxPadding(16, 16) }
+            paneAction(button(R.string.memory_all, plain = true, action = ::showInbox).apply {
+                if (v12) addGlyph(V12Icon.ARROW_LEFT, palette.muted)
+            })
+            val details = card().apply {
+                val inset = if (v12 && wide) 24 else 16
+                boxPadding(inset, inset)
+            }
             details.place(row().apply {
                 addView(categoryIcon(memory.category))
                 addView(categoryTag(memory.category), LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) })
@@ -207,26 +234,30 @@ internal class MemoryPages(
                     setText(memory.text)
                     setTextColor(colors.textPrimary.toInt())
                     setTextSize(16f)
-                    minimumHeight = dp(84)
+                    minimumHeight = dp(if (v12) 78 else 84)
                     gravity = Gravity.TOP or Gravity.START
                     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     filters = arrayOf(InputFilter.LengthFilter(512))
                     importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
                     imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                     boxPadding(12, 12)
-                    background = shape(colors.surfaceRaised, 10, colors.textTertiary)
+                    background = if (v12) shape(palette.surface.toLong(), 8, palette.muted.toLong())
+                    else shape(colors.surfaceRaised, 10, colors.textTertiary)
                     details.place(this, 4)
                 }
             }
             details.place(stack().apply {
-                boxPadding(12, 12)
-                background = shape(colors.surfaceMuted, 12, colors.borderSubtle)
+                if (!v12 || saved) {
+                    boxPadding(12, 12)
+                    background = if (v12) shape(palette.sunken.toLong(), 12, palette.border.toLong())
+                    else shape(colors.surfaceMuted, 12, colors.borderSubtle)
+                }
                 place(body(activity.getString(R.string.memory_why), 16f, colors.textPrimary, strong = true))
                 place(body(activity.getText(R.string.memory_reason), 14f, colors.textSecondary), 6)
             }, 16)
             if (editor != null) {
                 val buttons = row()
-                buttons.addView(button(R.string.memory_keep_full, primary = true) {
+                buttons.addView(button(if (v12) R.string.memory_keep else R.string.memory_keep_full, primary = true) {
                     val text = editor.text.toString().trim()
                     if (text.isBlank()) {
                         editor.error = activity.getString(R.string.memory_enter_text)
@@ -234,16 +265,21 @@ internal class MemoryPages(
                         hideKeyboard()
                         change { inbox.keepForUndo(memory.id, text) }
                     }
+                }.apply {
+                    if (v12) contentDescription = activity.getText(R.string.memory_keep_full)
                 }, LinearLayout.LayoutParams(0, WRAP, 1f))
                 buttons.addView(button(R.string.memory_reject) {
                     hideKeyboard()
                     change { inbox.rejectForUndo(memory.id) }
                 }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
+                if (v12) buttons.addView(button(android.R.string.cancel, plain = true, action = ::showInbox),
+                    LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
                 details.place(buttons, 16)
-                details.place(button(android.R.string.cancel, plain = true, action = ::showInbox), 8, WRAP)
+                if (!v12) details.place(button(android.R.string.cancel, plain = true, action = ::showInbox), 8, WRAP)
             } else {
                 details.place(button(R.string.memory_remove) { change { inbox.removeForUndo(memory.id) } }.apply {
                     contentDescription = activity.getText(R.string.memory_remove_accessibility)
+                    if (v12) addGlyph(V12Icon.TRASH)
                 }, 16, WRAP)
             }
             content.place(details, 28)
@@ -252,33 +288,47 @@ internal class MemoryPages(
         private fun categories(selected: Set<MemoryCategory>) {
             showPane(R.string.memory_categories, activity.getString(R.string.memory_categories_intro))
             val chosen = selected.toMutableSet()
-            val rows = card()
-            MemoryCategory.entries.forEachIndexed { index, category ->
-                if (index != 0) rows.place(divider())
-                rows.place(row().apply {
-                    boxPadding(12, 8)
-                    minimumHeight = dp(56)
-                    addView(categoryIcon(category))
-                    addView(stack().apply {
-                        setPaddingRelative(dp(12), 0, dp(12), 0)
-                        place(body(label(category), 16f, colors.textPrimary, strong = true))
-                        place(body(activity.getString(description(category)), 12f, colors.textTertiary), 2)
-                    }, LinearLayout.LayoutParams(0, WRAP, 1f))
-                    val toggle = Switch(activity).apply {
-                        isChecked = category in chosen
-                        contentDescription = label(category)
-                        minHeight = dp(48)
-                        trackTintList = switchColors(colors.actionBg, colors.surfaceTrack)
-                        thumbTintList = switchColors(colors.textOnAction, colors.textTertiary)
-                        setOnCheckedChangeListener { _, checked ->
-                            if (checked) chosen.add(category) else chosen.remove(category)
+            if (v12) {
+                val columns = if (wide) 3 else 2
+                MemoryCategory.entries.chunked(columns).forEachIndexed { rowIndex, group ->
+                    content.place(row().apply {
+                        gravity = Gravity.TOP
+                        group.forEachIndexed { index, category ->
+                            addView(categoryTile(category, chosen), LinearLayout.LayoutParams(0, WRAP, 1f).apply {
+                                if (index != 0) marginStart = dp(8)
+                            })
                         }
-                    }
-                    addView(toggle)
-                    setOnClickListener { if (!busy) toggle.toggle() }
-                })
+                    }, if (rowIndex == 0) 20 else 8)
+                }
+            } else {
+                val rows = card()
+                MemoryCategory.entries.forEachIndexed { index, category ->
+                    if (index != 0) rows.place(divider())
+                    rows.place(row().apply {
+                        boxPadding(12, 8)
+                        minimumHeight = dp(56)
+                        addView(categoryIcon(category))
+                        addView(stack().apply {
+                            setPaddingRelative(dp(12), 0, dp(12), 0)
+                            place(body(label(category), 16f, colors.textPrimary, strong = true))
+                            place(body(activity.getString(description(category)), 12f, colors.textTertiary), 2)
+                        }, LinearLayout.LayoutParams(0, WRAP, 1f))
+                        val toggle = Switch(activity).apply {
+                            isChecked = category in chosen
+                            contentDescription = label(category)
+                            minHeight = dp(48)
+                            trackTintList = switchColors(colors.actionBg, colors.surfaceTrack)
+                            thumbTintList = switchColors(colors.textOnAction, colors.textTertiary)
+                            setOnCheckedChangeListener { _, checked ->
+                                if (checked) chosen.add(category) else chosen.remove(category)
+                            }
+                        }
+                        addView(toggle)
+                        setOnClickListener { if (!busy) toggle.toggle() }
+                    })
+                }
+                content.place(rows, 20)
             }
-            content.place(rows, 20)
             content.place(row().apply {
                 addView(button(R.string.memory_save_categories, primary = true) {
                     val categories = chosen.toSet()
@@ -289,13 +339,70 @@ internal class MemoryPages(
                         if (session !== this@Session || !root.isShowing) return@run
                         if (result.isSuccess) showInbox() else showError()
                     }
-                }, LinearLayout.LayoutParams(0, WRAP, 1f))
+                }.apply { if (v12) addGlyph(V12Icon.CHECK, palette.onAccent) }, LinearLayout.LayoutParams(0, WRAP, 1f))
                 addView(button(android.R.string.cancel, plain = true, action = ::showInbox),
                     LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
             }, 16)
         }
 
+        private fun categoryTile(category: MemoryCategory, chosen: MutableSet<MemoryCategory>) = stack().apply {
+            boxPadding(12, 8)
+            minimumHeight = dp(96)
+            fun paint(checked: Boolean) {
+                background = shape((if (checked) palette.accentSoft else palette.surface).toLong(),
+                    12, (if (checked) palette.accent else palette.border).toLong())
+            }
+            val toggle = Switch(activity).apply {
+                isChecked = category in chosen
+                contentDescription = label(category)
+                minimumHeight = dp(48)
+                minimumWidth = dp(48)
+                v12Switch(palette)
+            }
+            paint(toggle.isChecked)
+            place(row().apply {
+                val icon = categoryIcon(category)
+                icon.layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+                addView(icon)
+                addView(View(activity), LinearLayout.LayoutParams(0, 0, 1f))
+                addView(toggle)
+            })
+            place(body(label(category), 16f, colors.textPrimary, strong = true))
+            place(body(activity.getString(description(category)), 12f, colors.textTertiary), 2)
+            toggle.setOnCheckedChangeListener { _, checked ->
+                if (checked) chosen.add(category) else chosen.remove(category)
+                paint(checked)
+            }
+            setOnClickListener { if (!busy) toggle.toggle() }
+        }
+
+        /** Tablet places subtitle and action on one line; phone stacks them. */
+        private fun paneAction(action: View) {
+            if (v12 && wide) {
+                val subtitle = content.getChildAt(content.childCount - 1)
+                content.removeView(subtitle)
+                content.place(row().apply {
+                    addView(subtitle, LinearLayout.LayoutParams(0, WRAP, 1f))
+                    addView(action, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(16) })
+                })
+            } else content.place(action, 8, WRAP)
+        }
+
+        private fun notice(label: Int, icon: V12Icon) = body(activity.getText(label), 14f, colors.textSecondary).apply {
+            boxPadding(14, 12)
+            background = shape(palette.sunken.toLong(), 12)
+            addGlyph(icon, palette.accent)
+        }
+
+        private fun TextView.addGlyph(icon: V12Icon, ink: Int = palette.text) {
+            val glyph = V12IconDrawable(activity, icon, ink, dp(16))
+            glyph.setBounds(0, 0, glyph.intrinsicWidth, glyph.intrinsicHeight)
+            setCompoundDrawablesRelative(glyph, null, null, null)
+            compoundDrawablePadding = dp(8)
+        }
+
         private fun showPane(title: Int, subtitle: CharSequence) {
+            resultNotice = null
             undo.dismiss()
             onInbox = false
             revision++
@@ -308,7 +415,7 @@ internal class MemoryPages(
             // In v12 the bar carries the title (spec: a heading that only repeats the bar title is hidden).
             if (v12) {
                 barTitle.text = activity.getString(title)
-                barBack.contentDescription = activity.getString(if (onInbox) R.string.memory_close else R.string.library_back)
+                barBack.contentDescription = activity.getString(if (onInbox) R.string.b47i_back_browser else R.string.b47i_back_memories)
             }
             if (!v12) content.place(row().apply {
                 addView(body(activity.getString(title), 34f, colors.textPrimary).apply {
@@ -344,11 +451,17 @@ internal class MemoryPages(
                     showError()
                     return@run
                 }
+                if (v12) resultNotice = when (change) {
+                    is MemoryChange.Kept -> R.string.b47i_memory_kept
+                    is MemoryChange.Rejected -> R.string.b47i_suggestion_removed
+                    is MemoryChange.Removed -> R.string.b47i_memory_removed
+                }
                 showInbox()
                 undo.show(root, colors, activity.getText(if (change is MemoryChange.Kept) R.string.memory_kept else R.string.memory_removed),
                     onUndo = {
                         BrowserMemoryRuntime.run({ inbox.undo(change) }) { undone ->
                             if (session === this && root.isShowing) {
+                                resultNotice = null
                                 if (!undone.getOrDefault(false)) showError()
                                 if (onInbox) showInbox()
                             }
@@ -361,6 +474,7 @@ internal class MemoryPages(
         private fun commit(change: MemoryChange, sink: KeptMemorySink?) {
             BrowserMemoryRuntime.run({ inbox.commit(change, sink) }) { result ->
                 if (!result.getOrDefault(false) && !activity.isFinishing && !activity.isDestroyed) {
+                    resultNotice = null
                     showError()
                     if (session === this && root.isShowing && onInbox) showInbox()
                 }
@@ -378,11 +492,14 @@ internal class MemoryPages(
 
         private fun row() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
 
-        private fun card() = stack().apply { background = shape(colors.surfaceRaised, 16, colors.borderSubtle) }
+        private fun card() = stack().apply {
+            background = if (v12) shape(palette.surface.toLong(), 16, palette.border.toLong())
+            else shape(colors.surfaceRaised, 16, colors.borderSubtle)
+        }
 
         private fun divider() = View(activity).apply {
             layoutParams = LinearLayout.LayoutParams(MATCH, dp(1))
-            setBackgroundColor(colors.borderSubtle.toInt())
+            setBackgroundColor(if (v12) palette.hairline else colors.borderSubtle.toInt())
         }
 
         private fun section(text: Int) = body(activity.getString(text), 17f, colors.textPrimary, strong = true).apply {
@@ -394,6 +511,7 @@ internal class MemoryPages(
             textSize = size
             typeface = resources.getFont(if (strong) CoreR.font.lemma_drive_body_semibold else CoreR.font.lemma_drive_body_regular)
             setTextColor(ink.toInt())
+            if (v12) v12Text(ink.toInt(), size, if (strong) 600 else 400)
         }
 
         private fun categoryIcon(category: MemoryCategory): TextView {
@@ -415,7 +533,8 @@ internal class MemoryPages(
 
         private fun tag(text: String) = body(text, 12f, colors.selectionFg, strong = true).apply {
             boxPadding(8, 4)
-            background = shape(colors.selectionSubtle, 8)
+            background = if (v12) shape(palette.accentSoft.toLong(), 6) else shape(colors.selectionSubtle, 8)
+            if (v12) setTextColor(palette.accentInk)
         }
 
         private fun button(text: Int, primary: Boolean = false, plain: Boolean = false, action: () -> Unit) = Button(activity).apply {
@@ -437,6 +556,16 @@ internal class MemoryPages(
             background = ripple(fill, 12)
             boxPadding(16, 8)
             setTextColor((if (primary) colors.textOnAction else colors.textPrimary).toInt())
+            if (v12) {
+                val face = when {
+                    primary -> shape(palette.accent.toLong(), 8)
+                    plain -> null
+                    else -> shape(palette.surface.toLong(), 8, palette.border.toLong())
+                }
+                background = ripple(face, 8)
+                v12Text(if (primary) palette.onAccent else if (plain) palette.muted else palette.text, 14f, 600)
+                boxPadding(12, 8)
+            }
             setOnClickListener { if (!busy) action() }
         }
 
