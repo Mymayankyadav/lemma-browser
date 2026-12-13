@@ -64,7 +64,7 @@ internal class SettingsEditors(
 
     private fun confirmAutoplayReload(apply: () -> Unit) {
         val body = activity.settingsColumn().apply {
-            addView(activity.settingsText(text(R.string.b32_autoplay_reload_message), 16f))
+            addView(editorText(text(R.string.b32_autoplay_reload_message), 16f))
         }
         show(text(R.string.b32_autoplay_reload_title), body, text(R.string.b32_autoplay_apply_reload)) {
             close()
@@ -122,9 +122,9 @@ internal class SettingsEditors(
             minimumHeight = activity.settingsDp(48)
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
-        body.addView(activity.settingsText(text(label), 16f).apply { labelFor = entry.id })
+        body.addView(editorText(text(label), 16f).apply { labelFor = entry.id })
         body.addView(entry, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val invalid = activity.settingsText(text(error), 14f).apply {
+        val invalid = editorText(text(error), 14f).apply {
             visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -147,8 +147,8 @@ internal class SettingsEditors(
 
     fun textSize(title: String) {
         val body = activity.settingsColumn()
-        val value = activity.settingsText("", 16f)
-        val preview = activity.settingsText(text(R.string.b32_settings_text_preview), 16f)
+        val value = editorText("", 16f)
+        val preview = editorText(text(R.string.b32_settings_text_preview), 16f)
         val initial = preferences[BrowserPreferences.TextSizePercent]
         val slider = SeekBar(activity).apply {
             contentDescription = title
@@ -308,7 +308,7 @@ internal class SettingsEditors(
     }
 
     private fun emptyExceptions(body: LinearLayout) {
-        body.addView(activity.settingsText(text(R.string.b32_settings_no_exceptions), 14f).apply {
+        body.addView(editorText(text(R.string.b32_settings_no_exceptions), 14f).apply {
             setPaddingRelative(0, activity.settingsDp(12), 0, activity.settingsDp(12))
         })
     }
@@ -347,6 +347,10 @@ internal class SettingsEditors(
         window.setOnDismissListener { if (dialog === window) dialog = null }
         window.show()
         return window
+    }
+
+    private fun editorText(label: String, size: Float) = activity.settingsText(label, size).apply {
+        if (v12DialogsOn(activity)) v12Text(V12Tokens.palette(activity).text, size)
     }
 
     private fun text(id: Int, vararg arguments: Any): String =

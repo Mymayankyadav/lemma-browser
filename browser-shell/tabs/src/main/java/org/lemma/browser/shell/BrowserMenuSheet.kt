@@ -183,6 +183,8 @@ internal class BrowserMenuSheet(
         if (actions.isEmpty()) addInformation(activity.getString(R.string.browser_menu_empty))
         if (tablet) return addTabletActions(actions, switchStates, clicked)
         addGroupedActions(actions, switchStates, canGoForward, clicked)
+        // Context sheets are shown before their actions arrive; measure again with the rows present.
+        if (contextOptions && dialog.isShowing) sizeToWindow()
     }
 
     private fun addGroupedActions(
