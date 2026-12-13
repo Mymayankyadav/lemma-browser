@@ -653,12 +653,23 @@ class ManualTabView private constructor(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (hasWindowFocus && !closed) pageTools.onHostFocus()
+        if (hasWindowFocus && !closed) {
+            pageTools.onHostFocus()
+            resumeAttachedPage()
+        }
+    }
+
+    /** B45: coming back to the browser re-activates its page and refreshes the tab thumbnails that were taken black. */
+    private fun resumeAttachedPage() {
+        val page = attached ?: return
+        page.reactivate()
+        if (switcherOpen) uiHandler.postDelayed({ if (!closed) capturePreview(attached) }, 500L)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE) attached?.invalidateMenuActions()
+        else if (!closed) resumeAttachedPage()
     }
 
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
@@ -1144,6 +1155,7 @@ class ManualTabView private constructor(
                 lastForegroundTabId = page.tabId
             }
             renderPage(page)
+            page.reactivate()
         }
         updateToolbar()
         if (privateMode) onSystemOwnerReady()
@@ -3073,7 +3085,20 @@ class ManualTabView private constructor(
             if (retained) {
                 cancelOwnerInteraction()
                 (browser?.view as? GeckoView)?.session?.setActive(false)
+            } else {
+                // B45: Undo (or any other end of retention) brings the page back; an inactive session paints nothing.
+                reactivate()
             }
+        }
+
+        /**
+         * B45: the page the owner is looking at must be an active Gecko session. A session left inactive (retained for
+         * Undo) or one whose surface was lost while the app was in the background shows a black area until reload.
+         */
+        fun reactivate() {
+            if (closed || released || retainedForUndo) return
+            val session = (browser?.view as? GeckoView)?.session ?: return
+            if (session.isOpen) session.setActive(true)
         }
 
         fun cancelSiteInteraction() {
@@ -3608,7 +3633,7 @@ class ManualTabView private constructor(
     private fun canRenderThumbnails(): Boolean =
         !closed && (!privateMode || (!privateLocked && canRenderPrivateThumbnails()))
 
-    private fun capturePreview(page: Page?) {
+    private fun capturePreview(page: Page?, retries: Int = 2) {
         val id = page?.tabId ?: return
         if (!canRenderThumbnails() || page.released || !page.painted) return
         if (page.navigation.atNativeHome || page.failure != null) return
@@ -3620,6 +3645,10 @@ class ManualTabView private constructor(
                 if (frame != null) {
                     if (!canRenderThumbnails() || page.released || generation != page.previewGeneration) {
                         frame.recycle()
+                    } else if (frame.isUncomposed()) {
+                        // B45: a frame taken before the compositor painted is black; it would stay as the thumbnail.
+                        frame.recycle()
+                        if (retries > 0) uiHandler.postDelayed({ if (!closed) capturePreview(page, retries - 1) }, 400L)
                     } else {
                         val scale = minOf(1f, PREVIEW_WIDTH.toFloat() / frame.width, PREVIEW_HEIGHT.toFloat() / frame.height)
                         val width = (frame.width * scale).toInt().coerceAtLeast(1)
