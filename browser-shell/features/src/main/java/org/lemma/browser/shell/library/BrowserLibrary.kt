@@ -25,6 +25,7 @@ internal class BrowserLibrary(
     private val regeneratePdf: (String, (Result<InputStream>) -> Unit) -> Unit,
     private val downloadContext: (String) -> GeckoSession?,
     private val navigationRules: BrowserNavigationRules,
+    private val openNewTab: (() -> Unit)? = null,
 ) : AutoCloseable {
     private var screen: LibraryScreen? = null
 
@@ -39,7 +40,7 @@ internal class BrowserLibrary(
             }
             LibraryPage.HISTORY -> HistoryScreen(activity, history, openHere, openTabs, openPrivate) {
                 show(LibraryPage.DELETE_BROWSING_DATA, fromHistory = true)
-            }
+            }.apply { this.openNewTab = this@BrowserLibrary.openNewTab }
             LibraryPage.DOWNLOADS -> DownloadsScreen(activity, downloads, reader, regeneratePdf, downloadContext, navigationRules)
             LibraryPage.DELETE_BROWSING_DATA -> ClearBrowsingDataScreen(activity, clearData::clearData,
                 if (fromHistory) ({ show(LibraryPage.HISTORY) }) else null)
