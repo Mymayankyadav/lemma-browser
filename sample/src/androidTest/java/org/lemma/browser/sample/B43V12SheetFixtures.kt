@@ -196,7 +196,22 @@ object B43V12SheetFixtures {
                 assertColor("The sheet is the v12 surface", tokens.surface, pixel(body, dp(activity, 200), dp(activity, 28)))
                 val icons = descendants(sheet).filterIsInstance<ImageButton>().filter(View::isShown).toList()
                 assertTrue("The icon row is missing", icons.size >= 4)
+                assertEquals("The R19 icon row, in order", listOf("Forward", "Reload", "Bookmark", "Download page"),
+                    icons.map { it.contentDescription.toString() })
                 icons.forEach { target(it, null) }
+                if (activity.resources.configuration.screenWidthDp > 700) {
+                    near("The tablet menu width", 280, body.width, activity)
+                    val anchor = activity.findViewById<View>(R.id.browser_menu)
+                    val anchorPosition = IntArray(2).also(anchor::getLocationOnScreen)
+                    val popupPosition = IntArray(2).also(body::getLocationOnScreen)
+                    val tolerance = dp(activity, 8)
+                    assertTrue("The tablet overflow is not horizontally anchored to the menu button",
+                        anchorPosition[0] + anchor.width >= popupPosition[0] - tolerance &&
+                            anchorPosition[0] <= popupPosition[0] + body.width + tolerance)
+                    assertTrue("The tablet overflow is not adjacent to the menu button",
+                        abs(popupPosition[1] - (anchorPosition[1] + anchor.height)) <= tolerance ||
+                            abs(popupPosition[1] + body.height - anchorPosition[1]) <= tolerance)
+                }
                 val forward = icons.single { it.contentDescription?.toString() == "Forward" }
                 assertFalse("Forward must be disabled on a page with no forward history", forward.isEnabled)
                 val rows = descendants(sheet).filter { it.isShown && it.isClickable && it !is ImageButton }.toList()
