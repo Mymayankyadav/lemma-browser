@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
+    <string name="library_history_page_recent">Recent visits</string>
     <string name="library_history_newer">Newer visits</string>
     <string name="library_history_older">Older visits</string>
     <string name="library_history_page">History page %1$d</string>

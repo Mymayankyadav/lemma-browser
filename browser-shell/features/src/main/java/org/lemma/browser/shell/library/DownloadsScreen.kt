@@ -10,6 +10,7 @@ import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12Chip
 import org.lemma.browser.shell.features.DownloadCategory
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
@@ -38,7 +39,7 @@ internal class DownloadsScreen(
 
     override fun shown() {
         if (v12) {
-            filter.v12Button(palette, V12ButtonKind.OUTLINED)
+            filter.v12Chip(palette, false)
             controls.addView(filter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = ui.dp(16)

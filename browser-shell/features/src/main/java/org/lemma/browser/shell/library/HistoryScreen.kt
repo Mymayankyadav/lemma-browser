@@ -48,6 +48,20 @@ internal class HistoryScreen(
             newer.v12Button(palette, V12ButtonKind.QUIET)
             older.v12Button(palette, V12ButtonKind.QUIET)
         }
+        if (v12) {
+            // B46: frame native-history: "Recent visits" with the outlined Clear history button at the end.
+            controls.addView(LinearLayout(ui).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPaddingRelative(ui.dp(16), ui.dp(8), ui.dp(16), 0)
+                addView(ui.libraryText(14f, secondary = true).apply {
+                    text = ui.getString(R.string.library_history_page_recent)
+                    v12Text(palette.muted, 14f)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.libraryButton(ui.getString(R.string.library_clear_data)) { clearData() }.apply {
+                    v12Button(palette, V12ButtonKind.OUTLINED)
+                })
+            })
+        }
         controls.addView(pageLabel)
         controls.addView(LinearLayout(ui).apply {
             addView(newer, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
