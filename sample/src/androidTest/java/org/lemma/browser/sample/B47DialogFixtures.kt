@@ -2,6 +2,8 @@
 package org.lemma.browser.sample
 
 import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -33,7 +35,10 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
         val field = awaitValue("Find query") { activity.findViewById<EditText>(R.id.find_query)?.takeIf { it.isShown } }
         onMain {
             val page = descendants(view).filterIsInstance<GeckoView>().first { it.isShown }
-            assertTrue(screenY(field) < screenY(page))
+            junit.framework.Assert.assertTrue(screenY(field) < screenY(page))
+            val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+            val bar = (field.parent as View).parent as View
+            junit.framework.Assert.assertEquals(if (night) 0xFF30302E.toInt() else 0xFFFAF9F5.toInt(), (bar.background as ColorDrawable).color)
             field.setText("orchid")
         }
         val full = activity.getString(R.string.find_count, 1, 3)
@@ -42,8 +47,8 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
                 .firstOrNull { it.contentDescription?.toString() == full }
         }
         onMain {
-            assertEquals("1/3", status.text.toString())
-            assertEquals(full, status.contentDescription.toString())
+            junit.framework.Assert.assertEquals("1/3", status.text.toString())
+            junit.framework.Assert.assertEquals(full, status.contentDescription.toString())
             for (id in listOf(R.string.find_previous, R.string.find_next, R.string.page_find_options, R.string.close_find)) {
                 target(named(field.parent as View, activity.getString(id)))
             }
@@ -53,17 +58,23 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
             val page = descendants(view).filterIsInstance<GeckoView>().first { it.isShown }
             field.takeIf { screenY(it) >= screenY(page) + page.height }
         }
-        onMain { named(field.parent as View, activity.getString(R.string.close_find)).performClick() }
+        onMain { prefs.v12Look = false }
+        awaitValue("Legacy find field restored") { field.takeIf { it.background != null } }
+        onMain {
+            junit.framework.Assert.assertEquals(full, status.text.toString())
+            junit.framework.Assert.assertNull(status.contentDescription)
+            junit.framework.Assert.assertTrue(named(field.parent as View, activity.getString(R.string.close_find)).performClick())
+        }
         awaitValue("Find closed") { true.takeIf { activity.findViewById<View>(R.id.find_query) == null } }
     }
 
     fun testSiteInformationRealOriginAndDisclosure() = withPages { activity, _, server, _ ->
-        onMain { assertTrue(activity.findViewById<View>(R.id.browser_site_chip).performClick()) }
+        onMain { junit.framework.Assert.assertTrue(activity.findViewById<View>(R.id.browser_site_chip).performClick()) }
         val head = awaitValue("Site information") { dialogText(activity.getString(R.string.b32_siteinfo_title)) }
         val root = head.rootView
         onMain {
-            assertTrue(descendants(root).filterIsInstance<TextView>().any { it.text.toString() == server.origin })
-            assertTrue(descendants(root).filterIsInstance<TextView>().any {
+            junit.framework.Assert.assertTrue(descendants(root).filterIsInstance<TextView>().any { it.text.toString() == server.origin })
+            junit.framework.Assert.assertTrue(descendants(root).filterIsInstance<TextView>().any {
                 it.text.toString() == activity.getString(R.string.b32_siteinfo_connection_insecure)
             })
             if (activity.resources.configuration.screenWidthDp > 700) {
@@ -71,8 +82,8 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
                     it.isShown && it.isClickable && it.contentDescription?.toString()
                         ?.startsWith(activity.getString(R.string.b32_siteinfo_permissions)) == true
                 }
-                assertTrue(descendants(root).filterIsInstance<android.widget.Switch>().none { it.isShown })
-                assertTrue(disclosure.performClick())
+                junit.framework.Assert.assertTrue(descendants(root).filterIsInstance<android.widget.Switch>().none { it.isShown })
+                junit.framework.Assert.assertTrue(disclosure.performClick())
             }
         }
         val camera = awaitValue("Camera permission row") {
@@ -82,8 +93,11 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
         }
         onMain {
             target(camera)
-            assertNull(camera.thumbDrawable)
-            named(root, activity.getString(R.string.b32_siteinfo_close)).performClick()
+            junit.framework.Assert.assertNull(camera.thumbDrawable)
+            if (Build.VERSION.SDK_INT >= 30) junit.framework.Assert.assertFalse(camera.stateDescription.isNullOrBlank())
+            val close = named(root, activity.getString(R.string.b32_siteinfo_close))
+            target(close)
+            junit.framework.Assert.assertTrue(close.performClick())
         }
     }
 
@@ -95,16 +109,22 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
         val restricted = listOf(R.string.library_cookies_and_sites, R.string.library_cache, R.string.library_site_permissions)
         fun checks() = descendants(root).filterIsInstance<CheckBox>().toList()
         onMain {
-            named(root, activity.getString(R.string.b43_close))
-            assertEquals(6, checks().size)
+            target(named(root, activity.getString(R.string.b43_close)))
+            val delete = named(root, activity.getString(R.string.library_delete_data)) as TextView
+            junit.framework.Assert.assertEquals(activity.getString(R.string.library_delete), delete.text.toString())
+            target(delete)
+            junit.framework.Assert.assertTrue(descendants(root).filterIsInstance<TextView>().any {
+                it.text.toString() == activity.getString(R.string.b47g_clear_all_time_note)
+            })
+            junit.framework.Assert.assertEquals(6, checks().size)
             for (id in restricted) {
                 val box = checks().first { it.text.toString().startsWith(activity.getString(id)) }
-                assertFalse(box.isEnabled)
-                assertFalse(box.isChecked)
+                junit.framework.Assert.assertFalse(box.isEnabled)
+                junit.framework.Assert.assertFalse(box.isChecked)
             }
             val label = activity.getString(R.string.library_label_value, activity.getString(R.string.library_time_range),
                 activity.getString(R.string.library_last_15_minutes))
-            assertTrue(named(root, label).performClick())
+            junit.framework.Assert.assertTrue(named(root, label).performClick())
         }
         val choices = awaitValue("Time range chooser") {
             windows().flatMap { descendants(it) }.filterIsInstance<ListView>().firstOrNull { it.isShown }
@@ -120,14 +140,14 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
                 checks().any { it.text.toString() == activity.getString(id) && it.isEnabled }
             } }
         }
-        onMain { named(root, activity.getString(R.string.b43_close)).performClick() }
+        onMain { junit.framework.Assert.assertTrue(named(root, activity.getString(R.string.b43_close)).performClick()) }
     }
 
     fun testSettingsChoiceDetailBar() = withPages { activity, _, _, prefs ->
         val position = prefs.addressBarPosition
         onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
         val menu = awaitValue("Browser menu") { panel(R.id.browser_menu_sheet) }
-        onMain { assertTrue(named(menu, "Settings").performClick()) }
+        onMain { junit.framework.Assert.assertTrue(named(menu, "Settings").performClick()) }
         val settings = awaitValue("Browser settings") {
             windows().flatMap { descendants(it) }.filterIsInstance<BrowserSettingsView>().firstOrNull { it.isShown }
         }
@@ -137,7 +157,7 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
             descendants(settings).filterIsInstance<TextView>().firstOrNull { it.isShown && it.text.toString() == title }
                 ?.let { label -> generateSequence(label as View) { it.parent as? View }.firstOrNull { it.isClickable } }
         }
-        onMain { assertTrue(row.performClick()) }
+        onMain { junit.framework.Assert.assertTrue(row.performClick()) }
         val bar = awaitValue("Settings detail title") {
             windows().flatMap { descendants(it) }.filterIsInstance<TextView>().firstOrNull {
                 it.isShown && it.text.toString() == title &&
@@ -146,14 +166,14 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
         }
         onMain {
             val root = bar.rootView
-            assertTrue(descendants(root).filterIsInstance<TextView>().any {
+            junit.framework.Assert.assertTrue(descendants(root).filterIsInstance<TextView>().any {
                 it.text.toString() == activity.getString(R.string.b43_browser_settings_title)
             })
-            assertTrue(descendants(root).filterIsInstance<RadioButton>().count { it.isShown } >= 2)
+            junit.framework.Assert.assertTrue(descendants(root).filterIsInstance<RadioButton>().count { it.isShown } >= 2)
             val back = named(root, activity.getString(R.string.b32_settings_back))
             target(back)
-            assertTrue(back.performClick())
-            assertEquals(position, prefs.addressBarPosition)
+            junit.framework.Assert.assertTrue(back.performClick())
+            junit.framework.Assert.assertEquals(position, prefs.addressBarPosition)
         }
     }
 
@@ -198,14 +218,14 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
     }
 
     private fun openMenu(activity: MainActivity, action: Int) {
-        onMain { assertTrue(activity.findViewById<View>(R.id.browser_menu).performClick()) }
+        onMain { junit.framework.Assert.assertTrue(activity.findViewById<View>(R.id.browser_menu).performClick()) }
         val menu = awaitValue("Browser menu") { panel(R.id.browser_menu_sheet) }
-        onMain { assertTrue(named(menu, activity.getString(action)).performClick()) }
+        onMain { junit.framework.Assert.assertTrue(named(menu, activity.getString(action)).performClick()) }
     }
 
     private fun target(view: View) {
         val size = (48 * view.resources.displayMetrics.density).toInt()
-        assertTrue("Touch target is at least 48dp", view.width >= size && view.height >= size)
+        junit.framework.Assert.assertTrue("Touch target is at least 48dp", view.width >= size && view.height >= size)
     }
 
     private fun named(root: View, label: String): View =
