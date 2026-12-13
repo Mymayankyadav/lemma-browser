@@ -429,6 +429,17 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
         MenuAction(slot.id, group, slot.label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }
     }.distinctBy { it.label.trim().lowercase() }
 
+    /** R19/v9-b08: apply the frame's selection order only for the v12 selection surface.
+     * Other targets and the public, legacy one-argument API retain their registry order.
+     * The existing selection renderer uses the same V12SelectionBar order.
+     */
+    internal fun actions(context: MenuContext, v12Look: Boolean): List<MenuAction> {
+        val offered = actions(context)
+        if (!v12Look || context.target != MenuTarget.SELECTION) return offered
+        val byId = offered.associateBy(MenuAction::id)
+        return V12SelectionBar.order(offered.map(MenuAction::id)).mapNotNull(byId::get)
+    }
+
     fun isAvailable(id: String, context: MenuContext): Boolean =
         slots(context.target).firstOrNull { it.id == id }?.let { resolve(it, context) } != null
 
