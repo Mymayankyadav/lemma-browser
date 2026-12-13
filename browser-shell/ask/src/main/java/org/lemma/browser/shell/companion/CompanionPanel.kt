@@ -168,6 +168,12 @@ internal class CompanionPanel(
         orientation = VERTICAL
         setPadding(context.dp(12), 0, context.dp(12), context.dp(4))
     }
+    private val visibilityHint = TextView(context).apply {
+        gravity = Gravity.CENTER
+        setPadding(context.dp(20), context.dp(20), context.dp(20), context.dp(12))
+        visibility = GONE
+    }
+    private var threadEmpty = true
     private val scroll = ScrollView(context).apply { addView(messages) }
     /** B45: what the sheet shows instead of an empty body when this page cannot be asked about. */
     private val emptyIcon = ImageView(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
@@ -333,12 +339,15 @@ internal class CompanionPanel(
             avatar.setTextColor(p.accentInk)
             avatar.typeface = v12Typeface(600)
             avatar.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(p.accentSoft) }
-            state.v12Text(p.muted, 13f, 500)
+            state.v12Text(p.text, 14f, 600)
+            visibilityHint.v12Text(p.muted, 14f)
             lastLine.v12Text(p.muted, 12f)
             stop.v12Button(p, V12ButtonKind.OUTLINED)
             stop.setPaddingRelative(context.dp(14), 0, context.dp(14), 0)
             stop.minimumHeight = context.dp(48)
             more.minimumHeight = context.dp(48)
+            header.removeView(stop)
+            header.addView(stop)
             more.text = ""
             more.setCompoundDrawablesRelativeWithIntrinsicBounds(
                 V12IconDrawable(context, V12Icon.MORE, p.text, context.v12Px(22)), null, null, null)
@@ -383,6 +392,8 @@ internal class CompanionPanel(
             groupLine.visibility = GONE
             stop.minimumHeight = context.dp(44)
             more.minimumHeight = context.dp(44)
+            header.removeView(more)
+            header.addView(more)
             stop.text = context.getString(R.string.companion_stop)
             more.text = "⋯"
             more.setCompoundDrawables(null, null, null, null)
@@ -571,6 +582,8 @@ internal class CompanionPanel(
         notesAvailable = notes
         lastLine.text = thread.lastOrNull { it.answer != null }?.answer?.text?.lineSequence()?.firstOrNull().orEmpty()
         messages.removeAllViews()
+        threadEmpty = thread.isEmpty()
+        if (v12 && threadEmpty) messages.addView(visibilityHint)
         peekAsk.removeAllViews()
         lastAsk = if (v12) thread.lastOrNull { message ->
             message.answer?.ask?.let { !it.expired(java.time.Instant.now()) && !actions.answered(message) } == true
@@ -664,6 +677,11 @@ internal class CompanionPanel(
     private fun reflectVisibility() {
         val p = palette
         val body = searchable && !showingPeek
+        visibilityHint.visibility = if (v12 && body && threadEmpty && status.text.isEmpty()) VISIBLE else GONE
+        if (visibilityHint.visibility == VISIBLE) {
+            val copy = context.getString(conversationVisibilityCopy(listening))
+            if (visibilityHint.text.toString() != copy) visibilityHint.text = copy
+        }
         val questionPeek = searchable && showingPeek && hasPeekQuestion()
         val waitingForAnswer = v12 && lastAsk?.let { message ->
             message.answer?.ask?.let { !it.expired(java.time.Instant.now()) && !actions.answered(message) } == true
@@ -678,9 +696,9 @@ internal class CompanionPanel(
         scroll.visibility = if (body) VISIBLE else GONE
         empty.visibility = if (!searchable && !showingPeek) VISIBLE else GONE
         lastLine.visibility = if (searchable && showingPeek && lastLine.text.isNotEmpty()) VISIBLE else GONE
-        modeAction.visibility = if (body && !waitingForAnswer && !listening && modeAvailable && canKeep) VISIBLE else GONE
+        modeAction.visibility = if (!v12 && body && !waitingForAnswer && !listening && modeAvailable && canKeep) VISIBLE else GONE
         openChat.visibility = if (body && !waitingForAnswer && canOpenChat) VISIBLE else GONE
-        statusCard.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
+        statusCard.visibility = if (!questionPeek && !showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         status.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         chipsScroll.visibility = if (searchable && !waitingForAnswer && !showingPeek && (hasChips || (p != null && contextAllowed))) VISIBLE else GONE
         composer.visibility = if (searchable && !questionPeek && !waitingForAnswer) VISIBLE else GONE

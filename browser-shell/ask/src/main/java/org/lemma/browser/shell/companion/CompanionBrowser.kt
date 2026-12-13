@@ -1436,10 +1436,26 @@ class CompanionBrowser private constructor(
                     })
                 }
             }
+            chooser?.dismiss()
+            val thread = thread(page)
+            val listening = thread.presence.current(Instant.now()) is CompanionPresence.Listening
+            val dialog = companionOverflow(activity, entries, listening,
+                keepEnabled = listening || host.transport != null && !localDrafts.handOff && !sending && !preparing) { checked ->
+                syncPage(refreshGroups = true)
+                if (closed || !expanded || tab != page || access.refusal(page) != null) return@companionOverflow
+                if (checked) keepHere()
+                else {
+                    stopGroup(page.group)
+                    refreshHeader()
+                }
+            }
             marks?.showingCompanionMenu = true
-            choose(activity.getString(R.string.b45_menu_title), entries.map { it.first }, onDismiss = {
+            dialog.setOnDismissListener {
+                if (chooser === dialog) chooser = null
                 marks?.showingCompanionMenu = false
-            }, icons = entries.map { null }) { index -> entries[index].second() }
+            }
+            chooser = dialog
+            dialog.show()
             return
         }
         val menu = PopupMenu(activity, anchor)
@@ -1537,11 +1553,16 @@ class CompanionBrowser private constructor(
         val messages = page?.let { thread(it).messagesFor(it) }.orEmpty()
         panel.messages(messages, host.makeCard != null || browser.menuHost.makeCard != null, host.saveToNotes != null)
         if (v12Look && page != null) {
-            val name = runCatching { groupStore?.load()?.groups?.firstOrNull { it.id == page.group }?.name }.getOrNull()
-                ?: activity.getString(R.string.b47e_ungrouped)
-            panel.groupSummary(name, (personalTabs().filter { it.group == page.group }.map { it.id } + page.id).distinct().size)
+            refreshGroupSummary(page)
             if (expanded && sheetHeight == SheetHeight.PEEK) layoutPanel()
         }
+    }
+
+    private fun refreshGroupSummary(page: CompanionTab) {
+        val name = runCatching { groupStore?.load()?.groups?.firstOrNull { it.id == page.group }?.name }.getOrNull()
+            ?: activity.getString(R.string.b47e_ungrouped)
+        val count = (personalTabs().filter { it.group == page.group }.map { it.id } + page.id).distinct().size
+        panel.groupSummary(name, count)
     }
 
     private fun panelChips() { panel.chips(chips, previewPhotos = localDrafts.handOff) }
