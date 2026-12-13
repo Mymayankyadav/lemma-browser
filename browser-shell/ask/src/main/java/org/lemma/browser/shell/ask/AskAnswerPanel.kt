@@ -248,9 +248,9 @@ internal class V12PinnedAnswersPage(
     private val onUnpin: (AskSayAnswer) -> Unit,
     private val onDismiss: () -> Unit,
 ) {
-    private val palette = V12Tokens.palette(activity)
+    private val palette: V12Palette = V12Tokens.palette(activity)
     private val wide = activity.resources.configuration.screenWidthDp > 700
-    private val overlay = BrowserContentOverlay(activity, onBack = ::dismiss, onDismiss = onDismiss)
+    private val overlay: BrowserContentOverlay = BrowserContentOverlay(activity, onBack = ::dismiss, onDismiss = onDismiss)
     private val content = column()
     private val rows = column()
     private var answers: List<AskSayAnswer> = emptyList()
@@ -284,7 +284,7 @@ internal class V12PinnedAnswersPage(
         return true
     }
 
-    fun dismiss() = overlay.dismiss()
+    fun dismiss(): Unit { overlay.dismiss() }
 
     /** Re-render after a successful store operation; preserve an active search where possible. */
     fun render(snapshot: List<AskSayAnswer>, justPinned: Boolean = false) {
@@ -295,6 +295,7 @@ internal class V12PinnedAnswersPage(
         val inset = px(if (wide) 32 else 16)
         content.setPadding(inset, inset, inset, px(32))
         if (snapshot.isEmpty()) {
+            rows.removeAllViews()
             content.addView(ImageView(activity).apply {
                 setImageResource(R.drawable.b47i_pins_empty)
                 scaleType = ImageView.ScaleType.FIT_CENTER
