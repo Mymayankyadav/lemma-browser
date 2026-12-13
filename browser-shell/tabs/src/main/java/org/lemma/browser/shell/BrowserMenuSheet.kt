@@ -34,6 +34,7 @@ import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12SheetHead
 import org.lemma.browser.shell.chrome.V12Size
 import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Chip
 import org.lemma.browser.shell.chrome.v12GroupHeading
 import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.v12IconButton
@@ -60,6 +61,8 @@ internal class BrowserMenuSheet(
 
     /** B44 (#88): copies the page address for the wide Menu's Copy link tile; null when the page has none. */
     var copyLink: (() -> Unit)? = null
+    // The owner supplies the same page-stamped search action used by the provider chooser.
+    var imageSearch: Pair<MenuImageSearchProvider, (MenuImageSearchProvider) -> Unit>? = null
     val bookmarkState = MenuBookmarkState()
     private var expanded = false
     private var bookmark: ImageButton? = null
@@ -203,7 +206,9 @@ internal class BrowserMenuSheet(
                 rows.forEach { action ->
                     val checked = switchStates[action.id]
                     if (checked != null) addSwitch(action, checked, clicked)
-                    else addV12Row(action.label, v12MenuIcon(action.id), claude = group == MenuGroup.WITH_CLAUDE ||
+                    else if (contextOptions && action.id == MenuIds.SearchImage && imageSearch != null) {
+                        addImageProviders(action, imageSearch!!)
+                    } else addV12Row(action.label, v12MenuIcon(action.id), claude = group == MenuGroup.WITH_CLAUDE ||
                         action.id in v12ClaudeMenuIds) { clicked(action) }
                 }
             } else {
@@ -419,6 +424,35 @@ internal class BrowserMenuSheet(
             rotation = if (value) 0f else 180f
         }
         sizeToWindow()
+    }
+
+    private fun addImageProviders(action: MenuAction, search: Pair<MenuImageSearchProvider, (MenuImageSearchProvider) -> Unit>) {
+        val (preferred, select) = search
+        val providers = MenuImageSearchProvider.ordered(preferred)
+        controls.addView(V12Row(activity, palette, V12Icon.CAMERA, "Search with ${preferred.label}").apply {
+            contentDescription = "${action.label} ${preferred.label}"
+            titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isFocusable = true
+            setOnClickListener { select(preferred) }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        controls.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(LinearLayout(activity).apply {
+                setPaddingRelative(activity.v12Px(V12Sheet.INSET + V12Sheet.ROW_ICON + V12Sheet.ROW_ICON_GAP), 0,
+                    activity.v12Px(V12Sheet.INSET), 0)
+                providers.drop(1).forEach { provider ->
+                    addView(Button(activity).apply {
+                        text = provider.label
+                        v12Chip(palette, on = false)
+                        minimumHeight = activity.v12Px(48)
+                        minHeight = activity.v12Px(48)
+                        minimumWidth = activity.v12Px(48)
+                        minWidth = activity.v12Px(48)
+                        setOnClickListener { select(provider) }
+                    }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = activity.v12Px(8) })
+                }
+            }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
     /** B43: a v12 row (22 icon, 15 text); the Claude rows draw their icon in the info ink as in the frames. */
