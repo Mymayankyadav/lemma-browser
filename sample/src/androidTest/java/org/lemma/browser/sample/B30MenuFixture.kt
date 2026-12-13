@@ -606,6 +606,14 @@ object B30MenuFixture {
             check(rows.map { it.spokenLabel() } == expected) { "Incorrect $title order: ${rows.map { it.spokenLabel() }}" }
             val minimum = (48 * activity.resources.displayMetrics.density).roundToInt()
             check(rows.all { it.width >= minimum && it.height >= minimum }) { "$title has a target below 48dp" }
+            val headLabels = listOf(activity.getString(ShellR.string.browser_menu_close),
+                activity.getString(ShellR.string.browser_menu_expand))
+            val headActions = (sheet.parent as View).descendants().filter {
+                it.isShown && it.isClickable && it.spokenLabel() in headLabels
+            }.toList()
+            check(headActions.size == headLabels.size && headActions.all { it.width >= minimum && it.height >= minimum }) {
+                "$title has a header target below 48dp"
+            }
         }
     }
 
@@ -668,6 +676,20 @@ object B30MenuFixture {
             assertFirstPage(sheet)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             await("second Back dismissing the v12 menu") {
+                instrumentation.onUi { findNativePanel(id) == null && activity.hasWindowFocus() }.takeIf { it }
+            }
+            instrumentation.onUi {
+                preferences.v12Look = false
+                check(activity.findViewById<View>(ShellR.id.browser_menu).performClick())
+            }
+            val legacy = currentSheet()
+            instrumentation.onUi {
+                check(legacy.descendants().any { it.isShown && it.isClickable && it.spokenLabel() == "Let Claude drive" }) {
+                    "Flag-off overflow lost the registered Drive action"
+                }
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("legacy menu dismissing") {
                 instrumentation.onUi { findNativePanel(id) == null && activity.hasWindowFocus() }.takeIf { it }
             }
         } finally {
