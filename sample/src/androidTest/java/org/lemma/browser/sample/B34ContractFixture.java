@@ -152,6 +152,14 @@ final class B34ContractFixture {
         ((CompanionPanel) view).messages(List.of(), false, false);
     }
 
+    static void conversationSide(ViewGroup view, boolean tablet) {
+        ((CompanionPanel) view).setSide(tablet);
+    }
+
+    static int conversationInk(Context context) {
+        return V12Tokens.INSTANCE.palette(context).getText();
+    }
+
     static void conversationPeek(ViewGroup view, boolean peek) {
         ((CompanionPanel) view).resize(peek);
     }

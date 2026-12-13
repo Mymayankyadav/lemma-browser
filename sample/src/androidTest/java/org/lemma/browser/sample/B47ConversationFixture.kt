@@ -73,12 +73,13 @@ object B47ConversationFixture {
             for (night in listOf(false, true)) for (tablet in listOf(false, true)) {
                 val config = Configuration(base.resources.configuration).apply {
                     uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
-                        if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+                        (if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO)
                     smallestScreenWidthDp = if (tablet) 800 else 390
                 }
                 val context = base.createConfigurationContext(config)
                 val events = mutableListOf<String>()
                 val panel = B34ContractFixture.conversationPanel(context) { events.add(it) }
+                B34ContractFixture.conversationSide(panel, tablet)
                 fun visible(root: View = panel): List<View> =
                     if (root.visibility != View.VISIBLE) emptyList() else listOf(root) +
                         if (root is ViewGroup) (0 until root.childCount).flatMap { visible(root.getChildAt(it)) } else emptyList()
@@ -87,14 +88,17 @@ object B47ConversationFixture {
                 B34ContractFixture.conversationEmpty(panel)
                 B34ContractFixture.conversationHeader(panel, false)
                 check(has(context.getString(R.string.companion_handoff)))
+                check(panel.findViewById<TextView>(R.id.companion_state).currentTextColor == B34ContractFixture.conversationInk(context))
                 check(has(context.getString(R.string.b47e_group_tabs, "Study group", 2)))
                 check(has(context.getString(R.string.b47e_visible_handoff)))
                 check(!has(context.getString(R.string.companion_keep)))
                 val off = B34ContractFixture.conversationKeepSwitch(context, false, true) { events.add("keep:$it") }
-                check(!off.isChecked && off.performClick())
+                check(!off.isChecked)
+                off.performClick()
                 check(events.last() == "keep:true")
                 val on = B34ContractFixture.conversationKeepSwitch(context, true, true) { events.add("keep:$it") }
-                check(on.isChecked && on.performClick())
+                check(on.isChecked)
+                on.performClick()
                 check(events.last() == "keep:false")
                 B34ContractFixture.conversationHeader(panel, true)
                 check(has(context.getString(R.string.companion_listening, 12)))
@@ -130,6 +134,17 @@ object B47ConversationFixture {
                 B34ContractFixture.conversationPeek(panel, false)
                 check(has("Compare plans") && has("Which lecture?"))
             }
+            preferences.v12Look = false
+            val legacy = B34ContractFixture.conversationPanel(base) { }
+            B34ContractFixture.conversationEmpty(legacy)
+            B34ContractFixture.conversationHeader(legacy, false)
+            fun legacyVisible(root: View): List<View> =
+                if (root.visibility != View.VISIBLE) emptyList() else listOf(root) +
+                    if (root is ViewGroup) (0 until root.childCount).flatMap { legacyVisible(root.getChildAt(it)) } else emptyList()
+            val labels = legacyVisible(legacy).filterIsInstance<TextView>().map { it.text.toString() }
+            check(base.getString(R.string.companion_keep) in labels)
+            check(base.getString(R.string.b47e_visible_handoff) !in labels)
+            check(base.getString(R.string.b47e_group_tabs, "Study group", 2) !in labels)
         } finally { preferences.v12Look = old }
     }
 }

@@ -336,9 +336,9 @@ internal class CompanionPanel(
         }
         avatar.visibility = if (p == null) GONE else VISIBLE
         if (p != null) {
-            avatar.setTextColor(p.accentInk)
+            avatar.setTextColor(p.onAccent)
             avatar.typeface = v12Typeface(600)
-            avatar.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(p.accentSoft) }
+            avatar.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(p.info) }
             state.v12Text(p.text, 14f, 600)
             visibilityHint.v12Text(p.muted, 14f)
             lastLine.v12Text(p.muted, 12f)
@@ -632,7 +632,7 @@ internal class CompanionPanel(
                        sent: List<CompanionTab>) {
         val p = palette
         if (p != null) messages.addView(text(12f).apply {
-            v12Text(p.accentInk, 12f, 600)
+            v12Text(p.info, 12f, 600)
             text = context.getString(R.string.b45_claude)
             setPadding(context.dp(4), context.dp(14), 0, context.dp(2))
         })

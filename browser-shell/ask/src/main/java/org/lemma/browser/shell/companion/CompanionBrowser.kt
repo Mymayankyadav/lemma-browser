@@ -83,7 +83,7 @@ class CompanionBrowser private constructor(
     private val io = Executors.newSingleThreadExecutor()
     private val ruleEngine = RuleEngine(RuleDefaults.bundled())
     private val access = CompanionAccess(ruleEngine::requestable, host.askOffForSite)
-    private val v12Look = BrowserChromePreferences(activity).v12Look
+    private val v12Look get() = BrowserChromePreferences(activity).v12Look
     private val pins = PinnedAnswers(activity.applicationContext)
     private val handOffs = CompanionHandOffStore(activity.applicationContext)
     private val pinningHandOffs = mutableSetOf<PendingHandOff>()
