@@ -4,4 +4,18 @@
     <string name="b47h_history_empty_detail">Personal history is empty. Private visits never appear in this list.</string>
     <item type="id" name="b47h_empty_artwork" />
     <item type="id" name="b47h_empty_card" />
+    <string name="b47h_bookmark_save_title">Save bookmark</string>
+    <string name="b47h_bookmark_save_instruction">Choose where to keep this page.</string>
+    <string name="b47h_bookmark_edit_instruction">Update the saved name, address or folder.</string>
+    <string name="b47h_bookmark_name">Name</string>
+    <string name="b47h_bookmark_address">Address</string>
+    <string name="b47h_bookmark_folder">Folder</string>
+    <string name="b47h_bookmark_save_changes">Save changes</string>
+    <string name="b47h_recent_visits">Recent visits in Personal</string>
+    <string name="b47h_clear_history">Clear history</string>
+    <string name="b47h_clear_history_title">Clear browsing history</string>
+    <string name="b47h_clear_history_detail">Clear your Personal visits on this device. Open tabs, bookmarks and downloaded files stay available.</string>
+    <string name="b47h_clear_personal_history">Clear Personal history</string>
+    <string name="b47h_all_visits">All visits</string>
+    <string name="b47h_open_new_tab">Open new tab</string>
 </resources>
