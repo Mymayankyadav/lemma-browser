@@ -28,4 +28,6 @@
     <string name="b47h_timeout_detail">Check your connection and try loading the page again.</string>
     <item type="id" name="b47h_pdf_preview_root" />
     <item type="id" name="b47h_pdf_page_image" />
+    <string name="b47h_crashed_title">This tab crashed</string>
+    <string name="b47h_crashed_detail">Try opening the page again.</string>
 </resources>
