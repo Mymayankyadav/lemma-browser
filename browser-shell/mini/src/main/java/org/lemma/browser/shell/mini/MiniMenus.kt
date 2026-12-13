@@ -14,6 +14,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.CheckedTextView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.R
@@ -21,7 +23,8 @@ import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12RowBackground
-import org.lemma.browser.shell.chrome.v12SheetDialog
+import org.lemma.browser.shell.chrome.V12SheetHead
+import org.lemma.browser.shell.chrome.v12SheetWindow
 import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
@@ -30,7 +33,12 @@ internal data class MiniMenuItem(
     val checked: Boolean? = null,
     val icon: V12Icon? = null,
     val action: () -> Unit,
-)
+) {
+    var enabled = true
+    var segments: List<MiniMenuItem> = emptyList()
+    var symbol: MiniSymbol? = null
+    var accessibilityLabel: CharSequence? = null
+}
 
 internal data class MiniAccessibilityAction(val id: Int, val label: Int, val run: () -> Unit)
 
@@ -65,18 +73,75 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
         val activity = context as? Activity
         if (mainMenu && activity != null && BrowserChromePreferences(activity).v12Look) {
             val palette = V12Tokens.palette(activity)
-            val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             val secure = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
-            val dialog = v12SheetDialog(activity, palette, activity.getString(R.string.mini_browser),
-                activity.getString(R.string.b43_close), content, secure = secure, panel = V12Sheet.MENU_WIDTH)
-            for (item in items) content.addView(row(item) {
-                dialog.dismiss()
-                if (canUse()) item.action()
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            val dialog = Dialog(activity)
+            dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+            val content = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, 0, context.miniPx(8))
+            }
+            val head = V12SheetHead(activity, palette, activity.getString(R.string.mini_browser),
+                activity.getString(R.string.b43_close), grabber = false, onClose = dialog::dismiss)
+            // m05: inset panel, no grabber or divider below its title.
+            head.getChildAt(1).visibility = View.GONE
+            head.close.layoutParams = head.close.layoutParams.apply {
+                width = context.miniPx(48)
+                height = context.miniPx(48)
+            }
+            val maxScroll = (activity.resources.displayMetrics.heightPixels * 55 / 100 -
+                context.miniPx(V12Sheet.HEAD)).coerceAtLeast(context.miniPx(48))
+            val scroll = object : ScrollView(activity) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maxScroll
+                        else minOf(maxScroll, MeasureSpec.getSize(heightMeasureSpec))
+                    super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+                }
+            }.apply { addView(content) }
+            dialog.setContentView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = context.miniBackground(palette.surface, 12, palette.border)
+                clipToOutline = true
+                addView(head)
+                addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT))
+            })
+            for (item in items) {
+                val view = if (item.segments.isEmpty()) row(item) {
+                    dialog.dismiss()
+                    if (canUse() && item.enabled) item.action()
+                } else segment(item.segments) { choice ->
+                    dialog.dismiss()
+                    if (canUse()) choice.action()
+                }
+                content.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    if (item.segments.isNotEmpty()) {
+                        marginStart = context.miniPx(12)
+                        marginEnd = context.miniPx(12)
+                        topMargin = context.miniPx(4)
+                        bottomMargin = context.miniPx(4)
+                    }
+                })
+            }
+            dialog.v12SheetWindow(activity, V12Sheet.wide(activity), secure)
+            dialog.setCanceledOnTouchOutside(true)
             if (reducedMotion) dialog.window?.setWindowAnimations(0)
             sheet = dialog
             dialog.setOnDismissListener { if (sheet === dialog) sheet = null }
             dialog.show()
+            dialog.window?.apply {
+                val wide = V12Sheet.wide(activity)
+                val available = activity.window.decorView.width.takeIf { it > 0 }
+                    ?: activity.resources.displayMetrics.widthPixels
+                val panelWidth = minOf(context.miniPx(if (wide) V12Sheet.MENU_WIDTH else 348),
+                    (available - context.miniPx(if (wide) 32 else 42)).coerceAtLeast(1))
+                setGravity(Gravity.BOTTOM or Gravity.END)
+                attributes = attributes.apply {
+                    x = context.miniPx(if (wide) 16 else 12)
+                    y = 0
+                }
+                setLayout(panelWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
             return
         }
         val list = LinearLayout(context).apply {
@@ -105,6 +170,30 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
         window.showAsDropDown(anchor, 0, 0, Gravity.END)
     }
 
+    private fun segment(items: List<MiniMenuItem>, choose: (MiniMenuItem) -> Unit): RadioGroup {
+        val palette = V12Tokens.palette(context)
+        return RadioGroup(context).apply {
+            orientation = RadioGroup.HORIZONTAL
+            background = context.miniBackground(palette.sunken, 8)
+            for (item in items) {
+                addView(RadioButton(context).apply {
+                    id = View.generateViewId()
+                    buttonDrawable = null
+                    text = item.label
+                    contentDescription = item.accessibilityLabel
+                    gravity = Gravity.CENTER
+                    minimumHeight = context.miniPx(48)
+                    setPadding(0, 0, 0, 0)
+                    v12Text(if (item.checked == true) palette.accentInk else palette.text, 15f)
+                    background = colors.ripple(context,
+                        if (item.checked == true) palette.accentSoft else Color.TRANSPARENT, 8)
+                    isChecked = item.checked == true
+                    setOnClickListener { choose(item) }
+                }, RadioGroup.LayoutParams(0, context.miniPx(48), 1f))
+            }
+        }
+    }
+
     private fun row(item: MiniMenuItem, run: () -> Unit): TextView {
         val checked = item.checked
         val view = if (checked == null) TextView(context) else CheckedTextView(context).apply {
@@ -124,18 +213,21 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
             background = colors.ripple(context, Color.TRANSPARENT, 0)
             if (BrowserChromePreferences(context).v12Look) {
                 val palette = V12Tokens.palette(context)
-                v12Text(palette.text, 15f)
+                v12Text(if (item.enabled) palette.text else palette.tertiary, 15f)
                 background = v12RowBackground(palette)
-                item.icon?.let { icon ->
-                    val drawable = context.getDrawable(icon.resource)?.mutate()
-                    drawable?.setTint(palette.text)
-                    drawable?.setBounds(0, 0, context.miniPx(22), context.miniPx(22))
-                    setCompoundDrawablesRelative(drawable, null, null, null)
+                val ink = if (item.enabled) palette.text else palette.tertiary
+                val drawable = item.symbol?.let { MiniIcon(context, it, ink) }
+                    ?: item.icon?.let { context.getDrawable(it.resource)?.mutate()?.apply { setTint(ink) } }
+                drawable?.let {
+                    it.setBounds(0, 0, context.miniPx(22), context.miniPx(22))
+                    setCompoundDrawablesRelative(it, null, null, null)
                     compoundDrawablePadding = context.miniPx(12)
                 }
+                contentDescription = item.accessibilityLabel
+                isEnabled = item.enabled
             }
             isFocusable = true
-            setOnClickListener { run() }
+            setOnClickListener { if (item.enabled) run() }
         }
     }
 
