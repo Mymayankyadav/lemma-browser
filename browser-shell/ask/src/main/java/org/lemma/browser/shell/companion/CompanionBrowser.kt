@@ -51,6 +51,7 @@ import org.lemma.browser.shell.ask.CompanionEntry
 import org.lemma.browser.shell.ask.PinnedAnswers
 import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.personal
 import org.lemma.browser.agent.CompanionRect
 import org.mozilla.geckoview.GeckoSession
@@ -79,6 +80,7 @@ class CompanionBrowser private constructor(
     private val io = Executors.newSingleThreadExecutor()
     private val ruleEngine = RuleEngine(RuleDefaults.bundled())
     private val access = CompanionAccess(ruleEngine::requestable, host.askOffForSite)
+    private val v12Look = BrowserChromePreferences(activity).v12Look
     private val pins = PinnedAnswers(activity.applicationContext)
     private val handOffs = CompanionHandOffStore(activity.applicationContext)
     private val pinningHandOffs = mutableSetOf<PendingHandOff>()
@@ -824,10 +826,14 @@ class CompanionBrowser private constructor(
         val stamp = generation
         val topic = thread.topic
         val route = CompanionAnswerRoute(topic, page, emptyMap()).from(drafts)
+        val tabs = if (v12Look) turnTabs(page, personalTabs(), access) else null
+        if (tabs != null && tabs.count(CompanionTurnTab::active) != 1) return status(R.string.companion_send_failed)
         fun stillAllowed(): Boolean {
             syncPage()
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
-                tab == page && ownerCanListen() && access.refusal(page) == null && drafts == chips.values.flatten() && drafts.all { draft ->
+                tab == page && ownerCanListen() && access.refusal(page) == null &&
+                (tabs == null || tabs == turnTabs(page, personalTabs(), access)) &&
+                drafts == chips.values.flatten() && drafts.all { draft ->
                     access.captureRefusal(draft.page) == null && bridge(draft.page) != null
                 } && (attached == null ||
                     (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == attached)
@@ -850,7 +856,7 @@ class CompanionBrowser private constructor(
                 check(stillAllowed())
                 localDrafts.send(page, question, attached, source, onCapturesSent = { captures ->
                     if (attached != null && stillAllowed()) marks?.shared(attached, captures)
-                }, stillAllowed = ::stillAllowed).thenApply { sent -> sent to source }
+                }, tabs = tabs, stillAllowed = ::stillAllowed).thenApply { sent -> sent to source }
             }, main)
         }, main).whenCompleteAsync({ completed, requestFailure ->
             val sent = completed?.first
