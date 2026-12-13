@@ -113,6 +113,10 @@ internal object B47DrivePillFixture {
                 update(DriveMode.STOPPED)
                 noPill()
                 start()
+                val pauses = input.size
+                shown.performClick()
+                check(input.size == pauses && mode == DriveMode.DRIVING)
+                check(chrome.findViewById<View>(CoreR.id.b47c_session_sheet) == null)
             }
             test.waitForIdleSync()
             tap(test, onUi(test) { center(pill()) })
@@ -153,12 +157,28 @@ internal object B47DrivePillFixture {
                 check(row("Stop watching").performClick() && watchStops == 1)
                 noPill()
 
+                chrome.setSessionPillListener(null)
+                start()
+                noPill()
+                check(chrome.findViewById<View>(CoreR.id.b40_drive_band)?.isShown == true)
+                chrome.setSessionPillListener(toolbar::overrideAsk)
+                check(pill().text.toString() == "✦ 23 min")
+                chrome.setBrowserSurfaceOptions(options.copy(theme = BrowserSurfaceTheme.NIGHT, enabled = false))
+                assertEdge(page.parent as View, LemmaTokens.v8WarmGraphite.actionBg.toInt(),
+                    palette.surfacePage.toInt(), dp(activity, 3))
+                update(DriveMode.STOPPED)
+                noPill()
+
                 chrome.setBrowserSurfaceOptions(options.copy(v12 = false))
                 toolbar.place(false)
                 start()
                 noPill()
                 check(chrome.findViewById<View>(CoreR.id.b40_drive_band)?.isShown == true)
                 update(DriveMode.STOPPED)
+                chrome.setWatchSessionPresentation(WatchSessionPresentation("Claude", scheduler.nowMillis() + 60_000L,
+                    {}, { watchStops++ }))
+                noPill()
+                chrome.setWatchSessionPresentation(null)
                 chrome.setBrowserSurfaceOptions(options)
                 toolbar.place(true)
                 chrome.showSetup(DriveSetupRequest("Claude", "fixture.invalid", "",
