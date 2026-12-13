@@ -150,7 +150,38 @@ internal class CompanionPresenceState {
 }
 
 data class CompanionReference(val number: Int, val elementId: String, val quote: String? = null)
-data class CompanionSay(val text: String, val references: List<CompanionReference>)
+/** A chat link is display data, never a browser action or a page-supplied command. */
+data class CompanionLink(
+    val label: String,
+    val tabRef: String? = null,
+    val url: String? = null,
+    val seekSeconds: Double? = null,
+) {
+    internal fun valid(): Boolean =
+        label.isNotBlank() && label.codePointCount(0, label.length) <= 40 &&
+            label.none { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' } &&
+            (tabRef == null) != (url == null) &&
+            (tabRef == null || Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}").matches(tabRef)) &&
+            (url == null || CompanionWire.safePage(url) != null) &&
+            (seekSeconds == null || seekSeconds.isFinite() && seekSeconds >= 0)
+
+    /** Resolve only to a unique, currently eligible Personal tab in this thread's group.
+     * Seeking is not yet supported: do not advertise a link that cannot perform its stated action.
+     */
+    internal fun openTab(group: String, tabs: List<CompanionTab>, access: CompanionAccess): CompanionTab? {
+        if (!valid() || seekSeconds != null) return null
+        return tabs.filter { target ->
+            target.group == group && access.refusal(target) == null &&
+                if (tabRef != null) target.id == tabRef else target.address == url
+        }.singleOrNull()
+    }
+}
+
+data class CompanionSay @JvmOverloads constructor(
+    val text: String,
+    val references: List<CompanionReference>,
+    val links: List<CompanionLink> = emptyList(),
+)
 
 internal data class CompanionMessage(
     val question: String? = null,
