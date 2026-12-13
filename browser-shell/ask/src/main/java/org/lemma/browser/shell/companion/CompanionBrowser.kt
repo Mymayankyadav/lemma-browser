@@ -1151,7 +1151,7 @@ class CompanionBrowser private constructor(
         onClick: (Int) -> Unit,
     ) {
         chooser?.dismiss()
-        val dialog: Dialog = if (BrowserChromePreferences(activity).v12Look) {
+        val dialog: Dialog = if (usesV12ChoiceSheet(BrowserChromePreferences(activity).v12Look)) {
             v12ChoiceSheet(activity, title, labels, icons, onClick)
         } else {
             android.app.AlertDialog.Builder(activity).setTitle(title).setItems(labels.toTypedArray()) { _, index -> onClick(index) }
@@ -1212,13 +1212,15 @@ class CompanionBrowser private constructor(
         val marks = pageMarks
         if (BrowserChromePreferences(activity).v12Look) {
             // B45: the overflow as a v12 sheet, with the same rows in the same order as the earlier popup.
-            val entries = mutableListOf(activity.getString(R.string.companion_topic) to { newTopic() })
-            if (!side) {
-                for ((label, height) in listOf("Peek" to SheetHeight.PEEK, "Half" to SheetHeight.HALF, "Full" to SheetHeight.FULL)) {
-                    entries.add(label to { changeHeight(height) })
+            val entries = overflowActions(side).map { action ->
+                when (action) {
+                    OverflowAction.NEW_TOPIC -> activity.getString(R.string.companion_topic) to { newTopic() }
+                    OverflowAction.PEEK -> "Peek" to { changeHeight(SheetHeight.PEEK) }
+                    OverflowAction.HALF -> "Half" to { changeHeight(SheetHeight.HALF) }
+                    OverflowAction.FULL -> "Full" to { changeHeight(SheetHeight.FULL) }
+                    OverflowAction.HIDE -> activity.getString(R.string.companion_hide) to { hide(); Unit }
                 }
             }
-            entries.add(activity.getString(R.string.companion_hide) to { hide(); Unit })
             marks?.showingCompanionMenu = true
             choose(activity.getString(R.string.b45_menu_title), entries.map { it.first }, onDismiss = {
                 marks?.showingCompanionMenu = false
@@ -1357,8 +1359,7 @@ class CompanionBrowser private constructor(
         panel.state(label, !localDrafts.handOff && presence is CompanionPresence.Listening, refusal == null, host.transport != null,
             access.captureRefusal(page) == null, canReopen, canKeep = !localDrafts.handOff,
             canStop = presence is CompanionPresence.Listening,
-            unavailable = if (refusal == CaptureRefusal.NEVER_ASK) AskUnavailable.NEVER_ASK
-                else if (refusal != null) AskUnavailable.PAGE else null)
+            unavailable = askUnavailable(refusal))
     }
 
     private fun dismissKeyboard() {

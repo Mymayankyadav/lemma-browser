@@ -418,9 +418,9 @@ internal class CompanionPanel(
             if (v12) send.contentDescription = context.getString(next) else send.setText(next)
         }
         if (!allowed) {
-            val never = unavailable == AskUnavailable.NEVER_ASK
-            emptyTitle.text = context.getString(if (never) R.string.companion_never else R.string.b45_unavailable_title)
-            emptyDetail.text = context.getString(if (never) R.string.b45_unavailable_never else R.string.b45_unavailable_page)
+            val copy = unavailable.copy()
+            emptyTitle.text = context.getString(copy.title)
+            emptyDetail.text = context.getString(copy.detail)
         }
         reflectVisibility()
     }
