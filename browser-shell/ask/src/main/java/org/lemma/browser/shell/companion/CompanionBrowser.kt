@@ -45,6 +45,7 @@ import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PersonalTabStore
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ask.AskProvider
 import org.lemma.browser.shell.ask.AskSayAnswer
 import org.lemma.browser.shell.ask.AskSource
 import org.lemma.browser.shell.ask.CompanionEntry
@@ -812,10 +813,10 @@ class CompanionBrowser private constructor(
             changeHeight(SheetHeight.HALF)
             return
         }
-        if (host.transport == null) return status(R.string.ask_chat_unavailable)
         val thread = thread(page)
         val question = localDrafts.question(thread.draft)
         if (!validQuestion(question)) return
+        if (host.transport == null) return handOffToClaude(page, thread, question, chips.values.flatten(), chips.keys.toList())
         val draftRevision = thread.draftRevision
         val drafts = chips.values.flatten()
         val labels = chips.keys.toList()
@@ -872,7 +873,11 @@ class CompanionBrowser private constructor(
                 return@whenCompleteAsync
             }
             sending = false
-            if (failure != null) {
+            if (failure != null && persistenceFailure == null && handoffFallbackApplies(failure) && access.refusal(page) == null) {
+                // B45: Lemma could not carry the question. It still reaches Claude, through the hand-off link.
+                handOffToClaude(page, thread, question, drafts, labels)
+                return@whenCompleteAsync
+            } else if (failure != null) {
                 status(failure, if (persistenceFailure != null) R.string.companion_turn_save_failed else R.string.companion_send_failed)
             } else {
                 localDrafts.clear(discardQuestion = false)
@@ -880,6 +885,50 @@ class CompanionBrowser private constructor(
                 refreshMessages()
                 status(null)
                 if (sent is SendResult.HandOff) reopenTurn()
+            }
+            panelDraft()
+        }, main)
+    }
+
+    /**
+     * B45: Send to Claude without Lemma's own transport: the question, the page title and address and the text of the
+     * attachments go to Claude through the host's hand-off link (the link of the Ask provider when the host has none).
+     */
+    private fun handOffToClaude(page: CompanionTab, thread: CompanionThread, question: String, drafts: List<CaptureDraft>,
+        labels: List<CompanionChip>) {
+        if (!canCompose() && !sending) return
+        val stamp = generation
+        val topic = thread.topic
+        val draftRevision = thread.draftRevision
+        sending = true
+        panelDraft()
+        status(R.string.companion_sending)
+        dismissKeyboard()
+        val label = bridge(page)?.label(page)?.exceptionally { PageLabel("", "") } ?: CompletableFuture.completedFuture(PageLabel("", ""))
+        label.whenCompleteAsync({ source, _ ->
+            if (closed || stamp != generation || topic != thread.topic) return@whenCompleteAsync
+            sending = false
+            val prompt = handoffPrompt(question, PageLabel(source?.url ?: page.address, source?.title ?: page.title), drafts)
+            val outcome = openHandoff(prompt, host.openChat, { link ->
+                activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(link))
+                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE))
+                true
+            }, AskProvider.CLAUDE::draft)
+            if (outcome == HandoffOutcome.FAILED) {
+                hasStatus = true
+                panel.failure(activity.getString(R.string.companion_send_failed), activity.getString(R.string.b45_send_failed_title),
+                    activity.getString(R.string.b45_send_failed_detail),
+                    activity.getString(R.string.b45_open_claude) to { handOffToClaude(page, thread, question, drafts, labels) })
+                panelDraft()
+                return@whenCompleteAsync
+            }
+            thread.messages.add(CompanionMessage(question = question, page = page, chips = labels))
+            if (thread.draftRevision == draftRevision) thread.draft = ""
+            if (tab == page && expanded) {
+                localDrafts.clear(discardQuestion = false)
+                panelChips()
+                refreshMessages()
+                status(R.string.b45_opened_claude)
             }
             panelDraft()
         }, main)

@@ -15,6 +15,7 @@
     <string name="b45_keep_failed_detail">You can still ask: write your question and tap Send to Claude. It opens a chat with your question.</string>
     <string name="b45_send_failed_title">Your question didn’t reach Claude through Lemma.</string>
     <string name="b45_send_failed_detail">Open Claude with your question instead. Attachments don’t travel this way; paste them in the chat.</string>
+    <string name="b45_opened_claude">Opened Claude with your question.</string>
     <string name="b45_open_claude">Open Claude</string>
     <string name="b45_prompt_with_page">%1$s\n\nAbout this page: %2$s</string>
     <string name="b45_no_selection">Nothing is selected. Touch and hold text on the page, then choose Add context › Selection again.</string>

@@ -62,3 +62,61 @@ class B45CompanionSurfaceTest {
         }
     }
 }
+
+/** B45 · Send to Claude always reaches Claude: the hand-off prompt and when it is used. */
+class B45HandoffFallbackTest {
+    private val page = CompanionTab("t", "g", "https://reference.fixture.invalid/lesson", "Lesson")
+    private val label = PageLabel("https://reference.fixture.invalid/lesson", "Lesson 4: Orchids")
+
+    @Test fun thePromptCarriesTheQuestionThePageTitleAndAddressAndTheAttachmentText() {
+        val selection = CaptureDraft(page, CaptureKind.SELECTION, safeUrl = label.url, safeTitle = label.title, text = "Orchids need indirect light.")
+        val prompt = handoffPrompt("Why is this?", label, listOf(selection))
+        assertTrue(prompt.startsWith("Why is this?"))
+        assertTrue(prompt, "About this page: Lesson 4: Orchids (https://reference.fixture.invalid/lesson)" in prompt)
+        assertTrue(prompt, "Selected text" in prompt && "Orchids need indirect light." in prompt)
+    }
+
+    @Test fun aQuestionWithNoPageStillGoesAlone() {
+        assertEquals("Why?", handoffPrompt("Why?", PageLabel("", ""), emptyList()))
+    }
+
+    @Test fun anAddressThatIsNotAWebPageNeverEntersThePrompt() {
+        val prompt = handoffPrompt("Why?", PageLabel("https://user:secret@host.invalid/x", "T"), emptyList())
+        assertFalse(prompt, "secret" in prompt)
+        assertEquals("Why?\n\nAbout this page: T", prompt)
+    }
+
+    @Test fun picturesAreNamedAsNotIncludedInsteadOfDroppedSilently() {
+        val image = CaptureDraft(page, CaptureKind.IMAGE, safeUrl = label.url)
+        val prompt = handoffPrompt("What is this?", label, listOf(image, image))
+        assertTrue(prompt, prompt.endsWith("Not included (paste in the chat): Image"))
+    }
+
+    @Test fun longAttachmentsAreCutButTheQuestionIsNeverTrimmed() {
+        val question = "q".repeat(QUESTION_LIMIT)
+        val big = CaptureDraft(page, CaptureKind.PAGE, safeUrl = label.url, text = "x".repeat(50_000))
+        val prompt = handoffPrompt(question, label, listOf(big, big, big, big))
+        assertTrue(prompt.startsWith(question))
+        assertTrue(prompt.codePointCount(0, prompt.length) <= HANDOFF_PROMPT_LIMIT + 1)
+        assertTrue("…" in prompt)
+    }
+
+    @Test fun everyFailureExceptTheOwnersRefusalsFallsBackToTheLink() {
+        assertFalse(handoffFallbackApplies(null))
+        assertTrue(handoffFallbackApplies(IllegalStateException("Could not send")))
+        assertTrue(handoffFallbackApplies(java.util.concurrent.CompletionException(RuntimeException("relay down"))))
+        assertFalse(handoffFallbackApplies(CaptureRefused(CaptureRefusal.NEVER_ASK)))
+        assertFalse(handoffFallbackApplies(java.util.concurrent.CompletionException(CaptureRefused(CaptureRefusal.LIMIT))))
+    }
+
+    @Test fun theHostLinkIsTriedFirstThenTheProviderLinkThenItFails() {
+        val seen = mutableListOf<String>()
+        assertEquals(HandoffOutcome.HOST, openHandoff("p", { seen.add("host:$it"); true }, { seen.add("link:$it"); true }) { "L$it" })
+        assertEquals(listOf("host:p"), seen)
+        seen.clear()
+        assertEquals(HandoffOutcome.LINK, openHandoff("p", { false }, { seen.add(it); true }) { "https://claude.ai/new?q=$it" })
+        assertEquals(listOf("https://claude.ai/new?q=p"), seen)
+        assertEquals(HandoffOutcome.LINK, openHandoff("p", { error("host gone") }, { true }) { it })
+        assertEquals(HandoffOutcome.FAILED, openHandoff("p", { false }, { error("no browser") }) { it })
+    }
+}

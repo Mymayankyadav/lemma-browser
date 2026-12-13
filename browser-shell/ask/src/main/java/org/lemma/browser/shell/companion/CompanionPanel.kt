@@ -636,7 +636,8 @@ internal class CompanionPanel(
         status.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         chipsScroll.visibility = if (searchable && !showingPeek && (hasChips || (p != null && contextAllowed))) VISIBLE else GONE
         composer.visibility = if (searchable) VISIBLE else GONE
-        send.visibility = if (modeAvailable) VISIBLE else GONE
+        // B45: Send to Claude always reaches Claude; without Lemma's own transport it uses the hand-off link.
+        send.visibility = VISIBLE
         // The earlier look keeps its legacy header text; the v12 one shows the state under the avatar.
         if (p != null && !searchable) state.visibility = GONE else state.visibility = VISIBLE
     }
