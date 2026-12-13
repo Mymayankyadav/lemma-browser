@@ -179,7 +179,7 @@ internal class SiteInformationSheet(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setImageDrawable(V12IconDrawable(activity, V12Icon.CHEVRON_DOWN, palette.text, dp(16)))
         }
-        val disclosure = V12Row(activity, palette, V12Icon.SITE, activity.getString(R.string.b32_siteinfo_permissions)).apply {
+        val disclosure = V12Row(activity, palette, V12Icon.SITE, activity.getString(R.string.b46_site_permissions)).apply {
             background = GradientDrawable().apply {
                 setColor(palette.sunken)
                 cornerRadius = dp(10).toFloat()
@@ -189,12 +189,18 @@ internal class SiteInformationSheet(
             titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable = true
             addTrailing(arrow)
-            describeState(R.string.b32_siteinfo_collapsed)
+            fun announceState(expanded: Boolean) {
+                val state = if (expanded) R.string.b32_siteinfo_expanded else R.string.b32_siteinfo_collapsed
+                if (Build.VERSION.SDK_INT >= 30) stateDescription = activity.getString(state)
+                else contentDescription = activity.getString(R.string.b32_siteinfo_accessible_state,
+                    activity.getString(R.string.b32_siteinfo_permissions), activity.getString(state))
+            }
+            announceState(false)
             setOnClickListener {
                 val opening = details.visibility != View.VISIBLE
                 details.visibility = if (opening) View.VISIBLE else View.GONE
                 arrow.rotation = if (opening) 180f else 0f
-                describeState(if (opening) R.string.b32_siteinfo_expanded else R.string.b32_siteinfo_collapsed)
+                announceState(opening)
             }
         }
         rows.addView(disclosure, LinearLayout.LayoutParams(-1, -2).apply {
@@ -206,7 +212,7 @@ internal class SiteInformationSheet(
         rows.addView(details)
         sectionRows = details
         rows.addView(v12Hairline(activity, palette))
-        rows.addView(button(android.R.string.ok) { dialog.dismiss() }.apply {
+        rows.addView(button(R.string.b46_site_info_done) { dialog.dismiss() }.apply {
             v12Button(palette, V12ButtonKind.PRIMARY)
         })
     }
