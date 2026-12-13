@@ -64,7 +64,9 @@ internal class BrowserMenuSheet(
     private var expanded = false
     private var bookmark: ImageButton? = null
     private val dialog = Dialog(activity)
-    private val palette: V12Palette = V12Tokens.palette(activity)
+    // B46A: only the private browser menu takes the private surface; its actions and layout stay as before.
+    private val palette: V12Palette = if (v12 && secure && header.title == R.string.browser_menu_title)
+        V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
     private val wide = V12Sheet.wide(activity)
     /** B44 (#88): the wide page Menu of the frame native-browser-menu-ipad; set before [setActions]. */
     private val tablet = v12 && wide && header.title == R.string.browser_menu_title

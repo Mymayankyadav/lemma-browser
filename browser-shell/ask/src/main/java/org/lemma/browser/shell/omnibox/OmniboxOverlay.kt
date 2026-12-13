@@ -254,7 +254,7 @@ internal class OmniboxOverlay(
             }
             if (Looper.myLooper() == ui.looper) update() else ui.post { update() }
         }
-        field.setOnFocusChangeListener { _, _ -> if (v12) styleFieldRow(V12Tokens.palette(activity)) }
+        field.setOnFocusChangeListener { _, _ -> if (v12) styleFieldRow(v12Palette()) }
         field.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -457,8 +457,11 @@ internal class OmniboxOverlay(
      * chips stay at the top; the sections read top down; the action chips and the pill field sit at the keyboard edge.
      * Tablet and desktop show it as a dialog under the browser row, without the grabber.
      */
+    // B46A: the private search sheet uses the private colour tokens, not Personal's rose accent.
+    private fun v12Palette(): V12Palette = if (privateMode) V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
+
     private fun placeV12(top: Boolean) {
-        val palette = V12Tokens.palette(activity)
+        val palette = v12Palette()
         val wide = V12Sheet.wide(activity)
         head.visibility = View.VISIBLE
         closeButton.apply {
@@ -560,7 +563,7 @@ internal class OmniboxOverlay(
                 button.stateDescription = if (button.isSelected) activity.getString(R.string.omnibox_scope_selected) else null
             }
         }
-        if (v12) styleChips(V12Tokens.palette(activity))
+        if (v12) styleChips(v12Palette())
         // B18's explicit Ask controls still classify their own draft. Scoped lookups keep text in their scope.
         val askText = if (query.scope == SuggestionScope.ASK && query.scopedByPrefix) raw else query.text
         onQueryChanged(askText.takeIf { !privateMode && query.scope in setOf(SuggestionScope.ALL, SuggestionScope.ASK) }.orEmpty())
@@ -636,7 +639,7 @@ internal class OmniboxOverlay(
 
     /** B43 · BB83: headings 12/600 muted capitals, 48 rows with a 22 icon, hairlines between sections, read top down. */
     private fun renderV12(updated: List<SuggestionSection>) {
-        val palette = V12Tokens.palette(activity)
+        val palette = v12Palette()
         val typed = typedText()
         for (section in updated.drop(sections.size)) {
             val content = verticalLayout()
