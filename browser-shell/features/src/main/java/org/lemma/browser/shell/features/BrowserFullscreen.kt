@@ -17,6 +17,9 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.webAddress
 
 internal class BrowserFullscreen(private val activity: Activity, private val privateMode: Boolean) {
     private var windowFlags: Int? = null
@@ -98,6 +101,10 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
         val row = chromeLayout.getChildAt(chromeLayout.indexOfChild(chromeViewport) + 1) as? LinearLayout ?: return
         val exit = row.getChildAt(0) as? Button ?: return
         if (!TextUtils.equals(exit.text, activity.getText(R.string.browser_exit_fullscreen))) return
+        val origin = if (BrowserChromePreferences(activity).v12Look) {
+            val shell = generateSequence(media.parent) { it.parent }.filterIsInstance<ManualTabView>().firstOrNull()
+            shell?.selectedPersonalTab()?.address?.let { webAddress(it)?.host }
+        } else null
         val chrome = BrowserFullscreenControls(activity, options.palette(activity), activity.title,
             onExit = { exit.performClick() },
             onPip = if (supportsPictureInPicture) ({ enterPictureInPicture() }) else null,
@@ -109,7 +116,7 @@ internal class BrowserFullscreen(private val activity: Activity, private val pri
                     else rotationState.restore()
                 }
                 controls?.setRotationLocked(rotationState.locked)
-            })
+            }, origin = origin)
         legacyRow = row to row.layoutParams.height
         row.layoutParams = row.layoutParams.apply { height = 0 }
         chrome.attachTo(viewport, media)
