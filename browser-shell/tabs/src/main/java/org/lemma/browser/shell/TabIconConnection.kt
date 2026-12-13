@@ -13,6 +13,9 @@ internal class TabIconConnection private constructor(
     private val extension: WebExtension,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate {
     private var port: WebExtension.Port? = null
+
+    /** B44 (#86): the owning page waits on this before it closes the session. */
+    var drain: PortDrain<WebExtension.Port>? = null
     private val request = TabIconEpoch()
     private val readers = mutableSetOf<Reader>()
 
@@ -64,6 +67,7 @@ internal class TabIconConnection private constructor(
         cancelRequest()
         this.port?.let(::closePort)
         this.port = port
+        drain?.track(port)
         port.setDelegate(this)
         read()
     }
@@ -105,10 +109,17 @@ internal class TabIconConnection private constructor(
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
+        drain?.gone(port)
         if (this.port === port) {
             this.port = null
             request.cancel()
         }
+    }
+
+    /** The page is closing: ask the peer to disconnect while the session is still open. */
+    fun retire() {
+        cancelRequest()
+        port?.let(::closePort)
     }
 
     private fun closePort(port: WebExtension.Port) {

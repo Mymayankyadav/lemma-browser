@@ -295,9 +295,16 @@ class ManualTabView private constructor(
      */
     var workspaceDestination: ((String) -> Unit)? = null
 
+    /** B44 (#89): the rail's + (Capture) button. The host that has a capture flow sets it; unset, the button does nothing. */
+    var captureRequested: (() -> Unit)? = null
+
     private val sidebar = V12TabletSidebar(
         activity,
         destination = { route -> workspaceDestination?.invoke(route) ?: leaveBrowser() },
+        privateMode = privateMode,
+        privateAvailable = openPrivate != null,
+        switchSpace = { if (!privateLocked && !closed) { if (privateMode) leavePrivate() else openPrivate?.invoke() } },
+        capture = { captureRequested?.invoke() },
         perform = { id ->
             val context = attached?.menuContext(MenuTarget.PAGE)
             if (context != null) menuRegistry.perform(id, context) else if (id == MenuIds.BackToWorkspace) leaveBrowser()
@@ -1650,6 +1657,10 @@ class ManualTabView private constructor(
 
     private fun showActions(stamp: PageStamp, context: MenuContext, header: MenuHeader): BrowserMenuSheet? {
         val result = showSheet(header, stamp) ?: return null
+        // B44 (#88): the wide Menu's Copy link tile copies the page address, as the link menu's Copy link does.
+        if (context.target == MenuTarget.PAGE) {
+            result.copyLink = context.url?.takeIf { it.isNotBlank() }?.let { address -> { copyText(address) } }
+        }
         val actions = menuRegistry.actions(context)
         val switchStates = mapOf(
             MenuIds.DesktopSite to (stamp.page.browser?.desktopSite == true),
@@ -2763,6 +2774,7 @@ class ManualTabView private constructor(
                             return
                         }
                         menuPorts += port
+                        portDrain.track(port)
                         port.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                 if (port !in menuPorts || closed) return
@@ -2779,6 +2791,7 @@ class ManualTabView private constructor(
                                 }
                             }
                             override fun onDisconnect(port: WebExtension.Port) {
+                                portDrain.gone(port)
                                 menuPorts -= port
                                 menuTargets.remove(port)
                                 menuClaims.forget(port)
@@ -3046,6 +3059,10 @@ class ManualTabView private constructor(
         var icon: Bitmap? = null
             private set
         private var iconConnection: TabIconConnection.Reader? = null
+        private var iconHost: TabIconConnection? = null
+
+        /** B44 (#86): every extension port this page holds; the session closes only after they disconnect. */
+        private val portDrain = PortDrain<WebExtension.Port>({ task, delay -> uiHandler.postDelayed(task, delay) })
         private var retainedForUndo = false
 
         fun setRetainedForUndo(retained: Boolean) {
@@ -3115,7 +3132,11 @@ class ManualTabView private constructor(
             val session = (browser?.view as? GeckoView)?.session ?: return
             val extension = iconExtension ?: return
             media.bindInlineVideo(session, extension)
-            iconConnection = TabIconConnection.bind(session, extension).observe(faviconCache,
+            media.inlineVideo?.drain = portDrain
+            val host = TabIconConnection.bind(session, extension)
+            host.drain = portDrain
+            iconHost = host
+            iconConnection = host.observe(faviconCache,
                 allowed = { switcherOpen && !closed && !released && !privateLocked && !retainedForUndo },
                 canRead = { document ->
                     !closed && !released && !privateLocked &&
@@ -3351,12 +3372,16 @@ class ManualTabView private constructor(
             tools = null
             iconConnection?.close()
             iconConnection = null
+            iconHost?.retire()
+            iconHost = null
             icon = null
             painted = false
             gecko?.close()
             gecko = null
-            browser?.close()
+            // B44 (#86): the peers were asked to disconnect above; the session closes once they have.
+            val closing = browser
             browser = null
+            if (closing != null) portDrain.closeThen({}) { closing.close() }
         }
 
         override fun onTitle(title: String) {

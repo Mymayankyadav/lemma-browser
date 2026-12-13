@@ -7,10 +7,10 @@ import org.junit.Test
 
 /** B43 · the tablet rail of the v12 browser frames. */
 class V12TabletSidebarTest {
-    @Test fun theRailIsTheAppsNavigationInItsOrderWithLifeCurrent() {
+    @Test fun theRailIsTheAppsNavigationInItsOrderAndNoneIsCurrentInTheBrowser() {
         assertEquals(listOf("today", "study", "calendar", "life", "progress"), V12TabletSidebar.RAIL.map { it.first })
-        assertEquals("life", V12TabletSidebar.CURRENT)
-        assertTrue(V12TabletSidebar.CURRENT in V12TabletSidebar.RAIL.map { it.first })
+        // B44 (#89): the browser is none of these destinations, so the rail no longer shows Life as current.
+        assertEquals(null, V12TabletSidebar.CURRENT)
     }
 
     @Test fun theRailAndTheSidebarFitBesideAPage() {

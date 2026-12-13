@@ -57,12 +57,17 @@ internal class BrowserMenuSheet(
     private val v12: Boolean = BrowserChromePreferences(activity).v12Look,
 ) {
     var onDismiss: (() -> Unit)? = null
+
+    /** B44 (#88): copies the page address for the wide Menu's Copy link tile; null when the page has none. */
+    var copyLink: (() -> Unit)? = null
     val bookmarkState = MenuBookmarkState()
     private var expanded = false
     private var bookmark: ImageButton? = null
     private val dialog = Dialog(activity)
     private val palette: V12Palette = V12Tokens.palette(activity)
     private val wide = V12Sheet.wide(activity)
+    /** B44 (#88): the wide page Menu of the frame native-browser-menu-ipad; set before [setActions]. */
+    private val tablet = v12 && wide && header.title == R.string.browser_menu_title
     private val controls = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         if (v12) setPadding(0, 0, 0, menuDp(activity, 12))
@@ -154,7 +159,9 @@ internal class BrowserMenuSheet(
             isEnabled = true
             alpha = 1f
             isSelected = saved
-            if (v12) setImageDrawable(v12IconTile(V12Icon.STAR, activity.getString(if (saved) R.string.b43_menu_saved else R.string.b43_menu_bookmark),
+            if (tablet) setImageDrawable(v12IconTile(V12Icon.BOOKMARK, activity.getString(if (saved) R.string.b43_menu_saved else R.string.b44_menu_save_page),
+                palette.accent, if (saved) palette.accent else palette.text))
+            else if (v12) setImageDrawable(v12IconTile(V12Icon.STAR, activity.getString(if (saved) R.string.b43_menu_saved else R.string.b43_menu_bookmark),
                 if (saved) palette.accent else palette.text, if (saved) palette.accent else palette.muted))
             else setImageResource(if (saved) R.drawable.browser_menu_bookmarked else R.drawable.browser_menu_bookmark)
             val state = resources.getString(if (saved) R.string.browser_bookmark_on else R.string.browser_bookmark_off)
@@ -173,8 +180,18 @@ internal class BrowserMenuSheet(
         clicked: (MenuAction) -> Unit,
     ) {
         if (actions.isEmpty()) addInformation(activity.getString(R.string.browser_menu_empty))
+        if (tablet) return addTabletActions(actions, switchStates, clicked)
+        addGroupedActions(actions, switchStates, canGoForward, clicked)
+    }
+
+    private fun addGroupedActions(
+        actions: List<MenuAction>,
+        switchStates: Map<String, Boolean>,
+        canGoForward: Boolean,
+        clicked: (MenuAction) -> Unit,
+    ) {
         actions.groupBy(MenuAction::group).forEach { (group, rows) ->
-            if (group == MenuGroup.ICONS) {
+            if (group == MenuGroup.ICONS && !tablet) {
                 val (icons, extra) = rows.partition { icon(it.id) != null }
                 if (icons.isNotEmpty()) addIconRow(icons, canGoForward, clicked)
                 extra.forEach { action -> addButton(action.label) { clicked(action) } }
@@ -195,6 +212,71 @@ internal class BrowserMenuSheet(
                 }
             }
         }
+    }
+
+    /**
+     * B44 (#88): the frame's card. Four 64 tiles (each a 48 dp or larger target), then the chevron rows; whatever else
+     * the registry offers follows in its groups so no action is lost on a tablet.
+     */
+    private fun addTabletActions(actions: List<MenuAction>, switchStates: Map<String, Boolean>, clicked: (MenuAction) -> Unit) {
+        val layout = V12TabletMenu.layout(actions, copyLink != null)
+        val byId = actions.associateBy(MenuAction::id)
+        v12Expand?.visibility = View.GONE
+        if (layout.tiles.isNotEmpty()) {
+            val tiles = LinearLayout(activity).apply {
+                setPadding(activity.v12Px(12), activity.v12Px(8), activity.v12Px(12), activity.v12Px(4))
+            }
+            layout.tiles.forEach { id ->
+                val action = byId[id]
+                val label = when (id) {
+                    MenuIds.Bookmark -> activity.getString(R.string.b44_menu_save_page)
+                    V12TabletMenu.COPY_LINK -> activity.getString(R.string.b44_menu_copy_link)
+                    else -> action?.label.orEmpty()
+                }
+                val tile = ImageButton(activity).apply {
+                    contentDescription = if (id == V12TabletMenu.COPY_LINK) label else action?.label
+                    background = RippleDrawable(ColorStateList.valueOf(palette.hairline),
+                        GradientDrawable().apply { setColor(palette.sunken); cornerRadius = activity.v12Px(12).toFloat() }, null)
+                    scaleType = android.widget.ImageView.ScaleType.CENTER
+                    setImageDrawable(v12IconTile(V12TabletMenu.TILE_ICONS.getValue(id), label, palette.accent, palette.text))
+                    minimumWidth = activity.v12Px(V12Sheet.SLOT)
+                    minimumHeight = activity.v12Px(V12Sheet.SLOT)
+                    isFocusable = true
+                    setOnClickListener {
+                        if (id == V12TabletMenu.COPY_LINK) { dismiss(); copyLink?.invoke() } else action?.let(clicked)
+                    }
+                }
+                if (id == MenuIds.Bookmark) {
+                    bookmark = tile
+                    tile.isEnabled = false
+                    tile.alpha = 0.5f
+                    val pending = activity.getString(R.string.browser_bookmark_loading)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) tile.stateDescription = pending
+                    else tile.contentDescription = activity.getString(R.string.browser_bookmark_state, action?.label.orEmpty(), pending)
+                }
+                tiles.addView(tile, LinearLayout.LayoutParams(0, activity.v12Px(64), 1f).apply {
+                    marginStart = activity.v12Px(4); marginEnd = activity.v12Px(4)
+                })
+            }
+            controls.addView(tiles, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        layout.rows.forEach { id ->
+            val action = byId.getValue(id)
+            val row = V12Row(activity, palette, V12TabletMenu.rowIcon(id), action.label, iconColor = palette.accent).apply {
+                contentDescription = action.label
+                titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                isFocusable = true
+                setOnClickListener { clicked(action) }
+                addTrailing(android.widget.ImageView(activity).apply {
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setImageDrawable(V12IconDrawable(activity, V12Icon.CHEVRON_RIGHT, palette.muted, activity.v12Px(V12Sheet.ROW_ICON)))
+                })
+            }
+            controls.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            controls.addView(v12Hairline(activity, palette))
+        }
+        if (layout.rest.isNotEmpty()) addGroupedActions(layout.rest, switchStates, canGoForward = true, clicked)
+        expanded = true
     }
 
     fun addButton(label: String, click: () -> Unit) {
@@ -450,6 +532,11 @@ internal class BrowserMenuSheet(
         if (v12 && wide) {
             // The frames' dialog: 388 wide, 16 above the bottom edge, never taller than the window inside its margins.
             val inside = (available - 2 * activity.v12Px(V12Sheet.PANEL_MARGIN)).coerceAtLeast(1)
+            if (tablet) {
+                dialog.window?.setLayout(v12SheetWidth(activity, wide = true, panel = V12Sheet.MENU_WIDTH),
+                    activity.v12Px(TABLET_MENU_HEIGHT).coerceIn(1, inside))
+                return
+            }
             dialog.window?.setLayout(v12SheetWidth(activity, wide = true, panel = V12Sheet.MENU_WIDTH),
                 (if (expanded) inside else available / 2).coerceIn(1, inside))
             return
@@ -457,6 +544,9 @@ internal class BrowserMenuSheet(
         dialog.window?.setLayout(MATCH_PARENT, (if (expanded) available else available / 2).coerceAtLeast(1))
     }
 }
+
+/** B44: the frame's Menu card on a tablet is 544 dp tall (native-browser-menu-ipad), or the window inside its margins. */
+private const val TABLET_MENU_HEIGHT = 544
 
 /**
  * B43: the v12 sheet titles of the frames ("Link options", "Image options", "Private browser menu"); the page menu of
