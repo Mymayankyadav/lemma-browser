@@ -19,6 +19,42 @@ class CompanionStateTest {
     private val page = CompanionTab("lesson-tab", "lesson-group", "https://reference.fixture.invalid/lesson")
     private val attachment = CompanionAttachment(UUID.fromString("7a9ea152-5f94-4351-a50d-bd83a5430471"), 7, now.plusSeconds(720))
 
+    @Test fun answerLinksOnlyResolveToUniqueEligibleTabsInTheCurrentGroup() {
+        val access = CompanionAccess({ true }) { it.contains("never-ask.fixture.invalid") }
+        val lecture = page.copy(id = "lecture-2", address = "https://reference.fixture.invalid/lecture")
+        val outside = lecture.copy(id = "outside", group = "other-group")
+        val refused = lecture.copy(id = "refused", address = "https://never-ask.fixture.invalid/pay")
+        val tabs = listOf(page, lecture, outside, refused)
+        val byRef = CompanionLink("Tab 2 · Lecture 7", tabRef = lecture.id)
+        assertEquals(lecture, byRef.openTab(page.group, tabs, access))
+        assertEquals(lecture, CompanionLink("Lecture", url = lecture.address).openTab(page.group, tabs, access))
+        assertNull(byRef.openTab(page.group, tabs - lecture, access))
+        assertNull(byRef.openTab(page.group, tabs + lecture.copy(id = lecture.id), access))
+        assertNull(byRef.openTab(page.group, tabs.map { if (it.id == lecture.id) it.copy(group = "other") else it }, access))
+        assertNull(byRef.openTab(page.group, tabs.map { if (it.id == lecture.id) it.copy(address = refused.address) else it }, access))
+        assertNull(CompanionLink("Outside", tabRef = outside.id).openTab(page.group, tabs, access))
+        assertNull(CompanionLink("Refused", tabRef = refused.id).openTab(page.group, tabs, access))
+        assertNull(CompanionLink("Refused URL", url = refused.address).openTab(page.group, tabs, access))
+        assertNull(byRef.copy(seekSeconds = 751.0).openTab(page.group, tabs, access))
+    }
+
+    @Test fun answerLinkShapeRejectsMalformedTargetsAndTimes() {
+        val valid = CompanionLink("📚".repeat(40), tabRef = "lecture-2")
+        assertTrue(valid.valid())
+        assertTrue(valid.copy(seekSeconds = 751.0).valid())
+        assertFalse(valid.copy(label = "📚".repeat(41)).valid())
+        assertFalse(valid.copy(label = "").valid())
+        assertFalse(valid.copy(label = "Go\u202eto tab").valid())
+        assertFalse(valid.copy(tabRef = null).valid())
+        assertFalse(valid.copy(url = page.address).valid())
+        assertFalse(valid.copy(tabRef = "../other").valid())
+        assertFalse(CompanionLink("Bad", url = "javascript:alert(1)").valid())
+        assertFalse(CompanionLink("Bad", url = "https://user:pass@reference.fixture.invalid/").valid())
+        assertFalse(valid.copy(seekSeconds = -1.0).valid())
+        assertFalse(valid.copy(seekSeconds = Double.NaN).valid())
+        assertFalse(valid.copy(seekSeconds = Double.POSITIVE_INFINITY).valid())
+    }
+
     @Test fun settingsChooseOnlyTheirExpectedDefault() {
         assertNull(defaultChip(CompanionDefault.NOTHING, true))
         assertNull(defaultChip(CompanionDefault.SELECTION, false))
