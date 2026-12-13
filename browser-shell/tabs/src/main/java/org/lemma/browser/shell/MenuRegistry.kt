@@ -644,3 +644,18 @@ private val menuSlots = mapOf(
 )
 
 private val knownMenuSlots = menuSlots.values.flatten().associateBy(MenuSlot::id)
+
+
+/** B46D: the settled page overflow, retaining only actions the live registry offered.
+ * Context menus and the flag-off registry keep their existing actions and order.
+ */
+internal object V12BrowserOverflow {
+    val icons = listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage)
+    val rows = listOf(MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History,
+        MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings)
+
+    fun actions(offered: List<MenuAction>): List<MenuAction> {
+        val byId = offered.associateBy(MenuAction::id)
+        return (icons + rows).mapNotNull(byId::get)
+    }
+}

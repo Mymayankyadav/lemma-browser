@@ -67,7 +67,8 @@ internal class BrowserMenuSheet(
     private val palette: V12Palette = V12Tokens.palette(activity)
     private val wide = V12Sheet.wide(activity)
     /** B44 (#88): the wide page Menu of the frame native-browser-menu-ipad; set before [setActions]. */
-    private val tablet = v12 && wide && header.title == R.string.browser_menu_title
+    private val pageOverflow = v12 && header.title == R.string.browser_menu_title
+    private val tablet = pageOverflow && wide
     private val controls = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         if (v12) setPadding(0, 0, 0, menuDp(activity, 12))
@@ -159,9 +160,7 @@ internal class BrowserMenuSheet(
             isEnabled = true
             alpha = 1f
             isSelected = saved
-            if (tablet) setImageDrawable(v12IconTile(V12Icon.BOOKMARK, activity.getString(if (saved) R.string.b43_menu_saved else R.string.b44_menu_save_page),
-                palette.accent, if (saved) palette.accent else palette.text))
-            else if (v12) setImageDrawable(v12IconTile(V12Icon.STAR, activity.getString(if (saved) R.string.b43_menu_saved else R.string.b43_menu_bookmark),
+            if (v12) setImageDrawable(v12IconTile(V12Icon.STAR, activity.getString(if (saved) R.string.b43_menu_saved else R.string.b43_menu_bookmark),
                 if (saved) palette.accent else palette.text, if (saved) palette.accent else palette.muted))
             else setImageResource(if (saved) R.drawable.browser_menu_bookmarked else R.drawable.browser_menu_bookmark)
             val state = resources.getString(if (saved) R.string.browser_bookmark_on else R.string.browser_bookmark_off)
@@ -179,8 +178,19 @@ internal class BrowserMenuSheet(
         canGoForward: Boolean,
         clicked: (MenuAction) -> Unit,
     ) {
+        if (pageOverflow) {
+            val offered = V12BrowserOverflow.actions(actions)
+            if (offered.isEmpty()) addInformation(activity.getString(R.string.browser_menu_empty))
+            val (icons, rows) = offered.partition { it.id in V12BrowserOverflow.icons }
+            if (icons.isNotEmpty()) addV12IconRow(icons, canGoForward, clicked)
+            rows.forEach { action ->
+                val checked = switchStates[action.id]
+                if (checked != null) addSwitch(action, checked, clicked)
+                else addV12Row(action.label, v12MenuIcon(action.id), claude = false) { clicked(action) }
+            }
+            return
+        }
         if (actions.isEmpty()) addInformation(activity.getString(R.string.browser_menu_empty))
-        if (tablet) return addTabletActions(actions, switchStates, clicked)
         addGroupedActions(actions, switchStates, canGoForward, clicked)
     }
 

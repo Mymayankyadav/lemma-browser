@@ -728,7 +728,7 @@ class ManualTabView private constructor(
 
     private var sidebarIds = emptyList<String>()
 
-    private fun effectiveAddressPosition() = if (wide) AddressBarPosition.TOP else chromePreferences.addressBarPosition
+    private fun effectiveAddressPosition() = if (wide && !chromePreferences.v12Look) AddressBarPosition.TOP else chromePreferences.addressBarPosition
 
     private fun startFaviconReader() {
         if (iconInstallStarted) return
