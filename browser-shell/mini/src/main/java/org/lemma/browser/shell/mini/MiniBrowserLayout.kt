@@ -36,7 +36,7 @@ data class MiniLayoutRequest(
 internal val MiniState.isDocked: Boolean get() = this == MiniState.DOCK_BOTTOM || this == MiniState.DOCK_SIDE
 internal val MiniState.isWindow: Boolean get() = this == MiniState.FLOAT || isDocked
 
-internal class MiniBrowserLayout {
+internal class MiniBrowserLayout(private val v12: Boolean = false) {
     private enum class Horizontal { LEFT, CENTER, RIGHT }
     private data class FloatOffset(val left: Float, val top: Float)
 
@@ -52,12 +52,13 @@ internal class MiniBrowserLayout {
     private var floatHorizontal = Horizontal.CENTER
     private var floatAtTop = false
     private var floatSize: Pair<Float, Float>? = null
+    private var floatPreset: MiniAction? = MiniAction.SIZE_MEDIUM
     private var floatOffset: FloatOffset? = null
     private var bubbleLeft = false
     private var bubbleY = 0.65f
     private var dragBounds: MiniBounds? = null
-    private var bottomFraction = 0.50f
-    private var sideFraction = 0.40f
+    private var bottomFraction = if (v12) 0.42f else 0.50f
+    private var sideFraction = if (v12) 0.38f else 0.40f
     private var dockPreview: Float? = null
     private var omniboxWorkspace: MiniBounds? = null
 
@@ -90,19 +91,19 @@ internal class MiniBrowserLayout {
     }
 
     fun previewDock(fraction: Float) {
-        dockPreview = fraction.coerceIn(DOCK_SNAPS.first(), DOCK_SNAPS.last())
+        dockPreview = fraction.coerceIn(dockSnaps().first(), dockSnaps().last())
     }
 
     fun snapDock(fraction: Float) {
-        val snapped = DOCK_SNAPS.minBy { abs(it - fraction) }
+        val snapped = dockSnaps().minBy { abs(it - fraction) }
         if (wide) sideFraction = snapped else bottomFraction = snapped
         dockPreview = null
     }
 
     fun adjustDock(bigger: Boolean) {
         val current = dockFraction()
-        val target = if (bigger) DOCK_SNAPS.firstOrNull { it > current }
-            else DOCK_SNAPS.lastOrNull { it < current }
+        val target = if (bigger) dockSnaps().firstOrNull { it > current }
+            else dockSnaps().lastOrNull { it < current }
         target?.let(::snapDock)
     }
 
@@ -194,18 +195,33 @@ internal class MiniBrowserLayout {
         val current = floatBounds()
         val resized = sizedFloat(current.left, current.top, current.width + dx, current.height + dy)
         floatSize = resized.width to resized.height
+        if (v12 && (resized.width != current.width || resized.height != current.height)) floatPreset = null
         floatOffset = FloatOffset(resized.left, resized.top)
     }
 
     fun quickSize(action: MiniAction) {
         floatSize = when (action) {
             MiniAction.SIZE_SMALL -> MIN_WIDTH to MIN_HEIGHT
-            MiniAction.SIZE_MEDIUM -> 400f to 340f
+            MiniAction.SIZE_MEDIUM -> 400f to (if (v12) 356f else 340f)
             MiniAction.SIZE_LARGE -> 520f to 480f
             else -> return
         }
+        floatPreset = action
         floatOffset = null
     }
+
+    fun quickDockSize(action: MiniAction) {
+        val index = SIZE_ACTIONS.indexOf(action)
+        if (index >= 0) snapDock(dockSnaps()[index])
+    }
+
+    fun selectedQuickSize(state: MiniState): MiniAction? = when {
+        state == MiniState.FLOAT -> floatPreset
+        state.isDocked -> SIZE_ACTIONS[dockSnaps().indices.minBy { abs(dockSnaps()[it] - dockFraction()) }]
+        else -> null
+    }
+
+    private fun dockSnaps() = if (v12) listOf(0.35f, if (wide) 0.38f else 0.42f, 0.65f) else DOCK_SNAPS
 
     private fun pageRequest(
         bounds: MiniBounds, workspace: MiniBounds, fraction: Float? = null, omnibox: Boolean = false,
@@ -229,7 +245,7 @@ internal class MiniBrowserLayout {
     }
 
     private fun floatBounds(): MiniBounds {
-        val (width, height) = floatSize ?: (viewport.width - MARGIN * 2 to viewport.height * 0.46f)
+        val (width, height) = floatSize ?: (viewport.width - MARGIN * 2 to viewport.height * (if (v12) 0.48f else 0.46f))
         return floatOffset?.let { sizedFloat(it.left, it.top, width, height) } ?: anchoredFloat(width, height)
     }
 
@@ -274,6 +290,7 @@ internal class MiniBrowserLayout {
     }
 
     private companion object {
+        val SIZE_ACTIONS = listOf(MiniAction.SIZE_SMALL, MiniAction.SIZE_MEDIUM, MiniAction.SIZE_LARGE)
         val DOCK_SNAPS = listOf(0.35f, 0.50f, 0.65f)
         const val MIN_WIDTH = 280f
         const val MIN_HEIGHT = 220f
