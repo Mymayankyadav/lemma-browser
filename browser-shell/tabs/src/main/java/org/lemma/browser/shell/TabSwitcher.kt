@@ -219,7 +219,7 @@ internal class TabSwitcher(
         updateSelectionTools()
         scroll.canUseGestures = !selecting
         val groupsEnabled = preferences.tabGroupsEnabled
-        scroll.canGroup = groupsEnabled
+        scroll.canGroup = groupsEnabled && !(style.isV12 && searchMode)
         val oldScroll = scroll.scrollY
         scroll.cards.clear()
         content.removeAllViews()
@@ -911,7 +911,8 @@ internal class TabSwitcher(
         }
     }
 
-    private fun showingGroups(): Boolean = preferences.tabGroupsEnabled && !selecting && query.isBlank()
+    private fun showingGroups(): Boolean = preferences.tabGroupsEnabled && !selecting && query.isBlank() &&
+        !(style.isV12 && searchMode)
 
     private fun sectionHeading(label: Int) {
         content.addView(style.text(context.getString(label), color = style.secondary).apply {
@@ -921,7 +922,10 @@ internal class TabSwitcher(
         })
     }
 
-    private fun privateAddTile(): View = style.button(R.string.b43_private_new_tab_title, style.accent) {
+    private val privateWideCards: Boolean
+        get() = style.isV12 && privateMode && resources.configuration.screenWidthDp >= 600
+
+    private fun privateAddTile(): View = style.button(R.string.browser_new_private_tab, style.accent) {
         if (tabs.snapshot.tabs.size < MAX_TABS) host.newTab()
     }.apply {
         id = R.id.b46_private_new_tab_tile
@@ -935,8 +939,8 @@ internal class TabSwitcher(
             cornerRadius = style.dp(16).toFloat()
             setStroke(style.dp(1), style.border, style.dp(4).toFloat(), style.dp(3).toFloat())
         }, radius = 16)
-        minimumHeight = style.dp(184)
-        minHeight = style.dp(184)
+        minimumHeight = style.dp(if (privateWideCards) 120 else 184)
+        minHeight = minimumHeight
         stateListAnimator = null
     }
 
@@ -1028,6 +1032,10 @@ internal class TabSwitcher(
             }
             setOnClickListener { groupMenu(it, group) }
             addView(style.text(group.name).apply {
+                if (style.isV12) {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
                 setTypeface(typeface, Typeface.BOLD)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             })
@@ -1045,9 +1053,11 @@ internal class TabSwitcher(
             addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 if (listMode || style.isV12) {
-                    addView(decorativeIcon(DOCUMENT, colour), LayoutParams(style.dp(20), style.dp(20)).apply {
-                        marginStart = style.dp(8)
-                    })
+                    addView(if (style.isV12) View(context).apply {
+                        background = style.surface(colour, radius = 8)
+                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                    } else decorativeIcon(DOCUMENT, colour), LayoutParams(style.dp(if (style.isV12) 10 else 20),
+                        style.dp(if (style.isV12) 10 else 20)).apply { marginStart = style.dp(8) })
                 }
                 addView(name, weighted())
                 if (group.badge?.isNotBlank() == true) {
@@ -1096,8 +1106,9 @@ internal class TabSwitcher(
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = style.dp(if (compact) 48 else 60)
             // The bottom-end close/selection target must not overlap the tile's title.
-            val reserveClose = compact || (style.isV12 && (!privateMode || selecting))
-            setPaddingRelative(style.dp(8), style.dp(5), style.dp(if (reserveClose) 48 else 8), style.dp(5))
+            val reserveClose = compact || (style.isV12 && (!privateMode || (selecting && !privateWideCards)))
+            if (style.isV12) setPaddingRelative(style.dp(8), style.dp(5), style.dp(if (reserveClose) 48 else 8), style.dp(5))
+            else setPadding(style.dp(8), style.dp(5), style.dp(if (compact) 48 else 8), style.dp(5))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(favicon(tab.id, data), LayoutParams(style.dp(22), style.dp(22)).apply { marginEnd = style.dp(7) })
             if (compact && !style.isV12 && resources.configuration.fontScale <= 1.3f) {
@@ -1128,8 +1139,9 @@ internal class TabSwitcher(
             tag = tab.id
             orientation = VERTICAL
             minimumHeight = style.dp(48)
-            if (!compact) addView(preview(tab), LayoutParams(MATCH_PARENT, style.dp(if (style.isV12 && privateMode) 124 else 112)))
+            if (!compact && !privateWideCards) addView(preview(tab), LayoutParams(MATCH_PARENT, style.dp(if (style.isV12 && privateMode) 124 else 112)))
             addView(metadata, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            if (!compact && privateWideCards) addView(preview(tab), LayoutParams(MATCH_PARENT, style.dp(60)))
             background = style.ripple()
             isFocusable = true
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -1167,10 +1179,15 @@ internal class TabSwitcher(
             minimumHeight = style.dp(48)
             addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(trailing, FrameLayout.LayoutParams(style.dp(48), style.dp(48), Gravity.END or
-                if (compact) Gravity.CENTER_VERTICAL else if (style.isV12 && (!privateMode || selecting)) Gravity.BOTTOM else Gravity.TOP))
+                if (compact) Gravity.CENTER_VERTICAL else if (style.isV12 && (!privateMode || selecting || privateWideCards)) Gravity.BOTTOM else Gravity.TOP).apply {
+                if (style.isV12 && privateMode && !compact && !selecting && !privateWideCards) {
+                    marginEnd = style.dp(8)
+                    topMargin = style.dp(8)
+                }
+            })
             if (!compact) {
                 // B46: frame v9-b03 draws the close as a bare x in the title row, not a lifted square over the preview.
-                trailing.background = if (style.isV12 && privateMode && !selecting)
+                trailing.background = if (style.isV12 && privateMode && !selecting && !privateWideCards)
                     style.ripple(style.surface(style.card, radius = 12, line = style.border))
                     else if (style.isV12) style.ripple(null, radius = 24)
                     else style.ripple(style.surface(style.card, radius = 12))

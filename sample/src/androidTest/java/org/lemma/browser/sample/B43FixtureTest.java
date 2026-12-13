@@ -38,6 +38,10 @@ public final class B43FixtureTest extends GuardedBrowserFixtureTest {
         withFreshTabs(B43V12SheetFixtures::newTabPage);
     }
 
+    public void testB46ATabSwitcherDayNight() throws Exception {
+        withFreshTabs(B43V12SheetFixtures::tabSwitcher);
+    }
+
     public void testB43LibraryScreens() throws Exception {
         withFreshTabs(B43V12SheetFixtures::libraryScreens);
     }

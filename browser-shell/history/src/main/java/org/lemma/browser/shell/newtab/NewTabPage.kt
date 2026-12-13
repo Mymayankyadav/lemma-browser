@@ -77,6 +77,13 @@ internal class NewTabPage(
     }
     private val shortcutSection = stack().apply { id = R.id.new_tab_shortcuts }
     private val continueSection = stack().apply { id = R.id.new_tab_continue }
+    private val shortcutModeButton = if (!privateMode && v12) actionButton(R.string.b32_settings_new_tab_shortcuts) {
+        chooseShortcutMode()
+    }.apply {
+        id = R.id.b46_new_tab_shortcut_mode
+        v12Text(palette.muted, 12f)
+        background = v12RowBackground(palette)
+    } else null
     private val lockSlot = stack()
     private val voice = ImageButton(activity).apply {
         setBackgroundResource(selectableBackground())
@@ -118,6 +125,7 @@ internal class NewTabPage(
                 addView(searchField(), sectionSpace(20))
                 addView(shortcutSection, sectionSpace(18))
                 addView(continueSection, sectionSpace(16))
+                shortcutModeButton?.let { addView(it, sectionSpace(4)) }
             }
         }
         addView(FrameLayout(activity).apply {
@@ -422,9 +430,26 @@ internal class NewTabPage(
         }
     }
 
+    private fun shortcutModeLabel(mode: NewTabShortcutMode): Int = when (mode) {
+        NewTabShortcutMode.MOST_VISITED -> R.string.b32_settings_most_visited
+        NewTabShortcutMode.MY_SHORTCUTS -> R.string.b32_settings_my_shortcuts
+        NewTabShortcutMode.HIDE -> R.string.b32_settings_hide_shortcuts
+    }
+
+    private fun chooseShortcutMode() {
+        val modes = NewTabShortcutMode.entries
+        val labels = modes.map { resources.getString(shortcutModeLabel(it)) }.toTypedArray()
+        showDialog(V12AlertBuilder(activity).setTitle(R.string.b32_settings_new_tab_shortcuts)
+            .setSingleChoiceItems(labels, modes.indexOf(NewTabPreferences.shortcutMode(activity))) { picker, index ->
+                NewTabPreferences.setShortcutMode(activity, modes[index])
+                picker.dismiss()
+            }.setNegativeButton(android.R.string.cancel, null).create())
+    }
+
     private fun renderShortcuts() {
         val store = store ?: return
         val mode = NewTabPreferences.shortcutMode(activity)
+        shortcutModeButton?.text = resources.getString(R.string.b46_new_tab_shortcut_mode, resources.getString(shortcutModeLabel(mode)))
         shortcutSection.removeAllViews()
         shortcutSection.visibility = GONE
         if (mode == NewTabShortcutMode.HIDE) return

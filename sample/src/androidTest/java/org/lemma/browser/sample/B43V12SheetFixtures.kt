@@ -417,6 +417,40 @@ object B43V12SheetFixtures {
         }
     }
 
+    /** B46A: segment controls retain their names and 48dp hit areas, and search opens a compact list. */
+    @JvmStatic fun tabSwitcher(activity: MainActivity, instrumentation: Instrumentation) {
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight) { view, _ ->
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_tabs).performClick() }
+            await(instrumentation, "The tab switcher did not open") {
+                activity.findViewById<View>(R.id.tab_switcher_personal)?.isShown == true
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.onMain {
+                for ((id, label) in listOf(R.id.tab_switcher_personal to R.string.personal_tabs,
+                    R.id.tab_switcher_private to R.string.private_tabs)) {
+                    val button = activity.findViewById<View>(id)
+                    target(button, activity.getString(label))
+                    assertTrue("A profile target is below 48dp", button.height >= dp(activity, 48))
+                }
+                assertTrue(activity.findViewById<View>(R.id.tab_switcher_personal).isSelected)
+                val tile = activity.findViewById<View>(R.id.tab_switcher_tab)
+                val close = activity.findViewById<View>(R.id.tab_switcher_close_tab)
+                target(close, null)
+                assertTrue("Tile close is not at the bottom", screenY(close) >= screenY(tile) + tile.height - close.height - 1)
+                activity.findViewById<View>(R.id.tab_switcher_search).performClick()
+            }
+            await(instrumentation, "Search tabs did not open") {
+                activity.findViewById<View>(R.id.tab_switcher_search_input)?.isShown == true
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.onMain {
+                val tile = activity.findViewById<View>(R.id.tab_switcher_tab)
+                assertTrue("Search still shows a preview tile", tile.height < dp(activity, 112))
+                view.handleBack()
+            }
+        }
+    }
+
     /** A shown label with this text in a dialog window above the activity. */
     /**
      * B43 VP04: with v12 on, the library screens (frames v9-b13-downloads and v9-b12-delete-data) open under the
