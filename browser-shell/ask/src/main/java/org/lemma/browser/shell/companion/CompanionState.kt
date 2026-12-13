@@ -43,6 +43,28 @@ internal fun validQuestion(value: String): Boolean =
 
 data class CompanionTab(val id: String, val group: String, val address: String, val title: String = "")
 
+/** Metadata only: never a capture, full URL, or a tab belonging to another thread. */
+internal data class CompanionTurnTab(val tabRef: String, val title: String, val origin: String, val active: Boolean)
+
+internal fun turnTabs(page: CompanionTab, tabs: List<CompanionTab>, access: CompanionAccess): List<CompanionTurnTab> {
+    if (access.refusal(page) != null) return emptyList()
+    val entries = tabs.filter { it.group == page.group }.toMutableList()
+    val index = entries.indexOfFirst { it.id == page.id }
+    if (index < 0) entries.add(page)
+    else entries[index] = page.copy(title = entries[index].title.ifBlank { page.title })
+    return entries.groupBy(CompanionTab::id).values.mapNotNull { matching ->
+        val target = matching.singleOrNull() ?: return@mapNotNull null
+        if (!CompanionWire.validTabRef(target.id) || access.refusal(target) != null) return@mapNotNull null
+        val uri = webUri(target.address) ?: return@mapNotNull null
+        val scheme = uri.scheme.lowercase(Locale.ROOT)
+        val port = uri.port.takeUnless { it == 443 && scheme == "https" || it == 80 && scheme == "http" } ?: -1
+        val origin = URI(scheme, null, uri.host.lowercase(Locale.ROOT), port, null, null, null).toASCIIString()
+        val title = target.title.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }
+            .limitCharacters(300)
+        CompanionTurnTab(target.id, title, origin, target.id == page.id)
+    }
+}
+
 internal fun webUri(address: String): URI? {
     val uri = runCatching { URI(address) }.getOrNull() ?: return null
     return uri.takeIf {
@@ -161,7 +183,7 @@ data class CompanionLink(
         label.isNotBlank() && label.codePointCount(0, label.length) <= 40 &&
             label.none { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' } &&
             (tabRef == null) != (url == null) &&
-            (tabRef == null || Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}").matches(tabRef)) &&
+            (tabRef == null || CompanionWire.validTabRef(tabRef)) &&
             (url == null || CompanionWire.safePage(url) != null) &&
             (seekSeconds == null || seekSeconds.isFinite() && seekSeconds >= 0)
 
@@ -170,10 +192,9 @@ data class CompanionLink(
      */
     internal fun openTab(group: String, tabs: List<CompanionTab>, access: CompanionAccess): CompanionTab? {
         if (!valid() || seekSeconds != null) return null
-        return tabs.filter { target ->
-            target.group == group && access.refusal(target) == null &&
-                if (tabRef != null) target.id == tabRef else target.address == url
-        }.singleOrNull()
+        val matching = if (tabRef != null) tabs.filter { it.id == tabRef }
+            else tabs.filter { it.group == group && it.address == url }
+        return matching.singleOrNull()?.takeIf { it.group == group && access.refusal(it) == null }
     }
 }
 
