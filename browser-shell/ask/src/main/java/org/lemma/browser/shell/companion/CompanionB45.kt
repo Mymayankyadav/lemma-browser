@@ -117,3 +117,56 @@ internal fun openHandoff(
     runCatching { linkOpen(link(prompt)) }.getOrDefault(false) -> HandoffOutcome.LINK
     else -> HandoffOutcome.FAILED
 }
+
+// ---- Add context on a real page: why a pick failed, said plainly ----
+
+internal const val MAX_PORT_MESSAGE = 140_000
+internal const val STAGE_NOT_READY = "not-ready"
+internal const val STAGE_TIMEOUT = "timeout"
+internal const val STAGE_TOO_LARGE = "too-large"
+
+/** Reading the page and verifying a picture are separate budgets: a busy page (video, feeds) needs longer than a label. */
+internal fun requestTimeoutMs(operation: String): Long = when (operation) {
+    "page", "picker", "target", "begin", "reveal" -> 8_000L
+    else -> 3_200L
+}
+
+/** What the owner is told when Add context could not prepare an attachment, in order of how specific the cause is. */
+internal enum class PrepareFailure(val message: Int, val title: Int = R.string.b45_pick_failed_title) {
+    NO_SELECTION(R.string.b45_no_selection, R.string.b45_no_selection_title),
+    NOT_READY(R.string.b45_pick_unreadable),
+    TOO_SLOW(R.string.b45_pick_slow),
+    TOO_LARGE(R.string.b45_pick_large),
+    PAGE_CHANGED(R.string.b45_pick_changed),
+    PICTURE(R.string.b45_pick_picture),
+    VIDEO(R.string.b45_pick_video),
+    GENERIC(R.string.companion_pick_failed),
+}
+
+private val pictureStages = setOf("paint-pending", "mutated", "capture-error", "seal", "transaction", "layout", "mask-coverage",
+    "end", "viewport", "retired", "plan", "cover-insert", "cover-unavailable", "event", "node-limit", "classifier")
+
+internal fun refusedOf(failure: Throwable?): CaptureRefused? {
+    var current = failure
+    repeat(6) {
+        if (current == null) return null
+        (current as? CaptureRefused)?.let { return it }
+        current = current?.cause
+    }
+    return null
+}
+
+internal fun prepareFailure(failure: Throwable?, chip: CompanionChip?): PrepareFailure {
+    val refused = refusedOf(failure)
+    val stage = refused?.stage
+    return when {
+        chip == CompanionChip.SELECTION && (stage == "selection" || stage == null && refused != null) -> PrepareFailure.NO_SELECTION
+        stage == STAGE_NOT_READY -> PrepareFailure.NOT_READY
+        stage == STAGE_TIMEOUT -> PrepareFailure.TOO_SLOW
+        stage == STAGE_TOO_LARGE -> PrepareFailure.TOO_LARGE
+        stage in pictureStages -> if (chip == CompanionChip.VIDEO_MOMENT) PrepareFailure.VIDEO else PrepareFailure.PICTURE
+        stage == "document" || stage == "page" || stage == "picker" || stage == "target" || stage == "begin" -> PrepareFailure.PAGE_CHANGED
+        chip == CompanionChip.VIDEO_MOMENT && refused != null -> PrepareFailure.VIDEO
+        else -> PrepareFailure.GENERIC
+    }
+}

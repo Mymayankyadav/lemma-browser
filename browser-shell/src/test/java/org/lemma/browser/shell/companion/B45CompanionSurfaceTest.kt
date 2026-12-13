@@ -120,3 +120,60 @@ class B45HandoffFallbackTest {
         assertEquals(HandoffOutcome.FAILED, openHandoff("p", { false }, { error("no browser") }) { it })
     }
 }
+
+/** B45 · Add context on a real page: nothing selected guides, and every other failure says why. */
+class B45PrepareFailureTest {
+    private fun refused(stage: String?) = CaptureRefused(CaptureRefusal.UNAVAILABLE, stage)
+
+    @Test fun selectionWithNothingSelectedGuidesInsteadOfEndingInAGenericLine() {
+        val why = prepareFailure(refused("selection"), CompanionChip.SELECTION)
+        assertEquals(PrepareFailure.NO_SELECTION, why)
+        assertEquals(R.string.b45_no_selection_title, why.title)
+        assertEquals(R.string.b45_no_selection, why.message)
+    }
+
+    @Test fun theGuidanceNamesTheWayOnAndTheWholePageChoice() {
+        val xml = File("ask/src/main/res/values/b45_companion.xml").readText()
+        val body = Regex("""<string name="b45_no_selection">(.*?)</string>""").find(xml)!!.groupValues[1]
+        assertTrue(body, "Touch and hold" in body && "Selection" in body && "whole page" in body)
+    }
+
+    @Test fun aPageThatIsNotReadYetIsNotReportedAsNoSelection() {
+        assertEquals(PrepareFailure.NOT_READY, prepareFailure(refused(STAGE_NOT_READY), CompanionChip.SELECTION))
+        assertEquals(PrepareFailure.NOT_READY, prepareFailure(refused(STAGE_NOT_READY), CompanionChip.WHOLE_PAGE))
+    }
+
+    @Test fun aBusyPageTimingOutAndAnOversizedReplyEachHaveTheirOwnReason() {
+        assertEquals(PrepareFailure.TOO_SLOW, prepareFailure(refused(STAGE_TIMEOUT), CompanionChip.WHOLE_PAGE))
+        assertEquals(PrepareFailure.TOO_LARGE, prepareFailure(refused(STAGE_TOO_LARGE), CompanionChip.WHOLE_PAGE))
+        assertEquals(PrepareFailure.TOO_SLOW, prepareFailure(refused(STAGE_TIMEOUT), CompanionChip.SELECTION))
+    }
+
+    @Test fun aFailedPictureOnAVideoPageNamesTheVideo() {
+        assertEquals(PrepareFailure.VIDEO, prepareFailure(refused("paint-pending"), CompanionChip.VIDEO_MOMENT))
+        assertEquals(PrepareFailure.PICTURE, prepareFailure(refused("paint-pending"), CompanionChip.AREA))
+        assertEquals(PrepareFailure.PICTURE, prepareFailure(refused("mask-coverage"), CompanionChip.ELEMENT))
+    }
+
+    @Test fun aReplyForAnotherDocumentSaysThePageChanged() {
+        assertEquals(PrepareFailure.PAGE_CHANGED, prepareFailure(refused("page"), CompanionChip.WHOLE_PAGE))
+        assertEquals(PrepareFailure.PAGE_CHANGED, prepareFailure(refused("picker"), CompanionChip.IMAGE))
+    }
+
+    @Test fun theFailureIsFoundInsideWrappedExceptions() {
+        val wrapped = java.util.concurrent.CompletionException(java.util.concurrent.CompletionException(refused(STAGE_TIMEOUT)))
+        assertEquals(PrepareFailure.TOO_SLOW, prepareFailure(wrapped, CompanionChip.WHOLE_PAGE))
+    }
+
+    @Test fun anythingElseKeepsTheGenericWordsAndEveryReasonHasWords() {
+        assertEquals(PrepareFailure.GENERIC, prepareFailure(IllegalStateException("x"), CompanionChip.WHOLE_PAGE))
+        assertEquals(R.string.companion_pick_failed, PrepareFailure.GENERIC.message)
+        assertEquals(PrepareFailure.values().size, PrepareFailure.values().map { it.message }.toSet().size)
+    }
+
+    @Test fun aBusyPageGetsLongerToBeReadThanALabel() {
+        assertTrue(requestTimeoutMs("page") > requestTimeoutMs("label"))
+        assertTrue(requestTimeoutMs("picker") >= 8_000)
+        assertEquals(3_200L, requestTimeoutMs("end"))
+    }
+}

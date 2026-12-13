@@ -732,7 +732,7 @@ class CompanionBrowser private constructor(
             if (request != generation || !picking || closed) return@whenCompleteAsync
             if (failure != null || map.entries.isEmpty()) {
                 finishPicking()
-                status(failure, R.string.companion_pick_failed)
+                if (failure == null) emptyPick(chip) else prepareFailed(failure, chip, page) { chooseElement(chip, source, link) }
             } else if (source != null && map.entries.size == 1) {
                 finishPicking()
                 pick(map.entries.single())
@@ -779,7 +779,8 @@ class CompanionBrowser private constructor(
             preparing = false
             if (failure != null || access.captureRefusal(page) != null) {
                 if (quiet) panelDraft()
-                else status(failure, if (chip == CompanionChip.SELECTION) R.string.companion_no_selection else R.string.companion_pick_failed)
+                else if (failure == null) status(failure, R.string.companion_pick_failed)
+                else prepareFailed(failure, chip, page) { prepare(page, chip, request) }
                 return@whenCompleteAsync
             }
             if (chip == CompanionChip.SELECTION) {
@@ -787,6 +788,38 @@ class CompanionBrowser private constructor(
             }
             putChip(chip, listOf(draft))
         }, main)
+    }
+
+    /**
+     * B45: Add context could not prepare an attachment. Say why in plain words and offer the way on: Selection with
+     * nothing selected guides to selecting text or adding the whole page; the rest offer Try again.
+     */
+    private fun prepareFailed(failure: Throwable, chip: CompanionChip, page: CompanionTab, retry: () -> Unit) {
+        val reason = refusedOf(failure)?.refusal
+        if (reason == CaptureRefusal.NEVER_ASK || reason == CaptureRefusal.LIMIT || reason == CaptureRefusal.PRIVATE) {
+            return status(failure, R.string.companion_pick_failed)
+        }
+        val why = prepareFailure(failure, chip)
+        val words = activity.getString(why.message)
+        val choices = if (why == PrepareFailure.NO_SELECTION) arrayOf(
+            activity.getString(R.string.b45_use_page) to { prepare(page, CompanionChip.WHOLE_PAGE, CaptureRequest.Page()) },
+            activity.getString(R.string.b45_add_context) to { chooseChip() },
+        ) else arrayOf(activity.getString(R.string.b45_try_again) to retry)
+        hasStatus = true
+        panel.failure(words, activity.getString(why.title), words, *choices)
+        panelDraft()
+    }
+
+    /** The picker found nothing of the kind asked for (no image, no video) on this page. */
+    private fun emptyPick(chip: CompanionChip) {
+        val words = activity.getString(when (chip) {
+            CompanionChip.IMAGE -> R.string.b45_pick_none_image
+            CompanionChip.VIDEO_MOMENT -> R.string.b45_pick_video
+            else -> R.string.b45_pick_none_element
+        })
+        hasStatus = true
+        panel.failure(words, activity.getString(R.string.b45_pick_failed_title), words)
+        panelDraft()
     }
 
     private fun putChip(chip: CompanionChip, drafts: List<CaptureDraft>) {
