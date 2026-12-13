@@ -15,6 +15,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.lemma.browser.approvals.LemmaColors
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import kotlin.math.roundToInt
 
 /** The v8 media surround is dark in both themes; the page retains its own media controls. */
@@ -26,6 +31,10 @@ internal class BrowserFullscreenControls(
     onPip: (() -> Unit)?,
     onRotate: () -> Unit,
 ) : FrameLayout(context) {
+    private val v12 = BrowserChromePreferences(context).v12Look
+    private val palette = V12Tokens.palette(context)
+    private val topHeight = if (v12 && resources.configuration.smallestScreenWidthDp < 600) 56 else 64
+    private val bottomHeight = if (v12) 56 else 64
     private var mediaLayout: Pair<View, LayoutParams>? = null
     val exit = icon(android.R.drawable.ic_menu_close_clear_cancel, R.string.browser_exit_fullscreen, onExit)
     val rotate = icon(R.drawable.browser_rotation_lock, R.string.browser_lock_rotation, onRotate).apply {
@@ -46,32 +55,55 @@ internal class BrowserFullscreenControls(
             background = face()
             setPadding(dp(16), 0, dp(16), 0)
             setOnClickListener { action() }
+            if (v12) {
+                val glyph = V12IconDrawable(context, V12Icon.MINI, INK, dp(20))
+                glyph.setBounds(0, 0, dp(20), dp(20))
+                setCompoundDrawablesRelative(glyph, null, null, null)
+                compoundDrawablePadding = dp(8)
+                stateListAnimator = null
+            }
         }
     }
 
     init {
+        if (v12) {
+            exit.setImageDrawable(V12IconDrawable(context, V12Icon.CLOSE, palette.text, dp(22)))
+            exit.clearColorFilter()
+            exit.background = face(android.graphics.Color.TRANSPARENT)
+        }
         val top = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
-            setBackgroundColor(BACKGROUND)
+            setBackgroundColor(if (v12) palette.page else BACKGROUND)
+            if (v12) addView(exit, LinearLayout.LayoutParams(dp(48), dp(48)))
             addView(TextView(context).apply {
                 text = title
                 setTextColor(INK)
                 textSize = 16f
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
+                if (v12) {
+                    v12Text(palette.text, if (topHeight == 56) 15f else 17f, 650)
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                }
             }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(exit, LinearLayout.LayoutParams(dp(48), dp(48)))
+            if (v12) addView(View(context), LinearLayout.LayoutParams(dp(48), dp(48)))
+            else addView(exit, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         val bottom = LinearLayout(context).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
             setBackgroundColor(BACKGROUND)
-            pictureInPicture?.let { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(16) }) }
+            if (v12) {
+                setPadding(dp(16), 0, dp(16), 0)
+                pictureInPicture?.let { addView(it, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48))) }
+                addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+            } else pictureInPicture?.let { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(16) }) }
             addView(rotate, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
-        addView(top, LayoutParams(LayoutParams.MATCH_PARENT, dp(64), Gravity.TOP))
-        addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, dp(64), Gravity.BOTTOM))
+        addView(top, LayoutParams(LayoutParams.MATCH_PARENT, dp(topHeight), Gravity.TOP))
+        addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, dp(bottomHeight), Gravity.BOTTOM))
         setRotationLocked(false)
     }
 
@@ -93,8 +125,8 @@ internal class BrowserFullscreenControls(
         mediaLayout?.let { (media, previous) ->
             media.layoutParams = LayoutParams(previous).apply {
                 if (!active) {
-                    topMargin += dp(64)
-                    bottomMargin += dp(64)
+                    topMargin += dp(topHeight)
+                    bottomMargin += dp(bottomHeight)
                 }
             }
         }
