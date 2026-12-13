@@ -262,9 +262,16 @@ object B42V12ChromeFixtures {
             assertFalse("Private has no second toolbar", visible(R.id.browser_v12_band))
             // Remove this fixture's tab rather than leaving it in the retained Private task.
             click(R.id.browser_tabs)
-            awaitWindow("Private switcher opens") { visible(R.id.tab_switcher_close_tab) }
-            click(R.id.tab_switcher_close_tab)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            val label = activity.getString(R.string.close_tab, "B47 article")
+            awaitWindow("Private switcher shows the fixture tab") {
+                val nodes = controls(R.id.tab_switcher_close_tab)
+                try { nodes.any { it.contentDescription?.toString() == label } }
+                finally { nodes.forEach(AccessibilityNodeInfo::recycle) }
+            }
+            click(R.id.tab_switcher_close_tab, label)
+            if (!instrumentation.onMain { activity.hasWindowFocus() }) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            }
             await(instrumentation, "Private Back returns to Personal") { activity.hasWindowFocus() }
         } finally {
             if (!instrumentation.onMain { activity.hasWindowFocus() }) {
