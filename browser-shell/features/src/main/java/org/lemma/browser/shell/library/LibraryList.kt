@@ -35,7 +35,7 @@ import kotlin.math.abs
 
 internal sealed interface LibraryRow {
     data class Heading(val label: CharSequence) : LibraryRow
-    data class Message(val label: CharSequence, val artwork: Boolean = false) : LibraryRow
+    data class Message(val label: CharSequence, val artwork: Boolean = false, val action: LibraryAction? = null) : LibraryRow
     data class Item(
         val title: CharSequence,
         val details: CharSequence,
@@ -59,7 +59,8 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
     /** B43 VP04: the glyph on each row's 36 tile in the v12 look (read when a row is drawn). */
     protected open val rowIcon: V12Icon? get() = null
     protected open val flatRows: Boolean get() = false
-    private val rows = LibraryAdapter(ui, v12, palette, { rowIcon }, flatRows) { showActions(it) }
+    protected open val inlineActions: Boolean get() = flatRows
+    private val rows = LibraryAdapter(ui, v12, palette, { rowIcon }, flatRows, inlineActions) { showActions(it) }
     private val list = ListView(ui).apply {
         adapter = rows
         divider = null
@@ -67,7 +68,7 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
         descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         if (v12) {
             // The rows draw their own cards 16 in from the edges; the press shows on the row, not the list.
-            val inset = if (flatRows) 0 else ui.dp(V12Library.CARD_INSET)
+            val inset = if (flatRows) 0 else ui.dp(if (org.lemma.browser.shell.chrome.V12Sheet.wide(ui)) 32 else V12Library.CARD_INSET)
             setPaddingRelative(inset, 0, inset, ui.dp(V12Library.CARD_INSET))
             clipToPadding = false
             selector = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
@@ -76,11 +77,11 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
 
     init { body.addView(list, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
 
-    protected fun display(rows: List<LibraryRow>, emptyLabel: Int, scrollToTop: Boolean = false) {
+    protected fun display(rows: List<LibraryRow>, emptyLabel: Int, scrollToTop: Boolean = false, emptyAction: LibraryAction? = null) {
         this.rows.submit(rows.ifEmpty { listOf(LibraryRow.Message(ui.getString(emptyLabel), artwork = v12 && emptyLabel in setOf(
             R.string.library_history_empty, R.string.library_empty_bookmarks, R.string.library_empty_read,
             R.string.library_empty_unread, R.string.library_downloads_empty,
-        ))) })
+        ), action = emptyAction)) })
         if (scrollToTop) list.setSelection(0)
     }
 }
@@ -91,6 +92,7 @@ private class LibraryAdapter(
     private val palette: V12Palette,
     private val icon: () -> V12Icon?,
     private val flatRows: Boolean,
+    private val inlineActions: Boolean,
     private val menu: (List<LibraryAction>) -> Unit,
 ) : BaseAdapter() {
     private var rows = emptyList<LibraryRow>()
@@ -104,14 +106,33 @@ private class LibraryAdapter(
     override fun getItem(position: Int) = rows[position]
     override fun getItemId(position: Int) = position.toLong()
     override fun areAllItemsEnabled() = false
-    override fun isEnabled(position: Int) = rows[position] is LibraryRow.Item
+    override fun isEnabled(position: Int) = rows[position] is LibraryRow.Item ||
+        v12 && (rows[position] as? LibraryRow.Message)?.action != null
     override fun getViewTypeCount() = if (v12) 4 else 3
     override fun getItemViewType(position: Int) = when (val row = rows[position]) {
         is LibraryRow.Heading -> 0
+        is LibraryRow.Message -> if (v12 && row.artwork) 3 else 1
+        is LibraryRow.Item -> 2
+    }
+
+    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = when (val row = rows[position]) {
+        is LibraryRow.Heading -> (convertView as? TextView ?: context.libraryText(14f, secondary = true).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPaddingRelative(context.dp(16), context.dp(16), context.dp(16), context.dp(8))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+            if (v12) v12CardHeading(palette)
+        }).apply {
+            text = row.label
+            if (v12) {
+                val gap = context.v12CardGap(position)
+                setPaddingRelative(context.dp(16), gap + context.dp(12), context.dp(16), context.dp(4))
+                background = context.v12CardRow(palette, first = true, last = V12Library.edges(rows, position).second, topGap = gap)
+            }
+        }
         is LibraryRow.Message -> if (v12 && row.artwork) {
             (convertView as? LinearLayout ?: LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPaddingRelative(0, context.dp(24), 0, context.dp(16))
+                setPaddingRelative(if (flatRows) context.dp(16) else 0, context.dp(24), if (flatRows) context.dp(16) else 0, context.dp(16))
                 addView(android.widget.ImageView(context).apply {
                     id = R.id.b47h_empty_artwork
                     scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
@@ -130,6 +151,13 @@ private class LibraryAdapter(
                         v12Text(palette.muted, 14f)
                         setPadding(0, context.dp(16), 0, 0)
                     })
+                    addView(context.libraryButton("") {}.apply {
+                        v12Button(palette, V12ButtonKind.PRIMARY)
+                        val plus = V12IconDrawable(context, V12Icon.PLUS, palette.onAccent, context.dp(18))
+                        plus.setBounds(0, 0, plus.intrinsicWidth, plus.intrinsicHeight)
+                        setCompoundDrawablesRelative(plus, null, null, null)
+                        compoundDrawablePadding = context.dp(8)
+                    }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = context.dp(16) })
                 }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(24) })
             }).apply {
                 val history = row.label == context.getString(R.string.library_history_empty)
@@ -142,17 +170,24 @@ private class LibraryAdapter(
                     setText(R.string.b47h_history_empty_detail)
                     visibility = if (history) View.VISIBLE else View.GONE
                 }
+                (card.getChildAt(2) as android.widget.Button).apply {
+                    val action = row.action
+                    visibility = if (action == null) View.GONE else View.VISIBLE
+                    text = action?.label
+                    isEnabled = action?.enabled == true
+                    setOnClickListener { if (action?.enabled == true) action.run() }
+                }
             }
         } else (convertView as? TextView ?: context.libraryText(16f, secondary = true).apply {
             setPaddingRelative(context.dp(16), context.dp(24), context.dp(16), context.dp(16))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             if (v12) v12Text(palette.muted, 15f)
         }).apply { text = row.label }
-        is LibraryRow.Item -> (convertView as? LibraryRowView ?: LibraryRowView(context, menu, if (v12) palette else null, v12 && flatRows)).apply {
+        is LibraryRow.Item -> (convertView as? LibraryRowView ?: LibraryRowView(context, menu, if (v12) palette else null, v12 && inlineActions)).apply {
             bind(row)
             if (v12) {
                 val (first, last) = V12Library.edges(rows, position)
-                if (flatRows) v12Card(false, false, 0, row.icon ?: icon())
+                if (flatRows) v12Flat(row.icon ?: icon())
                 else v12Card(first, last, if (first) context.v12CardGap(position) else 0, row.icon ?: icon())
             }
         }
@@ -273,6 +308,21 @@ private class LibraryRowView(
         setPadding(0, gap, 0, 0)
         primary.background = context.v12RowPress(palette, icon)
         val start = context.dp(12) + if (icon == null) 0 else context.dp(V12Library.TILE + 12)
+        primary.setPaddingRelative(start, context.dp(8), context.dp(8), context.dp(8))
+    }
+
+    fun v12Flat(icon: V12Icon?) {
+        val colors = palette ?: return
+        background = android.graphics.drawable.LayerDrawable(arrayOf(
+            android.graphics.drawable.ColorDrawable(colors.page),
+            android.graphics.drawable.ColorDrawable(colors.border),
+        )).apply {
+            setLayerHeight(1, maxOf(1, context.dp(1)))
+            setLayerGravity(1, Gravity.BOTTOM)
+        }
+        setPadding(0, 0, 0, 0)
+        primary.background = context.v12RowPress(colors, icon)
+        val start = context.dp(16) + if (icon == null) 0 else context.dp(V12Library.TILE + 12)
         primary.setPaddingRelative(start, context.dp(8), context.dp(8), context.dp(8))
     }
 
