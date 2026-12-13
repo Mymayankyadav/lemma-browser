@@ -1663,6 +1663,15 @@ class ManualTabView private constructor(
             result.copyLink = context.url?.takeIf { it.isNotBlank() }?.let { address -> { copyText(address) } }
         }
         val actions = menuRegistry.actions(context)
+        if (chromePreferences.v12Look && context.target == MenuTarget.IMAGE) {
+            result.imageSearch = menuHost.defaultImageSearch to { provider ->
+                // The inline options must pass the same registry visibility and page-owner checks as the chooser.
+                if (menuSheet === result && stamp.isCurrent() && menuRegistry.isAvailable(MenuIds.SearchImage, context)) {
+                    result.dismiss()
+                    context.imageUrl?.let { searchImage(stamp, it, provider) }
+                }
+            }
+        }
         val switchStates = mapOf(
             MenuIds.DesktopSite to (stamp.page.browser?.desktopSite == true),
             MenuIds.MediaLoop to stamp.page.isLooping(context),
