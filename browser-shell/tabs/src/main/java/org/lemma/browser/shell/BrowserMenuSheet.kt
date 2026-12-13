@@ -34,6 +34,7 @@ import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12SheetHead
 import org.lemma.browser.shell.chrome.V12Size
 import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Chip
 import org.lemma.browser.shell.chrome.v12GroupHeading
 import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.v12IconButton
@@ -60,6 +61,8 @@ internal class BrowserMenuSheet(
 
     /** B44 (#88): copies the page address for the wide Menu's Copy link tile; null when the page has none. */
     var copyLink: (() -> Unit)? = null
+    // The owner supplies the same page-stamped search action used by the provider chooser.
+    var imageSearch: Pair<MenuImageSearchProvider, (MenuImageSearchProvider) -> Unit>? = null
     val bookmarkState = MenuBookmarkState()
     private var expanded = false
     private var bookmark: ImageButton? = null
@@ -68,6 +71,7 @@ internal class BrowserMenuSheet(
     private val palette: V12Palette = if (v12 && secure && header.title == R.string.browser_menu_title)
         V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
     private val wide = V12Sheet.wide(activity)
+    private val contextOptions = v12 && header.title in setOf(R.string.browser_link_menu, R.string.browser_image_menu)
     /** B44 (#88): the wide page Menu of the frame native-browser-menu-ipad; set before [setActions]. */
     private val tablet = v12 && wide && header.title == R.string.browser_menu_title
     private val controls = LinearLayout(activity).apply {
@@ -184,6 +188,8 @@ internal class BrowserMenuSheet(
         if (actions.isEmpty()) addInformation(activity.getString(R.string.browser_menu_empty))
         if (tablet) return addTabletActions(actions, switchStates, clicked)
         addGroupedActions(actions, switchStates, canGoForward, clicked)
+        // Context sheets are shown before their actions arrive; measure again with the rows present.
+        if (contextOptions && dialog.isShowing) sizeToWindow()
     }
 
     private fun addGroupedActions(
@@ -202,7 +208,9 @@ internal class BrowserMenuSheet(
                 rows.forEach { action ->
                     val checked = switchStates[action.id]
                     if (checked != null) addSwitch(action, checked, clicked)
-                    else addV12Row(action.label, v12MenuIcon(action.id), claude = group == MenuGroup.WITH_CLAUDE ||
+                    else if (contextOptions && action.id == MenuIds.SearchImage && imageSearch != null) {
+                        addImageProviders(imageSearch!!)
+                    } else addV12Row(action.label, v12MenuIcon(action.id), claude = group == MenuGroup.WITH_CLAUDE ||
                         action.id in v12ClaudeMenuIds) { clicked(action) }
                 }
             } else {
@@ -420,6 +428,36 @@ internal class BrowserMenuSheet(
         sizeToWindow()
     }
 
+    private fun addImageProviders(search: Pair<MenuImageSearchProvider, (MenuImageSearchProvider) -> Unit>) {
+        val (preferred, select) = search
+        val providers = MenuImageSearchProvider.ordered(preferred)
+        val primary = activity.getString(R.string.b46_image_search_with, preferred.label)
+        controls.addView(V12Row(activity, palette, V12Icon.CAMERA, primary).apply {
+            contentDescription = primary
+            titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isFocusable = true
+            setOnClickListener { select(preferred) }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        controls.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(LinearLayout(activity).apply {
+                setPaddingRelative(activity.v12Px(V12Sheet.INSET + V12Sheet.ROW_ICON + V12Sheet.ROW_ICON_GAP), 0,
+                    activity.v12Px(V12Sheet.INSET), 0)
+                providers.drop(1).forEach { provider ->
+                    addView(Button(activity).apply {
+                        text = provider.label
+                        v12Chip(palette, on = false)
+                        minimumHeight = activity.v12Px(48)
+                        minHeight = activity.v12Px(48)
+                        minimumWidth = activity.v12Px(48)
+                        minWidth = activity.v12Px(48)
+                        setOnClickListener { select(provider) }
+                    }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = activity.v12Px(8) })
+                }
+            }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
     /** B43: a v12 row (22 icon, 15 text); the Claude rows draw their icon in the info ink as in the frames. */
     private fun addV12Row(label: String, icon: V12Icon?, claude: Boolean, click: () -> Unit) {
         controls.addView(V12Row(activity, palette, icon, label, iconColor = if (claude) palette.info else palette.text).apply {
@@ -531,6 +569,20 @@ internal class BrowserMenuSheet(
         // A floating dialog must fit the visible window, not the activity's edge-to-edge decor.
         // Otherwise its ScrollView measures behind system insets and its last rows cannot be reached.
         val available = listOf(bounds, screen, visible.height()).filter { it > 0 }.minOrNull() ?: screen
+        if (contextOptions) {
+            // Link/image sheets open at their content height rather than hiding actions behind a half-height scroll.
+            // Measure the actual rows (including large text, wrapped labels and optional actions) at the panel width.
+            val width = v12SheetWidth(activity, wide, V12Sheet.MENU_WIDTH)
+            val measureWidth = if (wide) width else visible.width().takeIf { it > 0 }
+                ?: activity.resources.displayMetrics.widthPixels
+            controls.measure(View.MeasureSpec.makeMeasureSpec(measureWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            val maximum = if (wide) available - 2 * activity.v12Px(V12Sheet.PANEL_MARGIN)
+                else available - activity.v12Px(16)
+            val desired = controls.measuredHeight + activity.v12Px(V12Sheet.HEAD + 1)
+            dialog.window?.setLayout(width, v12ContextMenuHeight(desired, maximum, expanded))
+            return
+        }
         if (v12 && wide) {
             // The frames' dialog: 388 wide, 16 above the bottom edge, never taller than the window inside its margins.
             val inside = (available - 2 * activity.v12Px(V12Sheet.PANEL_MARGIN)).coerceAtLeast(1)
@@ -545,6 +597,12 @@ internal class BrowserMenuSheet(
         }
         dialog.window?.setLayout(MATCH_PARENT, (if (expanded) available else available / 2).coerceAtLeast(1))
     }
+}
+
+/** B46: keep all available context actions visible, with scrolling when the content exceeds the window. */
+internal fun v12ContextMenuHeight(content: Int, maximum: Int, expanded: Boolean): Int {
+    val limit = maximum.coerceAtLeast(1)
+    return if (expanded) limit else content.coerceIn(1, limit)
 }
 
 /** B44: the frame's Menu card on a tablet is 544 dp tall (native-browser-menu-ipad), or the window inside its margins. */

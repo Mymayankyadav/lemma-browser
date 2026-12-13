@@ -3,6 +3,12 @@ package org.lemma.browser.shell
 
 import org.lemma.browser.shell.chrome.v12PopupContext
 import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12DialogsOn
+import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12Text
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
@@ -772,11 +778,16 @@ internal class TabSwitcher(
             }.apply {
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 isSelected = colour == group.colour
+                if (v12DialogsOn(activity)) v12PickerRow(this)
                 val dot = style.surface(style.groupColour(colour), radius = 8).apply {
                     setBounds(0, 0, style.dp(16), style.dp(16))
                 }
                 compoundDrawablePadding = style.dp(12)
-                setCompoundDrawablesRelative(dot, null, null, null)
+                val selectedMark = if (v12DialogsOn(activity) && isSelected)
+                    V12IconDrawable(activity, V12Icon.CHECK, pickerPalette.accent, style.dp(20)).apply {
+                        setBounds(0, 0, intrinsicWidth, intrinsicHeight)
+                    } else null
+                setCompoundDrawablesRelative(dot, null, selectedMark, null)
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         showDialog(picker)
@@ -872,13 +883,29 @@ internal class TabSwitcher(
                 text = label
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 isEnabled = action != null
+                if (v12DialogsOn(activity)) v12PickerRow(this)
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         showDialog(list)
     }
 
+    private val pickerPalette get() = if (privateMode) V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
+
+    private fun v12PickerRow(row: TextView) {
+        val palette = pickerPalette
+        row.apply {
+            v12Text(if (isEnabled) palette.text else palette.tertiary, 15f)
+            background = v12RowBackground(palette)
+            stateListAnimator = null
+            minHeight = style.dp(48)
+            minimumHeight = style.dp(48)
+            setPaddingRelative(style.dp(12), style.dp(8), style.dp(12), style.dp(8))
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        }
+    }
+
     private fun dialogScroll(body: View) = ScrollView(context).apply {
-        setBackgroundColor(style.page)
+        setBackgroundColor(if (v12DialogsOn(activity)) pickerPalette.surface else style.page)
         setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8))
         addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }

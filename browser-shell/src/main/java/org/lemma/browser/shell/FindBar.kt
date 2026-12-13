@@ -217,19 +217,19 @@ internal class FindBar(
             search.background = null
             search.v12Text(palette.text, 16f)
             search.setHintTextColor(palette.tertiary)
-            search.minHeight = context.v12Px(V12Sheet.SLOT)
+            search.minHeight = context.v12Px(V12Sheet.FIELD)
             search.setPaddingRelative(0, 0, context.v12Px(8), 0)
             status.v12Text(palette.muted, 12f)
             status.maxLines = 1
             status.ellipsize = TextUtils.TruncateAt.END
-            status.maxWidth = context.v12Px(120)
+            status.maxWidth = context.v12Px(72)
             listOf(previous to V12Icon.CHEVRON_DOWN, next to V12Icon.CHEVRON_DOWN, more to V12Icon.MORE, closeButton to V12Icon.CLOSE)
                 .forEach { (button, icon) ->
                     button.setImageDrawable(V12IconDrawable(context, icon, palette.text, context.v12Px(V12Size.ICON)))
                     button.background = v12SlotBackground(palette)
                     button.scaleType = ImageView.ScaleType.CENTER
-                    button.minimumWidth = context.v12Px(V12Sheet.SLOT)
-                    button.minimumHeight = context.v12Px(V12Sheet.SLOT)
+                    button.minimumWidth = context.v12Px(V12Sheet.ROW)
+                    button.minimumHeight = context.v12Px(V12Sheet.ROW)
                 }
             previous.rotation = 180f
             hairline.setBackgroundColor(palette.hairline)
@@ -242,7 +242,7 @@ internal class FindBar(
                 marginEnd = context.v12Px(4)
             })
             listOf(previous, next, more, closeButton).forEach { button ->
-                v12Row.addView(button, LayoutParams(context.v12Px(V12Sheet.SLOT), context.v12Px(V12Sheet.SLOT)))
+                v12Row.addView(button, LayoutParams(context.v12Px(V12Sheet.ROW), context.v12Px(V12Sheet.ROW)))
             }
             addView(v12Row, LayoutParams(LayoutParams.MATCH_PARENT, context.v12Px(V12Sheet.HEAD)))
             addView(hairline, LayoutParams(LayoutParams.MATCH_PARENT, maxOf(1, context.v12Px(1))))

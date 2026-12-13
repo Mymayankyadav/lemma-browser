@@ -268,6 +268,15 @@ object B43V12SheetFixtures {
             awaitTitle(activity, instrumentation)
             instrumentation.onMain { activity.findViewById<View>(R.id.browser_site_chip).performClick() }
             val head = awaitValue(instrumentation, "Site information did not open") { dialogText(activity, title) }
+            if (activity.resources.configuration.screenWidthDp > 700) instrumentation.onMain {
+                assertTrue("Tablet site information starts collapsed", permissionSwitches(head).isEmpty())
+                val disclosure = descendants(head.rootView).first {
+                    it.isShown && it.isClickable && it.contentDescription?.toString()
+                        ?.startsWith(activity.getString(R.string.b32_siteinfo_permissions)) == true
+                }
+                target(disclosure, null)
+                assertTrue("Tablet permission disclosure opens", disclosure.performClick())
+            }
             await(instrumentation, "The site's permissions did not load") {
                 permissionSwitches(head).any { it.text.toString() == camera && it.isEnabled }
             }

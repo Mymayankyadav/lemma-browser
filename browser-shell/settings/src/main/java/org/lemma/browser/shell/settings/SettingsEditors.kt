@@ -2,6 +2,17 @@
 package org.lemma.browser.shell.settings
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Row
+import org.lemma.browser.shell.chrome.v12DialogContext
+import org.lemma.browser.shell.chrome.v12GroupHeading
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12DialogsOn
+import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12Text
+import android.view.Gravity
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Build
@@ -12,6 +23,8 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.ImageView
+import android.widget.TextView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.ScrollView
@@ -27,6 +40,8 @@ internal class SettingsEditors(
     private val showFailure: (String) -> Unit,
 ) {
     private var dialog: AlertDialog? = null
+    private val v12 get() = v12DialogsOn(activity)
+    private val palette get() = V12Tokens.palette(activity)
 
     fun close() {
         dialog?.dismiss()
@@ -57,7 +72,7 @@ internal class SettingsEditors(
 
     private fun confirmAutoplayReload(apply: () -> Unit) {
         val body = activity.settingsColumn().apply {
-            addView(activity.settingsText(text(R.string.b32_autoplay_reload_message), 16f))
+            addView(editorText(text(R.string.b32_autoplay_reload_message), 16f))
         }
         show(text(R.string.b32_autoplay_reload_title), body, text(R.string.b32_autoplay_apply_reload)) {
             close()
@@ -75,11 +90,16 @@ internal class SettingsEditors(
     fun choose(title: String, choices: List<Choice>, remove: (() -> Unit)? = null) {
         val body = activity.settingsColumn()
         for (choice in choices) {
-            body.addView(RadioButton(activity).apply {
+            body.addView(RadioButton(v12DialogContext(activity)).apply {
                 text = choice.label
                 isChecked = choice.checked
                 minimumHeight = activity.settingsDp(48)
                 setPaddingRelative(activity.settingsDp(8), activity.settingsDp(8), 0, activity.settingsDp(8))
+                if (v12) {
+                    v12Text(palette.text, 15f)
+                    background = v12RowBackground(palette)
+                    setPaddingRelative(activity.settingsDp(16), activity.settingsDp(8), activity.settingsDp(16), activity.settingsDp(8))
+                }
                 setOnClickListener {
                     close()
                     choice.select()
@@ -105,7 +125,7 @@ internal class SettingsEditors(
     @Suppress("DEPRECATION")
     fun entry(title: String, label: Int, initial: String, error: Int, uri: Boolean = true, submit: (String) -> Boolean) {
         val body = activity.settingsColumn()
-        val entry = EditText(activity).apply {
+        val entry = EditText(v12DialogContext(activity)).apply {
             id = View.generateViewId()
             setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or if (uri) InputType.TYPE_TEXT_VARIATION_URI else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -115,9 +135,9 @@ internal class SettingsEditors(
             minimumHeight = activity.settingsDp(48)
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
-        body.addView(activity.settingsText(text(label), 16f).apply { labelFor = entry.id })
+        body.addView(editorText(text(label), 16f).apply { labelFor = entry.id })
         body.addView(entry, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val invalid = activity.settingsText(text(error), 14f).apply {
+        val invalid = editorText(text(error), 14f).apply {
             visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -140,10 +160,10 @@ internal class SettingsEditors(
 
     fun textSize(title: String) {
         val body = activity.settingsColumn()
-        val value = activity.settingsText("", 16f)
-        val preview = activity.settingsText(text(R.string.b32_settings_text_preview), 16f)
+        val value = editorText("", 16f)
+        val preview = editorText(text(R.string.b32_settings_text_preview), 16f)
         val initial = preferences[BrowserPreferences.TextSizePercent]
-        val slider = SeekBar(activity).apply {
+        val slider = SeekBar(v12DialogContext(activity)).apply {
             contentDescription = title
             max = 25
             progress = (initial - 50) / 10
@@ -207,7 +227,8 @@ internal class SettingsEditors(
                 close()
                 changeDefault()
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            body.addView(activity.settingsHeading(text(R.string.b32_settings_permission_exceptions, title), 16f).apply {
+            val sectionTitle = text(R.string.b32_settings_permission_exceptions, title)
+            body.addView(if (v12) v12GroupHeading(activity, palette, sectionTitle) else activity.settingsHeading(sectionTitle, 16f).apply {
                 setPaddingRelative(0, activity.settingsDp(12), 0, activity.settingsDp(4))
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             val exceptions = native + preferences[key].entries
@@ -301,14 +322,34 @@ internal class SettingsEditors(
     }
 
     private fun emptyExceptions(body: LinearLayout) {
-        body.addView(activity.settingsText(text(R.string.b32_settings_no_exceptions), 14f).apply {
+        body.addView(editorText(text(R.string.b32_settings_no_exceptions), 14f).apply {
             setPaddingRelative(0, activity.settingsDp(12), 0, activity.settingsDp(12))
         })
     }
 
-    private fun actionButton(label: String, state: String? = null, action: () -> Unit) = activity.settingsButton(
-        if (state == null) label else text(R.string.b32_settings_summary_accessible, label, state), action,
-    )
+    private fun actionButton(label: String, state: String? = null, action: () -> Unit): View {
+        val accessible = if (state == null) label else text(R.string.b32_settings_summary_accessible, label, state)
+        if (!v12) return activity.settingsButton(accessible, action)
+        return V12Row(activity, palette, null, label).apply {
+            contentDescription = accessible
+            titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isFocusable = true
+            setOnClickListener { action() }
+            if (state != null) {
+                addTrailing(TextView(activity).apply {
+                    text = state
+                    v12Text(palette.muted, 13f)
+                    maxWidth = activity.settingsDp(128)
+                    maxLines = 2
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+                addTrailing(ImageView(activity).apply {
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setImageDrawable(V12IconDrawable(activity, V12Icon.CHEVRON_RIGHT, palette.muted, activity.settingsDp(16)))
+                })
+            }
+        }
+    }
 
     private fun show(
         title: String,
@@ -318,11 +359,23 @@ internal class SettingsEditors(
     ): AlertDialog {
         close()
         val heading = activity.settingsHeading(title, 20f).apply {
-            setPaddingRelative(activity.settingsDp(24), activity.settingsDp(18), activity.settingsDp(24), activity.settingsDp(8))
+            if (v12) v12Text(palette.text, 18f, 600)
+            val inset = activity.settingsDp(if (v12) 16 else 24)
+            setPaddingRelative(inset, activity.settingsDp(18), inset, activity.settingsDp(8))
         }
         val window = V12AlertBuilder(activity).setCustomTitle(heading).setView(ScrollView(activity).apply {
-            addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            setPaddingRelative(activity.settingsDp(24), 0, activity.settingsDp(24), activity.settingsDp(4))
+            if (v12) {
+                setBackgroundColor(palette.surface)
+                addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(v12Hairline(activity, palette))
+                    addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                })
+                setPaddingRelative(activity.settingsDp(8), 0, activity.settingsDp(8), activity.settingsDp(8))
+            } else {
+                addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                setPaddingRelative(activity.settingsDp(24), 0, activity.settingsDp(24), activity.settingsDp(4))
+            }
         }).setNegativeButton(android.R.string.cancel, null).apply {
             if (positive != null) setPositiveButton(positive) { owner, _ -> commit?.invoke(owner as AlertDialog) }
         }.create()
@@ -330,6 +383,10 @@ internal class SettingsEditors(
         window.setOnDismissListener { if (dialog === window) dialog = null }
         window.show()
         return window
+    }
+
+    private fun editorText(label: String, size: Float) = activity.settingsText(label, size).apply {
+        if (v12DialogsOn(activity)) v12Text(V12Tokens.palette(activity).text, size)
     }
 
     private fun text(id: Int, vararg arguments: Any): String =
