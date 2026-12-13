@@ -16,6 +16,31 @@ import java.util.concurrent.CompletionStage
 
 enum class StepKind {
     NAVIGATE, BACK, FORWARD, RELOAD, TAB_OPEN, TAB_SWITCH, TAB_CLOSE, CLICK, TYPE, SELECT, CHECK, SCROLL, DOWNLOAD, READ_MAP,
+    // B48 · Drive any website (lemma-control specs/B48.md § Steps).
+    KEY, TYPE_FOCUSED, POINT_TAP, POINT_DRAG, POINT_SCROLL, WAIT,
+}
+
+/** B48 · the keys Claude may press. Anything else is refused at the wire. */
+enum class DriveKey(val wireName: String) {
+    ENTER("Enter"), ESCAPE("Escape"), TAB("Tab"), SHIFT_TAB("Shift+Tab"), BACKSPACE("Backspace"), DELETE("Delete"),
+    ARROW_UP("ArrowUp"), ARROW_DOWN("ArrowDown"), ARROW_LEFT("ArrowLeft"), ARROW_RIGHT("ArrowRight"),
+    HOME("Home"), END("End"), PAGE_UP("PageUp"), PAGE_DOWN("PageDown"), SPACE("Space"),
+    ;
+
+    companion object {
+        fun fromWire(name: String): DriveKey? = entries.firstOrNull { it.wireName == name }
+    }
+}
+
+/** B48 · a point in a screenshot's image pixels (origin top left). */
+data class ScreenPoint(val x: Int, val y: Int) {
+    init { require(x in 0..MAX && y in 0..MAX) }
+    companion object { const val MAX = 4096 }
+}
+
+/** B48 · the screenshot a point step was aimed with: `s1`, `s2`, … per Drive session. */
+data class ScreenshotRef(val id: String) {
+    init { require(id.matches(Regex("s[1-9][0-9]{0,9}"))) }
 }
 
 data class ElementRef(val snapshotId: String, val ref: String) {
@@ -44,6 +69,23 @@ sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowerc
     data class Scroll(val direction: ScrollDirection, val viewports: Int = 1) : DriveStep(StepKind.SCROLL)
     data class Download(val target: ElementRef) : DriveStep(StepKind.DOWNLOAD)
     data class SecureFill(val target: ElementRef, val secret: FillKind) : DriveStep(StepKind.TYPE, "secure_fill")
+
+    // B48 · Drive any website. Each is refused by StepRunner.valid until its part lands (specs/B48.md).
+    /** Part C: press [key] [repeat] times in the focused element. */
+    data class Key(val key: DriveKey, val repeat: Int = 1) : DriveStep(StepKind.KEY)
+    /** Part C: type [text] into the focused editable element. */
+    data class TypeFocused(val text: String) : DriveStep(StepKind.TYPE_FOCUSED, "type_focused")
+    /** Part C: wait [millis] (100..5000), then settle. */
+    data class Wait(val millis: Long) : DriveStep(StepKind.WAIT)
+    /** Part B: tap [count] times (1 or 2) at [at] in [screenshot]. */
+    data class PointTap(val screenshot: ScreenshotRef, val at: ScreenPoint, val count: Int = 1) :
+        DriveStep(StepKind.POINT_TAP, "tap")
+    /** Part B: press at [from], move to [to], release. */
+    data class PointDrag(val screenshot: ScreenshotRef, val from: ScreenPoint, val to: ScreenPoint) :
+        DriveStep(StepKind.POINT_DRAG, "drag")
+    /** Part B: scroll the scroller under [at] by [dx], [dy] image pixels. */
+    data class PointScroll(val screenshot: ScreenshotRef, val at: ScreenPoint, val dx: Int, val dy: Int) :
+        DriveStep(StepKind.POINT_SCROLL, "scroll_at")
 }
 
 data class DriveTab(val id: String, val title: String, val openedByChat: Boolean, val selected: Boolean)

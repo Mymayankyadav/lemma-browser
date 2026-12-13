@@ -105,6 +105,13 @@ internal data class DriveActivityEntry(val kind: StepKind, val origin: String?, 
         StepKind.SCROLL -> "Scroll page"
         StepKind.DOWNLOAD -> "Download file"
         StepKind.READ_MAP -> "Read page"
+        // B48 (Part F may refine the wording).
+        StepKind.KEY -> "Press key"
+        StepKind.TYPE_FOCUSED -> "Type in field"
+        StepKind.POINT_TAP -> "Tap on screen"
+        StepKind.POINT_DRAG -> "Drag on screen"
+        StepKind.POINT_SCROLL -> "Scroll area"
+        StepKind.WAIT -> "Wait"
     }
 
     val detail: String get() = listOfNotNull(origin, when (outcome) {

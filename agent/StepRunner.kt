@@ -380,6 +380,13 @@ class StepRunner(
         is DriveStep.Scroll -> step.viewports in 1..3
         is DriveStep.Navigate -> step.uri.isWebUri()
         is DriveStep.OpenTab -> step.uri.isWebUri()
+        // B48: each part replaces its line with the real check (specs/B48.md). Until then the step is refused.
+        is DriveStep.Key -> false // Part C
+        is DriveStep.TypeFocused -> false // Part C
+        is DriveStep.Wait -> false // Part C
+        is DriveStep.PointTap -> false // Part B
+        is DriveStep.PointDrag -> false // Part B
+        is DriveStep.PointScroll -> false // Part B
         else -> true
     }
 

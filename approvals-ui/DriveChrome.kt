@@ -1253,6 +1253,13 @@ class DriveChrome(
             StepKind.RELOAD -> "Reload"
             StepKind.SCROLL -> "Scroll"
             StepKind.READ_MAP -> "Read this page"
+            // B48 (Part F may refine the wording).
+            StepKind.KEY -> "Press a key in"
+            StepKind.TYPE_FOCUSED -> "Type in"
+            StepKind.POINT_TAP -> "Tap"
+            StepKind.POINT_DRAG -> "Drag"
+            StepKind.POINT_SCROLL -> "Scroll"
+            StepKind.WAIT -> "Wait"
         }
         val name = target?.name?.ifBlank { "the selected ${target.role}" }
         return if (name == null) action else "$action $name"

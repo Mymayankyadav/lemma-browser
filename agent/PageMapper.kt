@@ -37,6 +37,8 @@ data class PageRead(
     val snapshot: String? = null,
     val sinceLast: String? = null,
     val screenshot: Boolean = false,
+    /** B48 Part A: draw numbered marks on the mapped controls in the screenshot. */
+    val marks: Boolean = false,
 ) {
     internal var mediaInfo = false
         private set
@@ -47,7 +49,12 @@ data class PageRead(
 }
 
 /** The JSON is untrusted page data. The optional bitmap contains only the redacted thumbnail. */
-data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null) {
+/** [visual] is B48 Part A's screenshot for Claude (PageRead.screenshot); [screenshot] stays the masked bitmap of older callers. */
+data class MappedPage(
+    val data: JSONObject,
+    val screenshot: Bitmap? = null,
+    val visual: org.lemma.browser.agent.visual.DriveScreenshot? = null,
+) {
     internal var snapshotProof: PageMapper.SnapshotProof? = null
     internal var sourceProof: DisplayOriginProof? = null
     internal fun displayOrigin(page: URI): String? = sourceProof?.origin?.takeIf { it == page.screenedDriveOrigin() }
