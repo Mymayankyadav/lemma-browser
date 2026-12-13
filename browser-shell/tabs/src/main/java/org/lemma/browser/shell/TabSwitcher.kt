@@ -283,6 +283,8 @@ internal class TabSwitcher(
     }
 
     fun updatePreview(id: String, frame: Bitmap?) {
+        // A null frame explicitly invalidates the preview; a transient black frame must not erase a painted one.
+        if (style.isV12 && frame != null && frame.isUncomposed()) return
         previews[id]?.forEach { setPreviewImage(it, frame) }
     }
 
@@ -393,6 +395,8 @@ internal class TabSwitcher(
             id = R.id.b46_tab_switcher_done
             background = style.ripple(style.surface(style.card, radius = 8, line = style.border), radius = 8)
             setPaddingRelative(style.dp(16), 0, style.dp(16), 0)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(style.drawIcon(CHECK, style.ink, 18), null, null, null)
+            compoundDrawablePadding = style.dp(8)
             isEnabled = tabs.snapshot.selected != null
             doneButton = this
         }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
@@ -1072,7 +1076,9 @@ internal class TabSwitcher(
 
     private fun inactiveCard(tabs: List<ManualTab>, days: Int): View {
         val title = context.getString(R.string.switcher_inactive_count, tabs.size)
-        val subtitle = resources.getQuantityString(R.plurals.switcher_inactive_since, days, days)
+        val subtitle = resources.getQuantityString(
+            if (style.isV12) R.plurals.b47f_inactive_since else R.plurals.switcher_inactive_since, days, days,
+        )
         val control = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = style.dp(48)
@@ -1092,8 +1098,11 @@ internal class TabSwitcher(
             }, weighted())
             addView(decorativeIcon(if (inactiveExpanded) COLLAPSE else EXPAND), LayoutParams(style.dp(20), style.dp(20)))
         }
-        val close = style.button(R.string.switcher_close_inactive, color = if (style.isV12) style.accent else style.danger) {
+        val close = style.button(if (style.isV12) R.string.b47f_close_all else R.string.switcher_close_inactive,
+            color = if (style.isV12) style.accent else style.danger) {
             host.close(tabs.map(ManualTab::id), R.string.switcher_tabs_closed)
+        }.apply {
+            if (style.isV12) contentDescription = context.getString(R.string.switcher_close_inactive)
         }
         val stacked = resources.configuration.fontScale > 1.3f && resources.configuration.screenWidthDp < 520
         return LinearLayout(context).apply {
@@ -1216,9 +1225,13 @@ internal class TabSwitcher(
             groupColour != null -> style.groupColour(groupColour)
             else -> style.border
         }
-        val shownTitle = if (style.isV12 && privateMode && data.host == null && data.title == context.getString(R.string.new_tab))
-            context.getString(R.string.b43_private_new_tab_title) else data.title
-        val title = style.text(shownTitle).apply {
+        val blank = style.isV12 && data.host == null && data.title == context.getString(R.string.new_tab)
+        val shownTitle = when {
+            blank && privateMode -> context.getString(R.string.b43_private_new_tab_title)
+            blank && wideCards -> context.getString(R.string.b47f_blank_tab)
+            else -> data.title
+        }
+        val title = style.text(shownTitle, if (style.isV12 && searchMode) 15f else 14f).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = if (compact) 1 else 2
             ellipsize = TextUtils.TruncateAt.END
@@ -1239,7 +1252,10 @@ internal class TabSwitcher(
             if (style.isV12) setPaddingRelative(style.dp(8), style.dp(5), style.dp(if (reserveClose) 48 else 8), style.dp(5))
             else setPadding(style.dp(8), style.dp(5), style.dp(if (compact) 48 else 8), style.dp(5))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(favicon(tab.id, data), LayoutParams(style.dp(22), style.dp(22)).apply { marginEnd = style.dp(7) })
+            val iconSize = style.dp(if (style.isV12 && searchMode) 28 else 22)
+            addView(favicon(tab.id, data), LayoutParams(iconSize, iconSize).apply {
+                marginEnd = style.dp(if (style.isV12 && searchMode) 12 else 7)
+            })
             if (compact && !style.isV12 && resources.configuration.fontScale <= 1.3f) {
                 addView(title, weighted())
                 if (subtitle != null) addView(subtitle, weighted().apply { marginStart = style.dp(6) })
@@ -1378,23 +1394,28 @@ internal class TabSwitcher(
 
     private fun preview(tab: ManualTab): ImageView = ImageView(context).apply {
         background = style.surface(style.sunk, radius = 0)
-        if (style.isV12) tag = host.presentation(tab).let { it.host == null && it.title == context.getString(R.string.new_tab) }
+        if (style.isV12) {
+            id = R.id.b47f_tab_preview
+            tag = host.presentation(tab).let { it.host == null && it.title == context.getString(R.string.new_tab) }
+        }
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         setPreviewImage(this, host.presentation(tab).preview)
         previews.getOrPut(tab.id, ::mutableListOf).add(this)
     }
 
     private fun setPreviewImage(view: ImageView, frame: Bitmap?) {
-        if (frame != null) {
+        if (frame != null && (!style.isV12 || !frame.isUncomposed())) {
             view.scaleType = ImageView.ScaleType.CENTER_CROP
             if (privateWideCards) view.setBackgroundColor(style.sunk)
             view.setImageBitmap(frame)
         } else {
-            view.scaleType = ImageView.ScaleType.CENTER
+            view.scaleType = if (style.isV12 && !privateMode && view.tag != true)
+                ImageView.ScaleType.FIT_XY else ImageView.ScaleType.CENTER
             if (privateWideCards) view.setBackgroundColor(style.card)
             view.setImageDrawable(when {
                 style.isV12 && privateMode -> null
                 style.isV12 && view.tag == true -> style.drawIcon(ADD, style.accent, 24)
+                style.isV12 -> B47TabPreviewDrawable(style.sunk, style.border)
                 else -> style.drawIcon(DOCUMENT, style.secondary, 30)
             })
         }

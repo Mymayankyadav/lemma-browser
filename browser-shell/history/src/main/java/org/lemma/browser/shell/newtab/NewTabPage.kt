@@ -192,13 +192,29 @@ internal class NewTabPage(
         addView(searchField(), sectionSpace(24))
     }
 
-    private fun searchField() = LinearLayout(activity).apply {
+    private fun searchField() = object : LinearLayout(activity) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val cap = when {
+                !v12 || privateMode || resources.configuration.fontScale > 1.3f -> null
+                wideV12 -> 536
+                else -> 300
+            }
+            val width = if (cap == null) widthMeasureSpec else MeasureSpec.makeMeasureSpec(
+                minOf(MeasureSpec.getSize(widthMeasureSpec), dp(cap)), MeasureSpec.EXACTLY,
+            )
+            super.onMeasure(width, heightMeasureSpec)
+        }
+    }.apply {
         gravity = Gravity.CENTER_VERTICAL
         background = if (wideV12 && !privateMode) surface(R.color.new_tab_card, 8, bordered = true)
         else surface(if (privateMode) R.color.new_tab_private_surface else R.color.new_tab_sunk, 24)
         addView(actionButton(R.string.new_tab_search_hint, onSearch).apply {
             id = R.id.new_tab_search
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            if (wideV12 && !privateMode) {
+                setText(R.string.b47f_wide_search)
+                contentDescription = resources.getString(R.string.new_tab_search_hint)
+            }
             if (v12) {
                 // Frame `.field`: 48 high on the sunken pill, the search icon and the hint in the muted ink.
                 val glass = V12IconDrawable(activity, V12Icon.SEARCH, palette.muted, dp(20))
@@ -536,6 +552,7 @@ internal class NewTabPage(
         setBackgroundResource(selectableBackground())
         if (v12 && shortcut == null) {
             // Frame v9-b15: Add shortcut is a dashed tile with the plus over its name.
+            if (wideV12) minimumHeight = dp(80)
             gravity = Gravity.CENTER
             background = RippleDrawable(ColorStateList.valueOf(palette.ripple), android.graphics.drawable.InsetDrawable(
                 GradientDrawable().apply {
