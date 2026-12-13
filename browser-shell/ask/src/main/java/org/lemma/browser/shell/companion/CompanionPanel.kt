@@ -18,9 +18,9 @@ import android.text.InputFilter
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.HorizontalScrollView
@@ -82,6 +82,10 @@ internal class CompanionPanel(
         fun stop()
         fun keep()
         fun addContext()
+        fun keyboardVisible(): Boolean = false
+        fun dismissIme() = Unit
+        fun voiceAvailable(): Boolean = false
+        fun voice() = Unit
         fun draw()
         fun drawingSize(expanded: Boolean)
         fun dismissChip(chip: CompanionChip)
@@ -213,7 +217,22 @@ internal class CompanionPanel(
     }
     private var changingDraft = false
     private var exactDraft = false
-    private val question = EditText(context).apply {
+    private val question: EditText = object : EditText(context) {
+        private var imeBack = false
+        override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+            if (v12 && keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_DOWN && actions.keyboardVisible()) imeBack = true
+                if (imeBack) {
+                    if (event.action == KeyEvent.ACTION_UP) {
+                        imeBack = false
+                        if (!event.isCanceled) actions.dismissIme()
+                    }
+                    return true
+                }
+            }
+            return super.onKeyPreIme(keyCode, event)
+        }
+    }.apply {
         id = R.id.companion_compose
         setHint(R.string.companion_ask_hint)
         setSingleLine()
@@ -229,6 +248,10 @@ internal class CompanionPanel(
             override fun afterTextChanged(s: Editable?) = Unit
         })
         setOnFocusChangeListener { _, focused -> if (focused) actions.expand() }
+    }
+    private val voice = action(R.string.b47d_voice, actions::voice).apply {
+        contentDescription = context.getString(R.string.b47d_voice)
+        visibility = GONE
     }
     private val send = action(R.string.companion_send_claude, actions::send).apply { id = R.id.companion_send }
     private var sendLabel = R.string.companion_send_claude
@@ -342,12 +365,23 @@ internal class CompanionPanel(
             status.v12Text(p.text, 14f)
             statusCard.background = null
             composer.background = GradientDrawable().apply { setColor(p.sunken); cornerRadius = context.dp(24).toFloat() }
-            composer.setPaddingRelative(context.dp(16), context.dp(4), context.dp(6), context.dp(4))
+            composer.setPaddingRelative(context.dp(4), context.dp(4), context.dp(4), context.dp(4))
             (composer.layoutParams as? LayoutParams)?.let { it.setMargins(context.dp(12), context.dp(8), context.dp(12), context.dp(12)); composer.layoutParams = it }
             question.background = null
             question.v12Text(p.text, 15f)
             question.setHintTextColor(p.tertiary)
-            question.setPadding(0, context.dp(10), context.dp(8), context.dp(10))
+            question.setPadding(context.dp(4), context.dp(10), context.dp(4), context.dp(10))
+            question.minHeight = context.dp(48)
+            for (button in listOf(add, pen, voice, send)) {
+                button.minHeight = context.dp(48)
+                button.minimumHeight = context.dp(48)
+            }
+            voice.text = ""
+            voice.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                V12IconDrawable(context, V12Icon.MIC, p.muted, context.v12Px(22)), null, null, null)
+            voice.background = RippleDrawableCompat.slot(p)
+            voice.setPaddingRelative(context.dp(13), 0, context.dp(13), 0)
+            voice.visibility = if (actions.voiceAvailable()) VISIBLE else GONE
             pen.text = ""
             pen.setCompoundDrawablesRelativeWithIntrinsicBounds(
                 V12IconDrawable(context, V12Icon.EDIT, p.muted, context.v12Px(22)), null, null, null)
@@ -364,7 +398,7 @@ internal class CompanionPanel(
             send.setPaddingRelative(context.dp(13), 0, context.dp(13), 0)
             send.background = GradientDrawable().apply { setColor(p.accentSoft); cornerRadius = context.dp(12).toFloat() }
             send.contentDescription = context.getString(sendLabel)
-            moveAdd(toChips = true)
+            placeComposer(v12 = true)
         } else {
             state.typeface = Typeface.DEFAULT_BOLD
             state.textSize = 14f
@@ -382,6 +416,7 @@ internal class CompanionPanel(
             composer.background = null
             composer.setPadding(0, 0, 0, 0)
             question.setHintTextColor(question.hintTextColors)
+            voice.visibility = GONE
             send.setCompoundDrawables(null, null, null, null)
             send.setText(sendLabel)
             send.contentDescription = null
@@ -389,14 +424,21 @@ internal class CompanionPanel(
             pen.setCompoundDrawables(null, null, null, null)
             add.text = "+"
             add.setCompoundDrawables(null, null, null, null)
-            moveAdd(toChips = false)
+            placeComposer(v12 = false)
         }
         reflectVisibility()
     }
 
-    private fun moveAdd(toChips: Boolean) {
-        (add.parent as? ViewGroup)?.removeView(add)
-        if (toChips) chipsRow.addView(add) else composer.addView(add, 0)
+    private fun placeComposer(v12: Boolean) {
+        composer.removeAllViews()
+        composer.addView(add)
+        if (!v12) composer.addView(pen)
+        composer.addView(question, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        if (v12) {
+            composer.addView(pen)
+            composer.addView(voice)
+        }
+        composer.addView(send)
     }
 
     fun state(
@@ -507,6 +549,7 @@ internal class CompanionPanel(
         question.isEnabled = !sending
         add.isEnabled = !sending
         pen.isEnabled = !sending
+        voice.isEnabled = !sending
         chips.findViewById<DrawingChip>(R.id.b35_drawing_chip)?.setEditable(!sending)
         chips.findViewById<CompanionPhotoChip>(R.id.companion_photo_chip)?.setEditable(!sending)
         send.isEnabled = !sending && validQuestion(if (preserveWhitespace) text else text.trim())
@@ -534,7 +577,11 @@ internal class CompanionPanel(
             chips.addView(action(chip.label()) { if (!busy) actions.dismissChip(chip) }.apply {
                 text = "$label  ×"
                 contentDescription = context.getString(R.string.companion_remove, label)
-                palette?.let { v12Chip(it, on = true) }
+                palette?.let {
+                    v12Chip(it, on = true)
+                    minHeight = context.dp(48)
+                    minimumHeight = context.dp(48)
+                }
             })
         }
         hasChips = selected.isNotEmpty()
@@ -646,7 +693,7 @@ internal class CompanionPanel(
         openChat.visibility = if (body && canOpenChat) VISIBLE else GONE
         statusCard.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         status.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
-        chipsScroll.visibility = if (searchable && !showingPeek && (hasChips || (p != null && contextAllowed))) VISIBLE else GONE
+        chipsScroll.visibility = if (searchable && !showingPeek && hasChips) VISIBLE else GONE
         composer.visibility = if (searchable) VISIBLE else GONE
         // B45: Send to Claude always reaches Claude; without Lemma's own transport it uses the hand-off link.
         send.visibility = VISIBLE
