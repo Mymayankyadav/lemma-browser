@@ -26,6 +26,7 @@ import org.lemma.browser.agent.watch.PageBox
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.v12AlertSheet
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Button
 import org.lemma.browser.shell.chrome.v12Chip
@@ -80,7 +81,7 @@ internal class DrawOverlay(
     private var frame: RedactedDrawingFrame? = null
     private var gesture: MotionEvent? = null
     private var suppressInk = false
-    private var labelDialog: AlertDialog? = null
+    private var labelDialog: android.app.Dialog? = null
     private val points = mutableListOf<DrawPoint>()
     private val erased = mutableSetOf<DrawingStroke>()
     private val toolButtons = linkedMapOf<Button, Pair<DrawingTool, Int?>>()
@@ -345,26 +346,35 @@ internal class DrawOverlay(
             setHint(R.string.b35_text)
             filters = arrayOf(InputFilter.LengthFilter(80))
         }
-        labelDialog = AlertDialog.Builder(context)
-            .setTitle(R.string.b35_text)
-            .setView(input)
-            .setNegativeButton(R.string.b35_cancel, null)
-            .setPositiveButton(R.string.b35_add_label) { _, _ ->
-                val label = input.text.toString().trim()
-                if (label.isNotEmpty()) {
-                    val ratio = viewport.width / pad.width.coerceAtLeast(1)
-                    val labelWidth = minOf(viewport.width, (paint.measureText(label) + 8 * density) * ratio)
-                    val labelHeight = 22 * density * ratio
-                    val left = minOf(point.x, viewport.right - labelWidth)
-                    val top = minOf(point.y, viewport.bottom - labelHeight)
-                    val bounds = PageBox(left, top, left + labelWidth, top + labelHeight)
-                    history.add(DrawingStroke(DrawingTool.TEXT, listOf(point), labelHeight, color, label, bounds))
-                    redraw()
-                }
-            }.create().apply {
-                setOnDismissListener { labelDialog = null }
-                show()
+        fun add() {
+            val label = input.text.toString().trim()
+            if (label.isNotEmpty()) {
+                val ratio = viewport.width / pad.width.coerceAtLeast(1)
+                val labelWidth = minOf(viewport.width, (paint.measureText(label) + 8 * density) * ratio)
+                val labelHeight = 22 * density * ratio
+                val left = minOf(point.x, viewport.right - labelWidth)
+                val top = minOf(point.y, viewport.bottom - labelHeight)
+                val bounds = PageBox(left, top, left + labelWidth, top + labelHeight)
+                history.add(DrawingStroke(DrawingTool.TEXT, listOf(point), labelHeight, color, label, bounds))
+                redraw()
             }
+        }
+        val activity = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>().firstOrNull()
+        // B45: the v12 look asks for the label in a v12 sheet.
+        labelDialog = if (v12 && activity != null) {
+            v12AlertSheet(activity, context.getString(R.string.b35_text), view = input,
+                positive = context.getString(R.string.b35_add_label) to ::add, negative = context.getString(R.string.b35_cancel))
+        } else {
+            AlertDialog.Builder(context)
+                .setTitle(R.string.b35_text)
+                .setView(input)
+                .setNegativeButton(R.string.b35_cancel, null)
+                .setPositiveButton(R.string.b35_add_label) { _, _ -> add() }.create()
+        }.apply {
+            setOnDismissListener { labelDialog = null }
+            show()
+        }
     }
 
     /** Forward only a multi-finger gesture. Cancel it as soon as only one finger would remain. */

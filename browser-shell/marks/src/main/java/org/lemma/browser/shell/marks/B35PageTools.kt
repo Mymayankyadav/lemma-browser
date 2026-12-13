@@ -34,6 +34,8 @@ import org.lemma.browser.agent.watch.ViewStepResult
 import org.lemma.browser.agent.watch.ViewStepWire
 import org.lemma.browser.agent.watch.WatchSession
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.v12AlertSheet
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.companion.CompanionDrawingHost
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.PanZoomController
@@ -60,7 +62,7 @@ class B35PageTools(
     private val session = requireNotNull(gecko.session)
     private val main = Handler(Looper.getMainLooper())
     private var drawing: DrawOverlay? = null
-    private var details: AlertDialog? = null
+    private var details: android.app.Dialog? = null
     private var stoppedAttach: String? = null
     private var closed = false
     private var captureRevision = 0L
@@ -403,13 +405,22 @@ class B35PageTools(
     private fun showDetails(mark: PageMark) {
         if (!usable() || details != null) return
         val text = mark.label ?: mark.number?.toString()
-        val dialog = AlertDialog.Builder(activity).setTitle(R.string.b35_mark_details)
-            .setMessage(text).setNegativeButton(android.R.string.ok, null)
-        if (text != null) dialog.setPositiveButton(R.string.b35_copy) { _, _ ->
-            val clipboard = activity.getSystemService(ClipboardManager::class.java)
-            clipboard?.setPrimaryClip(ClipData.newPlainText(activity.getString(R.string.b35_mark_details), text))
+        val copy: () -> Unit = {
+            activity.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText(activity.getString(R.string.b35_mark_details), text))
         }
-        details = dialog.create().apply {
+        // B45: the v12 look shows what Claude marked in a v12 sheet.
+        val shown: android.app.Dialog = if (BrowserChromePreferences(activity).v12Look) {
+            v12AlertSheet(activity, activity.getString(R.string.b35_mark_details), message = text,
+                positive = text?.let { activity.getString(R.string.b35_copy) to copy },
+                negative = activity.getString(android.R.string.ok))
+        } else {
+            val dialog = AlertDialog.Builder(activity).setTitle(R.string.b35_mark_details)
+                .setMessage(text).setNegativeButton(android.R.string.ok, null)
+            if (text != null) dialog.setPositiveButton(R.string.b35_copy) { _, _ -> copy() }
+            dialog.create()
+        }
+        details = shown.apply {
             setOnDismissListener {
                 details = null
                 refresh()
