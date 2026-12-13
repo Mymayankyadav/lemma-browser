@@ -89,8 +89,11 @@ internal class CompanionPanel(
         fun send()
         fun expand()
         fun reveal(page: CompanionTab, reference: CompanionReference)
-        fun canOpenLink(page: CompanionTab, link: CompanionLink): Boolean = false
-        fun openLink(page: CompanionTab, link: CompanionLink) = Unit
+        fun canOpenLink(page: CompanionTab, link: CompanionLink, sent: List<CompanionTab>): Boolean = false
+        fun openLink(page: CompanionTab, link: CompanionLink, sent: List<CompanionTab>) = Unit
+        fun canAnswer(message: CompanionMessage): Boolean = false
+        fun answerAsk(message: CompanionMessage, reply: String) = Unit
+        fun answered(message: CompanionMessage): Boolean = false
         fun copy(answer: CompanionSay)
         fun pin(page: CompanionTab, answer: CompanionSay, auto: Boolean = false, button: Button? = null)
         fun pinState(page: CompanionTab, answer: CompanionSay, button: Button)
@@ -147,6 +150,9 @@ internal class CompanionPanel(
         setOnTouchListener(dragListener)
         setOnClickListener { actions.expand() }
     }
+    private val groupLine = companionGroupLine(context).apply { visibility = GONE }
+    private val peekAsk = LinearLayout(context).apply { orientation = VERTICAL; visibility = GONE }
+    private var lastAsk: CompanionMessage? = null
     private val stop = action(R.string.companion_stop, actions::stop)
     private val more = action(R.string.companion_more) { }.apply {
         text = "⋯"
@@ -257,12 +263,14 @@ internal class CompanionPanel(
         header.addView(LinearLayout(context).apply {
             orientation = VERTICAL
             addView(state)
+            addView(groupLine)
             addView(lastLine)
         }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         header.addView(stop)
         header.addView(more)
         addView(head)
         addView(header)
+        addView(peekAsk)
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         addView(empty)
         addView(statusCard)
@@ -329,6 +337,8 @@ internal class CompanionPanel(
             lastLine.v12Text(p.muted, 12f)
             stop.v12Button(p, V12ButtonKind.OUTLINED)
             stop.setPaddingRelative(context.dp(14), 0, context.dp(14), 0)
+            stop.minimumHeight = context.dp(48)
+            more.minimumHeight = context.dp(48)
             more.text = ""
             more.setCompoundDrawablesRelativeWithIntrinsicBounds(
                 V12IconDrawable(context, V12Icon.MORE, p.text, context.v12Px(22)), null, null, null)
@@ -370,6 +380,9 @@ internal class CompanionPanel(
             state.textSize = 14f
             state.setTextColor(ink())
             lastLine.setTextColor(ink())
+            groupLine.visibility = GONE
+            stop.minimumHeight = context.dp(44)
+            more.minimumHeight = context.dp(44)
             stop.text = context.getString(R.string.companion_stop)
             more.text = "⋯"
             more.setCompoundDrawables(null, null, null, null)
@@ -541,11 +554,27 @@ internal class CompanionPanel(
         reflectVisibility()
     }
 
+    fun groupSummary(group: String, count: Int) {
+        palette?.let { groupLine.conversationGroup(it, group, count) }
+    }
+
+    fun hasPeekQuestion(): Boolean = v12 && lastAsk?.let { !actions.answered(it) } == true
+
+    private fun askCard(message: CompanionMessage, ask: CompanionAsk, peek: Boolean): CompanionAskCard =
+        CompanionAskCard(context, checkNotNull(palette), ask, peek, java.time.Instant::now,
+            answered = { actions.answered(message) }, canReply = { actions.canAnswer(message) },
+            reply = { actions.answerAsk(message, it) }, expand = actions::expand)
+
     fun messages(thread: List<CompanionMessage>, makeCard: Boolean, notes: Boolean) {
         makeCardAvailable = makeCard
         notesAvailable = notes
         lastLine.text = thread.lastOrNull { it.answer != null }?.answer?.text?.lineSequence()?.firstOrNull().orEmpty()
         messages.removeAllViews()
+        peekAsk.removeAllViews()
+        lastAsk = if (v12) thread.lastOrNull { it.answer != null }?.takeIf { it.answer?.ask != null } else null
+        lastAsk?.let { message ->
+            message.answer?.ask?.let { ask -> peekAsk.addView(askCard(message, ask, peek = true)) }
+        }
         thread.forEach { message ->
             val page = message.page ?: return@forEach
             message.question?.let { question ->
@@ -569,22 +598,22 @@ internal class CompanionPanel(
                         orientation = VERTICAL
                         background = GradientDrawable().apply { setColor(p.sunken); cornerRadius = context.dp(16).toFloat() }
                         setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
-                        if (message.chips.isNotEmpty()) addView(text(12f).apply {
-                            v12Text(p.muted, 12f, 500)
-                            text = message.chips.joinToString(" · ") { context.getString(it.label()) }
-                            setPadding(0, 0, 0, context.dp(6))
-                        })
+                        if (message.chips.isNotEmpty()) addView(ownerAttachmentChips(context, p, message))
                         addView(text(15f).apply { v12Text(p.text, 15f); text = question })
                     })
                 }
             }
-            message.answer?.let { answer -> answer(page, answer, message.referenceSources, message.pinPage ?: page) }
+            message.answer?.let { answer ->
+                if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page, message.linkTabs)
+                if (v12) answer.ask?.let { messages.addView(askCard(message, it, peek = false)) }
+            }
         }
         scroll.post { scroll.fullScroll(FOCUS_DOWN) }
         reflectVisibility()
     }
 
-    private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>, pinPage: CompanionTab) {
+    private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>, pinPage: CompanionTab,
+                       sent: List<CompanionTab>) {
         val p = palette
         if (p != null) messages.addView(text(12f).apply {
             v12Text(p.accentInk, 12f, 600)
@@ -604,17 +633,15 @@ internal class CompanionPanel(
                 if (p != null) { v12Text(p.muted, 13f); setPadding(context.dp(4), context.dp(4), 0, 0) }
             })
             messages.addView(action(R.string.companion_show) { actions.reveal(sources[ref.elementId] ?: page, ref) }.apply {
-                if (p != null) v12Chip(p, on = true, icon = V12Icon.PREVIEW)
+                if (p != null) {
+                    v12Chip(p, on = true, icon = V12Icon.PREVIEW)
+                    minimumHeight = context.dp(48)
+                }
             })
         }
         if (p != null) {
-            for (link in answer.links.distinct().filter { actions.canOpenLink(page, it) }.take(50)) {
-                messages.addView(action(R.string.companion_show) { actions.openLink(page, link) }.apply {
-                    text = link.label
-                    contentDescription = link.label
-                    minHeight = context.dp(48)
-                    minimumHeight = context.dp(48)
-                })
+            for (link in answer.links.distinct().filter { actions.canOpenLink(page, it, sent) }.take(50)) {
+                messages.addView(conversationLinkButton(context, p, link) { actions.openLink(page, link, sent) })
             }
         }
         val row = LinearLayout(context)
@@ -634,9 +661,12 @@ internal class CompanionPanel(
     private fun reflectVisibility() {
         val p = palette
         val body = searchable && !showingPeek
+        val questionPeek = searchable && showingPeek && hasPeekQuestion()
+        peekAsk.visibility = if (questionPeek) VISIBLE else GONE
+        groupLine.visibility = if (p != null && searchable && !showingPeek && groupLine.text.isNotEmpty()) VISIBLE else GONE
         // The v12 head carries Close; an unavailable page keeps it too, so the sheet can always be dismissed.
         head.visibility = if (p != null && !showingPeek) VISIBLE else GONE
-        header.visibility = if (searchable || p == null) VISIBLE else GONE
+        header.visibility = if ((searchable || p == null) && !questionPeek) VISIBLE else GONE
         stop.visibility = if (searchable && canStop) VISIBLE else GONE
         more.visibility = if (searchable || p == null) VISIBLE else GONE
         scroll.visibility = if (body) VISIBLE else GONE
@@ -647,7 +677,7 @@ internal class CompanionPanel(
         statusCard.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         status.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         chipsScroll.visibility = if (searchable && !showingPeek && (hasChips || (p != null && contextAllowed))) VISIBLE else GONE
-        composer.visibility = if (searchable) VISIBLE else GONE
+        composer.visibility = if (searchable && !questionPeek && !(v12 && lastAsk?.let { actions.canAnswer(it) } == true)) VISIBLE else GONE
         // B45: Send to Claude always reaches Claude; without Lemma's own transport it uses the hand-off link.
         send.visibility = VISIBLE
         // The earlier look keeps its legacy header text; the v12 one shows the state under the avatar.

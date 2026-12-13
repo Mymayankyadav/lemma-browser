@@ -191,9 +191,11 @@ internal object CompanionWire {
 
     /** R20 accepts forward-compatible conversation data without changing the legacy decoder. */
     fun readConversationSay(value: JSONObject): CompanionSay? {
-        if (value.opt("kind") != "say") return null
-        val text = value.string("text")?.takeIf { it.characters() <= 4_000 } ?: return null
-        val ask = value.optJSONObject("ask_owner")?.let(::readAsk)
+        val kind = value.opt("kind")
+        if (kind != "say" && kind != "ask_owner") return null
+        val ask = (if (kind == "ask_owner") value else value.optJSONObject("ask_owner"))?.let(::readAsk)
+        val text = if (kind == "ask_owner" || !value.has("text") && ask != null) "" else
+            value.string("text")?.takeIf { it.characters() <= 4_000 } ?: return null
         if (text.isBlank() && ask == null) return null
         val raw = value.optJSONArray("refs")
         val refs = (0 until (raw?.length() ?: 0)).mapNotNull { index ->
