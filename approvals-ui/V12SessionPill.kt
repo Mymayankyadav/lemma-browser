@@ -25,7 +25,7 @@ internal fun sessionPillMinutes(remainingMillis: Long): Long =
 internal fun sessionPillNextUpdate(remainingMillis: Long): Long? =
     if (remainingMillis <= 0) null else (remainingMillis - 1) % 60_000L + 1
 
-internal class V12SessionPill(context: Context, open: () -> Unit) : Button(context) {
+internal class V12SessionPill(context: Context, open: (V12SessionPill) -> Unit) : Button(context) {
     init {
         id = R.id.b47c_session_pill
         val target = dp(48)
@@ -41,7 +41,7 @@ internal class V12SessionPill(context: Context, open: () -> Unit) : Button(conte
         textSize = LemmaTokens.Type.caption
         typeface = resources.getFont(R.font.lemma_drive_body_semibold)
         setPadding(dp(10), 0, dp(10), 0)
-        setOnClickListener { open() }
+        setOnClickListener { open(this) }
     }
 
     fun applyPalette(palette: LemmaColors) {
