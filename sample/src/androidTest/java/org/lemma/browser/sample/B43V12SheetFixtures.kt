@@ -17,6 +17,7 @@ import android.view.inspector.WindowInspector
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.ListView
 import android.widget.Switch
 import android.widget.TextView
 import java.io.IOException
@@ -33,6 +34,8 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.library.LibraryPage
 import org.lemma.browser.shell.newtab.NewTabHooks
+import org.lemma.browser.shell.newtab.NewTabPreferences
+import org.lemma.browser.shell.newtab.NewTabShortcutMode
 import org.lemma.browser.shell.newtab.NewTabReadingList
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
@@ -448,6 +451,47 @@ object B43V12SheetFixtures {
                 assertTrue("Search still shows a preview tile", tile.height < dp(activity, 112))
                 view.handleBack()
             }
+        }
+    }
+
+    /** B46A: the shortcut mode footer changes the existing preference, including restoring a hidden grid. */
+    @JvmStatic fun shortcutMode(activity: MainActivity, instrumentation: Instrumentation) {
+        val original = NewTabPreferences.shortcutMode(activity)
+        try {
+            for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight) { view, _ ->
+                instrumentation.onMain {
+                    NewTabPreferences.setShortcutMode(activity, NewTabShortcutMode.MOST_VISITED)
+                    view.openTabSwitcher()
+                    check(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
+                }
+                instrumentation.waitForIdleSync()
+                instrumentation.onMain { view.handleBack() }
+                await(instrumentation, "New tab page missing shortcut mode footer") {
+                    activity.findViewById<View>(R.id.b46_new_tab_shortcut_mode)?.isShown == true
+                }
+                for (mode in listOf(NewTabShortcutMode.HIDE, NewTabShortcutMode.MY_SHORTCUTS)) {
+                    instrumentation.onMain {
+                        val footer = activity.findViewById<View>(R.id.b46_new_tab_shortcut_mode)
+                        target(footer, null)
+                        check(footer.performClick())
+                    }
+                    val title = awaitValue(instrumentation, "Shortcut mode dialog missing") {
+                        dialogText(activity, activity.getString(R.string.b32_settings_new_tab_shortcuts))
+                    }
+                    instrumentation.onMain {
+                        val list = descendants(title.rootView).filterIsInstance<ListView>().first { it.isShown }
+                        val index = NewTabShortcutMode.entries.indexOf(mode)
+                        val child = checkNotNull(list.getChildAt(index - list.firstVisiblePosition))
+                        check(list.performItemClick(child, index, list.adapter.getItemId(index)))
+                    }
+                    await(instrumentation, "Shortcut preference/grid did not change to $mode") {
+                        NewTabPreferences.shortcutMode(activity) == mode &&
+                            activity.findViewById<View>(R.id.new_tab_shortcuts).isShown == (mode != NewTabShortcutMode.HIDE)
+                    }
+                }
+            }
+        } finally {
+            instrumentation.onMain { NewTabPreferences.setShortcutMode(activity, original) }
         }
     }
 

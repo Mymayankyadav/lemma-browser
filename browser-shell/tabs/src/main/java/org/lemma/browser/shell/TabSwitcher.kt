@@ -97,6 +97,7 @@ internal class TabSwitcher(
     private var selectionMenu: View? = null
     private var clearQuery: View? = null
     private var canAdd: View? = null
+    private var doneButton: View? = null
     private var searchField: EditText? = null
     private var popup: PopupMenu? = null
     private var dialog: Dialog? = null
@@ -214,6 +215,7 @@ internal class TabSwitcher(
         }
         dirty = false
         canAdd?.isEnabled = tabs.snapshot.tabs.size < MAX_TABS
+        doneButton?.isEnabled = tabs.snapshot.selected != null
         val all = tabs.snapshot.tabs
         selected.retainAll(all.map(ManualTab::id).toSet())
         updateSelectionTools()
@@ -248,15 +250,15 @@ internal class TabSwitcher(
         } else {
             cardsWithGroups(active, visibleTabGroups(tabs.snapshot.groups, active, all))
         }
-        val showPrivateAdd = style.isV12 && privateMode && !selecting && !searchMode && !listMode &&
+        val showAddTile = style.isV12 && (privateMode || wideCards) && !selecting && !searchMode && !listMode &&
             all.size < MAX_TABS
-        addCards(if (showPrivateAdd) items + privateAddTile() else items, columns)
+        addCards(if (showAddTile) items + addTabTile() else items, columns)
         if (!groupsEnabled && !selecting && query.isBlank()) {
             // The report action explicitly creates these collections even when ordinary groups are hidden.
             addCards(tabs.snapshot.groups.filter { host.citedPages(it.id).isNotEmpty() }
                 .map { groupCard(it, emptyList()) }, columns)
         }
-        if (visible.isEmpty() && items.isEmpty() && !showPrivateAdd) {
+        if (visible.isEmpty() && items.isEmpty() && !showAddTile) {
             val label = if (query.isBlank()) R.string.switcher_empty else R.string.switcher_no_matches
             content.addView(style.text(context.getString(label), color = style.secondary).apply {
                 gravity = Gravity.CENTER
@@ -287,12 +289,13 @@ internal class TabSwitcher(
         header.removeAllViews()
         val edge = if (style.isV12) 0 else style.dp(4)
         header.setPadding(edge, 0, edge, 0)
-        val inset = style.dp(if (style.isV12 && privateMode) 16 else 12)
+        val inset = style.dp(if (wideCards) 32 else if (style.isV12 && privateMode) 16 else 12)
         content.setPadding(inset, style.dp(8), inset, style.dp(12))
         selectionCount = null
         selectionMenu = null
         searchField = null
         canAdd = null
+        doneButton = null
         if (selecting) {
             selectionHeader()
             return
@@ -305,7 +308,11 @@ internal class TabSwitcher(
             v12DetailBar(controls)
             header.addView(controls, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             header.addView(v12Hairline(context, V12Tokens.palette(context)))
-            if (privateMode) {
+            if (wideCards) {
+                header.addView(wideProfileHeading(), LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    setMargins(inset, style.dp(20), inset, style.dp(8))
+                })
+            } else if (privateMode) {
                 header.addView(style.text(context.getString(R.string.b46_private_activity_note), 14f, style.secondary),
                     LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                         setMargins(style.dp(16), style.dp(16), style.dp(16), style.dp(16))
@@ -313,8 +320,9 @@ internal class TabSwitcher(
             }
             // v9-b03: compact in Personal; native-private-tabs: full-width bordered pair.
             header.addView(profilePicker(),
-                LayoutParams(if (privateMode) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT).apply {
-                    setMargins(style.dp(16), style.dp(8), style.dp(16), style.dp(4))
+                LayoutParams(if (privateMode || wideCards) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT).apply {
+                    setMargins(if (wideCards) inset else style.dp(16), style.dp(8),
+                        if (wideCards) inset else style.dp(16), style.dp(4))
                 })
             return
         }
@@ -356,6 +364,25 @@ internal class TabSwitcher(
         controls.addView(icon(MENU, R.string.switcher_actions, R.id.tab_switcher_overflow, ::switcherMenu), touch())
     }
 
+    private fun wideProfileHeading() = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            if (!privateMode) addView(style.text(context.getString(R.string.personal_tabs), 32f).apply {
+                typeface = Typeface.SERIF
+            })
+            addView(style.text(context.getString(if (privateMode) R.string.b46_private_activity_note
+                else R.string.b46_personal_activity_note), 14f, style.secondary))
+        }, weighted())
+        addView(style.button(R.string.done_private_tabs) { onBack?.invoke() }.apply {
+            id = R.id.b46_tab_switcher_done
+            background = style.ripple(style.surface(style.card, radius = 8, line = style.border), radius = 8)
+            setPaddingRelative(style.dp(16), 0, style.dp(16), 0)
+            isEnabled = tabs.snapshot.selected != null
+            doneButton = this
+        }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+    }
+
     private fun v12TitleBlock(title: String) = LinearLayout(context).apply {
         orientation = VERTICAL
         gravity = Gravity.CENTER_VERTICAL
@@ -386,10 +413,11 @@ internal class TabSwitcher(
 
     private fun profilePicker() = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
-        background = if (style.isV12 && privateMode) style.surface(style.accentSoft, radius = 12, line = style.border)
+        background = if (style.isV12 && (privateMode || wideCards))
+            style.surface(if (privateMode) style.accentSoft else style.sunk, radius = 12, line = style.border)
             else style.surface(style.sunk, radius = 24)
         if (style.isV12) setPadding(style.dp(4), style.dp(4), style.dp(4), style.dp(4))
-        if (style.isV12 && !privateMode) {
+        if (style.isV12 && !privateMode && !wideCards) {
             addView(profileButton(false), LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(profileButton(true), LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         } else {
@@ -413,12 +441,12 @@ internal class TabSwitcher(
             isEnabled = active || !isPrivate || host.privateAvailable
             background = style.ripple(
                 when {
-                    style.isV12 && active -> style.surface(style.card, radius = if (privateMode) 9 else 20)
+                    style.isV12 && active -> style.surface(style.card, radius = if (privateMode || wideCards) 9 else 20)
                     active && isPrivate -> style.surface(style.purpleSoft, radius = 24)
                     active -> style.surface(style.card, radius = 24)
                     else -> null
                 },
-                radius = if (style.isV12 && privateMode) 9 else 24,
+                radius = if (style.isV12 && (privateMode || wideCards)) 9 else 24,
             )
             if (style.isV12) {
                 stateListAnimator = null
@@ -428,7 +456,7 @@ internal class TabSwitcher(
             }
             setPadding(style.dp(if (style.isV12 && !privateMode) 14 else 3), style.dp(3),
                 style.dp(if (style.isV12 && !privateMode) 14 else 3), style.dp(3))
-            if (style.isV12 && privateMode) {
+            if (style.isV12 && (privateMode || wideCards)) {
                 setCompoundDrawablesRelativeWithIntrinsicBounds(
                     style.drawIcon(if (isPrivate) TabSwitcherIcon.EYE_OFF else TabSwitcherIcon.GLOBE,
                         if (active) style.ink else style.secondary, 16), null, null, null)
@@ -922,13 +950,14 @@ internal class TabSwitcher(
         })
     }
 
-    private val privateWideCards: Boolean
-        get() = style.isV12 && privateMode && resources.configuration.screenWidthDp >= 600
+    private val wideCards: Boolean
+        get() = style.isV12 && resources.configuration.screenWidthDp >= 600
+    private val privateWideCards: Boolean get() = wideCards && privateMode
 
-    private fun privateAddTile(): View = style.button(R.string.browser_new_private_tab, style.accent) {
+    private fun addTabTile(): View = style.button(if (privateMode) R.string.browser_new_private_tab else R.string.new_tab, style.accent) {
         if (tabs.snapshot.tabs.size < MAX_TABS) host.newTab()
     }.apply {
-        id = R.id.b46_private_new_tab_tile
+        id = if (privateMode) R.id.b46_private_new_tab_tile else R.id.b46_personal_new_tab_tile
         val plus = style.drawIcon(ADD, style.accent, 24)
         setCompoundDrawablesWithIntrinsicBounds(null, plus, null, null)
         compoundDrawablePadding = style.dp(8)
@@ -939,7 +968,7 @@ internal class TabSwitcher(
             cornerRadius = style.dp(16).toFloat()
             setStroke(style.dp(1), style.border, style.dp(4).toFloat(), style.dp(3).toFloat())
         }, radius = 16)
-        minimumHeight = style.dp(if (privateWideCards) 120 else 184)
+        minimumHeight = style.dp(if (wideCards) 120 else 184)
         minHeight = minimumHeight
         stateListAnimator = null
     }
@@ -1090,7 +1119,9 @@ internal class TabSwitcher(
             groupColour != null -> style.groupColour(groupColour)
             else -> style.border
         }
-        val title = style.text(data.title).apply {
+        val shownTitle = if (style.isV12 && privateMode && data.host == null && data.title == context.getString(R.string.new_tab))
+            context.getString(R.string.b43_private_new_tab_title) else data.title
+        val title = style.text(shownTitle).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = if (compact) 1 else 2
             ellipsize = TextUtils.TruncateAt.END
@@ -1139,7 +1170,7 @@ internal class TabSwitcher(
             tag = tab.id
             orientation = VERTICAL
             minimumHeight = style.dp(48)
-            if (!compact && !privateWideCards) addView(preview(tab), LayoutParams(MATCH_PARENT, style.dp(if (style.isV12 && privateMode) 124 else 112)))
+            if (!compact && !privateWideCards) addView(preview(tab), LayoutParams(MATCH_PARENT, style.dp(if (wideCards) 176 else if (style.isV12 && privateMode) 124 else 112)))
             addView(metadata, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             if (!compact && privateWideCards) addView(preview(tab), LayoutParams(MATCH_PARENT, style.dp(60)))
             background = style.ripple()
@@ -1256,9 +1287,11 @@ internal class TabSwitcher(
     private fun setPreviewImage(view: ImageView, frame: Bitmap?) {
         if (frame != null) {
             view.scaleType = ImageView.ScaleType.CENTER_CROP
+            if (privateWideCards) view.setBackgroundColor(style.sunk)
             view.setImageBitmap(frame)
         } else {
             view.scaleType = ImageView.ScaleType.CENTER
+            if (privateWideCards) view.setBackgroundColor(style.card)
             view.setImageDrawable(if (style.isV12 && privateMode) null else style.drawIcon(DOCUMENT, style.secondary, 30))
         }
     }
