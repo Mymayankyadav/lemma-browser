@@ -555,6 +555,7 @@ object B34CompanionFixture {
 
 
     /** R20: exercise an actual visible IME, both ways of hiding it, the subsequent Back and a reopened group draft. */
+    @android.annotation.TargetApi(30)
     @JvmStatic fun exerciseComposerKeyboard(activity: MainActivity, test: Instrumentation) {
         val prefs = BrowserChromePreferences(activity)
         val previous = onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
@@ -723,6 +724,9 @@ object B34CompanionFixture {
                 if (view is GeckoView && view.isShown) return view
                 if (view is ViewGroup) for (index in 0 until view.childCount) gecko(view.getChildAt(index))?.let { return it }
                 return null
+            }
+            if (wrapper !== activity.companion) {
+                await(test, 15_000) { gecko(wrapper.browser)?.session != null && wrapper.browser.selectedPersonalTab() != null }
             }
             val session = onUi(test) { checkNotNull(gecko(wrapper.browser)?.session) }
             val delegates = onUi(test) { Triple(session.navigationDelegate, session.progressDelegate, session.contentDelegate) }

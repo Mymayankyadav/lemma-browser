@@ -249,6 +249,7 @@ internal class CompanionPanel(
         })
         setOnFocusChangeListener { _, focused -> if (focused) actions.expand() }
     }
+    private val originalQuestionMinHeight = question.minHeight
     private val voice = action(R.string.b47d_voice, actions::voice).apply {
         contentDescription = context.getString(R.string.b47d_voice)
         visibility = GONE
@@ -417,7 +418,7 @@ internal class CompanionPanel(
             composer.setPadding(0, 0, 0, 0)
             question.setHintTextColor(question.hintTextColors)
             voice.visibility = GONE
-            question.minHeight = 0
+            question.minHeight = originalQuestionMinHeight
             for (button in listOf(add, pen, send)) {
                 button.minHeight = context.dp(44)
                 button.minimumHeight = context.dp(44)
