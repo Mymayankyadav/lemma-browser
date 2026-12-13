@@ -203,7 +203,7 @@ internal abstract class LibraryScreen(
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = ui.dp(4) })
         if (!inlineSearch) addView(searchButton, slot())
         addView(v12IconButton(ui, palette, V12Icon.MENU_V, ui.getString(R.string.library_more_options)) {
-            if (detail == null) showActions(topActions())
+            showActions(if (detail == null) topActions() else listOf(action(android.R.string.cancel) { closeDetail() }))
         }, slot())
     }
 
