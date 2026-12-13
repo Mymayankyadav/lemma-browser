@@ -435,9 +435,10 @@ internal fun TextView.v12Button(palette: V12Palette, kind: V12ButtonKind) {
 }
 
 /** A frame button with a rectangular 8dp corner (rather than a chip's pill). Opt-in for the G surfaces. */
-internal fun TextView.v12RoundedButton(palette: V12Palette, kind: V12ButtonKind, radius: Int = 8) {
+internal fun TextView.v12RoundedButton(palette: V12Palette, kind: V12ButtonKind, radius: Int = 8,
+    destructive: Boolean = false) {
     v12Button(palette, kind)
-    val colors = palette.button(kind)
+    val colors = if (destructive) V12Fill(palette.danger, palette.danger, palette.onAccent) else palette.button(kind)
     val disabled = if (kind == V12ButtonKind.QUIET) colors.copy(text = palette.tertiary)
         else V12Fill(palette.sunken, palette.sunken, palette.tertiary)
     fun shape(fill: Int, stroke: Int) = GradientDrawable().apply {
@@ -451,6 +452,8 @@ internal fun TextView.v12RoundedButton(palette: V12Palette, kind: V12ButtonKind,
         addState(intArrayOf(-android.R.attr.state_enabled), state(disabled))
         addState(intArrayOf(), state(colors))
     }
+    setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+        intArrayOf(palette.tertiary, colors.text)))
 }
 
 /** The v12 switch: accent track when on, border track when off. */

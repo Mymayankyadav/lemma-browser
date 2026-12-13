@@ -2,7 +2,6 @@
 package org.lemma.browser.shell.library
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Dialog
 import android.content.res.ColorStateList
 import android.view.Gravity
@@ -17,6 +16,7 @@ import org.lemma.browser.shell.chrome.V12AlertBuilder
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12RoundedButton
 import org.lemma.browser.shell.chrome.v12DialogsOn
@@ -45,7 +45,7 @@ internal fun createB47ClearBrowsingDataSheet(
     var range = ClearDataRange.LAST_15_MINUTES
     val selected = ClearDataPolicy.defaults(range).toMutableSet()
     var waiting = false
-    var child: AlertDialog? = null
+    var child: Dialog? = null
     val rangeControl = activity.libraryButton(activity.getString(range.b47Label())) {}.apply {
         v12RoundedButton(palette, V12ButtonKind.OUTLINED, radius = 12)
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
@@ -101,10 +101,9 @@ internal fun createB47ClearBrowsingDataSheet(
         delete.isEnabled = selected.isNotEmpty() && !waiting
     }
 
-    fun showChild(builder: AlertDialog.Builder) {
+    fun showChild(dialog: Dialog) {
         if (!sheet.isShowing) return
         child?.dismiss()
-        val dialog = builder.create()
         child = dialog
         dialog.setOnDismissListener { if (child === dialog) child = null }
         dialog.show()
@@ -118,16 +117,14 @@ internal fun createB47ClearBrowsingDataSheet(
                 range = ranges[index]
                 selected.retainAll(ClearDataPolicy.allowed(range, selected))
                 render()
-            }.setNegativeButton(android.R.string.cancel, null))
+            }.setNegativeButton(android.R.string.cancel, null).create())
     }
     delete.setOnClickListener {
         val types = ClearDataPolicy.allowed(range, selected)
         if (waiting || types.isEmpty()) return@setOnClickListener
         val confirmedRange = range
         val summary = activity.getString(confirmedRange.b47Label()) + "\n\n" + names(types, "\n")
-        showChild(V12AlertBuilder(activity).setTitle(R.string.library_confirm_clear).setMessage(summary)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.library_delete_data) { _, _ ->
+        fun beginDeletion() {
                 waiting = true
                 feedback.setText(R.string.library_data_deleting)
                 feedback.visibility = View.VISIBLE
@@ -152,7 +149,42 @@ internal fun createB47ClearBrowsingDataSheet(
                         }
                     }
                 }
-            })
+        }
+        if (V12Sheet.wide(activity)) {
+            val confirmationBody = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPaddingRelative(activity.dp(16), activity.dp(12), activity.dp(16), activity.dp(16))
+                addView(TextView(activity).apply {
+                    text = summary
+                    v12Text(palette.muted, 15f)
+                })
+            }
+            val confirmation = v12SheetDialog(activity, palette, activity.getString(R.string.library_confirm_clear),
+                activity.getString(R.string.b43_close), confirmationBody, secure = false, centerWide = true, closeTarget = 48)
+            confirmationBody.addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(activity.libraryButton(activity.getString(R.string.library_delete_data)) {
+                    confirmation.dismiss()
+                    beginDeletion()
+                }.apply {
+                    id = android.R.id.button1
+                    v12RoundedButton(palette, V12ButtonKind.PRIMARY, destructive = true)
+                    val trash = V12IconDrawable(activity, V12Icon.TRASH, palette.onAccent, activity.dp(18))
+                    trash.setBounds(0, 0, trash.intrinsicWidth, trash.intrinsicHeight)
+                    setCompoundDrawablesRelative(trash, null, null, null)
+                    compoundDrawablePadding = activity.dp(8)
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(activity.libraryButton(activity.getString(android.R.string.cancel), confirmation::dismiss).apply {
+                    id = android.R.id.button2
+                    v12RoundedButton(palette, V12ButtonKind.QUIET)
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = activity.dp(8) })
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(16) })
+            showChild(confirmation)
+        } else {
+            showChild(V12AlertBuilder(activity).setTitle(R.string.library_confirm_clear).setMessage(summary)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.library_delete_data) { _, _ -> beginDeletion() }.create())
+        }
     }
     body.addView(rangeControl, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     body.addView(TextView(activity).apply {
