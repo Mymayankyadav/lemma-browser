@@ -157,7 +157,8 @@ internal class MediaSaveController(private val activity: Activity, private val h
             val palette = V12Tokens.palette(activity)
             val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             body.addView(v12GroupHeading(activity, palette, activity.getString(R.string.browser_media_save_options)))
-            val sheet = v12SheetDialog(activity, palette, "Claude", activity.getString(android.R.string.cancel), body, secure = false)
+            val sheet = v12SheetDialog(activity, palette, activity.getString(R.string.b46_media_sheet_title),
+                activity.getString(android.R.string.cancel), body, secure = false)
             options.forEachIndexed { index, option ->
                 val icon = when (option) {
                     MediaOption.SITE_DOWNLOAD -> V12Icon.DOWNLOAD
