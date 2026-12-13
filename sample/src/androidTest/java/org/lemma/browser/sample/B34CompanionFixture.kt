@@ -545,7 +545,7 @@ object B34CompanionFixture {
         assertLocal()
     }
 
-    private fun withHttpsPage(activity: MainActivity, test: Instrumentation, run: (Bf4PasskeyTlsFixture, String) -> Unit) {
+    internal fun withHttpsPage(activity: MainActivity, test: Instrumentation, run: (Bf4PasskeyTlsFixture, String) -> Unit) {
         Bf4PasskeyTlsFixture().use { tls ->
             tls.verifyHandshake()
             val page = tls.registerPage(URI(CATALOGUE + "b34-companion.html"))
@@ -598,9 +598,9 @@ object B34CompanionFixture {
         }) { activity.tray.selectedPersonalTab()?.address == url && activity.title.toString() == title }
     }
 
-    private fun header(activity: MainActivity) = activity.findViewById<TextView>(R.id.companion_state).text.toString()
+    internal fun header(activity: MainActivity) = activity.findViewById<TextView>(R.id.companion_state).text.toString()
 
-    private fun textPresent(view: View, text: String): Boolean {
+    internal fun textPresent(view: View, text: String): Boolean {
         if (view is TextView && view.text.toString() == text && view.isShown) return true
         return view is ViewGroup && (0 until view.childCount).any { textPresent(view.getChildAt(it), text) }
     }
@@ -619,7 +619,7 @@ object B34CompanionFixture {
         clickWindowText(test, chip)
     }
 
-    private fun described(view: View, description: String): View? {
+    internal fun described(view: View, description: String): View? {
         if (view.isShown && view.contentDescription == description) return view
         if (view is ViewGroup) for (index in 0 until view.childCount) {
             described(view.getChildAt(index), description)?.let { return it }
@@ -663,7 +663,7 @@ object B34CompanionFixture {
         error("Could not choose $label")
     }
 
-    private fun motion(view: View, action: Int, x: Float, y: Float) {
+    internal fun motion(view: View, action: Int, x: Float, y: Float) {
         val now = SystemClock.uptimeMillis()
         val event = MotionEvent.obtain(now, now, action, x, y, 0)
         try { check(view.dispatchTouchEvent(event)) }
@@ -681,7 +681,7 @@ object B34CompanionFixture {
         error("Companion condition timed out at ${caller.methodName} (${caller.fileName}:${caller.lineNumber}) $detail")
     }
 
-    private fun <T> onUi(test: Instrumentation, execute: () -> T): T {
+    internal fun <T> onUi(test: Instrumentation, execute: () -> T): T {
         val result = CompletableFuture<T>()
         test.runOnMainSync { runCatching(execute).fold(result::complete, result::completeExceptionally) }
         try {

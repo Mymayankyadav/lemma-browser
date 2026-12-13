@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.companion
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import android.text.Editable
 import android.text.InputFilter
 import android.text.TextUtils
@@ -10,15 +20,31 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Palette
 import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12SheetHead
 import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12Chip
+import org.lemma.browser.shell.chrome.v12PillBackground
+import org.lemma.browser.shell.chrome.v12Px
+import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.chrome.v12Typeface
+import org.lemma.browser.shell.chrome.V12Fill
+import org.lemma.browser.shell.chrome.chip
 import org.lemma.browser.shell.marks.DrawingChip
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import kotlin.math.abs
@@ -40,12 +66,16 @@ internal fun CompanionChip.label(): Int = when (this) {
     CompanionChip.DRAWING -> R.string.b35_drawing
 }
 
+/** Why the sheet has nothing to ask about: a page that is not a web page, or a site where Ask is off. */
+internal enum class AskUnavailable { PAGE, NEVER_ASK }
+
 internal class CompanionPanel(
     context: Context,
     private val actions: Actions,
 ) : LinearLayout(context) {
-    /** B43 VP06: the Claude sheet on the v12 tokens while v12 is on (frames v9-c01, v9-c03, v9-c05; read once). */
-    private val v12Palette = if (BrowserChromePreferences(context).v12Look) V12Tokens.palette(context) else null
+    /** B45: the Claude sheet on the v12 tokens while v12 is on. Read again on every open, so a late host setting counts. */
+    private var palette: V12Palette? = null
+    private val v12 get() = palette != null
     interface Actions {
         fun resize(distance: Float)
         fun menu(anchor: View)
@@ -65,19 +95,14 @@ internal class CompanionPanel(
         fun card(page: CompanionTab, answer: CompanionSay)
         fun notes(page: CompanionTab, answer: CompanionSay)
         fun reopenChat()
+        /** B45: Close in the v12 head. */
+        fun hide() = Unit
     }
 
-    private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-    private val state = text(14f).apply {
-        id = R.id.companion_state
-        typeface = Typeface.DEFAULT_BOLD
-        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
-        maxLines = 3
-        ellipsize = TextUtils.TruncateAt.END
-        setPadding(context.dp(12), 0, 0, 0)
+    private val dragListener = run {
         var startX = 0f
         var startY = 0f
-        setOnTouchListener { _, event ->
+        View.OnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = event.rawX
@@ -89,12 +114,35 @@ internal class CompanionPanel(
                     val y = event.rawY - startY
                     if (abs(x) > context.dp(16) || abs(y) > context.dp(16)) {
                         actions.resize(if (abs(x) > abs(y)) x else y)
-                    } else performClick()
+                    } else view.performClick()
                     true
                 }
                 else -> true
             }
         }
+    }
+    private var head: V12SheetHead = newHead(V12Tokens.palette(context))
+    private fun newHead(p: V12Palette) = V12SheetHead(context, p, context.getString(R.string.b45_claude),
+        context.getString(R.string.companion_hide), grabber = true, onClose = { actions.hide() }).apply {
+        visibility = GONE
+        titleView.setOnTouchListener(dragListener)
+        grabberView?.setOnTouchListener(dragListener)
+    }
+    private val avatar = TextView(context).apply {
+        text = "C"
+        gravity = Gravity.CENTER
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        visibility = GONE
+    }
+    private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val state = text(14f).apply {
+        id = R.id.companion_state
+        typeface = Typeface.DEFAULT_BOLD
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        maxLines = 3
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(context.dp(12), 0, 0, 0)
+        setOnTouchListener(dragListener)
         setOnClickListener { actions.expand() }
     }
     private val stop = action(R.string.companion_stop, actions::stop)
@@ -113,20 +161,42 @@ internal class CompanionPanel(
         setPadding(context.dp(12), 0, context.dp(12), context.dp(4))
     }
     private val scroll = ScrollView(context).apply { addView(messages) }
+    /** B45: what the sheet shows instead of an empty body when this page cannot be asked about. */
+    private val emptyIcon = ImageView(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+    private val emptyTitle = text(16f).apply { gravity = Gravity.CENTER; setTypeface(typeface, Typeface.BOLD) }
+    private val emptyDetail = text(14f).apply { gravity = Gravity.CENTER }
+    private val empty = LinearLayout(context).apply {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        visibility = GONE
+        setPadding(context.dp(24), context.dp(12), context.dp(24), context.dp(24))
+        addView(emptyIcon, LayoutParams(context.dp(56), context.dp(56)).apply { bottomMargin = context.dp(12) })
+        addView(emptyTitle, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(emptyDetail, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(6) })
+    }
     private val status = text(13f).apply {
         id = R.id.companion_status
         visibility = GONE
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         setPadding(context.dp(12), context.dp(3), context.dp(12), context.dp(3))
     }
+    private val statusActions = LinearLayout(context).apply { visibility = GONE }
+    private val statusCard = LinearLayout(context).apply {
+        orientation = VERTICAL
+        addView(status)
+        addView(statusActions)
+    }
+    private var statusCode: String? = null
+    private var statusTitle: String? = null
     private val modeAction = LinearLayout(context).apply {
         gravity = Gravity.START
         addView(action(R.string.companion_keep, actions::keep))
     }
     private val openChat = action(R.string.companion_reopen_chat, actions::reopenChat)
     private val chips = LinearLayout(context)
+    private val chipsRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; addView(chips) }
     private val chipsScroll = HorizontalScrollView(context).apply {
-        addView(chips)
+        addView(chipsRow)
         isHorizontalScrollBarEnabled = false
     }
     private val composer = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -159,10 +229,14 @@ internal class CompanionPanel(
         setOnFocusChangeListener { _, focused -> if (focused) actions.expand() }
     }
     private val send = action(R.string.companion_send_claude, actions::send).apply { id = R.id.companion_send }
+    private var sendLabel = R.string.companion_send_claude
     private var showingPeek = false
+    private var side = false
     private var searchable = true
+    private var unavailable: AskUnavailable? = null
     private var busy = false
     private var hasChips = false
+    private var contextAllowed = true
     private var listening = false
     private var canKeep = true
     private var canStop = false
@@ -174,17 +248,10 @@ internal class CompanionPanel(
     init {
         id = R.id.companion_panel
         orientation = VERTICAL
-        val palette = v12Palette
-        if (palette == null) setBackgroundColor(context.getColor(R.color.browser_menu_surface))
-        else background = android.graphics.drawable.GradientDrawable().apply {
-            // The v12 sheet: surface with its top corners at 24 (spec sheet tier).
-            setColor(palette.surface)
-            val corner = context.dp(V12Sheet.CORNER).toFloat()
-            cornerRadii = floatArrayOf(corner, corner, corner, corner, 0f, 0f, 0f, 0f)
-        }
         elevation = context.dp(10).toFloat()
         isClickable = true
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        header.addView(avatar, LayoutParams(context.dp(28), context.dp(28)).apply { marginStart = context.dp(12) })
         header.addView(LinearLayout(context).apply {
             orientation = VERTICAL
             addView(state)
@@ -192,9 +259,11 @@ internal class CompanionPanel(
         }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         header.addView(stop)
         header.addView(more)
+        addView(head)
         addView(header)
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        addView(status)
+        addView(empty)
+        addView(statusCard)
         addView(modeAction)
         addView(openChat)
         addView(chipsScroll)
@@ -203,28 +272,210 @@ internal class CompanionPanel(
         composer.addView(question, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         composer.addView(send)
         addView(composer)
+        palette = if (BrowserChromePreferences(context).v12Look) V12Tokens.palette(context) else null
+        restyle()
+    }
+
+    /** Re-reads the look and restyles every control. Cheap; the browser calls it each time the sheet opens. */
+    fun applyLook() {
+        val next = if (BrowserChromePreferences(context).v12Look) V12Tokens.palette(context) else null
+        val changed = (next != null) != v12 || next !== palette
+        palette = next
+        if (changed) restyle()
+    }
+
+    fun setSide(docked: Boolean) {
+        if (side == docked) return
+        side = docked
+        restyleSurface()
+    }
+
+    private fun restyleSurface() {
+        val p = palette
+        if (p == null) {
+            setBackgroundColor(context.getColor(R.color.browser_menu_surface))
+            return
+        }
+        val corner = context.dp(V12Sheet.CORNER).toFloat()
+        background = GradientDrawable().apply {
+            setColor(p.surface)
+            // A phone sheet has its top corners at 24; the tablet dock is a flat pane with a hairline on its start edge.
+            cornerRadii = if (side) floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+            else floatArrayOf(corner, corner, corner, corner, 0f, 0f, 0f, 0f)
+            if (side) setStroke(context.dp(1), p.hairline)
+        }
+    }
+
+    private fun ink(): Int = palette?.text ?: context.getColor(R.color.browser_menu_text)
+
+    private fun restyle() {
+        val p = palette
+        restyleSurface()
+        // The v12 head and avatar only exist in the new look.
+        if (p != null) {
+            val index = indexOfChild(head)
+            removeView(head)
+            head = newHead(p)
+            addView(head, index)
+        }
+        avatar.visibility = if (p == null) GONE else VISIBLE
+        if (p != null) {
+            avatar.setTextColor(p.accentInk)
+            avatar.typeface = v12Typeface(600)
+            avatar.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(p.accentSoft) }
+            state.v12Text(p.muted, 13f, 500)
+            lastLine.v12Text(p.muted, 12f)
+            stop.v12Button(p, V12ButtonKind.OUTLINED)
+            stop.setPaddingRelative(context.dp(14), 0, context.dp(14), 0)
+            more.text = ""
+            more.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                V12IconDrawable(context, V12Icon.MORE, p.text, context.v12Px(22)), null, null, null)
+            more.background = RippleDrawableCompat.slot(p)
+            more.setPaddingRelative(context.dp(13), 0, context.dp(13), 0)
+            emptyTitle.v12Text(p.text, 16f, 600)
+            emptyDetail.v12Text(p.muted, 14f)
+            emptyIcon.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(p.sunken) }
+            emptyIcon.scaleType = ImageView.ScaleType.CENTER
+            emptyIcon.setImageDrawable(V12IconDrawable(context, V12Icon.ASK, p.muted, context.v12Px(24)))
+            status.v12Text(p.text, 14f)
+            statusCard.background = null
+            composer.background = GradientDrawable().apply { setColor(p.sunken); cornerRadius = context.dp(24).toFloat() }
+            composer.setPaddingRelative(context.dp(16), context.dp(4), context.dp(6), context.dp(4))
+            (composer.layoutParams as? LayoutParams)?.let { it.setMargins(context.dp(12), context.dp(8), context.dp(12), context.dp(12)); composer.layoutParams = it }
+            question.background = null
+            question.v12Text(p.text, 15f)
+            question.setHintTextColor(p.tertiary)
+            question.setPadding(0, context.dp(10), context.dp(8), context.dp(10))
+            pen.text = ""
+            pen.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                V12IconDrawable(context, V12Icon.EDIT, p.muted, context.v12Px(22)), null, null, null)
+            pen.setPaddingRelative(context.dp(13), 0, context.dp(13), 0)
+            pen.background = RippleDrawableCompat.slot(p)
+            add.text = ""
+            add.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                V12IconDrawable(context, V12Icon.PLUS, p.text, context.v12Px(18)), null, null, null)
+            add.setPaddingRelative(context.dp(13), 0, context.dp(13), 0)
+            add.background = v12PillBackground(context, p, V12Fill(p.surface, p.border, p.text), verticalInset = 6)
+            send.text = ""
+            send.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                V12IconDrawable(context, V12Icon.CHECK, p.accentInk, context.v12Px(22)), null, null, null)
+            send.setPaddingRelative(context.dp(13), 0, context.dp(13), 0)
+            send.background = GradientDrawable().apply { setColor(p.accentSoft); cornerRadius = context.dp(12).toFloat() }
+            send.contentDescription = context.getString(sendLabel)
+            moveAdd(toChips = true)
+        } else {
+            state.typeface = Typeface.DEFAULT_BOLD
+            state.textSize = 14f
+            state.setTextColor(ink())
+            lastLine.setTextColor(ink())
+            stop.text = context.getString(R.string.companion_stop)
+            more.text = "⋯"
+            more.setCompoundDrawables(null, null, null, null)
+            status.textSize = 13f
+            status.setTextColor(ink())
+            emptyTitle.setTextColor(ink())
+            emptyDetail.setTextColor(ink())
+            emptyIcon.background = null
+            emptyIcon.setImageDrawable(null)
+            composer.background = null
+            composer.setPadding(0, 0, 0, 0)
+            question.setHintTextColor(question.hintTextColors)
+            send.setCompoundDrawables(null, null, null, null)
+            send.setText(sendLabel)
+            send.contentDescription = null
+            pen.text = "✎"
+            pen.setCompoundDrawables(null, null, null, null)
+            add.text = "+"
+            add.setCompoundDrawables(null, null, null, null)
+            moveAdd(toChips = false)
+        }
+        reflectVisibility()
+    }
+
+    private fun moveAdd(toChips: Boolean) {
+        (add.parent as? ViewGroup)?.removeView(add)
+        if (toChips) chipsRow.addView(add) else composer.addView(add, 0)
     }
 
     fun state(
         label: String, listening: Boolean, allowed: Boolean, available: Boolean, contextAllowed: Boolean, reopen: Boolean,
-        canKeep: Boolean = true, canStop: Boolean = listening,
+        canKeep: Boolean = true, canStop: Boolean = listening, unavailable: AskUnavailable? = null,
     ) {
         if (state.text.toString() != label) state.text = label
         this.listening = listening
         this.canKeep = canKeep
         this.canStop = canStop
         searchable = allowed
+        this.unavailable = unavailable
         modeAvailable = available
+        this.contextAllowed = contextAllowed
         add.visibility = if (contextAllowed) VISIBLE else GONE
         pen.visibility = if (contextAllowed) VISIBLE else GONE
         canOpenChat = reopen
-        val sendLabel = if (listening) R.string.companion_send else R.string.companion_send_claude
-        if (send.text != context.getString(sendLabel)) send.setText(sendLabel)
+        val next = if (listening) R.string.companion_send else R.string.companion_send_claude
+        if (sendLabel != next || (!v12 && send.text.toString() != context.getString(next))) {
+            sendLabel = next
+            if (v12) send.contentDescription = context.getString(next) else send.setText(next)
+        }
+        if (!allowed) {
+            val copy = unavailable.copy()
+            emptyTitle.text = context.getString(copy.title)
+            emptyDetail.text = context.getString(copy.detail)
+        }
         reflectVisibility()
     }
 
     fun status(label: String?) {
+        statusCode = null
+        statusTitle = null
+        statusActions.removeAllViews()
+        statusActions.visibility = GONE
         status.text = label.orEmpty()
+        reflectVisibility()
+    }
+
+    /** The Keep Claude here code, set apart with a Copy action in the v12 look (the same words in the earlier one). */
+    fun attachCode(line: String, code: String) {
+        status(line)
+        statusCode = code
+        val p = palette
+        if (p != null) {
+            val text = SpannableStringBuilder(context.getString(R.string.b45_attach_steps)).append("\n")
+            val start = text.length
+            text.append(code)
+            text.setSpan(TypefaceSpan("monospace"), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.setSpan(StyleSpan(Typeface.BOLD), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.setSpan(AbsoluteSizeSpan(26, true), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.setSpan(ForegroundColorSpan(p.text), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            // Keep the full sentence with the code in the content description for TalkBack and the host.
+            status.text = text
+            status.contentDescription = line
+        }
+        setStatusActions(listOf(context.getString(R.string.b45_copy) to {
+            context.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.b45_attach_title), code))
+        }))
+    }
+
+    /** A failure the owner can act on: the plain line (earlier look) or title and detail (v12), then the actions. */
+    fun failure(plain: String, title: String, detail: String, vararg choices: Pair<String, () -> Unit>) {
+        status(plain)
+        if (v12) {
+            statusTitle = title
+            val text = SpannableStringBuilder(title).append("\n").append(detail)
+            text.setSpan(StyleSpan(Typeface.BOLD), 0, title.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            status.text = text
+            status.contentDescription = "$title $detail"
+        }
+        setStatusActions(choices.toList())
+    }
+
+    private fun setStatusActions(choices: List<Pair<String, () -> Unit>>) {
+        statusActions.removeAllViews()
+        for ((label, run) in choices) statusActions.addView(action(label) { run() }.apply {
+            if (v12) v12Button(palette!!, V12ButtonKind.OUTLINED)
+        })
+        statusActions.visibility = if (choices.isEmpty()) GONE else VISIBLE
         reflectVisibility()
     }
 
@@ -257,6 +508,7 @@ internal class CompanionPanel(
         chips.findViewById<DrawingChip>(R.id.b35_drawing_chip)?.setEditable(!sending)
         chips.findViewById<CompanionPhotoChip>(R.id.companion_photo_chip)?.setEditable(!sending)
         send.isEnabled = !sending && validQuestion(if (preserveWhitespace) text else text.trim())
+        send.alpha = if (v12 && !send.isEnabled) 0.4f else 1f
         reflectVisibility()
     }
 
@@ -280,6 +532,7 @@ internal class CompanionPanel(
             chips.addView(action(chip.label()) { if (!busy) actions.dismissChip(chip) }.apply {
                 text = "$label  ×"
                 contentDescription = context.getString(R.string.companion_remove, label)
+                palette?.let { v12Chip(it, on = true) }
             })
         }
         hasChips = selected.isNotEmpty()
@@ -294,14 +547,34 @@ internal class CompanionPanel(
         thread.forEach { message ->
             val page = message.page ?: return@forEach
             message.question?.let { question ->
-                messages.addView(text(15f).apply {
-                    text = question
-                    typeface = Typeface.DEFAULT_BOLD
-                    setPadding(0, context.dp(10), 0, 0)
-                })
-                if (message.chips.isNotEmpty()) messages.addView(text(12f).apply {
-                    text = message.chips.joinToString(" · ") { context.getString(it.label()) }
-                })
+                val p = palette
+                if (p == null) {
+                    messages.addView(text(15f).apply {
+                        text = question
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(0, context.dp(10), 0, 0)
+                    })
+                    if (message.chips.isNotEmpty()) messages.addView(text(12f).apply {
+                        text = message.chips.joinToString(" · ") { context.getString(it.label()) }
+                    })
+                } else {
+                    messages.addView(text(12f).apply {
+                        v12Text(p.muted, 12f, 500)
+                        text = context.getString(R.string.b45_you)
+                        setPadding(context.dp(4), context.dp(12), 0, context.dp(4))
+                    })
+                    messages.addView(LinearLayout(context).apply {
+                        orientation = VERTICAL
+                        background = GradientDrawable().apply { setColor(p.sunken); cornerRadius = context.dp(16).toFloat() }
+                        setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
+                        if (message.chips.isNotEmpty()) addView(text(12f).apply {
+                            v12Text(p.muted, 12f, 500)
+                            text = message.chips.joinToString(" · ") { context.getString(it.label()) }
+                            setPadding(0, 0, 0, context.dp(6))
+                        })
+                        addView(text(15f).apply { v12Text(p.text, 15f); text = question })
+                    })
+                }
             }
             message.answer?.let { answer -> answer(page, answer, message.referenceSources, message.pinPage ?: page) }
         }
@@ -310,17 +583,27 @@ internal class CompanionPanel(
     }
 
     private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>, pinPage: CompanionTab) {
+        val p = palette
+        if (p != null) messages.addView(text(12f).apply {
+            v12Text(p.accentInk, 12f, 600)
+            text = context.getString(R.string.b45_claude)
+            setPadding(context.dp(4), context.dp(14), 0, context.dp(2))
+        })
         messages.addView(text(15f).apply {
-            setPadding(0, context.dp(10), 0, 0)
+            setPadding(if (p == null) 0 else context.dp(4), context.dp(10), 0, 0)
             text = answer.text
             setTextIsSelectable(true)
+            if (p != null) v12Text(p.text, 15f)
         })
         for (ref in answer.references.distinctBy { it.number to it.elementId }.take(50)) {
             messages.addView(text(13f).apply {
                 text = if (ref.quote.isNullOrEmpty()) context.getString(R.string.companion_reference_number, ref.number)
                 else context.getString(R.string.companion_reference, ref.number, ref.quote)
+                if (p != null) { v12Text(p.muted, 13f); setPadding(context.dp(4), context.dp(4), 0, 0) }
             })
-            messages.addView(action(R.string.companion_show) { actions.reveal(sources[ref.elementId] ?: page, ref) })
+            messages.addView(action(R.string.companion_show) { actions.reveal(sources[ref.elementId] ?: page, ref) }.apply {
+                if (p != null) v12Chip(p, on = true, icon = V12Icon.PREVIEW)
+            })
         }
         val row = LinearLayout(context)
         row.addView(action(R.string.ask_copy) { actions.copy(answer) })
@@ -337,28 +620,41 @@ internal class CompanionPanel(
     }
 
     private fun reflectVisibility() {
+        val p = palette
+        val body = searchable && !showingPeek
+        // The v12 head carries Close; an unavailable page keeps it too, so the sheet can always be dismissed.
+        head.visibility = if (p != null && !showingPeek) VISIBLE else GONE
+        header.visibility = if (searchable || p == null) VISIBLE else GONE
         stop.visibility = if (searchable && canStop) VISIBLE else GONE
-        scroll.visibility = if (searchable && !showingPeek) VISIBLE else GONE
+        more.visibility = if (searchable || p == null) VISIBLE else GONE
+        scroll.visibility = if (body) VISIBLE else GONE
+        empty.visibility = if (!searchable && !showingPeek) VISIBLE else GONE
         lastLine.visibility = if (searchable && showingPeek && lastLine.text.isNotEmpty()) VISIBLE else GONE
-        modeAction.visibility = if (searchable && !showingPeek && !listening && modeAvailable && canKeep) VISIBLE else GONE
-        openChat.visibility = if (searchable && !showingPeek && canOpenChat) VISIBLE else GONE
+        modeAction.visibility = if (body && !listening && modeAvailable && canKeep) VISIBLE else GONE
+        openChat.visibility = if (body && canOpenChat) VISIBLE else GONE
+        statusCard.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         status.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
-        chipsScroll.visibility = if (searchable && hasChips && !showingPeek) VISIBLE else GONE
+        chipsScroll.visibility = if (searchable && !showingPeek && (hasChips || (p != null && contextAllowed))) VISIBLE else GONE
         composer.visibility = if (searchable) VISIBLE else GONE
-        send.visibility = if (modeAvailable) VISIBLE else GONE
+        // B45: Send to Claude always reaches Claude; without Lemma's own transport it uses the hand-off link.
+        send.visibility = VISIBLE
+        // The earlier look keeps its legacy header text; the v12 one shows the state under the avatar.
+        if (p != null && !searchable) state.visibility = GONE else state.visibility = VISIBLE
     }
 
     private fun text(size: Float) = TextView(context).apply {
         textSize = size
-        setTextColor(v12Palette?.text ?: context.getColor(R.color.browser_menu_text))
+        setTextColor(palette?.text ?: context.getColor(R.color.browser_menu_text))
         gravity = Gravity.CENTER_VERTICAL
     }
 
     fun input() = question
 
-    private fun action(label: Int, onClick: () -> Unit) = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
-        setText(label)
-        setTextColor(v12Palette?.accent ?: context.getColor(R.color.browser_menu_text))
+    private fun action(label: Int, onClick: () -> Unit) = action(context.getString(label), onClick).apply { setText(label) }
+
+    private fun action(label: String, onClick: () -> Unit) = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+        text = label
+        setTextColor(palette?.accent ?: context.getColor(R.color.browser_menu_text))
         minHeight = context.dp(44)
         minimumHeight = context.dp(44)
         minWidth = context.dp(48)
@@ -366,5 +662,10 @@ internal class CompanionPanel(
         isAllCaps = false
         gravity = Gravity.CENTER
         setOnClickListener { onClick() }
+        palette?.let { p -> v12Text(p.accentInk, 14f, 600) }
     }
+}
+
+private object RippleDrawableCompat {
+    fun slot(palette: V12Palette) = org.lemma.browser.shell.chrome.v12SlotBackground(palette)
 }

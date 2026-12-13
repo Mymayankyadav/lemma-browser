@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.companion
 
 import android.app.AlertDialog
+import org.lemma.browser.shell.chrome.v12AlertSheet
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -15,7 +17,7 @@ import org.lemma.browser.shell.R
 /** Both previews read the exact sanitized bytes held by the local draft and later used by Send. */
 internal class CompanionPhotoChip(context: Context, private val photo: CompanionJpeg, remove: () -> Unit) : LinearLayout(context) {
     private var thumbnail: Bitmap? = null
-    private var preview: AlertDialog? = null
+    private var preview: android.app.Dialog? = null
     private val image = ImageView(context).apply {
         id = R.id.companion_photo_thumbnail
         contentDescription = context.getString(R.string.companion_preview_photo)
@@ -60,8 +62,16 @@ internal class CompanionPhotoChip(context: Context, private val photo: Companion
             adjustViewBounds = true
             setImageBitmap(bitmap)
         }
-        val dialog = AlertDialog.Builder(context).setTitle(R.string.companion_photo).setView(full)
-            .setPositiveButton(android.R.string.ok, null).create()
+        val activity = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>().firstOrNull()
+        // B45: the v12 look shows the photo in a v12 sheet; the earlier look keeps its dialog.
+        val dialog: android.app.Dialog = if (activity != null && BrowserChromePreferences(context).v12Look) {
+            v12AlertSheet(activity, context.getString(R.string.companion_photo), view = full,
+                positive = context.getString(android.R.string.ok) to {})
+        } else {
+            AlertDialog.Builder(context).setTitle(R.string.companion_photo).setView(full)
+                .setPositiveButton(android.R.string.ok, null).create()
+        }
         dialog.setOnDismissListener {
             full.setImageDrawable(null)
             bitmap.recycle()
