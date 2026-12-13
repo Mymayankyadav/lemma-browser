@@ -1,5 +1,11 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
+    <string name="b46_private_activity_note">Private activity stays separate from Personal.</string>
+    <string name="b46_private_browsing">Private browsing</string>
+    <item type="id" name="b46_private_new_tab_tile" />
+    <item type="id" name="b46_personal_new_tab_tile" />
+    <item type="id" name="b46_tab_switcher_done" />
+    <string name="b46_personal_activity_note">Your open tabs in Personal.</string>
     <string name="switcher_personal">Personal</string>
     <string name="switcher_private">Private</string>
     <string name="switcher_search">Search tabs</string>

@@ -10,6 +10,7 @@ import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12Chip
 import org.lemma.browser.shell.features.DownloadCategory
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadFileAction
@@ -29,20 +30,34 @@ internal class DownloadsScreen(
     private val navigationRules: BrowserNavigationRules,
 ) : LibraryListScreen(activity, R.string.library_downloads, R.string.library_downloads_search) {
     override val rowIcon: V12Icon get() = V12Icon.DOWNLOAD
+    override val flatRows: Boolean get() = true
 
     private var allRecords = emptyList<DownloadRecord>()
     private var category = DownloadCategory.ALL
     private var subscription: AutoCloseable? = null
     private val filter = ui.libraryButton(ui.getString(R.string.library_download_all), ::chooseCategory)
+    private val chips = mutableMapOf<DownloadCategory, android.widget.TextView>()
     private val percentage = NumberFormat.getPercentInstance()
 
     override fun shown() {
         if (v12) {
-            filter.v12Button(palette, V12ButtonKind.OUTLINED)
-            controls.addView(filter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = ui.dp(16)
-                topMargin = ui.dp(8)
+            // B46 (v9-b13-downloads): one chip per category in a scrolling row; the chosen one is accent-soft.
+            val row = LinearLayout(ui).apply { setPaddingRelative(ui.dp(12), ui.dp(4), ui.dp(12), 0) }
+            DownloadCategory.entries.forEach { option ->
+                val chip = android.widget.TextView(ui).apply {
+                    text = ui.getString(option.label())
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { category = option; render(scrollToTop = true) }
+                }
+                chip.v12Chip(palette, option == category)
+                chips[option] = chip
+                row.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(8) })
+            }
+            controls.addView(android.widget.HorizontalScrollView(ui).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(row)
             })
         } else controls.addView(filter)
         subscription = downloads.observe { records ->
@@ -72,6 +87,14 @@ internal class DownloadsScreen(
     private fun render(scrollToTop: Boolean = false) {
         val categoryLabel = ui.getString(category.label())
         filter.text = categoryLabel
+        chips.forEach { (option, chip) ->
+            chip.v12Chip(palette, option == category)
+            chip.isSelected = option == category
+            chip.minHeight = ui.dp(48)
+            chip.minimumHeight = ui.dp(48)
+            chip.minWidth = ui.dp(48)
+            chip.minimumWidth = ui.dp(48)
+        }
         filter.contentDescription = ui.getString(R.string.library_label_value, ui.getString(R.string.library_download_filter),
             categoryLabel)
         val search = query
@@ -91,7 +114,7 @@ internal class DownloadsScreen(
         }
         val date = ui.getString(R.string.library_label_value, ui.libraryDate(record.createdAtMillis),
             ui.libraryTime(record.createdAtMillis))
-        val details = ui.getString(R.string.library_item_details, size, host) + "\n" + date
+        val details = ui.getString(R.string.library_item_details, size, host) + if (v12) " · $date" else "\n" + date
         val complete = record.state == DownloadState.COMPLETE
         val running = record.state == DownloadState.DOWNLOADING
         val paused = record.state == DownloadState.PAUSED
@@ -103,7 +126,17 @@ internal class DownloadsScreen(
         return LibraryRow.Item(
             title = record.name,
             details = details,
-            state = status,
+            state = if (v12 && complete) null else status,
+            icon = if (!v12) null else when {
+                record.state == DownloadState.FAILED -> V12Icon.HELP
+                record.category == DownloadCategory.DOCUMENTS -> V12Icon.LIST
+                record.category == DownloadCategory.IMAGES -> V12Icon.IMAGE
+                record.category == DownloadCategory.VIDEO -> V12Icon.PLAY
+                record.category == DownloadCategory.AUDIO -> V12Icon.LISTEN
+                else -> V12Icon.DOWNLOAD
+            },
+            readerAction = if (v12 && complete && record.isPdf && record.risk == null && reader() != null)
+                addToReader(record) else null,
             open = if (complete) ({ open(record, DownloadFileAction.OPEN) }) else null,
             actions = fileActions(record, complete, running, paused),
             quickActions = when {
@@ -124,9 +157,7 @@ internal class DownloadsScreen(
             add(action(R.string.share_page) { perform(record, DownloadFileAction.SHARE) })
             add(action(R.string.library_show_in_folder) { perform(record, DownloadFileAction.SHOW_IN_FOLDER) })
             if (record.isPdf && record.risk == null && reader() != null) {
-                add(action(R.string.library_add_to_reader) {
-                    reader()?.let { callback -> downloads.addToReader(record.id, callback) { if (!it) failed() } }
-                })
+                add(addToReader(record))
             }
             add(action(R.string.library_delete_file) { deleteFile(record) })
         }
@@ -135,6 +166,10 @@ internal class DownloadsScreen(
         if (running || paused) add(cancel(record))
         if (record.state == DownloadState.FAILED) add(retry(record))
         if (!running && !paused) add(action(R.string.library_remove_download) { this@DownloadsScreen.remove(record) })
+    }
+
+    private fun addToReader(record: DownloadRecord) = action(R.string.library_add_to_reader) {
+        reader()?.let { callback -> downloads.addToReader(record.id, callback) { if (!it) failed() } }
     }
 
     private fun pause(record: DownloadRecord) = action(R.string.library_pause) { downloads.pause(record.id) }

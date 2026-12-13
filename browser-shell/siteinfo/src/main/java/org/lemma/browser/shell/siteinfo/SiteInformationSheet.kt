@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.siteinfo
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
@@ -31,6 +32,7 @@ import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.chrome.V12Palette
+import org.lemma.browser.shell.chrome.V12Row
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12SheetHead
 import org.lemma.browser.shell.chrome.V12Tokens
@@ -90,6 +92,7 @@ internal class SiteInformationSheet(
     private val wide = V12Sheet.wide(activity)
     private var child: AlertDialog? = null
     private val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private var sectionRows = rows
     private val permissions = mutableMapOf<SitePermission, PermissionSwitch>()
     private val connection = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val feedback = horizontalRow().apply { visibility = View.GONE }
@@ -159,11 +162,59 @@ internal class SiteInformationSheet(
         rows.addView(connection)
         refreshConnection()
         origin?.let {
+            if (v12 && wide) addTabletDisclosure()
             showPermissions(it)
             showData(it)
             showTracking(it)
             if (!backend.privateMode) showClaude(it)
         }
+    }
+
+    private fun addTabletDisclosure() {
+        val details = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val arrow = ImageView(activity).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setImageDrawable(V12IconDrawable(activity, V12Icon.CHEVRON_DOWN, palette.text, dp(16)))
+        }
+        val disclosure = V12Row(activity, palette, V12Icon.SITE, activity.getString(R.string.b46_site_permissions)).apply {
+            background = GradientDrawable().apply {
+                setColor(palette.sunken)
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), palette.border)
+            }
+            contentDescription = activity.getString(R.string.b32_siteinfo_permissions)
+            titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isFocusable = true
+            addTrailing(arrow)
+            fun announceState(expanded: Boolean) {
+                val state = if (expanded) R.string.b32_siteinfo_expanded else R.string.b32_siteinfo_collapsed
+                if (Build.VERSION.SDK_INT >= 30) stateDescription = activity.getString(state)
+                else contentDescription = activity.getString(R.string.b32_siteinfo_accessible_state,
+                    activity.getString(R.string.b32_siteinfo_permissions), activity.getString(state))
+            }
+            announceState(false)
+            setOnClickListener {
+                val opening = details.visibility != View.VISIBLE
+                details.visibility = if (opening) View.VISIBLE else View.GONE
+                arrow.rotation = if (opening) 180f else 0f
+                announceState(opening)
+            }
+        }
+        rows.addView(disclosure, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = dp(V12Sheet.INSET)
+            marginEnd = dp(V12Sheet.INSET)
+            topMargin = dp(12)
+            bottomMargin = dp(8)
+        })
+        rows.addView(details)
+        sectionRows = details
+        rows.addView(v12Hairline(activity, palette))
+        rows.addView(button(R.string.b46_site_info_done) { dialog.dismiss() }.apply {
+            v12Button(palette, V12ButtonKind.PRIMARY)
+        })
     }
 
     /** B43: the v12 sheet: the 56 head (grabber on a phone, Close in a 44 slot) over the same sections. */
@@ -174,7 +225,12 @@ internal class SiteInformationSheet(
         }
         panel.addView(V12SheetHead(activity, palette, activity.getString(R.string.b32_siteinfo_title),
             activity.getString(R.string.b32_siteinfo_close), grabber = !wide, onClose = { dialog.dismiss() }))
-        val maximumHeight = activity.resources.displayMetrics.heightPixels * 2 / 3
+        val visible = android.graphics.Rect().also(activity.window.decorView::getWindowVisibleDisplayFrame)
+        val available = listOf(visible.height(), dp(activity.resources.configuration.screenHeightDp))
+            .filter { it > 0 }.minOrNull() ?: activity.resources.displayMetrics.heightPixels
+        // Phone frame shows the permission list nearly full height; leave space for the sheet head and feedback.
+        val maximumHeight = if (wide) available * 2 / 3
+            else (available - dp(V12Sheet.HEAD + 56)).coerceAtLeast(dp(V12Sheet.ROW))
         panel.addView(object : ScrollView(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val allowed = MeasureSpec.getSize(heightMeasureSpec)
@@ -296,17 +352,17 @@ internal class SiteInformationSheet(
             // B43: the heading with Reset permissions at its end, then the rows with their values (frame v9-b11).
             reset.v12Button(palette, V12ButtonKind.QUIET)
             reset.setPaddingRelative(dp(12), 0, dp(12), 0)
-            rows.addView(horizontalRow().apply {
+            sectionRows.addView(horizontalRow().apply {
                 addView(heading(R.string.b32_siteinfo_permissions), LinearLayout.LayoutParams(0, -2, 1f))
                 addView(reset, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
             })
-        } else rows.addView(heading(R.string.b32_siteinfo_permissions))
-        rows.addView(text(R.string.b32_siteinfo_capture_stop))
+        } else sectionRows.addView(heading(R.string.b32_siteinfo_permissions))
+        sectionRows.addView(text(R.string.b32_siteinfo_capture_stop))
         siteInformationPermissions.forEach { permission ->
             if (permission == SitePermission.POP_UPS) {
                 if (v12) v12NotificationsRow() else {
-                    rows.addView(heading(SitePermission.NOTIFICATIONS.label, 16f))
-                    rows.addView(text(R.string.b32_siteinfo_notifications_unsupported))
+                    sectionRows.addView(heading(SitePermission.NOTIFICATIONS.label, 16f))
+                    sectionRows.addView(text(R.string.b32_siteinfo_notifications_unsupported))
                 }
             }
             val control = PermissionSwitch(activity).apply {
@@ -320,9 +376,9 @@ internal class SiteInformationSheet(
                 describeState(R.string.b32_siteinfo_loading)
             }
             permissions[permission] = control
-            if (v12) rows.addView(v12PermissionRow(control)) else rows.addView(control, ViewGroup.LayoutParams(-1, -2))
+            if (v12) sectionRows.addView(v12PermissionRow(control)) else sectionRows.addView(control, ViewGroup.LayoutParams(-1, -2))
         }
-        if (!v12) rows.addView(reset)
+        if (!v12) sectionRows.addView(reset)
         fun load() = backend.permissionStates(site) { states ->
             if (!dialog.isShowing) return@permissionStates
             if (states == null) {
@@ -352,7 +408,7 @@ internal class SiteInformationSheet(
         fun change(changes: Map<SitePermission, PermissionState?>, success: Int) {
             if (changes.containsKey(SitePermission.AUTOPLAY) &&
                 backend.autoplayChangeNeedsReload(site, changes[SitePermission.AUTOPLAY])) {
-                showChild(AlertDialog.Builder(activity).setTitle(R.string.b32_autoplay_reload_title)
+                showChild(V12AlertBuilder(activity).setTitle(R.string.b32_autoplay_reload_title)
                     .setMessage(R.string.b32_autoplay_reload_message)
                     .setNegativeButton(R.string.b32_siteinfo_cancel, null)
                     .setPositiveButton(R.string.b32_autoplay_apply_reload) { _, _ -> applyChange(changes, success) })
@@ -367,7 +423,7 @@ internal class SiteInformationSheet(
                 val states = PermissionState.entries
                 val names = states.map { activity.getString(it.label) }.toTypedArray()
                 val current = control.visibleState
-                showChild(AlertDialog.Builder(activity)
+                showChild(V12AlertBuilder(activity)
                     .setTitle(permission.label)
                     .setSingleChoiceItems(names, current?.ordinal ?: -1) { chooser, index ->
                         chooser.dismiss()
@@ -404,7 +460,7 @@ internal class SiteInformationSheet(
     }
 
     private fun v12NotificationsRow() {
-        rows.addView(LinearLayout(activity).apply {
+        sectionRows.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(horizontalRow().apply {
                 minimumHeight = dp(V12Sheet.ROW)
@@ -424,7 +480,7 @@ internal class SiteInformationSheet(
     }
 
     private fun showData(site: BrowserOrigin) {
-        rows.addView(heading(R.string.b32_siteinfo_site_data))
+        sectionRows.addView(heading(R.string.b32_siteinfo_site_data))
         val usage = text(R.string.b32_siteinfo_loading).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         val status = text().apply {
             visibility = View.GONE
@@ -436,14 +492,14 @@ internal class SiteInformationSheet(
                 if (dialog.isShowing && previous == usageVersion) usage.text = formatUsage(totals)
             }
         }
-        rows.addView(usage)
-        rows.addView(text().apply {
+        sectionRows.addView(usage)
+        sectionRows.addView(text().apply {
             text = activity.getString(R.string.b32_siteinfo_usage_scope, site.value, site.host)
         })
         val clear = button(R.string.b32_siteinfo_clear_for_site)
         clear.setOnClickListener {
             if (!backend.matches(site)) return@setOnClickListener
-            val confirmation = AlertDialog.Builder(activity)
+            val confirmation = V12AlertBuilder(activity)
                 .setTitle(R.string.b32_siteinfo_clear_for_site)
                 .setMessage(activity.getString(R.string.b32_siteinfo_clear_message, site.host))
                 .setNegativeButton(R.string.b32_siteinfo_cancel, null)
@@ -460,8 +516,8 @@ internal class SiteInformationSheet(
                 }
             showChild(confirmation)
         }
-        rows.addView(clear)
-        rows.addView(status)
+        sectionRows.addView(clear)
+        sectionRows.addView(status)
         refresh()
     }
 
@@ -477,7 +533,7 @@ internal class SiteInformationSheet(
     }
 
     private fun showTracking(site: BrowserOrigin) {
-        rows.addView(heading(R.string.b32_siteinfo_tracking))
+        sectionRows.addView(heading(R.string.b32_siteinfo_tracking))
         val mode = text()
         val action = button(R.string.b32_siteinfo_tracking_off)
         fun render() {
@@ -490,14 +546,14 @@ internal class SiteInformationSheet(
             action.setText(if (backend.trackingOff(site)) R.string.b32_siteinfo_tracking_on else R.string.b32_siteinfo_tracking_off)
             action.describeState(state)
         }
-        rows.addView(mode)
+        sectionRows.addView(mode)
         if (!backend.privateMode) {
             action.setOnClickListener {
                 val reversal = backend.setTracking(site, !backend.trackingOff(site)) ?: return@setOnClickListener
                 render()
                 announce(R.string.b32_siteinfo_tracking_updated) { reversal(); render() }
             }
-            rows.addView(action)
+            sectionRows.addView(action)
         }
         render()
     }
@@ -505,7 +561,7 @@ internal class SiteInformationSheet(
     private fun showClaude(site: BrowserOrigin) {
         if (backend.privateMode || !backend.matches(site)) return
         val actions = ClaudeSiteAccessActions(backend.privateMode, site.value, claudeHost)
-        rows.addView(heading(R.string.b32_siteinfo_claude))
+        sectionRows.addView(heading(R.string.b32_siteinfo_claude))
         val state = text(R.string.b32_siteinfo_loading)
         val duration = text()
         val revoke = button(R.string.b32_siteinfo_revoke)
@@ -513,10 +569,10 @@ internal class SiteInformationSheet(
         val revoked = mutableSetOf<String>()
         var access: ClaudeSiteAccess? = null
         var revoking = false
-        rows.addView(state)
-        rows.addView(duration)
-        rows.addView(revoke)
-        rows.addView(approval)
+        sectionRows.addView(state)
+        sectionRows.addView(duration)
+        sectionRows.addView(revoke)
+        sectionRows.addView(approval)
 
         fun currentRow() = claudeSiteRow(backend.privateMode, access, Instant.now().epochSecond, revoked)
         fun render(loading: Boolean = false) {

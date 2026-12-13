@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
@@ -342,7 +343,10 @@ class ManualTabView private constructor(
     private var newTabHooks = if (privateMode) NewTabHooks(privateTabLock = privateLock) else NewTabHooks()
     private val navigationRules = HostNavigationPolicy(resources.getString(R.string.browser_rule_unavailable))
     private val homePage = lazy {
-        NewTabPage(activity, privateMode, history, ::openOmnibox, ::openHomeLink).apply {
+        NewTabPage(activity, privateMode, history, ::openOmnibox, ::openHomeLink,
+            onPrivateTabs = if (privateMode) ::openTabSwitcher else null,
+            onPersonalTabs = if (privateMode) ({ if (!privateLocked && !closed) leavePrivate() }) else null,
+        ).apply {
             setHooks(newTabHooks)
         }
     }
@@ -1367,7 +1371,7 @@ class ManualTabView private constructor(
             val address = geckoWebAddress(entry.address)?.toASCIIString()
             entry.title.ifBlank { address ?: resources.getString(R.string.tab_loading) }
         }.toTypedArray()
-        showNavigationDialog(AlertDialog.Builder(activity)
+        showNavigationDialog(V12AlertBuilder(activity)
             .setTitle(if (back) R.string.browser_back_history else R.string.browser_forward_history)
             .setItems(labels) { _, index -> if (attached === page) page.jump(entries[index]) }
             .setNegativeButton(android.R.string.cancel, null)
@@ -1395,7 +1399,7 @@ class ManualTabView private constructor(
         }
         val host = browserDisplayAddress(address)?.first ?: return
         val state = resources.getString(page.siteStatus)
-        showNavigationDialog(AlertDialog.Builder(activity)
+        showNavigationDialog(V12AlertBuilder(activity)
             .setTitle(R.string.browser_site_info_title)
             .setMessage("$host\n$state")
             .setPositiveButton(android.R.string.ok, null)
@@ -1674,6 +1678,15 @@ class ManualTabView private constructor(
             result.copyLink = context.url?.takeIf { it.isNotBlank() }?.let { address -> { copyText(address) } }
         }
         val actions = menuRegistry.actions(context)
+        if (chromePreferences.v12Look && context.target == MenuTarget.IMAGE) {
+            result.imageSearch = menuHost.defaultImageSearch to { provider ->
+                // The inline options must pass the same registry visibility and page-owner checks as the chooser.
+                if (menuSheet === result && stamp.isCurrent() && menuRegistry.isAvailable(MenuIds.SearchImage, context)) {
+                    result.dismiss()
+                    context.imageUrl?.let { searchImage(stamp, it, provider) }
+                }
+            }
+        }
         val switchStates = mapOf(
             MenuIds.DesktopSite to (stamp.page.browser?.desktopSite == true),
             MenuIds.MediaLoop to stamp.page.isLooping(context),
@@ -1933,7 +1946,7 @@ class ManualTabView private constructor(
             setSingleLine()
             importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
         }
-        val dialog = AlertDialog.Builder(activity)
+        val dialog = V12AlertBuilder(activity)
             .setTitle(R.string.browser_edit_bookmark)
             .setView(editor)
             .setNegativeButton(android.R.string.cancel, null)

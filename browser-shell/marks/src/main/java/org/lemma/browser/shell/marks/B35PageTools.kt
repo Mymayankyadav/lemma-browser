@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.marks
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -415,7 +415,7 @@ class B35PageTools(
                 positive = text?.let { activity.getString(R.string.b35_copy) to copy },
                 negative = activity.getString(android.R.string.ok))
         } else {
-            val dialog = AlertDialog.Builder(activity).setTitle(R.string.b35_mark_details)
+            val dialog = V12AlertBuilder(activity).setTitle(R.string.b35_mark_details)
                 .setMessage(text).setNegativeButton(android.R.string.ok, null)
             if (text != null) dialog.setPositiveButton(R.string.b35_copy) { _, _ -> copy() }
             dialog.create()

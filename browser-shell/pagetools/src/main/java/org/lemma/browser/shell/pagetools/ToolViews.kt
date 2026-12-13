@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.pagetools
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
@@ -72,7 +73,7 @@ internal fun Context.toolColumn() = LinearLayout(this).apply {
 internal fun Activity.toolDialog(privateMode: Boolean, title: Int, actions: LinearLayout): Dialog =
     if (toolV12()) {
         v12SheetDialog(this, V12Tokens.palette(this), getString(title), getString(R.string.b43_close), actions, privateMode)
-    } else AlertDialog.Builder(this).setTitle(title)
+    } else V12AlertBuilder(this).setTitle(title)
         .setView(ScrollView(this).apply { addView(actions) })
         .setNegativeButton(android.R.string.cancel, null)
         .create().apply {

@@ -29,6 +29,8 @@ import org.lemma.browser.shell.chrome.V12Palette
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Button
+import android.widget.ImageView
+import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.chrome.v12GroupHeading
 import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.v12IconButton
@@ -324,6 +326,22 @@ private class DisplayRow(
             addView(value, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         addView(labels, LayoutParams(0, WRAP_CONTENT, 1f))
+        if (palette != null && (toggle != null || row.open != null)) {
+            // B46: frame v9-b14: the title at the start; its value (muted) and a chevron at the end, a switch alone for
+            // a toggle. The summary stays as the row's state text for TalkBack, and shows under the title for plain info.
+            labels.removeView(value)
+            if (toggle == null) {
+                addView(value, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = activity.settingsDp(12) })
+                value.maxWidth = activity.settingsDp(170)
+                value.maxLines = 1
+                value.ellipsize = android.text.TextUtils.TruncateAt.END
+                value.gravity = Gravity.END
+                addView(ImageView(activity).apply {
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setImageDrawable(V12IconDrawable(activity, V12Icon.CHEVRON_RIGHT, palette.tertiary, activity.settingsDp(18)))
+                }, LayoutParams(activity.settingsDp(18), activity.settingsDp(18)).apply { marginStart = activity.settingsDp(4) })
+            }
+        }
         toggle?.let { addView(it, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = activity.settingsDp(12) }) }
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         if (palette != null) minimumHeight = activity.settingsDp(56)

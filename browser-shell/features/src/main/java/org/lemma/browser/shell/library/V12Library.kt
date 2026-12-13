@@ -142,10 +142,17 @@ internal fun Context.v12RowTile(palette: V12Palette, icon: V12Icon): Drawable {
 }
 
 /** Frame `.br-search-field`: the sunken 48 pill with the search glyph and a muted hint. */
-internal fun EditText.v12SearchField(palette: V12Palette) {
+internal fun EditText.v12SearchField(palette: V12Palette, outlined: Boolean = false) {
     background = GradientDrawable().apply {
-        setColor(palette.sunken)
-        cornerRadius = context.dp(V12Library.SEARCH_HEIGHT / 2).toFloat()
+        if (outlined) {
+            // native-history: a surface field with a border and a 14 dp radius, always shown under "Recent visits".
+            setColor(palette.surface)
+            setStroke(context.dp(1), palette.border)
+            cornerRadius = context.dp(14).toFloat()
+        } else {
+            setColor(palette.sunken)
+            cornerRadius = context.dp(V12Library.SEARCH_HEIGHT / 2).toFloat()
+        }
     }
     v12Text(palette.text, 16f)
     setHintTextColor(palette.muted)
@@ -171,15 +178,15 @@ internal fun android.widget.CompoundButton.v12ChoiceChip(palette: V12Palette) {
         addState(intArrayOf(android.R.attr.state_checked), pill(palette.accentSoft, palette.accentSoft))
         addState(intArrayOf(), pill(palette.surface, palette.border))
     }
-    // The chip is 36 high inside a 44 target.
+    // The chip keeps a 48 dp target.
     background = RippleDrawable(ColorStateList.valueOf(palette.ripple),
         android.graphics.drawable.InsetDrawable(shape, 0, context.dp(4), 0, context.dp(4)), null)
     v12Text(palette.text, 14f, 600)
     setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
         intArrayOf(palette.accentInk, palette.text)))
     gravity = Gravity.CENTER
-    minHeight = context.dp(44)
-    minimumHeight = context.dp(44)
+    minHeight = context.dp(48)
+    minimumHeight = context.dp(48)
     setPaddingRelative(context.dp(14), 0, context.dp(14), 0)
 }
 

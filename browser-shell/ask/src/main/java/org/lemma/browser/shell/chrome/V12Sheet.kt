@@ -429,7 +429,17 @@ internal fun TextView.v12Button(palette: V12Palette, kind: V12ButtonKind) {
 /** The v12 switch: accent track when on, border track when off. */
 internal fun Switch.v12Switch(palette: V12Palette) {
     val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-    trackTintList = ColorStateList(states, intArrayOf(palette.accent, palette.border))
+    // B46: an opaque pill track (the platform track is drawn at 30% alpha, which washed the on colour out).
+    fun pill(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = context.v12Px(40).toFloat()
+        setSize(context.v12Px(44), context.v12Px(24))
+    }
+    trackTintList = null
+    trackDrawable = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_checked), pill(palette.accent))
+        addState(intArrayOf(), pill(palette.border))
+    }
     thumbTintList = ColorStateList(states, intArrayOf(palette.onAccent, palette.surface))
     setTextColor(palette.text)
 }

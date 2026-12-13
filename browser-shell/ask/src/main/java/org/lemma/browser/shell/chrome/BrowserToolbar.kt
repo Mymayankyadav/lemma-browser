@@ -398,6 +398,8 @@ internal class BrowserToolbar(
         bottom.setBackgroundColor(background)
         wideRow.setBackgroundColor(if (v12) palette.page else Color.TRANSPARENT)
         (pill.background as GradientDrawable).setColor(if (v12) palette.sunken else colors.pill)
+        // B46C: the pill owns the fill; a focused inner ripple otherwise paints a rectangle.
+        address.background = if (v12) null else ripple(colors.secondary)
         address.setTextColor(if (v12) palette.text else colors.ink)
         address.textSize = if (v12) V12Size.ADDRESS_SP else 16f
         address.typeface = if (v12) android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL) else null

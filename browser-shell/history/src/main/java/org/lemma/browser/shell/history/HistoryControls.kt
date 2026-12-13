@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.history
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.text.Editable
@@ -77,7 +78,7 @@ internal class HistoryControls(
             addView(search)
             addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        val entries = AlertDialog.Builder(activity)
+        val entries = V12AlertBuilder(activity)
             .setTitle(if (bookmarksOnly) R.string.history_bookmarks else R.string.history_visits)
             .setView(body)
             .setNegativeButton(android.R.string.cancel, null)
@@ -117,7 +118,7 @@ internal class HistoryControls(
         entries.show()
         entries.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         entries.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
-            val confirm = AlertDialog.Builder(activity)
+            val confirm = V12AlertBuilder(activity)
                 .setMessage(R.string.history_clear_confirmation)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.history_clear) { _, _ ->
@@ -132,7 +133,7 @@ internal class HistoryControls(
     }
 
     private fun openBookmark(entries: AlertDialog, row: HistorySuggestion, refresh: () -> Unit) {
-        val actions = AlertDialog.Builder(activity)
+        val actions = V12AlertBuilder(activity)
             .setTitle(row.title.ifBlank { row.address })
             .setItems(arrayOf(activity.getString(R.string.history_open), activity.getString(R.string.history_remove))) { _, which ->
                 if (which == 0) {

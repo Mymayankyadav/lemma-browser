@@ -27,6 +27,7 @@ internal class HistoryScreen(
     private val clearData: () -> Unit,
 ) : LibraryListScreen(activity, R.string.history_visits, R.string.history_search_visits) {
     override val rowIcon: V12Icon get() = V12Icon.GLOBE
+    override val inlineSearch: Boolean get() = true
 
     private data class Section(val title: String, val rows: List<HistoryEntry>)
 
@@ -38,6 +39,7 @@ internal class HistoryScreen(
     private var offset = 0
     private var hasMore = false
     private val pageLabel = ui.libraryText(14f, secondary = true)
+    private val pagingRow = LinearLayout(ui)
     private val newer = ui.libraryButton(ui.getString(R.string.library_history_newer)) { turnPage(-1) }
     private val older = ui.libraryButton(ui.getString(R.string.library_history_older)) { turnPage(1) }
 
@@ -48,12 +50,39 @@ internal class HistoryScreen(
             newer.v12Button(palette, V12ButtonKind.QUIET)
             older.v12Button(palette, V12ButtonKind.QUIET)
         }
-        controls.addView(pageLabel)
-        controls.addView(LinearLayout(ui).apply {
+        if (v12) {
+            // B46: frame native-history: "Recent visits" with the outlined Clear history button at the end.
+            controls.addView(LinearLayout(ui).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPaddingRelative(ui.dp(16), ui.dp(8), ui.dp(16), 0)
+                addView(ui.libraryText(14f, secondary = true).apply {
+                    text = ui.getString(R.string.library_history_page_recent)
+                    v12Text(palette.muted, 14f)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.libraryButton(ui.getString(R.string.library_clear_data)) { clearData() }.apply {
+                    v12Button(palette, V12ButtonKind.OUTLINED)
+                    val icon = org.lemma.browser.shell.chrome.V12IconDrawable(ui, V12Icon.TRASH, palette.text, ui.dp(18))
+                    icon.setBounds(0, 0, icon.intrinsicWidth, icon.intrinsicHeight)
+                    setCompoundDrawablesRelative(icon, null, null, null)
+                    compoundDrawablePadding = ui.dp(8)
+                })
+            })
+        }
+        val paging = if (v12) belowSearch else controls
+        paging.addView(pageLabel)
+        paging.addView(pagingRow.apply {
             addView(newer, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(older, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         })
+        if (v12) updatePaging()
         load(scrollToTop = true)
+    }
+
+    private fun updatePaging() {
+        if (!v12) return
+        val visible = if (offset > 0 || hasMore) android.view.View.VISIBLE else android.view.View.GONE
+        pageLabel.visibility = visible
+        pagingRow.visibility = visible
     }
 
     override fun searchChanged() {
@@ -119,6 +148,7 @@ internal class HistoryScreen(
             }.onFailure { hasMore = false; failed() }
             newer.isEnabled = offset > 0
             older.isEnabled = hasMore
+            updatePaging()
             render(scrollToTop)
         }
     }
@@ -153,12 +183,14 @@ internal class HistoryScreen(
         val title = row.title.ifBlank { row.address }
         val time = if (topics) ui.getString(R.string.library_label_value, ui.libraryDate(row.visitedAt),
             ui.libraryTime(row.visitedAt)) else ui.libraryTime(row.visitedAt)
-        val details = ui.getString(R.string.library_item_details, libraryHost(row.address), time)
-        if (selecting) return LibraryRow.Item(title, details, checked = row.id in selected, open = { tick(row.id) })
+        val combined = ui.getString(R.string.library_item_details, libraryHost(row.address), time)
+        if (selecting) return LibraryRow.Item(title, combined, checked = row.id in selected, open = { tick(row.id) })
+        val details = if (v12) libraryHost(row.address) else combined
         val delete = action(R.string.library_delete) { delete(listOf(row.id)) }
         return LibraryRow.Item(
             title = title,
             details = details,
+            trailingText = time.takeIf { v12 },
             open = { dismiss(); openPage(row.address) },
             longPress = { selecting = true; tick(row.id) },
             swipe = delete,
