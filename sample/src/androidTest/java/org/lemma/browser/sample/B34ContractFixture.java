@@ -62,6 +62,15 @@ final class B34ContractFixture {
         assertNotNull(answer);
         assertEquals("pm:fixture", answer.getReferences().get(0).getElementId());
         assertNull(answer.getReferences().get(0).getQuote());
+        var linked = CompanionWire.INSTANCE.readSay(new JSONObject(
+            "{\"kind\":\"say\",\"text\":\"Open the lecture\",\"links\":[{\"label\":\"Tab 2\",\"tab_ref\":\"lecture-2\"},{\"label\":\"Go to 12:31\",\"url\":\"https://reference.fixture.invalid/lecture\",\"seek_seconds\":751}]}"));
+        assertNotNull(linked);
+        assertEquals("lecture-2", linked.getLinks().get(0).getTabRef());
+        assertEquals(Double.valueOf(751), linked.getLinks().get(1).getSeekSeconds());
+        assertNull(CompanionWire.INSTANCE.readSay(new JSONObject(
+            "{\"kind\":\"say\",\"text\":\"Bad target\",\"links\":[{\"label\":\"Bad\",\"tab_ref\":\"x\",\"url\":\"https://reference.fixture.invalid/\"}]}")));
+        assertNull(CompanionWire.INSTANCE.readSay(new JSONObject(
+            "{\"kind\":\"say\",\"text\":\"Bad time\",\"links\":[{\"label\":\"Bad\",\"tab_ref\":\"x\",\"seek_seconds\":-1}]}")));
         assertNull(CompanionWire.INSTANCE.readSay(new JSONObject(
             "{\"kind\":\"say\",\"text\":\"Invalid quote\",\"refs\":[{\"n\":1,\"element_id\":\"pm:fixture\",\"quote\":null}]}")));
     }
