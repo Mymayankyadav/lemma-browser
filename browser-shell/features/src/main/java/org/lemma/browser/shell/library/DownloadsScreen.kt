@@ -114,7 +114,7 @@ internal class DownloadsScreen(
         }
         val date = ui.getString(R.string.library_label_value, ui.libraryDate(record.createdAtMillis),
             ui.libraryTime(record.createdAtMillis))
-        val details = ui.getString(R.string.library_item_details, size, host) + "\n" + date
+        val details = ui.getString(R.string.library_item_details, size, host) + if (v12) " · $date" else "\n" + date
         val complete = record.state == DownloadState.COMPLETE
         val running = record.state == DownloadState.DOWNLOADING
         val paused = record.state == DownloadState.PAUSED
@@ -126,7 +126,17 @@ internal class DownloadsScreen(
         return LibraryRow.Item(
             title = record.name,
             details = details,
-            state = status,
+            state = if (v12 && complete) null else status,
+            icon = if (!v12) null else when {
+                record.state == DownloadState.FAILED -> V12Icon.HELP
+                record.category == DownloadCategory.DOCUMENTS -> V12Icon.LIST
+                record.category == DownloadCategory.IMAGES -> V12Icon.IMAGE
+                record.category == DownloadCategory.VIDEO -> V12Icon.PLAY
+                record.category == DownloadCategory.AUDIO -> V12Icon.LISTEN
+                else -> V12Icon.DOWNLOAD
+            },
+            readerAction = if (v12 && complete && record.isPdf && record.risk == null && reader() != null)
+                addToReader(record) else null,
             open = if (complete) ({ open(record, DownloadFileAction.OPEN) }) else null,
             actions = fileActions(record, complete, running, paused),
             quickActions = when {
@@ -147,9 +157,7 @@ internal class DownloadsScreen(
             add(action(R.string.share_page) { perform(record, DownloadFileAction.SHARE) })
             add(action(R.string.library_show_in_folder) { perform(record, DownloadFileAction.SHOW_IN_FOLDER) })
             if (record.isPdf && record.risk == null && reader() != null) {
-                add(action(R.string.library_add_to_reader) {
-                    reader()?.let { callback -> downloads.addToReader(record.id, callback) { if (!it) failed() } }
-                })
+                add(addToReader(record))
             }
             add(action(R.string.library_delete_file) { deleteFile(record) })
         }
@@ -158,6 +166,10 @@ internal class DownloadsScreen(
         if (running || paused) add(cancel(record))
         if (record.state == DownloadState.FAILED) add(retry(record))
         if (!running && !paused) add(action(R.string.library_remove_download) { this@DownloadsScreen.remove(record) })
+    }
+
+    private fun addToReader(record: DownloadRecord) = action(R.string.library_add_to_reader) {
+        reader()?.let { callback -> downloads.addToReader(record.id, callback) { if (!it) failed() } }
     }
 
     private fun pause(record: DownloadRecord) = action(R.string.library_pause) { downloads.pause(record.id) }
