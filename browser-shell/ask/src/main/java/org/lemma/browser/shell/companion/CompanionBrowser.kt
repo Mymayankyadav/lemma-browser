@@ -3,7 +3,7 @@ package org.lemma.browser.shell.companion
 
 import android.annotation.TargetApi
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.app.Application
 import android.app.KeyguardManager
 import android.content.ClipData
@@ -50,6 +50,8 @@ import org.lemma.browser.shell.ask.AskSource
 import org.lemma.browser.shell.ask.CompanionEntry
 import org.lemma.browser.shell.ask.PinnedAnswers
 import org.lemma.browser.shell.ask.companionEntry
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.personal
 import org.lemma.browser.agent.CompanionRect
@@ -95,7 +97,7 @@ class CompanionBrowser private constructor(
     private val marksRail = browser.findViewById<LinearLayout>(R.id.b35_marks_rail) ?: LinearLayout(activity)
     private var selection: Pair<CompanionTab, CaptureDraft>? = null
     private var overlay: View? = null
-    private var chooser: AlertDialog? = null
+    private var chooser: Dialog? = null
     private var backRegistration: AutoCloseable? = null
     private var picking = false
     private val expanded get() = localDrafts.open
@@ -134,6 +136,7 @@ class CompanionBrowser private constructor(
     }
     private val panel: CompanionPanel = CompanionPanel(activity, object : CompanionPanel.Actions {
         override fun resize(distance: Float) = drag(distance)
+        override fun hide() { this@CompanionBrowser.hide() }
         override fun menu(anchor: View) = menuFor(anchor)
         override fun stop() { tab?.group?.let(::stopGroup); refreshHeader() }
         override fun keep() = keepHere()
@@ -298,6 +301,7 @@ class CompanionBrowser private constructor(
     private fun showHandoff(draft: CompanionHandoffDraft): Boolean {
         if (closed || sending || draft.photo.page != tab) return false
         val newlyOpened = !expanded
+        panel.applyLook()
         generation++
         preparing = false
         pageMarks?.cancelDrawing()
@@ -318,6 +322,7 @@ class CompanionBrowser private constructor(
 
     private fun openWith(question: String, defaultContext: Boolean) {
         if (closed) return
+        panel.applyLook()
         pageMarks?.cancelDrawing()
         syncPage(refreshGroups = true)
         val current = tab
@@ -573,7 +578,8 @@ class CompanionBrowser private constructor(
         if (access.captureRefusal(page) != null) return
         if (sheetHeight == SheetHeight.PEEK) changeHeight(SheetHeight.HALF)
         val choices = CompanionChip.entries.filter { it != CompanionChip.VISIBLE_TEXT }
-        choose(activity.getString(R.string.companion_attachment), choices.map { activity.getString(it.label()) }) { index ->
+        choose(activity.getString(R.string.companion_attachment), choices.map { activity.getString(it.label()) },
+            icons = choices.map { it.v12Icon() }) { index ->
             when (choices[index]) {
                 CompanionChip.SELECTION -> {
                     selection?.takeIf { it.first == page }?.second?.let { putChip(CompanionChip.SELECTION, listOf(it)) }
@@ -899,7 +905,7 @@ class CompanionBrowser private constructor(
     private fun keepHere() {
         if (localDrafts.handOff) return
         syncPage(refreshGroups = true)
-        val transport = host.transport ?: return status(R.string.ask_chat_unavailable)
+        val transport = host.transport ?: return keepFailed()
         val page = tab ?: return
         if (!canCompose() || !ownerCanListen()) return
         val stamp = generation
@@ -907,13 +913,13 @@ class CompanionBrowser private constructor(
         val existing = thread.attachOffer?.takeIf { it.expiresAt > Instant.now() }
         if (existing != null) return attachCode(existing)
         val request = runCatching { transport.offerAttachCode(page.group) }.getOrElse {
-            status(R.string.ask_chat_unavailable)
+            keepFailed()
             return
         }
         request.whenCompleteAsync({ offer, failure ->
             if (stamp != generation || !canCompose() || !ownerCanListen()) return@whenCompleteAsync
             if (failure != null || offer == null || offer.expiresAt <= Instant.now() || !CompanionWire.validCode(offer.code)) {
-                status(R.string.ask_chat_unavailable)
+                keepFailed()
             } else {
                 thread.attachOffer = offer
                 attachCode(offer)
@@ -923,7 +929,15 @@ class CompanionBrowser private constructor(
 
     private fun attachCode(offer: CompanionAttachOffer) {
         hasStatus = true
-        panel.status(activity.getString(R.string.companion_attach_code, offer.code))
+        panel.attachCode(activity.getString(R.string.companion_attach_code, offer.code), offer.code)
+    }
+
+    /** B45: Keep Claude here could not start. The earlier look keeps its one line; v12 explains and offers the way on. */
+    private fun keepFailed() {
+        hasStatus = true
+        panel.failure(activity.getString(R.string.ask_chat_unavailable), activity.getString(R.string.b45_keep_failed_title),
+            activity.getString(R.string.b45_keep_failed_detail), activity.getString(R.string.b45_try_again) to { keepHere() })
+        panelDraft()
     }
 
     private fun enforceVisibility() {
@@ -1132,10 +1146,17 @@ class CompanionBrowser private constructor(
         }, main)
     }
 
-    private fun choose(title: String, labels: List<String>, onDismiss: () -> Unit = {}, onClick: (Int) -> Unit) {
+    private fun choose(
+        title: String, labels: List<String>, onDismiss: () -> Unit = {}, icons: List<V12Icon?> = emptyList(),
+        onClick: (Int) -> Unit,
+    ) {
         chooser?.dismiss()
-        val dialog = AlertDialog.Builder(activity).setTitle(title).setItems(labels.toTypedArray()) { _, index -> onClick(index) }
-            .setNegativeButton(android.R.string.cancel, null).create()
+        val dialog: Dialog = if (BrowserChromePreferences(activity).v12Look) {
+            v12ChoiceSheet(activity, title, labels, icons, onClick)
+        } else {
+            android.app.AlertDialog.Builder(activity).setTitle(title).setItems(labels.toTypedArray()) { _, index -> onClick(index) }
+                .setNegativeButton(android.R.string.cancel, null).create()
+        }
         dialog.setOnDismissListener {
             if (chooser === dialog) chooser = null
             onDismiss()
@@ -1173,29 +1194,45 @@ class CompanionBrowser private constructor(
         overlay = null
     }
 
+    private fun newTopic() {
+        tab?.let { page ->
+            if (!sending) {
+                finishAlternate()
+                thread(page).newTopic()
+                generation++
+                preparing = false
+                localDrafts.clear()
+                status(null)
+                refreshContent()
+            }
+        }
+    }
+
     private fun menuFor(anchor: View) {
-        val menu = PopupMenu(activity, anchor)
-        menu.menu.add(R.string.companion_topic).setOnMenuItemClickListener {
-            tab?.let { page ->
-                if (!sending) {
-                    finishAlternate()
-                    thread(page).newTopic()
-                    generation++
-                    preparing = false
-                    localDrafts.clear()
-                    status(null)
-                    refreshContent()
+        val marks = pageMarks
+        if (BrowserChromePreferences(activity).v12Look) {
+            // B45: the overflow as a v12 sheet, with the same rows in the same order as the earlier popup.
+            val entries = mutableListOf(activity.getString(R.string.companion_topic) to { newTopic() })
+            if (!side) {
+                for ((label, height) in listOf("Peek" to SheetHeight.PEEK, "Half" to SheetHeight.HALF, "Full" to SheetHeight.FULL)) {
+                    entries.add(label to { changeHeight(height) })
                 }
             }
-            true
+            entries.add(activity.getString(R.string.companion_hide) to { hide(); Unit })
+            marks?.showingCompanionMenu = true
+            choose(activity.getString(R.string.b45_menu_title), entries.map { it.first }, onDismiss = {
+                marks?.showingCompanionMenu = false
+            }, icons = entries.map { null }) { index -> entries[index].second() }
+            return
         }
+        val menu = PopupMenu(activity, anchor)
+        menu.menu.add(R.string.companion_topic).setOnMenuItemClickListener { newTopic(); true }
         if (!side) {
             for ((label, height) in listOf("Peek" to SheetHeight.PEEK, "Half" to SheetHeight.HALF, "Full" to SheetHeight.FULL)) {
                 menu.menu.add(label).setOnMenuItemClickListener { changeHeight(height); true }
             }
         }
         menu.menu.add(R.string.companion_hide).setOnMenuItemClickListener { hide(); true }
-        val marks = pageMarks
         marks?.showingCompanionMenu = true
         menu.setOnDismissListener { marks?.showingCompanionMenu = false }
         menu.show()
@@ -1230,18 +1267,21 @@ class CompanionBrowser private constructor(
         }
         val configuration = resources.configuration
         side = configuration.smallestScreenWidthDp >= 600 || configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        panel.setSide(side)
         panel.resize(!side && sheetHeight == SheetHeight.PEEK)
+        // B45: a page Ask cannot read gets a sheet that fits its message, not half the screen of empty grey.
+        val compact = !side && access.refusal(tab) != null
         val available = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val fullHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
         val availableHeight = (fullHeight - insetTop - insetBottom).coerceAtLeast(1)
         val dock = activity.dp(sideWidth).coerceAtMost((available - activity.dp(96)).coerceAtLeast(activity.dp(240)))
         val params = if (side) LayoutParams(dock, LayoutParams.MATCH_PARENT, Gravity.END) else {
-            val size = when (sheetHeight) {
+            val size = if (compact) LayoutParams.WRAP_CONTENT else when (sheetHeight) {
                 SheetHeight.PEEK -> activity.dp(88)
                 SheetHeight.HALF -> (availableHeight * 0.54f).toInt().coerceAtLeast(activity.dp(180))
                 SheetHeight.FULL -> availableHeight
             }
-            LayoutParams(LayoutParams.MATCH_PARENT, size.coerceAtMost(availableHeight), Gravity.BOTTOM)
+            LayoutParams(LayoutParams.MATCH_PARENT, if (compact) size else size.coerceAtMost(availableHeight), Gravity.BOTTOM)
         }
         params.topMargin = if (side) insetTop else 0
         params.bottomMargin = insetBottom
@@ -1316,7 +1356,9 @@ class CompanionBrowser private constructor(
         val canReopen = !localDrafts.handOff && page?.let { thread?.pendingLaunches?.get(it)?.expiresAt }?.let { it > now } == true
         panel.state(label, !localDrafts.handOff && presence is CompanionPresence.Listening, refusal == null, host.transport != null,
             access.captureRefusal(page) == null, canReopen, canKeep = !localDrafts.handOff,
-            canStop = presence is CompanionPresence.Listening)
+            canStop = presence is CompanionPresence.Listening,
+            unavailable = if (refusal == CaptureRefusal.NEVER_ASK) AskUnavailable.NEVER_ASK
+                else if (refusal != null) AskUnavailable.PAGE else null)
     }
 
     private fun dismissKeyboard() {

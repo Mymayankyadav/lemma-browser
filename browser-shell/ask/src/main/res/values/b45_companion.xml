@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B45 · the Claude surfaces of the browser in the v12 look. -->
+<resources>
+    <string name="b45_close">Close</string>
+    <string name="b45_claude">Claude</string>
+    <string name="b45_you">You</string>
+    <string name="b45_copy">Copy</string>
+    <string name="b45_try_again">Try again</string>
+    <string name="b45_attach_title">Keep Claude here</string>
+    <string name="b45_attach_steps">Keep Claude here. In Claude, say “Watch my Lemma browser” and enter this code.</string>
+    <string name="b45_unavailable_title">This page is unavailable to Ask.</string>
+    <string name="b45_unavailable_page">Ask reads web pages in your personal tabs. Open a page, then ask Claude about it.</string>
+    <string name="b45_unavailable_never">Ask is off on this site. You can change this in Settings › Browser › AI in the browser.</string>
+    <string name="b45_keep_failed_title">Claude can’t stay on this tab right now.</string>
+    <string name="b45_keep_failed_detail">You can still ask: write your question and tap Send to Claude. It opens a chat with your question.</string>
+    <string name="b45_send_failed_title">Your question didn’t reach Claude through Lemma.</string>
+    <string name="b45_send_failed_detail">Open Claude with your question instead. Attachments don’t travel this way; paste them in the chat.</string>
+    <string name="b45_open_claude">Open Claude</string>
+    <string name="b45_prompt_with_page">%1$s\n\nAbout this page: %2$s</string>
+    <string name="b45_no_selection">Nothing is selected. Touch and hold text on the page, then choose Add context › Selection again.</string>
+    <string name="b45_pick_unreadable">Lemma can’t read this page yet. Wait for it to finish loading, then try again.</string>
+    <string name="b45_pick_video">This page is a video player. Use Whole page, Area or Drawing instead.</string>
+    <string name="b45_menu_title">Companion</string>
+</resources>
