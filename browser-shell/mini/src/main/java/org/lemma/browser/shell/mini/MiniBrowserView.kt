@@ -68,10 +68,11 @@ class MiniBrowserView(
         setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
         isSaveFromParentEnabled = false
     }
-    val controller = MiniBrowserController(geckoPersonalTabs(geckoView))
+    private val colors = MiniColors(activity)
+    private val v12 = colors.palette != null
+    val controller = MiniBrowserController(geckoPersonalTabs(geckoView), v12)
 
     private val density get() = resources.displayMetrics.density
-    private val colors = MiniColors(activity)
     private val menus = MiniMenus(activity, colors)
     private val fullscreen = BrowserFullscreen(activity, privateMode = false)
     private val favicons = TabFaviconCache()
@@ -138,8 +139,8 @@ class MiniBrowserView(
     private val address = text(colors.ink, 14f).apply {
         id = R.id.browser_address
         minWidth = context.miniPx(TARGET)
-        setPadding(context.miniPx(8), 0, context.miniPx(8), 0)
-        background = colors.ripple(context, colors.sunk, 24)
+        setPadding(if (v12) 0 else context.miniPx(8), 0, if (v12) 0 else context.miniPx(8), 0)
+        background = if (v12) colors.ripple(context) else colors.ripple(context, colors.sunk, 24)
         isFocusable = true
         setOnClickListener { openAddress() }
     }
@@ -148,7 +149,7 @@ class MiniBrowserView(
     private val toolbar = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
     private val divider = FrameLayout(activity).apply {
         contentDescription = context.getString(R.string.mini_split)
-        background = colors.ripple(context, colors.surface, 24)
+        background = if (v12) colors.ripple(context, android.graphics.Color.TRANSPARENT, 24) else colors.ripple(context, colors.surface, 24)
         isFocusable = true
         setOnClickListener { showSizes(this, split = true) }
     }
@@ -487,20 +488,22 @@ class MiniBrowserView(
         column.addView(title, LinearLayout.LayoutParams(MATCH_PARENT, context.miniPx(TARGET)))
         // The paint boundary is 44 dp; a 4 dp gutter gives both title buttons a 48 dp row.
         val titleRule = View(context).apply { setBackgroundColor(colors.border) }
-        title.addView(titleRule, LayoutParams(MATCH_PARENT, context.miniPx(1)).apply { topMargin = context.miniPx(44) })
+        title.addView(titleRule, LayoutParams(MATCH_PARENT, context.miniPx(1)).apply {
+            if (v12) gravity = Gravity.BOTTOM else topMargin = context.miniPx(44)
+        })
         title.addView(titleRow.apply {
             addView(favicon, LinearLayout.LayoutParams(context.miniPx(24), context.miniPx(24)))
-            addView(titleText, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-            addView(tabsButton, buttonSize())
+            addView(if (v12) address else titleText, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            if (v12) addView(menu, buttonSize()) else addView(tabsButton, buttonSize())
             addView(expand, buttonSize())
             addView(close, buttonSize())
         }, LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        column.addView(toolbar, LinearLayout.LayoutParams(MATCH_PARENT, context.miniPx(TARGET)))
+        column.addView(toolbar, LinearLayout.LayoutParams(MATCH_PARENT, if (v12) 0 else context.miniPx(TARGET)))
         toolbar.addView(back, buttonSize())
         toolbar.addView(reload, buttonSize())
-        toolbar.addView(address, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+        if (!v12) toolbar.addView(address, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
         toolbar.addView(askButton, buttonSize())
-        toolbar.addView(menu, buttonSize())
+        if (!v12) toolbar.addView(menu, buttonSize())
         column.addView(loadProgress, LinearLayout.LayoutParams(MATCH_PARENT, context.miniPx(2)))
         column.addView(findSlot, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         column.addView(pageArea, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -578,7 +581,7 @@ class MiniBrowserView(
         }
         bubble.visibility = visibleWhen(showBubble)
         title.visibility = visibleWhen(showWindow)
-        toolbar.visibility = visibleWhen(expanded)
+        toolbar.visibility = visibleWhen(expanded && !v12)
         pageArea.visibility = visibleWhen(expanded || showPip)
         pageFrame.pageLayoutWidth = if (expanded) snapshot.layout.pageLayoutWidth else null
         resize.visibility = visibleWhen(floating)
@@ -664,15 +667,15 @@ class MiniBrowserView(
         tabsButton.text = state.tabCount.toString()
         tabsButton.contentDescription = tabCountLabel()
         val showAddress = page?.address.orEmpty().ifBlank { context.getString(R.string.address_hint) }
-        address.text = showAddress
+        address.text = if (v12) titleText.text else showAddress
         address.contentDescription = context.getString(R.string.mini_address_value, showAddress)
-        address.isEnabled = binding != null
+        address.isEnabled = binding != null && (!v12 || !state.layout.dockCollapsed)
         layoutTitle(state.layout.bounds?.width ?: 0f)
         layoutToolbar(state.layout.bounds?.width ?: 0f)
         back.isEnabled = binding != null && page?.canGoBack != false
         back.alpha = if (back.isEnabled) 1f else 0.45f
         reload.isEnabled = binding != null
-        loadProgress.visibility = visibleWhen(toolbar.visibility == VISIBLE && page?.loading == true)
+        loadProgress.visibility = visibleWhen((toolbar.visibility == VISIBLE || v12 && state.state.isWindow && !state.layout.dockCollapsed) && page?.loading == true)
         loadProgress.progress = page?.progress?.coerceIn(0, 100) ?: 0
         bubble.render(page, domain, state.watchAttached)
         renderFailure(binding?.failure)
@@ -701,21 +704,31 @@ class MiniBrowserView(
         val icon = context.miniPx(24)
         val gap = context.miniPx(8)
         val titleMinimum = context.miniPx(24)
-        val titleWithIcon = 2 * target + leading + icon + gap + titleMinimum
+        val collapsed = v12 && controller.snapshot.layout.dockCollapsed
+        val titleWithIcon = (if (collapsed) 1 else if (v12) 3 else 2) * target + leading + icon + gap + titleMinimum
         val showFavicon = width >= titleWithIcon
         val padding = if (showFavicon) leading else 0
         if (titleRow.paddingStart != padding) titleRow.setPaddingRelative(padding, 0, 0, 0)
         favicon.visibility = visibleWhen(showFavicon)
-        tabsButton.visibility = visibleWhen(width >= titleWithIcon + target)
-        val labelParams = titleText.layoutParams as LinearLayout.LayoutParams
+        tabsButton.visibility = visibleWhen(!v12 && width >= titleWithIcon + target)
+        if (v12) {
+            close.visibility = visibleWhen(!collapsed)
+            menu.visibility = visibleWhen(!collapsed)
+        }
+        val label = if (v12) address else titleText
+        val labelParams = label.layoutParams as LinearLayout.LayoutParams
         val margin = if (showFavicon) gap else 0
         if (labelParams.marginStart != margin) {
             labelParams.marginStart = margin
-            titleText.layoutParams = labelParams
+            label.layoutParams = labelParams
         }
     }
 
     private fun layoutToolbar(windowWidth: Float) {
+        if (v12) {
+            listOf(back, reload, askButton).forEach { it.visibility = GONE }
+            return
+        }
         val extraTargets = context.miniPx(windowWidth) / context.miniPx(TARGET) - 2
         val hasAsk = companion != null || host.askTutor != null
         back.visibility = visibleWhen(extraTargets >= 1)
@@ -765,8 +778,8 @@ class MiniBrowserView(
         if (side) place(dividerTrack, splitX, 0, context.miniPx(1), height)
         else place(dividerTrack, 0, splitY, width, context.miniPx(1))
         place(divider, (splitX - size / 2).coerceAtLeast(0), (splitY - size / 2).coerceAtLeast(0), size, size)
-        val gripW = context.miniPx(if (side) 4 else 24)
-        val gripH = context.miniPx(if (side) 24 else 4)
+        val gripW = context.miniPx(if (side) if (v12) 6 else 4 else if (v12) 44 else 24)
+        val gripH = context.miniPx(if (side) if (v12) 48 else 24 else if (v12) 5 else 4)
         if (dividerGrip.layoutParams.width != gripW || dividerGrip.layoutParams.height != gripH) {
             dividerGrip.layoutParams = LayoutParams(gripW, gripH, Gravity.CENTER)
         }
@@ -996,17 +1009,16 @@ class MiniBrowserView(
         val tab = selected ?: return
         val desktop = tab.session.settings.userAgentMode == GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
         val actions = buildList {
-            if (back.visibility == GONE && back.isEnabled) {
+            if (!v12 && back.visibility == GONE && back.isEnabled) {
                 add(item(R.string.mini_back) { tab.session.goBack(true) })
             }
-            if (reload.visibility == GONE) add(item(R.string.reload_page) { tab.session.reload() })
-            if (askButton.visibility == GONE && (companion != null || host.askTutor != null)) {
+            if (!v12 && reload.visibility == GONE) add(item(R.string.reload_page) { tab.session.reload() })
+            if (!v12 && askButton.visibility == GONE && (companion != null || host.askTutor != null)) {
                 add(item(R.string.mini_ask, run = ::showAsk))
             }
-            if (tabsButton.visibility == GONE) add(MiniMenuItem(tabCountLabel(), icon = V12Icon.TABS) { showTabs(menu) })
+            if (!v12 && tabsButton.visibility == GONE) add(MiniMenuItem(tabCountLabel(), icon = V12Icon.TABS) { showTabs(menu) })
             add(item(R.string.mini_full_browser) { perform(MiniAction.FULL_SCREEN) })
             val docked = controller.snapshot.state.isDocked
-            val v12 = chromePreferences.v12Look
             val dockLabel = if (docked) R.string.mini_float else if (!v12) R.string.mini_dock
                 else if (isWide()) R.string.mini_dock_to_side else R.string.mini_dock_to_bottom
             add(item(dockLabel) { perform(MiniAction.DOCK) }.apply {
@@ -1034,6 +1046,10 @@ class MiniBrowserView(
                 addAll(moveMenuItems().drop(1))
                 add(item(R.string.mini_make_bigger) { perform(MiniAction.MAKE_BIGGER) })
                 add(item(R.string.mini_make_smaller) { perform(MiniAction.MAKE_SMALLER) })
+                if (back.isEnabled) add(item(R.string.mini_back) { tab.session.goBack(true) })
+                add(item(R.string.reload_page) { tab.retry() })
+                if (companion != null || host.askTutor != null) add(item(R.string.mini_ask, run = ::showAsk))
+                add(MiniMenuItem(tabCountLabel(), icon = V12Icon.TABS) { showTabs(menu) })
             }
             if (host.openFullDrive != null) {
                 val taskId = controller.selectedTab?.let(host::driveTaskFor)?.takeIf(String::isNotBlank)
@@ -1051,7 +1067,7 @@ class MiniBrowserView(
         val distances = if (fraction != null) listOf(0.35f, 0.50f, 0.65f).map {
             kotlin.math.abs(it - fraction)
         } else listOf(220f, 340f, 480f).map { kotlin.math.abs(it - height) }
-        val selected = distances.indices.minByOrNull { distances[it] }
+        val selected = if (v12) quickSizes.indexOf(controller.selectedQuickSize()) else distances.indices.minByOrNull { distances[it] }
         val labels = listOf(R.string.mini_size_small, R.string.mini_size_medium, R.string.mini_size_large)
         val splitLabels = listOf(R.string.mini_split_small, R.string.mini_split_medium, R.string.mini_split_large)
         return quickSizes.mapIndexed { index, action ->
