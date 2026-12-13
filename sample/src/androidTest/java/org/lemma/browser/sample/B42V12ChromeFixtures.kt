@@ -37,60 +37,30 @@ object B42V12ChromeFixtures {
             }
             instrumentation.waitForIdleSync()
             instrumentation.onMain {
-                val bar = activity.findViewById<View>(R.id.browser_v12_focus_bar)
-                assertTrue("The v12 focus bar is missing", bar.isShown)
-                near("Focus bar height", 56, bar.height, activity)
-                for (id in listOf(R.id.browser_v12_close, R.id.browser_site_chip)) {
-                    val control = activity.findViewById<View>(id)
-                    assertTrue("A focus bar control is outside the bar", control.parent === bar)
-                    target(control)
-                }
-                assertFalse("The page title is empty", activity.findViewById<TextView>(R.id.browser_v12_title).text.isNullOrBlank())
-                val band = activity.findViewById<ViewGroup>(R.id.browser_v12_band)
-                assertTrue("The navigation band is missing", band.isShown)
-                near("Band height", 64, band.height, activity)
-                assertEquals(
-                    listOf(R.id.browser_back, R.id.browser_forward, R.id.browser_tabs, R.id.browser_ask, R.id.browser_menu),
-                    (0 until band.childCount).map { band.getChildAt(it).id },
-                )
-                (0 until band.childCount).map(band::getChildAt).forEach(::target)
-                assertFalse("Forward is enabled with no forward history", activity.findViewById<View>(R.id.browser_forward).isEnabled)
-                val pill = activity.findViewById<View>(R.id.browser_omnibox_pill)
-                near("Omnibox height", 48, pill.height, activity)
-                assertTrue("The omnibox must sit above the band", screenY(pill) + pill.height <= screenY(band))
-                assertTrue("The focus bar must sit above the page", screenY(bar) < screenY(pill))
+                val bottomRow = assertOneRow(activity)
                 assertEquals(activity.getString(R.string.b42_search_or_address),
                     activity.findViewById<TextView>(R.id.browser_omnibox).text.toString())
-                assertTrue("The reload slot belongs in the omnibox",
-                    activity.findViewById<View>(R.id.browser_reload_stop).parent === pill)
-
-                // The owner's top address bar moves the omnibox under the focus bar; the band stays at the bottom.
+                val bottomY = screenY(bottomRow)
+                assertTrue("Bottom row should be in the lower half", bottomY > screenY(checkNotNull(view)) + checkNotNull(view).height / 2)
                 preferences.addressBarPosition = AddressBarPosition.TOP
             }
             instrumentation.waitForIdleSync()
             instrumentation.onMain {
-                val pill = activity.findViewById<View>(R.id.browser_omnibox_pill)
-                val band = activity.findViewById<View>(R.id.browser_v12_band)
-                assertTrue("The top omnibox must sit under the focus bar",
-                    screenY(activity.findViewById(R.id.browser_v12_focus_bar)) < screenY(pill) && screenY(pill) < screenY(band))
-                // Widen the same view (it is already the content view): the tab view re-places its toolbar on resize.
+                val topRow = assertOneRow(activity)
+                assertTrue("Top row should be in the upper half", screenY(topRow) < screenY(checkNotNull(view)) + checkNotNull(view).height / 2)
                 val tab = checkNotNull(view)
                 tab.layoutParams = tab.layoutParams.apply { width = dp(activity, 1024) }
             }
             instrumentation.waitForIdleSync()
             instrumentation.onMain {
-                assertFalse("Tablet and desktop have no navigation band",
-                    activity.findViewById<View>(R.id.browser_v12_band)?.isShown == true)
-                val bar = activity.findViewById<View>(R.id.browser_v12_focus_bar)
-                near("Wide focus bar height", 64, bar.height, activity)
-                val row = activity.findViewById<View>(R.id.browser_back).parent as ViewGroup
-                near("Browser row height", 52, row.height, activity)
-                assertEquals(
-                    listOf(R.id.browser_back, R.id.browser_forward, R.id.browser_reload_stop, R.id.browser_omnibox_pill,
-                        R.id.browser_tabs, R.id.browser_ask, R.id.browser_menu),
-                    (0 until row.childCount).map { row.getChildAt(it).id },
-                )
-                near("Wide omnibox height", 40, activity.findViewById<View>(R.id.browser_omnibox_pill).height, activity)
+                val topRow = assertOneRow(activity)
+                assertTrue("Tablet top row should be in the upper half", screenY(topRow) < screenY(checkNotNull(view)) + checkNotNull(view).height / 2)
+                preferences.addressBarPosition = AddressBarPosition.BOTTOM
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.onMain {
+                val bottomRow = assertOneRow(activity)
+                assertTrue("Tablet bottom row should be in the lower half", screenY(bottomRow) > screenY(checkNotNull(view)) + checkNotNull(view).height / 2)
 
                 // Off again: the earlier toolbar comes back with its site chip in the omnibox.
                 preferences.v12Look = false
@@ -112,6 +82,26 @@ object B42V12ChromeFixtures {
         }
     }
 
+    private fun assertOneRow(activity: Activity): ViewGroup {
+        for (id in listOf(R.id.browser_v12_focus_bar, R.id.browser_v12_band, R.id.browser_back, R.id.browser_forward, R.id.browser_reload_stop)) {
+            assertFalse("A removed chrome control is still shown: $id", activity.findViewById<View>(id)?.isShown == true)
+        }
+        val row = activity.findViewById<View>(R.id.browser_v12_close).parent as ViewGroup
+        assertTrue(row.isShown)
+        near("Browser row height", 52, row.height, activity)
+        assertEquals(listOf(R.id.browser_v12_close, R.id.browser_omnibox_pill, R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu),
+            (0 until row.childCount).map { row.getChildAt(it).id })
+        val pill = activity.findViewById<View>(R.id.browser_omnibox_pill)
+        near("Omnibox height", 48, pill.height, activity)
+        for (id in listOf(R.id.browser_site_chip, R.id.browser_omnibox)) {
+            val control = activity.findViewById<View>(id)
+            assertTrue(control.parent === pill)
+            target(control)
+        }
+        listOf(R.id.browser_v12_close, R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu).forEach { target(activity.findViewById(it)) }
+        return row
+    }
+
     private fun shell(activity: Activity): ManualTabView {
         val root = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
         return if (root is CompanionBrowser) root.browser else root as ManualTabView
@@ -120,8 +110,8 @@ object B42V12ChromeFixtures {
     private fun target(view: View) {
         val label = view.contentDescription?.toString().orEmpty()
         assertTrue("A v12 control has no TalkBack label", label.isNotBlank())
-        val minimum = dp(view.context as Activity, 44)
-        assertTrue("Touch target smaller than 44dp: $label (${view.width}x${view.height})", view.width >= minimum && view.height >= minimum)
+        val minimum = dp(view.context as Activity, 48)
+        assertTrue("Touch target smaller than 48dp: $label (${view.width}x${view.height})", view.width >= minimum && view.height >= minimum)
     }
 
     private fun near(what: String, expectedDp: Int, actualPixels: Int, activity: Activity) {

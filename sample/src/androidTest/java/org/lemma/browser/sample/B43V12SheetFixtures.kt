@@ -87,6 +87,8 @@ object B43V12SheetFixtures {
                     target(chip, null)
                     assertTrue("A chip's TalkBack name", chip.contentDescription.toString().endsWith(" suggestions"))
                 }
+                assertFalse("Ask must not be an address-sheet scope in R19",
+                    activity.findViewById<View>(R.id.omnibox_scope_ask).isShown)
                 val all = activity.findViewById<TextView>(R.id.omnibox_scope_all)
                 assertEquals(activity.getString(R.string.omnibox_v12_all_on), all.text.toString())
                 assertEquals("All suggestions", all.contentDescription.toString())
@@ -154,9 +156,9 @@ object B43V12SheetFixtures {
             val failure = instrumentation.onMain { activity.findViewById<TextView>(R.id.browser_error_title).text.toString() }
             assertTrue("Not a Lemma error page: $failure", failure in listOf(R.string.browser_error_dns, R.string.browser_error_offline,
                 R.string.browser_error_network).map(activity::getString))
-            // #82: the focus bar names the failure, not the "Loading page" title the tab kept.
-            await(instrumentation, "The focus bar title stayed on the loading title") {
-                activity.findViewById<TextView>(R.id.browser_v12_title)?.text?.toString() == failure
+            // R19 removes the focus bar; the activity title must still name the actual failure.
+            await(instrumentation, "The browser title stayed on the loading title") {
+                activity.title.toString() == failure
             }
             instrumentation.onMain {
                 assertColor("The error page is the v12 page", tokens.page,
@@ -201,7 +203,7 @@ object B43V12SheetFixtures {
                     target(row, null)
                     assertTrue("A v12 row is under 48dp", row.height >= dp(activity, 48))
                 }
-                assertTrue("No v12 group heading", descendants(sheet).filterIsInstance<TextView>().any {
+                assertFalse("The old grouped menu is gone in R19", descendants(sheet).filterIsInstance<TextView>().any {
                     it.isShown && it.isAllCaps && abs(it.textSize - 12 * activity.resources.displayMetrics.scaledDensity) < 1f
                 })
                 descendants(body).first { it.contentDescription?.toString() == activity.getString(R.string.browser_menu_close) }
@@ -596,7 +598,7 @@ object B43V12SheetFixtures {
 
     private fun awaitTitle(activity: MainActivity, instrumentation: Instrumentation) =
         await(instrumentation, "The B43 fixture page did not load") {
-            activity.findViewById<TextView>(R.id.browser_v12_title)?.text?.toString() == PageServer.TITLE
+            activity.title.toString() == PageServer.TITLE
         }
 
     private fun panel(id: Int): View? = WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull { root ->

@@ -66,6 +66,22 @@ class B30MenuRegistryTest {
         assertTrue(registry.isAvailable(MenuIds.MediaSaveOptions, media))
     }
 
+    @Test fun v12OverflowHasOnlyTheSettledBrowserActionsInOrder() {
+        val registry = fullRegistry()
+        val offered = registry.actions(page.copy(mediaPage = true))
+        val expected = listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage,
+            MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History, MenuIds.Downloads,
+            MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings)
+        assertEquals(expected, V12BrowserOverflow.actions(offered).map(MenuAction::id))
+        assertTrue(offered.any { it.group == MenuGroup.WITH_CLAUDE })
+        val privateActions = registry.actions(page.copy(isPrivate = true))
+        assertEquals(expected.filter { id -> privateActions.any { it.id == id } },
+            V12BrowserOverflow.actions(privateActions).map(MenuAction::id))
+        assertEquals(emptyList<MenuAction>(), V12BrowserOverflow.actions(emptyList()))
+        val partial = offered.filter { it.id == MenuIds.Reload || it.id == MenuIds.AskAboutPage }
+        assertEquals(listOf(MenuIds.Reload), V12BrowserOverflow.actions(partial).map(MenuAction::id))
+    }
+
     @Test fun pagePictureInPictureDispatchesWithoutAMediaElement() {
         val pinned = mutableListOf<MenuContext>()
         val registry = MenuRegistry().apply { register(MenuIds.PagePictureInPicture) { pinned += it } }

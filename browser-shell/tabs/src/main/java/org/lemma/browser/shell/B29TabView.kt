@@ -375,6 +375,7 @@ class ManualTabView private constructor(
         onDismiss = ::afterOmniboxDismissed,
         askActions = ask?.actions,
         onQueryChanged = { query -> ask?.update(addressBarInput(query)) },
+        reloadPage = ::reloadOrStop,
     )
 
     data class SelectedTab(val id: String, val address: String)
@@ -742,7 +743,7 @@ class ManualTabView private constructor(
 
     private var sidebarIds = emptyList<String>()
 
-    private fun effectiveAddressPosition() = if (wide) AddressBarPosition.TOP else chromePreferences.addressBarPosition
+    private fun effectiveAddressPosition() = if (wide && !chromePreferences.v12Look) AddressBarPosition.TOP else chromePreferences.addressBarPosition
 
     private fun startFaviconReader() {
         if (iconInstallStarted) return
@@ -901,7 +902,10 @@ class ManualTabView private constructor(
             hideFind()
             return true
         }
-        return backInTab()
+        if (backInTab()) return true
+        if (!chromePreferences.v12Look) return false
+        leaveBrowser()
+        return true
     }
 
     private fun backInTab(): Boolean {

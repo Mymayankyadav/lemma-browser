@@ -11,26 +11,24 @@ import org.w3c.dom.Element
 
 /** B42 · the v12 browser chrome model: placement, the token table and the one icon set (assets-v12 spec). */
 class V12ChromeTest {
-    @Test fun aPhonePutsTheBrowserToolbarInTheNavigationBandUnderTheOmnibox() {
-        val layout = V12ChromeLayout.of(wide = false, addressAtTop = false)
-        assertEquals(listOf(V12Slot.CLOSE, V12Slot.TITLE, V12Slot.SITE), layout.focusBar)
-        assertEquals(listOf(V12Slot.BACK, V12Slot.FORWARD, V12Slot.TABS, V12Slot.ASK, V12Slot.MENU), layout.band)
-        assertEquals(emptyList<V12Slot>(), layout.browserRow)
-        assertEquals(false, layout.omniboxAtTop)
-        // The owner's "address bar at the top" setting still moves the omnibox under the focus bar; the band stays.
-        val top = V12ChromeLayout.of(wide = false, addressAtTop = true)
-        assertEquals(true, top.omniboxAtTop)
-        assertEquals(layout.band, top.band)
+    @Test fun aPhoneShowsOnlyTheSettledRowOnEitherEdge() {
+        for (top in listOf(false, true)) {
+            val layout = V12ChromeLayout.of(wide = false, addressAtTop = top)
+            assertEquals(emptyList<V12Slot>(), layout.focusBar)
+            assertEquals(emptyList<V12Slot>(), layout.band)
+            assertEquals(listOf(V12Slot.CLOSE, V12Slot.OMNIBOX, V12Slot.ASK, V12Slot.TABS, V12Slot.MENU), layout.browserRow)
+            assertEquals(top, layout.omniboxAtTop)
+        }
     }
 
-    @Test fun tabletAndDesktopShowOneBrowserRowUnderTheFocusBar() {
-        val layout = V12ChromeLayout.of(wide = true, addressAtTop = false)
-        assertEquals(listOf(V12Slot.CLOSE, V12Slot.TITLE, V12Slot.SITE), layout.focusBar)
-        assertEquals(
-            listOf(V12Slot.BACK, V12Slot.FORWARD, V12Slot.RELOAD, V12Slot.OMNIBOX, V12Slot.TABS, V12Slot.ASK, V12Slot.MENU),
-            layout.browserRow,
-        )
-        assertEquals(emptyList<V12Slot>(), layout.band)
+    @Test fun tabletAndDesktopUseTheSameSingleRowAndBothPositions() {
+        for (top in listOf(false, true)) {
+            val layout = V12ChromeLayout.of(wide = true, addressAtTop = top)
+            assertEquals(emptyList<V12Slot>(), layout.focusBar)
+            assertEquals(emptyList<V12Slot>(), layout.band)
+            assertEquals(listOf(V12Slot.CLOSE, V12Slot.OMNIBOX, V12Slot.ASK, V12Slot.TABS, V12Slot.MENU), layout.browserRow)
+            assertEquals(top, layout.omniboxAtTop)
+        }
     }
 
     @Test fun theSizesAreTheSpecSizes() {
