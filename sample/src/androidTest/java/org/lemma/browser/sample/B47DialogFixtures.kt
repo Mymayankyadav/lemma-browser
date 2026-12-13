@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
-import android.app.Instrumentation
 import android.content.res.Configuration
 import android.os.SystemClock
 import android.view.View
