@@ -118,6 +118,7 @@ class DriveChrome(
     private var sessionPill: V12SessionPill? = null
     private var watchPresentation: WatchSessionPresentation? = null
     private var pillWatch: WatchSessionPresentation? = null
+    private var pillPalette: LemmaColors? = null
     private var sessionActionsVisible = false
     private var rev = 0L
     private var bandDetail: TextView? = null
@@ -178,6 +179,7 @@ class DriveChrome(
     fun setSessionPillListener(listener: ((View?) -> Unit)?) {
         if (sessionPillListener === listener) return
         clearSessionPill()
+        if (sessionActionsVisible) clearSheet()
         sessionPillListener = listener
         if (surfaceOptions.v12 && (state.mode == DriveMode.DRIVING ||
                 state.mode == DriveMode.STOPPED && watchPresentation != null)
@@ -278,7 +280,9 @@ class DriveChrome(
     fun refreshSurfaceOptions() {
         val options = optionsOverride ?: BrowserSurfaceOptions.from(context)
         val colors = if (options.enabled) options.palette(context) else legacyPalette
-        if (surfaceOptions == options && palette == colors) return
+        if (surfaceOptions == options && palette == colors &&
+            (!options.v12 || sessionPill == null || pillPalette == options.palette(context))
+        ) return
         surfaceOptions = options
         updateSurfacePalette()
     }
@@ -541,11 +545,15 @@ class DriveChrome(
             clearSessionPill()
             return false
         }
+        if (sessionPill != null && pillWatch !== watching) clearSessionPill()
         pillWatch = watching
         val colors = surfaceOptions.palette(context)
         val previous = sessionPill
-        val shown = previous ?: V12SessionPill(context) { openSessionPill(PauseReason.TOUCH) }
-        shown.applyPalette(colors)
+        val shown = previous ?: V12SessionPill(context) { clicked ->
+            if (sessionPill === clicked) openSessionPill(PauseReason.TOUCH)
+        }
+        if (previous == null || pillPalette != colors) shown.applyPalette(colors)
+        pillPalette = colors
         sessionPill = shown
         updateSessionPill(scheduler.nowMillis())
         page.foreground = GradientDrawable().apply {
@@ -560,6 +568,7 @@ class DriveChrome(
         if (sessionPill == null) return
         sessionPill = null
         pillWatch = null
+        pillPalette = null
         page.foreground = null
         sessionPillListener?.invoke(null)
     }
@@ -1140,7 +1149,8 @@ class DriveChrome(
         content: LinearLayout, title: String, header: View? = null, surfaceId: Int = View.NO_ID,
         onPresented: (() -> Unit)? = null,
     ) {
-        val restyled = usesV8Surfaces && surfaceId != View.NO_ID
+        val restyled = surfaceId != View.NO_ID && (usesV8Surfaces ||
+            surfaceOptions.v12 && surfaceId == R.id.b47c_session_sheet)
         val overlay = FrameLayout(context).apply {
             if (!restyled) setBackgroundColor((LemmaTokens.warmGraphite.surfaceSunken.toInt() and 0x00ffffff) or 0x66000000)
             isClickable = true
