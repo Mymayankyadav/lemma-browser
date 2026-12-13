@@ -214,6 +214,9 @@ class SendToDevices(
                 if (sheet === this && (state.canChoose || state.phase == SendToDevicesState.Phase.SENT)) sheet = null
             })
             page = content
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                content.accessibilityPaneTitle = activity.getText(R.string.b47j_continue_title)
+            }
             content.addView(pageBody().apply {
                 addView(card(if (wide) 24 else 16).apply {
                     minimumHeight = dp(if (wide) 196 else 148)
@@ -242,9 +245,17 @@ class SendToDevices(
                 val deviceColumn = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     addView(v12Heading(R.string.b43_your_devices), row())
-                    addView(devices, row(top = 8))
-                    addView(status, row())
-                    addView(send, row(top = 12))
+                    if (state.devices.size == 1) {
+                        addView(card(16).apply {
+                            addView(devices, row())
+                            addView(status, row())
+                            addView(send, row(top = 12).apply { if (wide) width = WRAP_CONTENT })
+                        }, row(top = 16))
+                    } else {
+                        addView(devices, row(top = 8))
+                        addView(status, row())
+                        addView(send, row(top = 12))
+                    }
                     addView(qrCode, row(top = 8))
                 }
                 if (wide) {
@@ -259,9 +270,9 @@ class SendToDevices(
                     addView(card(16).apply {
                         addView(v12Heading(R.string.b47j_also_on_phone), row())
                         addView(copy(activity.getText(R.string.browser_device_waiting)), row(top = 8))
+                        addView(backButton(), row(top = 12))
                     }, row(top = 24))
-                }
-                addView(backButton(), row(top = 16))
+                } else addView(backButton(), row(top = 16))
             }.let(::scrollPage), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
 
@@ -303,6 +314,9 @@ class SendToDevices(
         private fun showSentPreview(device: BrowserHandoffDevice): Boolean {
             val content = page ?: return false
             content.removeAllViews()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                content.accessibilityPaneTitle = activity.getText(R.string.b47j_preview_title)
+            }
             content.addView(pageBody().apply {
                 addView(card(24).apply {
                     addView(TextView(activity).apply {
@@ -346,7 +360,7 @@ class SendToDevices(
         private fun v12Card(selected: Boolean) = GradientDrawable().apply {
             setColor(palette.surface)
             cornerRadius = dp(16).toFloat()
-            if (selected) setStroke(dp(2), palette.accent) else setStroke(maxOf(1, dp(1)), palette.hairline)
+            if (selected) setStroke(dp(2), palette.accent) else setStroke(maxOf(1, dp(1)), palette.border)
         }
 
         /**
@@ -376,7 +390,8 @@ class SendToDevices(
             }
             setCompoundDrawablesRelative(tile, null, mark, null)
             compoundDrawablePadding = dp(12)
-            background = android.graphics.drawable.StateListDrawable().apply {
+            if (state.devices.size == 1) setPaddingRelative(0, 0, 0, 0)
+            background = if (state.devices.size == 1) null else android.graphics.drawable.StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_checked),
                     RippleDrawable(ColorStateList.valueOf(palette.ripple), v12Card(selected = true), null))
                 addState(intArrayOf(), RippleDrawable(ColorStateList.valueOf(palette.ripple), v12Card(selected = false), null))
@@ -410,7 +425,9 @@ class SendToDevices(
                     if (v12) v12Device()
                 }
                 byRow[radio.id] = device
-                devices.addView(radio, RadioGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+                devices.addView(radio, RadioGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    topMargin = if (v12 && state.devices.size == 1) 0 else dp(8)
+                })
             }
             byRow.entries.firstOrNull { it.value.id == state.selectedId }?.let { devices.check(it.key) }
             devices.setOnCheckedChangeListener { _, checked ->
