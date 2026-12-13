@@ -235,8 +235,14 @@ internal class TabSwitcher(
 
         val visible = if (query.isBlank()) all else all.filter(::matchesQuery)
         val pinned = visible.filter(ManualTab::pinned)
+        val inlineSearch = style.isV12 && searchMode && !selecting
+        val recent = if (inlineSearch && !privateMode) tabs.snapshot.recentlyClosed.filter { entry ->
+            query.isBlank() || entry.tabs.any { recentTitle(it).contains(query, ignoreCase = true) ||
+                it.host?.contains(query, ignoreCase = true) == true } ||
+                entry.groups.any { it.name.contains(query, ignoreCase = true) }
+        } else emptyList()
         val days = preferences.inactiveTabsDays
-        val inactive = if (query.isBlank() && days != null) tabs.inactiveTabs(days) else emptyList()
+        val inactive = if (query.isBlank() && days != null && !inlineSearch) tabs.inactiveTabs(days) else emptyList()
         val active = visible.filterNot { it.pinned || it in inactive }
         groupedTabIds = active.mapTo(mutableSetOf(), ManualTab::id)
         if (pinned.isNotEmpty()) {
@@ -257,13 +263,14 @@ internal class TabSwitcher(
         }
         val showAddTile = style.isV12 && (privateMode || wideCards) && !selecting && !searchMode && !listMode &&
             all.size < MAX_TABS
+        if (inlineSearch) sectionHeading(context.getString(R.string.b47f_matching_tabs, active.size))
         addCards(if (showAddTile) items + addTabTile() else items, columns)
         if (!groupsEnabled && !selecting && query.isBlank()) {
             // The report action explicitly creates these collections even when ordinary groups are hidden.
             addCards(tabs.snapshot.groups.filter { host.citedPages(it.id).isNotEmpty() }
                 .map { groupCard(it, emptyList()) }, columns)
         }
-        if (visible.isEmpty() && items.isEmpty() && !showAddTile) {
+        if (visible.isEmpty() && items.isEmpty() && !showAddTile && recent.isEmpty()) {
             val label = if (query.isBlank()) R.string.switcher_empty else R.string.switcher_no_matches
             content.addView(style.text(context.getString(label), color = style.secondary).apply {
                 gravity = Gravity.CENTER
@@ -271,6 +278,7 @@ internal class TabSwitcher(
                 accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        if (recent.isNotEmpty()) addInlineRecentlyClosed(recent)
         if (oldScroll != 0) post { if (visibility == VISIBLE) scroll.scrollTo(0, oldScroll) }
     }
 
@@ -968,12 +976,62 @@ internal class TabSwitcher(
     private fun showingGroups(): Boolean = preferences.tabGroupsEnabled && !selecting && query.isBlank() &&
         !(style.isV12 && searchMode)
 
-    private fun sectionHeading(label: Int) {
-        content.addView(style.text(context.getString(label), color = style.secondary).apply {
+    private fun sectionHeading(label: Int) = sectionHeading(context.getString(label))
+
+    private fun sectionHeading(label: CharSequence) {
+        content.addView(style.text(label, color = style.secondary).apply {
             setTypeface(typeface, Typeface.BOLD)
+            if (style.isV12 && searchMode) {
+                textSize = 12f
+                isAllCaps = true
+                letterSpacing = 0.04f
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
             setPadding(0, style.dp(4), 0, style.dp(6))
         })
+    }
+
+    private fun addInlineRecentlyClosed(entries: List<ClosedTabs>) {
+        content.addView(v12Hairline(context, pickerPalette))
+        sectionHeading(R.string.switcher_recent)
+        content.addView(LinearLayout(context).apply {
+            id = R.id.b47f_recently_closed
+            orientation = VERTICAL
+            for (entry in entries) {
+                val first = entry.tabs.firstOrNull()
+                val name = entry.groups.singleOrNull()?.name?.takeIf { entry.isGroup }
+                    ?: first?.let(::recentTitle)
+                    ?: context.getString(R.string.switcher_tabs_closed)
+                addView(LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = style.dp(60)
+                    val icon = FrameLayout(context).apply {
+                        setFavicon(this, Presentation(name, first?.host), null)
+                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    }
+                    addView(icon, LayoutParams(style.dp(28), style.dp(28)).apply { marginEnd = style.dp(12) })
+                    addView(LinearLayout(context).apply {
+                        orientation = VERTICAL
+                        addView(style.text(name, 15f).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                        val detail = if (entry.tabs.size > 1) countLabel(entry.tabs.size) else first?.host
+                        if (detail != null) addView(style.text(detail, 12f, style.secondary).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                    }, weighted())
+                    addView(style.button(R.string.switcher_restore, color = style.accent) {
+                        host.restore(entry)
+                    }.apply {
+                        id = R.id.b47f_restore_tab
+                        tag = entry.id
+                        contentDescription = context.getString(R.string.switcher_restore_label, name)
+                    }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
     private val wideCards: Boolean
@@ -1161,7 +1219,7 @@ internal class TabSwitcher(
         }
         val metadata = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = style.dp(if (compact) 48 else 60)
+            minimumHeight = style.dp(if (compact && !(style.isV12 && searchMode)) 48 else 60)
             // The bottom-end close/selection target must not overlap the tile's title.
             val reserveClose = compact || (style.isV12 && (!privateMode || (selecting && !privateWideCards)))
             if (style.isV12) setPaddingRelative(style.dp(8), style.dp(5), style.dp(if (reserveClose) 48 else 8), style.dp(5))
@@ -1231,8 +1289,9 @@ internal class TabSwitcher(
         }
         return FrameLayout(context).apply {
             tag = tab.id
-            background = style.surface(style.card, line = outline, lineWidth = if (current || checked) 2 else 1)
-            clipToOutline = true
+            background = if (style.isV12 && searchMode && !selecting) null else
+                style.surface(style.card, line = outline, lineWidth = if (current || checked) 2 else 1)
+            clipToOutline = !(style.isV12 && searchMode && !selecting)
             minimumHeight = style.dp(48)
             addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(trailing, FrameLayout.LayoutParams(style.dp(48), style.dp(48), Gravity.END or

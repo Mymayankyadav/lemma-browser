@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b47f_matching_tabs">Matching tabs · %1$d</string>
+    <item type="id" name="b47f_recently_closed" />
+    <item type="id" name="b47f_restore_tab" />
+</resources>
