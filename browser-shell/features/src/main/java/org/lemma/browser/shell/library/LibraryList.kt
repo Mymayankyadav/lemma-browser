@@ -48,6 +48,9 @@ internal sealed interface LibraryRow {
         val swipe: LibraryAction? = null,
         val showProgress: Boolean = false,
         val progress: Int? = null,
+        val icon: V12Icon? = null,
+        val trailingText: CharSequence? = null,
+        val readerAction: LibraryAction? = null,
     ) : LibraryRow
 }
 
@@ -126,12 +129,12 @@ private class LibraryAdapter(
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             if (v12) v12Text(palette.muted, 15f)
         }).apply { text = row.label }
-        is LibraryRow.Item -> (convertView as? LibraryRowView ?: LibraryRowView(context, menu, if (v12) palette else null)).apply {
+        is LibraryRow.Item -> (convertView as? LibraryRowView ?: LibraryRowView(context, menu, if (v12) palette else null, v12 && flatRows)).apply {
             bind(row)
             if (v12) {
                 val (first, last) = V12Library.edges(rows, position)
-                if (flatRows) v12Card(false, false, 0, icon())
-                else v12Card(first, last, if (first) context.v12CardGap(position) else 0, icon())
+                if (flatRows) v12Card(false, false, 0, row.icon ?: icon())
+                else v12Card(first, last, if (first) context.v12CardGap(position) else 0, row.icon ?: icon())
             }
         }
     }
@@ -142,6 +145,7 @@ private class LibraryRowView(
     showActions: (List<LibraryAction>) -> Unit,
     /** The v12 tokens when the v12 look is on; null keeps the earlier look. */
     private val palette: V12Palette? = null,
+    private val inlineActions: Boolean = false,
 ) : LinearLayout(context) {
     private var item: LibraryRow.Item? = null
     private val title = context.libraryText(16f)
@@ -187,6 +191,26 @@ private class LibraryRowView(
     private val quickButtons = List(2) { index ->
         context.libraryButton("") { item?.quickActions?.getOrNull(index)?.run?.invoke() }
     }
+    private val trailing = context.libraryText(12f, secondary = true).apply {
+        gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        minimumHeight = context.dp(48)
+        minimumWidth = context.dp(48)
+        setPaddingRelative(context.dp(4), 0, context.dp(12), 0)
+        visibility = GONE
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        palette?.let { v12Text(it.muted, 12f) }
+    }
+    private val reader = context.libraryButton("") { item?.readerAction?.run?.invoke() }.apply {
+        visibility = GONE
+        palette?.let { colors ->
+            v12Button(colors, V12ButtonKind.QUIET)
+            setTextColor(colors.accentInk)
+            val glyph = V12IconDrawable(context, V12Icon.READING, colors.accentInk, context.dp(16))
+            glyph.setBounds(0, 0, glyph.intrinsicWidth, glyph.intrinsicHeight)
+            setCompoundDrawablesRelative(glyph, null, null, null)
+            compoundDrawablePadding = context.dp(6)
+        }
+    }
     private val swipe = RowSwipe(context) { item?.swipe?.run() }
 
     init {
@@ -195,10 +219,19 @@ private class LibraryRowView(
             gravity = Gravity.CENTER_VERTICAL
             addView(primary, LayoutParams(0, WRAP_CONTENT, 1f))
             addView(tick, LayoutParams(0, WRAP_CONTENT, 1f))
+            if (palette != null) addView(trailing, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            if (inlineActions) addView(quickActions, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(menu)
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        quickButtons.forEach { quickActions.addView(it, LayoutParams(0, WRAP_CONTENT, 1f)) }
-        addView(quickActions, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        quickButtons.forEach {
+            quickActions.addView(it, if (inlineActions) LayoutParams(WRAP_CONTENT, WRAP_CONTENT)
+                else LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        if (!inlineActions) addView(quickActions, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        if (inlineActions) addView(reader, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            marginStart = context.dp(60)
+            bottomMargin = context.dp(4)
+        })
         if (palette == null) addView(context.libraryDivider()) else v12Look(palette)
     }
 
@@ -211,7 +244,7 @@ private class LibraryRowView(
         tick.buttonTintList = android.content.res.ColorStateList.valueOf(palette.accent)
         menu.setImageDrawable(V12IconDrawable(context, V12Icon.MENU_V, palette.muted, context.dp(22)))
         menu.background = v12SlotBackground(palette)
-        quickButtons.forEach { it.v12Button(palette, V12ButtonKind.QUIET) }
+        quickButtons.forEach { it.v12Button(palette, if (inlineActions) V12ButtonKind.OUTLINED else V12ButtonKind.QUIET) }
     }
 
     /** Draws this row's share of its card, with the gap above a card's first row and the 36 tile at its start. */
@@ -228,7 +261,7 @@ private class LibraryRowView(
     @SuppressLint("ClickableViewAccessibility")
     fun bind(row: LibraryRow.Item) {
         item = row
-        val summary = listOfNotNull(row.title, row.details.takeIf { it.isNotBlank() }, row.state).joinToString("\n")
+        val summary = listOfNotNull(row.title, row.details.takeIf { it.isNotBlank() }, row.state, row.trailingText.takeIf { palette != null }).joinToString("\n")
         primary.visibility = if (row.checked == null) VISIBLE else GONE
         tick.visibility = if (row.checked == null) GONE else VISIBLE
         tick.text = summary
@@ -252,6 +285,11 @@ private class LibraryRowView(
             progress.isIndeterminate = row.progress == null
             row.progress?.let { progress.progress = it }
         }
+        trailing.text = row.trailingText
+        trailing.visibility = if (palette != null && row.trailingText != null) VISIBLE else GONE
+        reader.text = row.readerAction?.label
+        reader.visibility = if (inlineActions && row.readerAction != null) VISIBLE else GONE
+        reader.isEnabled = row.readerAction?.enabled == true
         menu.contentDescription = context.getString(R.string.library_row_options, row.title)
         menu.visibility = if (row.actions.isEmpty()) GONE else VISIBLE
         quickActions.visibility = if (row.quickActions.isEmpty()) GONE else VISIBLE
@@ -260,6 +298,21 @@ private class LibraryRowView(
             button.visibility = if (action == null) GONE else VISIBLE
             button.text = action?.label
             button.isEnabled = action?.enabled == true
+            if (inlineActions && palette != null) {
+                val glyph = when (action?.label) {
+                    context.getString(R.string.library_pause) -> V12Icon.PAUSE
+                    context.getString(android.R.string.cancel) -> V12Icon.CLOSE
+                    else -> null
+                }
+                button.contentDescription = action?.label
+                button.text = if (glyph == null) action?.label else ""
+                button.v12Button(palette, if (glyph == null) V12ButtonKind.OUTLINED else V12ButtonKind.QUIET)
+                val drawable = glyph?.let { V12IconDrawable(context, it, palette.muted, context.dp(22)).apply {
+                    setBounds(0, 0, intrinsicWidth, intrinsicHeight)
+                } }
+                button.setCompoundDrawablesRelative(drawable, null, null, null)
+                if (glyph != null) button.setPadding(0, 0, 0, 0)
+            }
         }
     }
 }
