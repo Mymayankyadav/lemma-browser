@@ -379,6 +379,61 @@ object B28ToolbarFixtures {
             await(instrumentation, "Swipe up did not open the tab switcher") {
                 activity.findViewById<View>(R.id.tab_switcher).isShown
             }
+
+            // Keep the legacy assertions above; exercise the settled one-row chrome separately.
+            val preferences = BrowserChromePreferences(activity)
+            val oldLook = preferences.v12Look
+            val oldPosition = preferences.addressBarPosition
+            try {
+                instrumentation.onMain {
+                    assertTrue(shell(activity).handleBack())
+                    preferences.v12Look = true
+                }
+                for (position in listOf(AddressBarPosition.TOP, AddressBarPosition.BOTTOM)) {
+                    instrumentation.onMain { preferences.addressBarPosition = position }
+                    navigate(activity, instrumentation, server.address("/scroll"))
+                    await(instrumentation, "v12 page did not load at $position") {
+                        shell(activity).selectedPersonalTab()?.address == server.address("/scroll") &&
+                            activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
+                    }
+                    val page = instrumentation.onMain {
+                        descendants(shell(activity)).filterIsInstance<GeckoView>().first { it.isShown }
+                    }
+                    gesture(instrumentation, page, .5f, .8f, .5f, .25f)
+                    await(instrumentation, "Scrolling down did not hide the v12 row at $position") {
+                        activity.findViewById<View>(R.id.browser_v12_close)?.isShown != true
+                    }
+                    gesture(instrumentation, page, .5f, .25f, .5f, .8f)
+                    await(instrumentation, "Scrolling up did not restore the v12 row at $position") {
+                        activity.findViewById<View>(R.id.browser_v12_close)?.isShown == true
+                    }
+                }
+                val beforeReload = server.requests.get()
+                instrumentation.onMain {
+                    activity.findViewById<View>(R.id.browser_omnibox).performClick()
+                    assertEquals(server.address("/scroll"), activity.findViewById<EditText>(R.id.browser_address).text.toString())
+                    assertTrue(activity.findViewById<View>(R.id.omnibox_share).isShown)
+                    assertTrue(activity.findViewById<View>(R.id.omnibox_reload).isShown)
+                    assertTrue(activity.findViewById<View>(R.id.omnibox_reload).performClick())
+                }
+                await(instrumentation, "Reload from the v12 address panel did not reach the server") {
+                    server.requests.get() > beforeReload
+                }
+                navigate(activity, instrumentation, server.address("/scroll-next"))
+                await(instrumentation, "The v12 history test page did not load") {
+                    shell(activity).selectedPersonalTab()?.address == server.address("/scroll-next") &&
+                        activity.findViewById<View>(R.id.browser_load_progress).visibility != View.VISIBLE
+                }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                await(instrumentation, "v12 Back did not return within the tab") {
+                    !activity.isFinishing && shell(activity).selectedPersonalTab()?.address == server.address("/scroll")
+                }
+            } finally {
+                instrumentation.onMain {
+                    preferences.addressBarPosition = oldPosition
+                    preferences.v12Look = oldLook
+                }
+            }
         }
     }
 

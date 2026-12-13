@@ -417,7 +417,7 @@ internal class OmniboxOverlay(
 
     fun showAskStatus(message: Int?) {
         askStatus.text = message?.let(activity::getString).orEmpty()
-        askStatus.visibility = if (message == null || privateMode || v12) View.GONE else View.VISIBLE
+        askStatus.visibility = if (message == null || privateMode || preferences.v12Look) View.GONE else View.VISIBLE
     }
 
     private fun placeSheet() {
