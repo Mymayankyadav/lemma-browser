@@ -337,6 +337,30 @@ object B30MenuFixture {
             run.click("Menu")
             run.click("Last 15 minutes", ShellR.id.browser_menu_sheet)
             check(requests.poll(10, TimeUnit.SECONDS) == 15) { "The native home menu did not dispatch to its live host" }
+            await("the native home regaining focus") { instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it } }
+            val prefs = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity)
+            val original = instrumentation.onUi { prefs.v12Look }
+            try {
+                instrumentation.onUi {
+                    prefs.v12Look = true
+                    check(activity.findViewById<View>(ShellR.id.browser_menu).performClick())
+                }
+                val sheet = await("the native home v12 menu") {
+                    instrumentation.onUi { findNativePanel(ShellR.id.browser_menu_sheet) }
+                }
+                instrumentation.onUi {
+                    val download = sheet.descendants().filterIsInstance<ImageButton>().single {
+                        it.spokenLabel() == activity.getString(ShellR.string.b47b_download_page)
+                    }
+                    check(!download.isEnabled) { "Download is enabled without a downloadable page" }
+                    // Programmatic activation must not bypass the disabled slot and close the menu.
+                    download.performClick()
+                    check(sheet.isShown)
+                }
+                run.backFromSheet()
+            } finally {
+                instrumentation.onUi { prefs.v12Look = original }
+            }
         }
 
     @JvmStatic
