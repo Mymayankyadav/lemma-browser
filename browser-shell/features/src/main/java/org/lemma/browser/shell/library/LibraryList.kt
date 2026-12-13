@@ -35,7 +35,7 @@ import kotlin.math.abs
 
 internal sealed interface LibraryRow {
     data class Heading(val label: CharSequence) : LibraryRow
-    data class Message(val label: CharSequence) : LibraryRow
+    data class Message(val label: CharSequence, val artwork: Boolean = false) : LibraryRow
     data class Item(
         val title: CharSequence,
         val details: CharSequence,
@@ -77,7 +77,10 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
     init { body.addView(list, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
 
     protected fun display(rows: List<LibraryRow>, emptyLabel: Int, scrollToTop: Boolean = false) {
-        this.rows.submit(rows.ifEmpty { listOf(LibraryRow.Message(ui.getString(emptyLabel))) })
+        this.rows.submit(rows.ifEmpty { listOf(LibraryRow.Message(ui.getString(emptyLabel), artwork = v12 && emptyLabel in setOf(
+            R.string.library_history_empty, R.string.library_empty_bookmarks, R.string.library_empty_read,
+            R.string.library_empty_unread, R.string.library_downloads_empty,
+        ))) })
         if (scrollToTop) list.setSelection(0)
     }
 }
@@ -102,10 +105,10 @@ private class LibraryAdapter(
     override fun getItemId(position: Int) = position.toLong()
     override fun areAllItemsEnabled() = false
     override fun isEnabled(position: Int) = rows[position] is LibraryRow.Item
-    override fun getViewTypeCount() = 3
-    override fun getItemViewType(position: Int) = when (rows[position]) {
+    override fun getViewTypeCount() = 4
+    override fun getItemViewType(position: Int) = when (val row = rows[position]) {
         is LibraryRow.Heading -> 0
-        is LibraryRow.Message -> 1
+        is LibraryRow.Message -> if (v12 && row.artwork) 3 else 1
         is LibraryRow.Item -> 2
     }
 
@@ -124,7 +127,27 @@ private class LibraryAdapter(
                 background = context.v12CardRow(palette, first = true, last = V12Library.edges(rows, position).second, topGap = gap)
             }
         }
-        is LibraryRow.Message -> (convertView as? TextView ?: context.libraryText(16f, secondary = true).apply {
+        is LibraryRow.Message -> if (v12 && row.artwork) {
+            (convertView as? LinearLayout ?: LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPaddingRelative(context.dp(16), context.dp(24), context.dp(16), context.dp(16))
+                addView(android.widget.ImageView(context).apply {
+                    setImageDrawable(V12IconDrawable(context, icon() ?: V12Icon.GLOBE, palette.accentInk, context.dp(64)))
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(palette.accentSoft)
+                        cornerRadius = context.dp(24).toFloat()
+                    }
+                    scaleType = android.widget.ImageView.ScaleType.CENTER
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(context.dp(144), context.dp(112)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+                addView(context.libraryText(18f).apply {
+                    v12Text(palette.text, 18f, 600)
+                    setPaddingRelative(context.dp(16), context.dp(18), context.dp(16), context.dp(18))
+                    background = context.v12CardRow(palette, true, true)
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(24) })
+            }).apply { (getChildAt(1) as TextView).text = row.label }
+        } else (convertView as? TextView ?: context.libraryText(16f, secondary = true).apply {
             setPaddingRelative(context.dp(16), context.dp(24), context.dp(16), context.dp(16))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             if (v12) v12Text(palette.muted, 15f)
@@ -282,6 +305,13 @@ private class LibraryRowView(
         primary.setOnTouchListener(swipe.takeIf { row.swipe != null })
         progress.visibility = if (row.showProgress) VISIBLE else GONE
         if (row.showProgress) {
+            if (palette != null && inlineActions) {
+                progress.progressTintList = android.content.res.ColorStateList.valueOf(
+                    if (row.quickActions.any { it.label == context.getString(R.string.library_resume) }) palette.muted else palette.accent
+                )
+                progress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(palette.hairline)
+                progress.indeterminateTintList = android.content.res.ColorStateList.valueOf(palette.accent)
+            }
             progress.isIndeterminate = row.progress == null
             row.progress?.let { progress.progress = it }
         }
@@ -311,7 +341,12 @@ private class LibraryRowView(
                     setBounds(0, 0, intrinsicWidth, intrinsicHeight)
                 } }
                 button.setCompoundDrawablesRelative(drawable, null, null, null)
-                if (glyph != null) button.setPadding(0, 0, 0, 0)
+                if (glyph != null) {
+                    button.setPadding(0, 0, 0, 0)
+                    button.layoutParams = LayoutParams(context.dp(48), WRAP_CONTENT)
+                } else {
+                    button.layoutParams = LayoutParams(WRAP_CONTENT, WRAP_CONTENT)
+                }
             }
         }
     }
