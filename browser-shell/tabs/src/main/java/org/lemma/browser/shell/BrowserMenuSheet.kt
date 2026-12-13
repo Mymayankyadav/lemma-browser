@@ -112,6 +112,14 @@ internal class BrowserMenuSheet(
         addView(V12SheetHead(activity, palette, activity.getString(v12MenuTitle(header.title, secure)),
             activity.getString(R.string.browser_menu_close), grabber = !wide, onClose = { dismiss() }).apply {
             v12Expand?.let(::addAction)
+            if (pageOverflow) {
+                for (control in listOfNotNull(close, v12Expand)) {
+                    control.layoutParams = control.layoutParams.apply {
+                        width = activity.v12Px(48)
+                        height = activity.v12Px(48)
+                    }
+                }
+            }
         })
         addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     } else LinearLayout(activity).apply {
@@ -646,7 +654,7 @@ internal class BrowserMenuSheet(
                 minimumHeight = activity.v12Px(64)
                 isFocusable = true
                 isEnabled = enabled
-                setOnClickListener { clicked(action) }
+                setOnClickListener { if (!pageOverflow || isEnabled) clicked(action) }
             }
             if (action.id == MenuIds.Bookmark) {
                 bookmark = button
@@ -835,12 +843,12 @@ internal fun v12MenuIcon(id: String): V12Icon? = when (id) {
 }
 
 /** The saved tile uses the existing filled bookmark vector, with the v12 tile's label and metrics. */
-private class SavedMenuStar(context: Context, color: Int, private val label: String) : android.graphics.drawable.Drawable() {
-    private val icon = checkNotNull(context.getDrawable(R.drawable.browser_menu_bookmarked)).mutate().apply { setTint(color) }
+private class SavedMenuStar(context: Context, ink: Int, private val label: String) : android.graphics.drawable.Drawable() {
+    private val icon = checkNotNull(context.getDrawable(R.drawable.browser_menu_bookmarked)).mutate().apply { setTint(ink) }
     private val iconPixels = context.v12Px(V12Size.ICON)
     private val gap = 2 * context.resources.displayMetrics.density
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        this.color = color
+        color = ink
         textAlign = android.graphics.Paint.Align.CENTER
         typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
@@ -853,7 +861,7 @@ private class SavedMenuStar(context: Context, color: Int, private val label: Str
 
     override fun draw(canvas: android.graphics.Canvas) {
         val left = bounds.centerX() - iconPixels / 2
-        val top = bounds.centerY() - intrinsicHeight / 2
+        val top = bounds.centerY() - getIntrinsicHeight() / 2
         icon.setBounds(left, top, left + iconPixels, top + iconPixels)
         icon.draw(canvas)
         canvas.drawText(label, bounds.centerX().toFloat(), top + iconPixels + gap - paint.fontMetrics.ascent, paint)
