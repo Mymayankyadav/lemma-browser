@@ -607,7 +607,7 @@ internal class CompanionPanel(
                 if (p != null) v12Chip(p, on = true, icon = V12Icon.PREVIEW)
             })
         }
-        if (v12Palette != null) {
+        if (p != null) {
             for (link in answer.links.distinct().filter { actions.canOpenLink(page, it) }.take(50)) {
                 messages.addView(action(R.string.companion_show) { actions.openLink(page, link) }.apply {
                     text = link.label

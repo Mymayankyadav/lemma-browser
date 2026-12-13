@@ -54,7 +54,6 @@ import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
-import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.personal
 import org.lemma.browser.agent.CompanionRect
 import org.mozilla.geckoview.GeckoSession
