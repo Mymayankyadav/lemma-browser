@@ -4,6 +4,8 @@ package org.lemma.browser.sample
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -15,11 +17,14 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
@@ -56,6 +61,7 @@ internal object B47DrivePillFixture {
         var watchStops = 0
         var watchTakeOvers = 0
         val input = mutableListOf<PauseReason>()
+        var setupStarts = 0
         fun update(next: DriveMode) {
             mode = next
             chrome.update(DriveState(next), "Claude", "Fixture task", if (next == DriveMode.STOPPED) 0L else expiry)
@@ -181,11 +187,25 @@ internal object B47DrivePillFixture {
                 chrome.setWatchSessionPresentation(null)
                 chrome.setBrowserSurfaceOptions(options)
                 toolbar.place(true)
-                chrome.showSetup(DriveSetupRequest("Claude", "fixture.invalid", "",
-                    listOf(DriveSetupPreset("fixture", "Fixture", emptyList())), "fixture")) { false }
+                chrome.showSetup(setupRequest()) { setupStarts++; false }
             }
+            drawer(activity, test, chrome, ask)
             keyboard(activity, test, chrome)
+            onUi(test) { check(setupStarts == 0); chrome.showSetup(setupRequest()) { setupStarts++; false } }
+            test.waitForIdleSync()
             onUi(test) {
+                check(chrome.findViewById<View>(CoreR.id.b47c_setup_cancel).performClick())
+                check(chrome.findViewById<View>(CoreR.id.b47c_setup_sheet) == null && setupStarts == 0)
+                check(chrome.findViewById<View>(ShellR.id.browser_ask) === ask)
+                chrome.showSetup(setupRequest()) { setupStarts++; false }
+            }
+            test.waitForIdleSync()
+            onUi(test) {
+                check(chrome.findViewById<View>(CoreR.id.b47c_setup_close).performClick())
+                check(chrome.findViewById<View>(CoreR.id.b47c_setup_sheet) == null && setupStarts == 0)
+                start(15 * 60_000L)
+                check(pill().text.toString() == "✦ 15 min")
+                update(DriveMode.STOPPED)
                 start()
                 check(pill().isShown)
                 activity.setContentView(FrameLayout(activity))
@@ -198,10 +218,42 @@ internal object B47DrivePillFixture {
         }
     }
 
+    private fun setupRequest() = DriveSetupRequest("Claude", "fixture.invalid", "",
+        listOf("Research", "Shopping", "Errands", "Custom").map { DriveSetupPreset(it, it, emptyList()) },
+        "Research", minutes = 15)
+
+    private fun drawer(activity: Activity, test: Instrumentation, chrome: DriveChrome, ask: View) {
+        test.waitForIdleSync()
+        onUi(test) {
+            val panel = checkNotNull(chrome.findViewById<View>(CoreR.id.b47c_setup_sheet))
+            val scroll = chrome.findViewById<ScrollView>(CoreR.id.b47c_setup_scroll)
+            val close = chrome.findViewById<View>(CoreR.id.b47c_setup_close)
+            val editor = scroll.descendants().filterIsInstance<EditText>().single()
+            check(panel.isShown && scroll.height > 0 && close.height >= dp(activity, 48) && close.width >= dp(activity, 48))
+            check(close.contentDescription == "Close Drive setup")
+            check(editor.imeOptions and EditorInfo.IME_FLAG_NO_EXTRACT_UI != 0)
+            check(editor.imeOptions and EditorInfo.IME_FLAG_NO_FULLSCREEN != 0)
+            check(scroll.descendants().filterIsInstance<Switch>().single().contentDescription == "Allow browsing history search")
+            for (label in listOf("Research", "Shopping", "Errands", "Custom", "15 min", "30 min", "60 min")) {
+                val choice = scroll.descendants().filterIsInstance<Button>().single { it.text.toString() == label }
+                check(choice.height >= dp(activity, 48))
+            }
+            val overlay = panel.parent as View
+            if (activity.resources.configuration.smallestScreenWidthDp >= 600) {
+                check(panel.width <= dp(activity, 560))
+                check(kotlin.math.abs(panel.left - (overlay.width - panel.right)) <= 1)
+                check(kotlin.math.abs(panel.top - (overlay.height - panel.bottom)) <= 1)
+            } else check(panel.width == overlay.width && panel.bottom == overlay.height)
+            check(chrome.findViewById<View>(ShellR.id.browser_ask) === ask && ask.isShown)
+        }
+    }
+
     private fun keyboard(activity: Activity, test: Instrumentation, chrome: DriveChrome) {
         val draft = "Typed task survives the keyboard"
         test.waitForIdleSync()
         val editor = onUi(test) { chrome.descendants().filterIsInstance<EditText>().single() }
+        val scroll = onUi(test) { chrome.findViewById<ScrollView>(CoreR.id.b47c_setup_scroll) }
+        val fullHeight = onUi(test) { scroll.height }
         fun showIme() {
             onUi(test) {
                 check(editor.requestFocus())
@@ -215,6 +267,21 @@ internal object B47DrivePillFixture {
             onUi(test) { check(editor.isShown && editor.text.toString() == draft) }
         }
         showIme()
+        await(test, "setup scroll viewport resizes above IME") {
+            val visible = Rect()
+            scroll.getWindowVisibleDisplayFrame(visible)
+            val panel = chrome.findViewById<View>(CoreR.id.b47c_setup_sheet)
+            val xy = IntArray(2).also(panel::getLocationOnScreen)
+            scroll.height in 1 until fullHeight && xy[1] + panel.height <= visible.bottom + 1
+        }
+        onUi(test) {
+            scroll.scrollTo(0, scroll.getChildAt(0).height)
+            val start = chrome.findViewById<View>(CoreR.id.b47c_setup_start)
+            val visible = Rect()
+            check(imeVisible(editor) && scroll.scrollY > 0 && start.getGlobalVisibleRect(visible))
+            check(visible.height() >= dp(activity, 48))
+            scroll.scrollTo(0, 0)
+        }
         onUi(test) {
             // Exercise the Activity's existing DriveChrome Back hook while the IME is visible.
             check(chrome.dismissSheet())
@@ -233,10 +300,41 @@ internal object B47DrivePillFixture {
         }
         tap(test, outside)
         retained()
+        rotation(activity, test, chrome, draft)
         onUi(test) {
             check(chrome.dismissSheet())
             check(!editor.isShown && chrome.descendants().none { it is EditText })
         }
+    }
+
+    private fun rotation(activity: Activity, test: Instrumentation, chrome: DriveChrome, draft: String) {
+        val original = onUi(test) { activity.requestedOrientation }
+        val initial = onUi(test) { activity.resources.configuration.orientation }
+        val target = if (initial == Configuration.ORIENTATION_LANDSCAPE) Configuration.ORIENTATION_PORTRAIT
+            else Configuration.ORIENTATION_LANDSCAPE
+        fun orient(value: Int) {
+            onUi(test) {
+                activity.requestedOrientation = if (value == Configuration.ORIENTATION_LANDSCAPE)
+                    ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            await(test, "setup rotation to $value") { activity.resources.configuration.orientation == value }
+            test.waitForIdleSync()
+            onUi(test) {
+                val editor = chrome.descendants().filterIsInstance<EditText>().single()
+                check(editor.text.toString() == draft)
+                check(editor.imeOptions and EditorInfo.IME_FLAG_NO_EXTRACT_UI != 0)
+                val scroll = chrome.findViewById<ScrollView>(CoreR.id.b47c_setup_scroll)
+                check(scroll.height > 0)
+                scroll.scrollTo(0, scroll.getChildAt(0).height)
+                val bounds = Rect()
+                check(chrome.findViewById<View>(CoreR.id.b47c_setup_start).getGlobalVisibleRect(bounds))
+                check(bounds.height() >= dp(activity, 48))
+            }
+        }
+        try {
+            orient(target)
+            orient(initial)
+        } finally { onUi(test) { activity.requestedOrientation = original } }
     }
 
     private fun imeVisible(view: View): Boolean {
