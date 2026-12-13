@@ -149,7 +149,6 @@ class CompanionBrowser private constructor(
         override fun stop() { tab?.group?.let(::stopGroup); refreshHeader() }
         override fun keep() = keepHere()
         override fun addContext() = chooseChip()
-        override fun hasTaskProvider() = host.askClaudeTo != null
         override fun keyboardVisible() = imeVisible()
         override fun dismissIme() = dismissKeyboard()
         override fun voiceAvailable() = companionSpeechAvailable(activity)
@@ -634,7 +633,7 @@ class CompanionBrowser private constructor(
     private fun chooseChip() {
         if (!canCompose() || preparing) return
         val page = tab ?: return
-        if (access.captureRefusal(page) != null && (!composerV12 || host.askClaudeTo == null)) return
+        if (!composerV12 && access.captureRefusal(page) != null) return
         if (sheetHeight == SheetHeight.PEEK) changeHeight(SheetHeight.HALF)
         if (composerV12) {
             showAddMenu(page)
@@ -668,7 +667,7 @@ class CompanionBrowser private constructor(
         val stamp = generation
         preparing = true
         panelDraft()
-        val available = if (access.captureRefusal(page) == null) {
+        val available: CompletableFuture<List<CompanionChip>> = if (access.captureRefusal(page) == null) {
             probeCompanionAddItems(source, page, pageMarks != null, otherTabChoices(page).isNotEmpty(), host.pickFile != null)
         } else CompletableFuture.completedFuture(emptyList())
         available.whenCompleteAsync({ offered, failure ->
@@ -722,7 +721,9 @@ class CompanionBrowser private constructor(
             val choice = candidates[index]
             if (composerV12 && (current != tab || !canCompose() || access.captureRefusal(current) != null ||
                     choice !in otherTabChoices(current))) return@choose
-            val loaded = sessions.values.mapNotNull(Session::tab).firstOrNull { it.id == choice.id && it.address == choice.address }
+            val loaded = sessions.values.mapNotNull(Session::tab).firstOrNull {
+                it.id == choice.id && it.address == choice.address && (!composerV12 || it.group == current.group)
+            }
             if (loaded != null) prepare(loaded, CompanionChip.ANOTHER_TAB, CaptureRequest.Page())
             else loadOtherTab(current, choice.id)
         }
@@ -907,6 +908,11 @@ class CompanionBrowser private constructor(
                 if (quiet) panelDraft()
                 else if (failure == null) status(failure, R.string.companion_pick_failed)
                 else prepareFailed(failure, chip, page) { prepare(page, chip, request, displayName = displayName) }
+                return@whenCompleteAsync
+            }
+            if (composerV12 && chip == CompanionChip.ANOTHER_TAB &&
+                otherTabChoices(current).none { it.id == page.id && it.address == page.address }) {
+                status(R.string.companion_pick_failed)
                 return@whenCompleteAsync
             }
             if (chip == CompanionChip.SELECTION) {

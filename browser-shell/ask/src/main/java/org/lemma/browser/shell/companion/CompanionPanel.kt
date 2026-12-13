@@ -82,7 +82,6 @@ internal class CompanionPanel(
         fun stop()
         fun keep()
         fun addContext()
-        fun hasTaskProvider(): Boolean = false
         fun keyboardVisible(): Boolean = false
         fun dismissIme() = Unit
         fun voiceAvailable(): Boolean = false
@@ -460,7 +459,7 @@ internal class CompanionPanel(
         searchable = allowed
         this.unavailable = unavailable
         modeAvailable = available
-        add.visibility = if (contextAllowed || (v12 && allowed && actions.hasTaskProvider())) VISIBLE else GONE
+        add.visibility = if (contextAllowed || (v12 && allowed)) VISIBLE else GONE
         pen.visibility = if (contextAllowed) VISIBLE else GONE
         canOpenChat = reopen
         val next = if (listening) R.string.companion_send else R.string.companion_send_claude

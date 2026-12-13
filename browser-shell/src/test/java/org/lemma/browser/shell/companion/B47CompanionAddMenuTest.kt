@@ -12,6 +12,16 @@ class B47CompanionAddMenuTest {
             companionAddItems(true, true, true, true, true, true, true))
     }
 
+    @Test fun anotherTabChoicesExcludeOtherGroupsRefusalsAndAmbiguousIds() {
+        val page = CompanionTab("one", "group", "https://fixture.invalid/one")
+        val allowed = CompanionTab("two", "group", "https://fixture.invalid/two")
+        val outside = CompanionTab("three", "other", "https://fixture.invalid/three")
+        val refused = CompanionTab("four", "group", "https://fixture.invalid/four")
+        val duplicate = CompanionTab("five", "group", "https://fixture.invalid/five")
+        assertEquals(listOf(allowed), companionOtherTabs(page,
+            listOf(page, allowed, outside, refused, duplicate, duplicate.copy(group = "other"))) { it != refused })
+    }
+
     @Test fun unavailableItemsAreOmittedRatherThanDisabled() {
         assertEquals(listOf(CompanionChip.WHOLE_PAGE),
             companionAddItems(false, false, false, false, false, false, false))

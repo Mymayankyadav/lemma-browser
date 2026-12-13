@@ -32,8 +32,8 @@ internal fun companionAddItems(
 
 /** R20: only another eligible tab in the current group may be offered. */
 internal fun companionOtherTabs(current: CompanionTab, tabs: List<CompanionTab>, eligible: (CompanionTab) -> Boolean): List<CompanionTab> =
-    tabs.filter { it.id != current.id && it.group == current.group && eligible(it) }
-        .groupBy(CompanionTab::id).values.mapNotNull { it.singleOrNull() }
+    tabs.groupBy(CompanionTab::id).values.mapNotNull { it.singleOrNull() }
+        .filter { it.id != current.id && it.group == current.group && eligible(it) }
 
 /** Read-only, local probes: no staged chip, relay call or upload is made by opening the menu. */
 internal fun probeCompanionAddItems(
