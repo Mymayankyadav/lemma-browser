@@ -282,8 +282,36 @@ internal abstract class LibraryScreen(
         ui.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(search.windowToken, 0)
     }
 
-    protected fun setSelectedCount(count: Int?) {
-        pageHeading.text = if (count == null) ui.getString(pageTitle) else ui.getString(R.string.library_selected, count)
+    protected fun setSelectedCount(count: Int?, title: CharSequence? = null) {
+        pageHeading.text = if (count == null) title ?: ui.getString(pageTitle) else ui.getString(R.string.library_selected, count)
+    }
+
+    /** The count and outlined action above the persistent library search. */
+    protected fun libraryHeader(count: TextView, button: Button) {
+        if (!v12) return
+        count.v12Text(palette.muted, 14f)
+        button.v12Button(palette, V12ButtonKind.OUTLINED)
+        controls.addView(LinearLayout(ui).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(4))
+            addView(count, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                marginEnd = ui.dp(8)
+            })
+            addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        })
+    }
+
+    protected fun savedPages(count: Int): String =
+        ui.resources.getQuantityString(R.plurals.library_saved_pages, count, count)
+
+    protected fun Button.headerGlyph(icon: V12Icon?) {
+        val glyph = icon?.let {
+            org.lemma.browser.shell.chrome.V12IconDrawable(ui, it, palette.text, ui.dp(18)).apply {
+                setBounds(0, 0, intrinsicWidth, intrinsicHeight)
+            }
+        }
+        setCompoundDrawablesRelative(glyph, null, null, null)
+        compoundDrawablePadding = ui.dp(8)
     }
 
     protected fun showNotice(label: Int, undoAction: (() -> Unit)? = null) = showNotice(ui.getString(label), undoAction)
