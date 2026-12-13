@@ -29,6 +29,7 @@ internal class HistoryScreen(
 ) : LibraryListScreen(activity, R.string.history_visits, R.string.history_search_visits) {
     override val rowIcon: V12Icon get() = V12Icon.GLOBE
     override val inlineSearch: Boolean get() = true
+    var openNewTab: (() -> Unit)? = null
 
     private data class Section(val title: String, val rows: List<HistoryEntry>)
 
@@ -233,7 +234,10 @@ internal class HistoryScreen(
                 section.rows.mapTo(this, ::historyRow)
             }
         }
-        display(rows, if (query.isEmpty()) R.string.library_history_empty else R.string.library_no_matches, scrollToTop)
+        display(rows, if (query.isEmpty()) R.string.library_history_empty else R.string.library_no_matches, scrollToTop,
+            emptyAction = if (v12 && query.isEmpty()) openNewTab?.let { callback ->
+                action(R.string.b47h_open_new_tab) { dismiss(); callback() }
+            } else null)
     }
 
     private fun historyRow(row: HistoryEntry): LibraryRow.Item {
