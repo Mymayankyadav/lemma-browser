@@ -22,7 +22,7 @@ import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import kotlin.math.roundToInt
 
-/** The v8 media surround is dark in both themes; the page retains its own media controls. */
+/** The media retains its own player; v12 gives its surrounding focus bar the active browser palette. */
 internal class BrowserFullscreenControls(
     context: Context,
     private val colors: LemmaColors,
@@ -30,6 +30,7 @@ internal class BrowserFullscreenControls(
     onExit: () -> Unit,
     onPip: (() -> Unit)?,
     onRotate: () -> Unit,
+    origin: CharSequence? = null,
 ) : FrameLayout(context) {
     private val v12 = BrowserChromePreferences(context).v12Look
     private val palette = V12Tokens.palette(context)
@@ -73,20 +74,35 @@ internal class BrowserFullscreenControls(
         }
         val top = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            val inset = if (v12) (topHeight - 48) / 2 else 8
+            setPadding(dp(16), dp(inset), dp(16), dp(inset))
             setBackgroundColor(if (v12) palette.page else BACKGROUND)
             if (v12) addView(exit, LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(TextView(context).apply {
+            if (v12) {
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    addView(TextView(context).apply {
+                        text = title
+                        v12Text(palette.text, if (topHeight == 56) 15f else 17f, 650)
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                    if (!origin.isNullOrBlank()) addView(TextView(context).apply {
+                        text = origin
+                        v12Text(palette.muted, 12f)
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            } else addView(TextView(context).apply {
                 text = title
                 setTextColor(INK)
                 textSize = 16f
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
-                if (v12) {
-                    v12Text(palette.text, if (topHeight == 56) 15f else 17f, 650)
-                    gravity = Gravity.CENTER
-                    maxLines = 1
-                }
             }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             if (v12) addView(View(context), LinearLayout.LayoutParams(dp(48), dp(48)))
             else addView(exit, LinearLayout.LayoutParams(dp(48), dp(48)))
