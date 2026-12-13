@@ -237,6 +237,7 @@ internal data class CompanionMessage(
     val linkTabs: List<CompanionTab> = emptyList(),
     val askAttachment: CompanionAttachment? = null,
     val drawingPreview: ByteArray? = null,
+    val attachmentLabels: Map<CompanionChip, String> = emptyMap(),
 )
 
 internal data class CompanionAnswerRoute(

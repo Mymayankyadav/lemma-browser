@@ -865,6 +865,7 @@ class CompanionBrowser private constructor(
         val draftRevision = thread.draftRevision
         val drafts = chips.values.flatten()
         val labels = chips.keys.toList()
+        val attachmentLabels = if (v12Look) sentAttachmentLabels(activity, chips) else emptyMap()
         val attached = localDrafts.attachment(thread.presence.current(Instant.now()))
         val stamp = generation
         val topic = thread.topic
@@ -917,7 +918,8 @@ class CompanionBrowser private constructor(
             if (topic != thread.topic) return@whenCompleteAsync
             if (failure == null) {
                 thread.messages.add(CompanionMessage(question = question, page = page, chips = labels,
-                    drawingPreview = if (v12Look) sentDrawingPreview(drafts) else null))
+                    drawingPreview = if (v12Look) sentDrawingPreview(drafts) else null,
+                    attachmentLabels = attachmentLabels))
                 if (thread.draftRevision == draftRevision) thread.draft = ""
                 if (sent is SendResult.HandOff) {
                     thread.pendingLaunches[page] = sent.turn
@@ -1415,23 +1417,31 @@ class CompanionBrowser private constructor(
         if (BrowserChromePreferences(activity).v12Look) {
             val page = tab ?: return
             val context = MenuContext(MenuTarget.PAGE, false, url = page.address, title = page.title)
+            fun current(): Boolean {
+                syncPage(refreshGroups = true)
+                return !closed && expanded && tab == page && access.refusal(page) == null
+            }
             val entries = buildList<Pair<String, () -> Unit>> {
-                add(activity.getString(R.string.companion_topic) to { newTopic() })
+                add(activity.getString(R.string.companion_topic) to { if (current()) newTopic() })
                 add(activity.getString(R.string.b47e_hand_off) to {
-                    stopGroup(page.group)
-                    refreshHeader()
-                    reopenTurn()
+                    if (current()) {
+                        stopGroup(page.group)
+                        refreshHeader()
+                        reopenTurn()
+                    }
                 })
                 if (browser.menuRegistry.isAvailable(MenuIds.History, context)) {
                     add(activity.getString(R.string.b47e_history) to {
-                        hide()
-                        browser.menuRegistry.perform(MenuIds.History, context)
+                        if (current()) {
+                            hide()
+                            browser.menuRegistry.perform(MenuIds.History, context)
+                        }
                         Unit
                     })
                 }
                 if (browser.menuRegistry.isAvailable(MenuIds.WhatClaudeSaw, context)) {
                     add(activity.getString(R.string.b47e_what_claude_saw) to {
-                        browser.menuRegistry.perform(MenuIds.WhatClaudeSaw, context)
+                        if (current()) browser.menuRegistry.perform(MenuIds.WhatClaudeSaw, context)
                         Unit
                     })
                 }

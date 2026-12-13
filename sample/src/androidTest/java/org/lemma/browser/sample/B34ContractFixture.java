@@ -4,6 +4,17 @@ package org.lemma.browser.sample;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.view.ViewGroup;
+import android.widget.Switch;
+import java.lang.reflect.Proxy;
+import java.util.Map;
+import org.lemma.browser.shell.R;
+import org.lemma.browser.shell.companion.CompanionChip;
+import org.lemma.browser.shell.companion.CompanionHeaderKt;
+import org.lemma.browser.shell.companion.CompanionLink;
+import org.lemma.browser.shell.companion.CompanionMessage;
+import org.lemma.browser.shell.companion.CompanionPanel;
+import org.lemma.browser.shell.companion.CompanionReference;
+import org.lemma.browser.shell.companion.CompanionSay;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function0;
 import kotlin.jvm.functions.Function1;
@@ -94,6 +105,59 @@ final class B34ContractFixture {
 
     static void refreshQuestionCard(ViewGroup card) {
         ((CompanionAskCard) card).refresh();
+    }
+
+    static ViewGroup conversationPanel(Context context, Function1<String, Unit> action) {
+        var actions = (CompanionPanel.Actions) Proxy.newProxyInstance(
+            CompanionPanel.Actions.class.getClassLoader(), new Class<?>[] { CompanionPanel.Actions.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "canOpenLink" -> "lecture-2".equals(((CompanionLink) args[1]).getTabRef());
+                case "canAnswer" -> true;
+                case "answered" -> false;
+                case "reveal" -> action.invoke("reference:" + ((CompanionReference) args[1]).getElementId());
+                case "openLink" -> action.invoke("link:" + ((CompanionLink) args[1]).getTabRef());
+                case "answerAsk" -> action.invoke("reply:" + args[1]);
+                case "expand", "stop", "menu", "keep" -> action.invoke(method.getName());
+                default -> null;
+            });
+        return new CompanionPanel(context, actions);
+    }
+
+    static void conversationHeader(ViewGroup view, boolean listening) {
+        var panel = (CompanionPanel) view;
+        var context = panel.getContext();
+        var label = listening ? context.getString(R.string.companion_listening, 12) :
+            context.getString(R.string.companion_handoff);
+        panel.state(label, listening, true, true, true, false, true, listening, null);
+        panel.groupSummary("Study group", 2);
+    }
+
+    static void conversationContent(ViewGroup view, CompanionAsk ask, byte[] preview) {
+        var panel = (CompanionPanel) view;
+        var page = new CompanionTab("lesson-tab", "study-group", "https://reference.fixture.invalid/lesson", "Plans");
+        var other = new CompanionTab("lecture-2", "study-group", "https://reference.fixture.invalid/lecture", "Lecture 7");
+        var owner = new CompanionMessage("Compare plans", null, page,
+            List.of(CompanionChip.WHOLE_PAGE, CompanionChip.ANOTHER_TAB, CompanionChip.DRAWING), Map.of(), null,
+            List.of(), null, preview, Map.of(CompanionChip.ANOTHER_TAB, "Lecture 7"));
+        var answer = new CompanionSay("Annual plan costs less [1].",
+            List.of(new CompanionReference(1, "pm:plans", "Plans table")),
+            List.of(new CompanionLink("Tab 2 · Lecture 7", "lecture-2", null, null),
+                new CompanionLink("Invalid link", "missing", null, null)), ask);
+        var response = new CompanionMessage(null, answer, page, List.of(), Map.of("pm:plans", page), null,
+            List.of(page, other), null, null, Map.of());
+        panel.messages(List.of(owner, response), false, false);
+    }
+
+    static void conversationEmpty(ViewGroup view) {
+        ((CompanionPanel) view).messages(List.of(), false, false);
+    }
+
+    static void conversationPeek(ViewGroup view, boolean peek) {
+        ((CompanionPanel) view).resize(peek);
+    }
+
+    static Switch conversationKeepSwitch(Context context, boolean listening, boolean enabled, Function1<Boolean, Unit> change) {
+        return CompanionHeaderKt.companionKeepSwitch(context, V12Tokens.INSTANCE.palette(context), listening, enabled, change);
     }
 
     static void conversationDecoder() throws Exception {

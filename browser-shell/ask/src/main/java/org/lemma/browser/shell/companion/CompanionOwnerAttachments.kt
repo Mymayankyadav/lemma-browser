@@ -12,6 +12,21 @@ import org.lemma.browser.shell.chrome.V12Palette
 import org.lemma.browser.shell.chrome.v12Chip
 import java.io.ByteArrayOutputStream
 
+/** Use the already-sanitized capture labels, not URL or page content as a chip title. */
+internal fun sentAttachmentLabels(context: Context, staged: Map<CompanionChip, List<CaptureDraft>>): Map<CompanionChip, String> =
+    staged.mapNotNull { (chip, drafts) ->
+        val draft = drafts.singleOrNull() ?: return@mapNotNull null
+        val name = when (chip) {
+            CompanionChip.ANOTHER_TAB -> draft.safeTitle
+            CompanionChip.ELEMENT -> draft.elementNames.values.firstOrNull().orEmpty()
+            CompanionChip.DRAWING -> draft.drawing?.attachment?.let {
+                context.getString(R.string.b47e_drawing_detail, it.markCount, it.elements.size)
+            }.orEmpty()
+            else -> ""
+        }.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }.limitCharacters(80)
+        name.takeIf(String::isNotBlank)?.let { chip to it }
+    }.toMap()
+
 /** Store a small copy of the already-redacted drawing, never a fresh screenshot or the underlying draft. */
 internal fun sentDrawingPreview(drafts: List<CaptureDraft>): ByteArray? {
     val bytes = drafts.firstOrNull { it.drawing != null }?.jpeg?.bytes ?: return null
@@ -39,7 +54,8 @@ internal fun ownerAttachmentChips(context: Context, palette: V12Palette, message
                 }, LinearLayout.LayoutParams(context.dp(48), context.dp(48)))
             }
             row.addView(TextView(context).apply {
-                setText(if (chip == CompanionChip.WHOLE_PAGE) R.string.b47e_this_page else chip.label())
+                text = message.attachmentLabels[chip] ?: context.getString(
+                    if (chip == CompanionChip.WHOLE_PAGE) R.string.b47e_this_page else chip.label())
                 v12Chip(palette, on = true)
             })
             addView(row)

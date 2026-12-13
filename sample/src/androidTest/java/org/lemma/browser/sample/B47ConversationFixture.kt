@@ -2,6 +2,12 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.widget.ImageView
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import java.io.ByteArrayOutputStream
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -54,6 +60,76 @@ object B47ConversationFixture {
             check(replies == listOf("Third"))
             check(visible(peek).filterIsInstance<Button>().isEmpty())
             check(visible(peek).filterIsInstance<TextView>().any { it.text.toString() == context.getString(R.string.b47e_not_answered) })
+            walkPanels(test)
         }
+    }
+    /** Walk 14 header/body, 16 question-only peek, 25 rendered turns; both palettes and panel orientations. */
+    private fun walkPanels(test: Instrumentation) {
+        val base = test.targetContext
+        val preferences = BrowserChromePreferences(base)
+        val old = preferences.v12Look
+        preferences.v12Look = true
+        try {
+            for (night in listOf(false, true)) for (tablet in listOf(false, true)) {
+                val config = Configuration(base.resources.configuration).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                        if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+                    smallestScreenWidthDp = if (tablet) 800 else 390
+                }
+                val context = base.createConfigurationContext(config)
+                val events = mutableListOf<String>()
+                val panel = B34ContractFixture.conversationPanel(context) { events.add(it) }
+                fun visible(root: View = panel): List<View> =
+                    if (root.visibility != View.VISIBLE) emptyList() else listOf(root) +
+                        if (root is ViewGroup) (0 until root.childCount).flatMap { visible(root.getChildAt(it)) } else emptyList()
+                fun has(text: String) = visible().filterIsInstance<TextView>().any { it.text.toString() == text }
+                fun button(text: String) = visible().filterIsInstance<Button>().single { it.text.toString() == text }
+                B34ContractFixture.conversationEmpty(panel)
+                B34ContractFixture.conversationHeader(panel, false)
+                check(has(context.getString(R.string.companion_handoff)))
+                check(has(context.getString(R.string.b47e_group_tabs, "Study group", 2)))
+                check(has(context.getString(R.string.b47e_visible_handoff)))
+                check(!has(context.getString(R.string.companion_keep)))
+                val off = B34ContractFixture.conversationKeepSwitch(context, false, true) { events.add("keep:$it") }
+                check(!off.isChecked && off.performClick())
+                check(events.last() == "keep:true")
+                val on = B34ContractFixture.conversationKeepSwitch(context, true, true) { events.add("keep:$it") }
+                check(on.isChecked && on.performClick())
+                check(events.last() == "keep:false")
+                B34ContractFixture.conversationHeader(panel, true)
+                check(has(context.getString(R.string.companion_listening, 12)))
+                check(has(context.getString(R.string.b47e_visible_listening)))
+                check(button(context.getString(R.string.companion_stop)).performClick())
+                check(events.last() == "stop")
+                val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+                val preview = ByteArrayOutputStream().use {
+                    try { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it)); it.toByteArray() }
+                    finally { bitmap.recycle() }
+                }
+                B34ContractFixture.conversationContent(panel, null, preview)
+                check(!has(context.getString(R.string.b47e_visible_listening)))
+                check(has("Compare plans") && has("Annual plan costs less [1]."))
+                check(has(context.getString(R.string.b47e_this_page)) && has("Lecture 7"))
+                check(visible().filterIsInstance<ImageView>().any {
+                    it.contentDescription == context.getString(R.string.b35_drawing_thumbnail) && it.drawable != null
+                })
+                check(has(context.getString(R.string.companion_reference, 1, "Plans table")))
+                check(button(context.getString(R.string.companion_show)).performClick())
+                check(events.last() == "reference:pm:plans")
+                check(!has("Invalid link"))
+                check(button("Tab 2 · Lecture 7").performClick())
+                check(events.last() == "link:lecture-2")
+                val ask = CompanionAsk("walk-16", "Which lecture?", listOf("One", "Two"), true, Instant.now().plusSeconds(120))
+                B34ContractFixture.conversationContent(panel, ask, preview)
+                B34ContractFixture.conversationPeek(panel, true)
+                check(has("Which lecture?") && has("One") && has("Two"))
+                check(!has("Compare plans") && !has("Annual plan costs less [1]."))
+                check(visible().filterIsInstance<EditText>().isEmpty())
+                check(button("One").performClick())
+                check(events.last() == "reply:One")
+                B34ContractFixture.conversationPeek(panel, false)
+                check(has("Compare plans") && has("Which lecture?"))
+            }
+        } finally { preferences.v12Look = old }
     }
 }
