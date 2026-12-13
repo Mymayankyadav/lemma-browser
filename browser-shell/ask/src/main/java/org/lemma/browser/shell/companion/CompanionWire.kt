@@ -124,10 +124,12 @@ internal object CompanionWire {
     }
 
     @JvmOverloads
-    fun ownerMessage(question: String, captures: List<UUID>, tabs: List<CompanionTurnTab>? = null): String {
+    fun ownerMessage(question: String, captures: List<UUID>, tabs: List<CompanionTurnTab>? = null,
+                     answerTo: String? = null): String {
         require(validQuestion(question) && captures.size <= COMPANION_MAX_ATTACHMENTS)
         val payload = JSONObject().put("text", question).put("capture_ids", JSONArray(captures.map(UUID::toString)))
         tabs?.let { payload.put("tabs", wireTabs(it)) }
+        answerTo?.let { require(validTabRef(it)); payload.put("answer_to", it) }
         require(jsonbBytes(payload) <= 8_192)
         return JSONObject().put("kind", "owner_message").put("payload", payload).toString()
     }
@@ -187,8 +189,40 @@ internal object CompanionWire {
         return CompanionSay(text, refs.orEmpty(), links.orEmpty())
     }
 
-    private fun readLink(value: JSONObject): CompanionLink? {
-        if (!value.fields(setOf("label"), setOf("tab_ref", "url", "seek_seconds"))) return null
+    /** R20 accepts forward-compatible conversation data without changing the legacy decoder. */
+    fun readConversationSay(value: JSONObject): CompanionSay? {
+        if (value.opt("kind") != "say") return null
+        val text = value.string("text")?.takeIf { it.characters() <= 4_000 } ?: return null
+        val ask = value.optJSONObject("ask_owner")?.let(::readAsk)
+        if (text.isBlank() && ask == null) return null
+        val raw = value.optJSONArray("refs")
+        val refs = (0 until (raw?.length() ?: 0)).mapNotNull { index ->
+            val reference = raw?.optJSONObject(index) ?: return@mapNotNull null
+            val n = reference.integer("n")?.takeIf { it > 0 } ?: return@mapNotNull null
+            val id = reference.string("element_id")?.takeIf(elementId::matches) ?: return@mapNotNull null
+            val quote = if (reference.has("quote")) reference.string("quote")?.takeIf { it.characters() <= 200 }
+                ?: return@mapNotNull null else null
+            CompanionReference(n, id, quote)
+        }
+        val rawLinks = value.optJSONArray("links")
+        val links = (0 until (rawLinks?.length() ?: 0)).mapNotNull { index ->
+            rawLinks?.optJSONObject(index)?.let { readLink(it, tolerant = true) }
+        }
+        return CompanionSay(text, refs, links, ask)
+    }
+
+    private fun readAsk(value: JSONObject): CompanionAsk? {
+        val id = value.string("id") ?: return null
+        val question = value.string("question") ?: return null
+        val choices = value.optJSONArray("choices")?.strings() ?: return null
+        val allowText = value.opt("allow_text") as? Boolean ?: return null
+        val expiry = value.string("expires_at")?.let { runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull() }
+            ?: return null
+        return CompanionAsk.validated(id, question, choices, allowText, expiry)
+    }
+
+    private fun readLink(value: JSONObject, tolerant: Boolean = false): CompanionLink? {
+        if (!tolerant && !value.fields(setOf("label"), setOf("tab_ref", "url", "seek_seconds"))) return null
         val label = value.string("label") ?: return null
         val tabRef = if (value.has("tab_ref")) value.string("tab_ref") ?: return null else null
         val url = if (value.has("url")) value.string("url") ?: return null else null
