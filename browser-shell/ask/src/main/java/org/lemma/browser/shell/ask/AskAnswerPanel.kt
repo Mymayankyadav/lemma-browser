@@ -8,10 +8,15 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.TextWatcher
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -20,12 +25,15 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Palette
 import org.lemma.browser.shell.chrome.V12Size
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Button
 import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.v12IconButton
 import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.features.BrowserContentOverlay
+import org.lemma.browser.shell.features.browserContentViewport
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.webAddress
 
@@ -37,6 +45,8 @@ internal class AskAnswerPanel(activity: Activity, private val openSource: (Strin
     private val surface = v12?.surface ?: if (dark) 0xff272c31.toInt() else 0xfff6f5f1.toInt()
     private val chip = v12?.sunken ?: if (dark) 0xff383f44.toInt() else 0xffe7ecee.toInt()
     private val border = v12?.hairline ?: if (dark) 0xff4e585f.toInt() else 0xffced8dc.toInt()
+    private val pageTitle = TextView(activity)
+    private val question = line(16f).apply { visibility = View.GONE }
     private val title = line(if (v12 != null) 26f else 21f).apply { typeface = Typeface.create("serif", Typeface.BOLD) }
     private val body = line(if (v12 != null) 16f else 15f).apply {
         setTextIsSelectable(true)
@@ -70,7 +80,7 @@ internal class AskAnswerPanel(activity: Activity, private val openSource: (Strin
                     LayoutParams(dp(48), dp(48)))
                 addView(LinearLayout(activity).apply {
                     orientation = VERTICAL
-                    addView(TextView(context).apply {
+                    addView(pageTitle.apply {
                         setText(R.string.b47i_attached_chat)
                         v12Text(palette.text, if (wide) 20f else 17f, 600)
                     })
@@ -82,6 +92,13 @@ internal class AskAnswerPanel(activity: Activity, private val openSource: (Strin
             }
             addView(header)
             addView(v12Hairline(activity, palette), LayoutParams(LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
+            val questionInset = dp(if (wide) 32 else 16)
+            addView(question.apply {
+                gravity = Gravity.END
+                setPadding(dp(32), dp(12), dp(8), dp(12))
+            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                setMargins(questionInset, dp(8), questionInset, 0)
+            })
             LinearLayout(activity).apply {
                 orientation = VERTICAL
                 background = rounded(palette.surface, 12, palette.border)
@@ -99,7 +116,7 @@ internal class AskAnswerPanel(activity: Activity, private val openSource: (Strin
         card.addView(title)
         card.addView(object : ScrollView(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val maximum = (resources.displayMetrics.heightPixels * if (v12 != null) 0.40 else 0.24).toInt().coerceAtLeast(dp(48))
+                val maximum = (resources.displayMetrics.heightPixels * (if (v12 != null) 0.40 else 0.24)).toInt().coerceAtLeast(dp(48))
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maximum, MeasureSpec.AT_MOST))
             }
         }.apply {
@@ -131,6 +148,8 @@ internal class AskAnswerPanel(activity: Activity, private val openSource: (Strin
 
     fun showStatus(label: Int) {
         title.visibility = View.GONE
+        question.visibility = View.GONE
+        if (v12 != null) pageTitle.setText(R.string.b47i_attached_chat)
         body.setText(label)
         sourceScroll.visibility = View.GONE
         pin.visibility = View.GONE
@@ -138,7 +157,13 @@ internal class AskAnswerPanel(activity: Activity, private val openSource: (Strin
         visibility = View.VISIBLE
     }
 
-    fun show(answer: AskSayAnswer, pinned: Boolean, onPin: () -> Unit) {
+    fun show(answer: AskSayAnswer, pinned: Boolean, chatGpt: Boolean = false,
+        ownerQuestion: CharSequence? = null, onPin: () -> Unit) {
+        if (v12 != null) {
+            pageTitle.setText(if (chatGpt) R.string.b47i_chatgpt_answer else R.string.b47i_attached_chat)
+            question.text = ownerQuestion
+            question.visibility = if (ownerQuestion.isNullOrBlank()) View.GONE else View.VISIBLE
+        }
         title.text = answer.title?.takeIf(String::isNotBlank) ?: context.getString(R.string.ask_answer_title)
         title.visibility = View.VISIBLE
         body.text = answer.say
@@ -182,6 +207,8 @@ internal class AskAnswerPanel(activity: Activity, private val openSource: (Strin
     fun hide() {
         visibility = View.GONE
         title.text = ""
+        question.text = ""
+        question.visibility = View.GONE
         body.text = ""
         sources.removeAllViews()
         pin.setOnClickListener(null)
@@ -206,5 +233,215 @@ internal class AskAnswerPanel(activity: Activity, private val openSource: (Strin
         setColor(color)
         cornerRadius = dp(radius).toFloat()
         setStroke(dp(1), stroke)
+    }
+}
+
+/**
+ * B47I pinned-answer content page. The attachment owner supplies the current snapshot and existing
+ * Ask/open/unpin actions. This view neither stores an answer nor guesses its provider.
+ * Mount only while v12Look is on; the caller owns the asynchronous store and refreshes via render().
+ */
+internal class V12PinnedAnswersPage(
+    private val activity: Activity,
+    private val onAsk: () -> Unit,
+    private val onOpen: (AskSayAnswer) -> Unit,
+    private val onUnpin: (AskSayAnswer) -> Unit,
+    private val onDismiss: () -> Unit,
+) {
+    private val palette = V12Tokens.palette(activity)
+    private val wide = activity.resources.configuration.screenWidthDp > 700
+    private val overlay = BrowserContentOverlay(activity, onBack = ::dismiss, onDismiss = onDismiss)
+    private val content = column()
+    private val rows = column()
+    private var answers: List<AskSayAnswer> = emptyList()
+    private var search: EditText? = null
+
+    fun show(initial: List<AskSayAnswer>, justPinned: Boolean = false): Boolean {
+        if (!BrowserChromePreferences(activity).v12Look) return false
+        val viewport = browserContentViewport(activity) ?: return false
+        overlay.setBackgroundColor(palette.page)
+        overlay.addView(column().apply {
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = px(if (wide) V12Size.FOCUS_BAR_WIDE else V12Size.FOCUS_BAR_PHONE)
+                setPaddingRelative(px(if (wide) 24 else 8), 0, px(8), 0)
+                addView(v12IconButton(activity, palette, V12Icon.BACK, activity.getText(R.string.b47i_back_browser)) {
+                    dismiss()
+                }, LinearLayout.LayoutParams(px(48), px(48)))
+                addView(column().apply {
+                    addView(label(activity.getText(R.string.ask_pinned_answers), if (wide) 20f else 17f, 600))
+                    addView(label(activity.getText(R.string.b43_library_parent), 12f, color = palette.muted))
+                }, LinearLayout.LayoutParams(0, WRAP, 1f))
+            })
+            addView(v12Hairline(activity, palette), LinearLayout.LayoutParams(MATCH, px(1).coerceAtLeast(1)))
+            addView(ScrollView(activity).apply {
+                isFillViewport = true
+                addView(content)
+            }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        }, FrameLayout.LayoutParams(MATCH, MATCH))
+        render(initial, justPinned)
+        overlay.showIn(viewport)
+        return true
+    }
+
+    fun dismiss() = overlay.dismiss()
+
+    /** Re-render after a successful store operation; preserve an active search where possible. */
+    fun render(snapshot: List<AskSayAnswer>, justPinned: Boolean = false) {
+        val query = search?.text?.toString().orEmpty()
+        search = null
+        answers = snapshot
+        content.removeAllViews()
+        val inset = px(if (wide) 32 else 16)
+        content.setPadding(inset, inset, inset, px(32))
+        if (snapshot.isEmpty()) {
+            content.addView(ImageView(activity).apply {
+                setImageResource(R.drawable.b47i_pins_empty)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(MATCH, px(if (wide) 160 else 144)))
+            content.place(column().apply {
+                background = shape(palette.surface, 16, palette.border)
+                setPadding(px(16), px(16), px(16), px(16))
+                place(label(activity.getText(R.string.b47i_pins_empty_title), 18f, 600))
+                place(label(activity.getText(R.string.b47i_pins_empty_body), 14f, color = palette.muted), 6)
+                place(action(R.string.b47i_ask_page, primary = true, icon = V12Icon.ASK, click = onAsk), 16, WRAP)
+            }, if (wide) 32 else 16)
+            return
+        }
+        val intro = label(activity.getText(R.string.b47i_pins_intro), 14f, color = palette.muted)
+        val ask = action(R.string.b47i_ask_question, icon = V12Icon.ASK, click = onAsk)
+        if (wide) content.place(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(intro, LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(ask)
+        }) else {
+            content.place(intro)
+            content.place(ask, 8, WRAP)
+        }
+        if (justPinned) content.place(label(activity.getText(R.string.b47i_answer_pinned), 14f, color = palette.muted).apply {
+            background = shape(palette.sunken, 12)
+            setPadding(px(14), px(12), px(14), px(12))
+            glyph(V12Icon.CHECK, palette.accent)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }, 20)
+        val field = EditText(activity).apply {
+            setSingleLine(true)
+            hint = activity.getText(R.string.b47i_pins_search)
+            v12Text(palette.text, 16f)
+            setHintTextColor(palette.muted)
+            minimumHeight = px(52)
+            background = shape(palette.surface, 12, palette.border)
+            setPaddingRelative(px(14), 0, px(14), 0)
+            glyph(V12Icon.SEARCH, palette.muted)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setText(query)
+        }
+        search = field
+        content.place(field, 20)
+        // The reusable list container may still be parented by an earlier render.
+        (rows.parent as? LinearLayout)?.removeView(rows)
+        rows.background = shape(palette.surface, 16, palette.border)
+        content.place(rows, 20)
+        field.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = showRows(s?.toString().orEmpty())
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        showRows(query)
+    }
+
+    private fun showRows(query: String) {
+        rows.removeAllViews()
+        val visible = answers.filter { answer ->
+            query.isBlank() || answer.title.orEmpty().contains(query, ignoreCase = true) ||
+                answer.say.contains(query, ignoreCase = true) ||
+                answer.sources.any { it.label.contains(query, ignoreCase = true) }
+        }
+        if (visible.isEmpty()) {
+            rows.place(label(activity.getText(R.string.b47i_pins_no_match), 14f, color = palette.muted).apply {
+                setPadding(px(16), px(16), px(16), px(16))
+            })
+        }
+        visible.forEachIndexed { index, answer ->
+            if (index != 0) rows.addView(v12Hairline(activity, palette),
+                LinearLayout.LayoutParams(MATCH, px(1).coerceAtLeast(1)))
+            val title = answer.title?.takeIf(String::isNotBlank) ?: answer.say.take(90)
+            rows.place(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = px(56)
+                setPaddingRelative(px(12), px(8), px(4), px(8))
+                addView(LinearLayout(activity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = px(48)
+                    isFocusable = true
+                    setOnClickListener { onOpen(answer) }
+                    addView(ImageView(activity).apply {
+                        background = shape(palette.accentSoft, 10)
+                        setImageDrawable(V12IconDrawable(activity, V12Icon.BOOKMARK, palette.accent, px(18)))
+                        scaleType = ImageView.ScaleType.CENTER
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LinearLayout.LayoutParams(px(36), px(36)))
+                    addView(column().apply {
+                        setPaddingRelative(px(12), 0, px(8), 0)
+                        place(label(title, 16f, 600))
+                        val sources = answer.sources.joinToString(" · ") { it.label }
+                        if (sources.isNotBlank()) place(label(sources, 12f, color = palette.tertiary).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        }, 2)
+                        if (!answer.title.isNullOrBlank()) place(label(answer.say, 14f, color = palette.muted).apply {
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                        }, 2)
+                    }, LinearLayout.LayoutParams(0, WRAP, 1f))
+                }, LinearLayout.LayoutParams(0, WRAP, 1f))
+                addView(v12IconButton(activity, palette, V12Icon.CLOSE,
+                    activity.getString(R.string.b47i_unpin_named, title), color = palette.muted) {
+                    onUnpin(answer)
+                }, LinearLayout.LayoutParams(px(48), px(48)))
+            })
+        }
+    }
+
+    private fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun label(text: CharSequence, sp: Float, weight: Int = 400, color: Int = palette.text) =
+        TextView(activity).apply {
+            this.text = text
+            v12Text(color, sp, weight)
+        }
+
+    private fun action(res: Int, primary: Boolean = false, icon: V12Icon, click: () -> Unit) = Button(activity).apply {
+        setText(res)
+        v12Button(palette, if (primary) V12ButtonKind.PRIMARY else V12ButtonKind.OUTLINED)
+        val fill = if (primary) palette.accent else palette.surface
+        background = shape(fill, 8, if (primary) fill else palette.border)
+        glyph(icon, if (primary) palette.onAccent else palette.text)
+        setOnClickListener { click() }
+    }
+
+    private fun TextView.glyph(icon: V12Icon, color: Int) {
+        val drawable = V12IconDrawable(activity, icon, color, px(16))
+        drawable.setBounds(0, 0, drawable.intrinsicWidth, drawable.intrinsicHeight)
+        setCompoundDrawablesRelative(drawable, null, null, null)
+        compoundDrawablePadding = px(8)
+    }
+
+    private fun LinearLayout.place(view: View, gap: Int = 0, width: Int = MATCH) {
+        addView(view, LinearLayout.LayoutParams(width, WRAP).apply { topMargin = px(gap) })
+    }
+
+    private fun px(value: Int) = (value * activity.resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun shape(fill: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = px(radius).toFloat()
+        stroke?.let { setStroke(px(1).coerceAtLeast(1), it) }
+    }
+
+    private companion object {
+        const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
+        const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
     }
 }
