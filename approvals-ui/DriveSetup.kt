@@ -2,8 +2,14 @@
 package org.lemma.browser.approvals
 
 import android.content.res.ColorStateList
+import android.graphics.Rect
+import android.os.Build
 import android.text.InputType
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -33,16 +39,51 @@ data class DriveSetupRequest(
 
 data class DriveSetupSelection(val preset: String, val minutes: Int, val historySearch: Boolean, val task: String)
 
-internal class DriveSetupPanel(val view: LinearLayout, val selection: () -> DriveSetupSelection)
+internal class DriveSetupPanel(
+    val view: LinearLayout,
+    val selection: () -> DriveSetupSelection,
+    private val editor: EditText,
+    private val v12: Boolean,
+) {
+    fun dismissKeyboard(): Boolean {
+        if (!v12 || !editor.setupImeVisible()) return false
+        hideSetupKeyboard(editor, view)
+        return true
+    }
+
+    fun hideKeyboardOutside(event: MotionEvent) {
+        if (!v12 || event.actionMasked != MotionEvent.ACTION_DOWN || !editor.setupImeVisible()) return
+        val position = IntArray(2).also(editor::getLocationOnScreen)
+        if (event.rawX < position[0] || event.rawX >= position[0] + editor.width ||
+            event.rawY < position[1] || event.rawY >= position[1] + editor.height
+        ) hideSetupKeyboard(editor, view)
+    }
+}
+
+private fun EditText.setupImeVisible(): Boolean {
+    val insets = rootWindowInsets ?: return false
+    if (Build.VERSION.SDK_INT >= 30) return insets.isVisible(WindowInsets.Type.ime())
+    val visible = Rect()
+    getWindowVisibleDisplayFrame(visible)
+    return rootView.height - visible.height() - insets.stableInsetTop - insets.stableInsetBottom >
+        100 * resources.displayMetrics.density
+}
+
+private fun hideSetupKeyboard(editor: EditText, layout: LinearLayout) {
+    editor.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(editor.windowToken, 0)
+    editor.clearFocus()
+    layout.requestFocus()
+}
 
 internal fun DriveChrome.createDriveSetup(
     request: DriveSetupRequest,
     draft: DriveSetupSelection,
+    v12: Boolean = false,
     start: (DriveSetupSelection) -> Unit,
 ): DriveSetupPanel {
     var preset = request.presets.first { it.id == draft.preset }
     var duration = draft.minutes
-    val layout = panel()
+    val layout = panel().apply { if (v12) isFocusableInTouchMode = true }
     layout.addView(label("${request.client} asks to drive your browser", LemmaTokens.Type.caption, palette.trustAi, bold = true))
     layout.addView(label("Let ${request.client} drive", LemmaTokens.Type.headline, palette.textPrimary).apply {
         typeface = context.resources.getFont(R.font.lemma_drive_display_medium)
@@ -50,7 +91,25 @@ internal fun DriveChrome.createDriveSetup(
     layout.addView(label("Task · in your words", LemmaTokens.Type.supporting, palette.textSecondary).apply {
         setPadding(0, dp(12), 0, dp(6))
     })
-    val task = EditText(context).apply {
+    val task = object : EditText(context) {
+        private var handlingBack = false
+
+        override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+            if (v12 && keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    handlingBack = setupImeVisible()
+                }
+                if (handlingBack) {
+                    if (event.action == KeyEvent.ACTION_UP) {
+                        handlingBack = false
+                        if (!event.isCanceled) hideSetupKeyboard(this, layout)
+                    }
+                    return true
+                }
+            }
+            return super.onKeyPreIme(keyCode, event)
+        }
+    }.apply {
         hint = "Your task"
         contentDescription = "Task · in your words"
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -156,5 +215,5 @@ internal fun DriveChrome.createDriveSetup(
     layout.addView(label("Touch the page at any time to take over.", LemmaTokens.Type.caption, palette.textSecondary).apply {
         setPadding(0, dp(8), 0, 0)
     })
-    return DriveSetupPanel(layout, ::selection)
+    return DriveSetupPanel(layout, ::selection, task, v12)
 }
