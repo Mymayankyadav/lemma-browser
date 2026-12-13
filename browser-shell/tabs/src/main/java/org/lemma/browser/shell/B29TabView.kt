@@ -68,6 +68,7 @@ import org.lemma.browser.shell.chrome.ChromeScroll
 import org.lemma.browser.shell.chrome.GeckoChromeSession
 import org.lemma.browser.shell.chrome.NavigationState
 import org.lemma.browser.shell.chrome.ToolbarState
+import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.browserDisplayAddress
 import org.lemma.browser.shell.chrome.browserErrorPage
 import org.lemma.browser.shell.chrome.dp
@@ -268,7 +269,7 @@ class ManualTabView private constructor(
         orientation = VERTICAL
         if (privateLocked) visibility = INVISIBLE
     }
-    private val switcher = TabSwitcher(activity, privateMode, preferences, tabs, SwitcherHost())
+    private val switcher = TabSwitcher(activity, privateMode, preferences, tabs, SwitcherHost()).apply { onBack = { closeSwitcher() } }
     private val undoMessage = style.text("", color = style.snackInk).apply {
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         setPadding(style.dp(14), style.dp(8), style.dp(6), style.dp(8))
@@ -288,6 +289,20 @@ class ManualTabView private constructor(
         isHorizontalScrollBarEnabled = false
         addView(wideTabs)
     }
+    /**
+     * B43: where the rail's destinations go (today, study, calendar, life, progress). The host that can open a workspace
+     * route sets it; without one the rail leaves the browser for the workspace, as Back to workspace does.
+     */
+    var workspaceDestination: ((String) -> Unit)? = null
+
+    private val sidebar = V12TabletSidebar(
+        activity,
+        destination = { route -> workspaceDestination?.invoke(route) ?: leaveBrowser() },
+        perform = { id ->
+            val context = attached?.menuContext(MenuTarget.PAGE)
+            if (context != null) menuRegistry.perform(id, context) else if (id == MenuIds.BackToWorkspace) leaveBrowser()
+        },
+    ).apply { visibility = GONE }
     private val findSlot = FrameLayout(activity)
     private var findBar: FindBar? = null
     private var attached: Page? = null
@@ -575,7 +590,11 @@ class ManualTabView private constructor(
             addView(switcher, FrameParams(MATCH_PARENT, MATCH_PARENT))
             addView(omnibox.view, FrameParams(MATCH_PARENT, MATCH_PARENT))
         }
-        addView(panes, LayoutParams(MATCH_PARENT, 0, 1f))
+        addView(LinearLayout(activity).apply {
+            orientation = HORIZONTAL
+            addView(sidebar, LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+            addView(panes, LayoutParams(0, MATCH_PARENT, 1f))
+        }, LayoutParams(MATCH_PARENT, 0, 1f))
         addView(notices, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(undoBar, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             marginStart = style.dp(12)
@@ -680,8 +699,26 @@ class ManualTabView private constructor(
             slowLoad.layoutParams = slowParams
         }
         renderWideTabs(tabs.snapshot)
+        updateSidebar()
         if (fullscreenPage != null || pictureInPicture) updateChrome() else updateToolbar()
     }
+
+    /** B43: the tablet rail and library sidebar of the v12 frames; never with the earlier look, on a phone or in fullscreen. */
+    private fun updateSidebar() {
+        val show = wide && chromePreferences.v12Look && fullscreenPage == null && !pictureInPicture
+        sidebar.visibility = if (show) VISIBLE else GONE
+        if (!show) return
+        val actions = attached?.menuContext(MenuTarget.PAGE)?.let(menuRegistry::actions).orEmpty()
+        val all = if (actions.any { it.id == MenuIds.BackToWorkspace }) actions
+        else actions + MenuAction(MenuIds.BackToWorkspace, MenuGroup.WORKSPACE,
+            resources.getString(R.string.browser_back_to_workspace)) { leaveBrowser() }
+        val ids = all.map(MenuAction::id)
+        if (ids == sidebarIds) return
+        sidebarIds = ids
+        sidebar.setActions(all)
+    }
+
+    private var sidebarIds = emptyList<String>()
 
     private fun effectiveAddressPosition() = if (wide) AddressBarPosition.TOP else chromePreferences.addressBarPosition
 
@@ -882,6 +919,11 @@ class ManualTabView private constructor(
         val covered = switcherOpen || omnibox.isShowing
         browserChrome.importantForAccessibility = if (covered) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         else IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        // B43: the v12 focus bar and band are not under browserChrome; hide them from TalkBack while a layer covers them.
+        for (bar in listOf<View>(toolbar.top, toolbar.bottom)) {
+            bar.importantForAccessibility = if (covered) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            else IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
         browserChrome.importantForAutofill = if (covered || privateMode) IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         else IMPORTANT_FOR_AUTOFILL_AUTO
         if (switcherOpen) {
@@ -1772,6 +1814,13 @@ class ManualTabView private constructor(
                 addView(save)
                 addView(menuButton(activity, resources.getString(R.string.browser_media_close_controls), ::hideMediaControls))
             })
+            // B43: the v12 look draws these on the inverse card of the frames' snackbars, not on the lilac surface.
+            if (chromePreferences.v12Look) {
+                v12InverseCard()
+                (getChildAt(0) as LinearLayout).let { row ->
+                    for (i in 0 until row.childCount) (row.getChildAt(i) as? TextView)?.v12InverseCell(accent = i == 0)
+                }
+            }
         }
 
         fun refresh() {
@@ -1822,6 +1871,16 @@ class ManualTabView private constructor(
                 hideBookmarkSnackbar()
                 if (stamp.isCurrent()) editBookmark(stamp, saved)
             })
+            // B43: the frames' snackbar: the inverse card, its ink and the accent action.
+            if (chromePreferences.v12Look) {
+                v12InverseCard()
+                (getChildAt(0) as? TextView)?.let { message ->
+                    val colors = V12SelectionBar.colors(V12Sheet.night(activity))
+                    message.setTextColor(colors.text)
+                    message.textSize = V12SelectionBar.TEXT_SP
+                }
+                (getChildAt(1) as? TextView)?.v12InverseCell(accent = true)
+            }
         }
         val inset = menuDp(activity, 12)
         viewport.addView(snackbar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
@@ -2225,6 +2284,7 @@ class ManualTabView private constructor(
         val page = attached
         val address = page?.actionAddress
         val loading = page?.isLoading == true
+        updateSidebar()
         toolbar.render(
             ToolbarState(
                 address = page?.displayAddress,

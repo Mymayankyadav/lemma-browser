@@ -83,6 +83,15 @@ class V12SheetTest {
         assertEquals("New tab", title(null))
     }
 
+    @Test fun aPageThatNeverCommittedKeepsNoLoadingPageTitle() {
+        // The Loading page placeholder (a download, a blocked hand-off) never reaches the v12 focus bar.
+        fun title(title: String?, host: String?) =
+            v12FocusBarTitle(title, null, host, false, "Search results", "New tab", placeholder = "Loading page")
+        assertEquals("10.0.2.2:8765", title("Loading page", "10.0.2.2:8765"))
+        assertEquals("New tab", title("Loading page", null))
+        assertEquals("Walk handout", title("Walk handout", "10.0.2.2:8765"))
+    }
+
     private fun contrast(first: Int, second: Int): Double {
         val (light, dark) = listOf(luminance(first), luminance(second)).sortedDescending()
         return (light + 0.05) / (dark + 0.05)

@@ -72,6 +72,9 @@ internal class TabSwitcher(
     }
 
     private val style = TabSwitcherStyle(context, privateMode)
+
+    /** B43 (v9-b03): the v12 detail bar's Back leaves the switcher for the page it came from. */
+    var onBack: (() -> Unit)? = null
     private val header = LinearLayout(context).apply { orientation = VERTICAL }
     private var citedPagePicker: View? = null
     private val content = LinearLayout(context).apply { orientation = VERTICAL }
@@ -285,6 +288,25 @@ internal class TabSwitcher(
         val stackControls = !searchMode && (config.screenWidthDp < 294 ||
             config.fontScale > 1.3f && config.screenWidthDp < 440)
         val controls = headerRow()
+        if (style.isV12 && !searchMode) {
+            v12DetailBar(controls)
+            header.addView(controls, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            header.addView(profilePicker().apply { minimumHeight = style.dp(44) }, LayoutParams(MATCH_PARENT, style.dp(44)).apply {
+                setMargins(style.dp(8), style.dp(4), style.dp(8), style.dp(8))
+            })
+            return
+        }
+        if (style.isV12 && searchMode) {
+            // B43 (v9-b04): the detail bar "Search tabs" over "Browser" with New tab, and the field on its own row.
+            controls.addView(icon(BACK, R.string.switcher_close_search) { showSearch(false) }, touch())
+            controls.addView(v12TitleBlock(context.getString(R.string.b43_tab_switcher_search_title)), weighted())
+            controls.addView(icon(ADD, R.string.new_tab, R.id.tab_switcher_add) { host.newTab() }.also { canAdd = it }, touch())
+            header.addView(controls, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            val field = headerRow()
+            searchHeader(field, back = false)
+            header.addView(field, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            return
+        }
         if (searchMode) searchHeader(controls) else {
             val profiles = profilePicker()
             if (stackControls) {
@@ -297,6 +319,37 @@ internal class TabSwitcher(
         controls.addView(icon(ADD, R.string.new_tab, R.id.tab_switcher_add) { host.newTab() }.also { canAdd = it }, touch())
         controls.addView(icon(MENU, R.string.switcher_actions, R.id.tab_switcher_overflow, ::switcherMenu), touch())
         header.addView(controls, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    /**
+     * B43 (frame v9-b03-tab-switcher): the detail bar, Back, "Tabs" over "Browser", then Search, New tab and the
+     * switcher's menu; the Personal and Private control sits under it.
+     */
+    private fun v12DetailBar(controls: LinearLayout) {
+        controls.addView(icon(BACK, R.string.b43_tab_switcher_back) { onBack?.invoke() }, touch())
+        controls.addView(v12TitleBlock(context.getString(if (privateMode) R.string.private_tabs else R.string.b43_tab_switcher_title)), weighted())
+        controls.addView(icon(SEARCH, R.string.switcher_search, R.id.tab_switcher_search) { showSearch(true) }, touch())
+        controls.addView(icon(ADD, R.string.new_tab, R.id.tab_switcher_add) { host.newTab() }.also { canAdd = it }, touch())
+        controls.addView(icon(MENU, R.string.switcher_actions, R.id.tab_switcher_overflow, ::switcherMenu), touch())
+    }
+
+    private fun v12TitleBlock(title: String) = LinearLayout(context).apply {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(TextView(context).apply {
+            text = title
+            setTextColor(style.ink)
+            textSize = 18f
+            typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+            maxLines = 1
+            if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        })
+        addView(TextView(context).apply {
+            text = context.getString(R.string.b43_tab_switcher_parent)
+            setTextColor(style.secondary)
+            textSize = 12f
+            maxLines = 1
+        })
     }
 
     private fun headerRow() = LinearLayout(context).apply {
@@ -335,8 +388,8 @@ internal class TabSwitcher(
         }
     }
 
-    private fun searchHeader(controls: LinearLayout) {
-        controls.addView(icon(BACK, R.string.switcher_close_search) { showSearch(false) }, touch())
+    private fun searchHeader(controls: LinearLayout, back: Boolean = true) {
+        if (back) controls.addView(icon(BACK, R.string.switcher_close_search) { showSearch(false) }, touch())
         searchField = EditText(context).apply {
             id = R.id.tab_switcher_search_input
             setSingleLine()
@@ -346,7 +399,7 @@ internal class TabSwitcher(
             importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
             setTextColor(style.ink)
             setHintTextColor(style.secondary)
-            textSize = 16f
+            textSize = if (style.isV12) 18f else 16f
             setText(query)
             setSelection(text.length)
             minimumHeight = style.dp(48)

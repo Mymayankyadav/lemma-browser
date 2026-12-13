@@ -184,6 +184,8 @@ class MiniBrowserView(
         background = context.miniBackground(colors.surface, 12, colors.border)
         clipToOutline = true
         elevation = context.miniPx(4).toFloat()
+        // #58: the card is drawn only when a companion sits below a floating window; never as a blank panel.
+        visibility = GONE
     }
     private val addressSlot = FrameLayout(activity).apply { visibility = GONE }
     private val bubble = MiniBubble(activity, colors).apply { id = R.id.mini_bubble }
@@ -564,6 +566,9 @@ class MiniBrowserView(
         if (snapshot !== controller.snapshot) return
 
         card.visibility = visibleWhen(showWindow || showPip)
+        // #58: positionWindow() is the only place that shows the floating companion card, so keep it hidden whenever
+        // the window is not shown (bubble, closed, picture in picture); otherwise it stays as a blank panel.
+        if (!showWindow) floatCompanion.visibility = GONE
         val floating = showWindow && snapshot.state == MiniState.FLOAT
         if (showWindow || showPip) {
             card.background = context.miniBackground(colors.surface, if (floating) 12 else 0, colors.border.takeIf { floating })

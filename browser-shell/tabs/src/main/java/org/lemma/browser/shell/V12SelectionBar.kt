@@ -117,3 +117,32 @@ internal fun HorizontalScrollView.v12SelectionBar(
     }
     return grid
 }
+
+/**
+ * B43: the inverse card of the frames' snackbars and selection bar (radius 12, elevation 6) for the page's media
+ * controls and the "Bookmark saved" bar, so that no lilac Material surface shows under the v12 look.
+ */
+internal fun View.v12InverseCard() {
+    val colors = V12SelectionBar.colors(V12Sheet.night(context))
+    background = GradientDrawable().apply {
+        setColor(colors.fill)
+        cornerRadius = context.v12Px(V12SelectionBar.RADIUS).toFloat()
+    }
+    elevation = context.v12Px(V12SelectionBar.ELEVATION).toFloat()
+    clipToOutline = true
+}
+
+/** B43: a text or button cell of [v12InverseCard]: 13.5 text in the card's ink, the 44 dp target, a quiet ripple. */
+internal fun TextView.v12InverseCell(accent: Boolean = false) {
+    val colors = V12SelectionBar.colors(V12Sheet.night(context))
+    isAllCaps = false
+    v12Text(if (accent) colors.ask else colors.text, V12SelectionBar.TEXT_SP, if (accent) 700 else 500)
+    gravity = Gravity.CENTER
+    minHeight = context.v12Px(V12SelectionBar.CELL)
+    minimumHeight = context.v12Px(V12SelectionBar.CELL)
+    minWidth = context.v12Px(V12SelectionBar.CELL)
+    minimumWidth = context.v12Px(V12SelectionBar.CELL)
+    setPadding(context.v12Px(12), context.v12Px(8), context.v12Px(12), context.v12Px(8))
+    background = RippleDrawable(ColorStateList.valueOf((colors.text and 0x00FFFFFF) or 0x1F000000), null,
+        ColorDrawable(Color.WHITE))
+}

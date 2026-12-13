@@ -40,4 +40,17 @@
     <!-- B43 VP04: frame v9-b14-settings-browser puts Browser settings in the Settings stack. -->
     <string name="b43_settings_parent">Settings</string>
     <string name="b43_browser_settings_title">Browser settings</string>
+    <!-- B43 (v9-b03): the tab switcher's detail bar. -->
+    <string name="b43_tab_switcher_title">Tabs</string>
+    <string name="b43_tab_switcher_parent">Browser</string>
+    <string name="b43_tab_switcher_back">Back to the page</string>
+    <string name="b43_tab_switcher_search_title">Search tabs</string>
+    <!-- B43: the tablet rail and library sidebar of the v12 browser frames. -->
+    <string name="b43_sidebar_library">Library</string>
+    <string name="b43_sidebar_assistant">Assistant</string>
+    <string name="b43_rail_today">Today</string>
+    <string name="b43_rail_study">Study</string>
+    <string name="b43_rail_calendar">Calendar</string>
+    <string name="b43_rail_life">Life</string>
+    <string name="b43_rail_progress">Progress</string>
 </resources>

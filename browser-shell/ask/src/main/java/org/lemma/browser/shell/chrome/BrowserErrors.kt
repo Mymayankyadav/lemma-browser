@@ -137,8 +137,11 @@ internal fun v12FocusBarTitle(
     failed: Boolean,
     searchResults: String,
     newTab: String,
+    placeholder: String? = null,
 ): String = when {
     failed && !title.isNullOrBlank() -> title
     searchTerms != null -> searchResults
-    else -> title?.takeIf(String::isNotBlank) ?: host ?: newTab
+    // A page that never committed (a download, a blocked hand-off) keeps the tab's "Loading page" placeholder; the
+    // frames never show it, so the host stands in.
+    else -> title?.takeIf { it.isNotBlank() && it != placeholder } ?: host ?: newTab
 }

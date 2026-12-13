@@ -33,6 +33,7 @@ internal class TabSwitcherStyle(
 
     /** B43 VP04: frame v9-b03-tab-switcher's tokens while v12 is on (read when the switcher is made). */
     private val v12 = BrowserChromePreferences(context).v12Look
+    val isV12: Boolean get() = v12
     private val v12Palette: V12Palette?
         get() = if (!v12) null else if (privateMode) V12Tokens.privatePalette(context) else V12Tokens.palette(context)
 

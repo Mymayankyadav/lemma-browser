@@ -477,7 +477,8 @@ internal class BrowserToolbar(
         val host = state.address?.let(::browserDisplayAddress)?.first
         title.text = v12FocusBarTitle(state.title, state.searchTerms, host, state.failed,
             context.getString(if (privateMode) R.string.b43_private_results_title else R.string.b43_search_results_title),
-            context.getString(if (privateMode) R.string.b43_private_new_tab_title else R.string.b42_new_tab_title))
+            context.getString(if (privateMode) R.string.b43_private_new_tab_title else R.string.b42_new_tab_title),
+            context.getString(R.string.tab_loading))
         domain.text = host?.takeIf { state.searchTerms == null }.orEmpty()
         domain.visibility = if (domain.text.isEmpty()) View.GONE else View.VISIBLE
         titles.contentDescription = listOf(title.text, domain.text).filter { it.isNotEmpty() }.joinToString(", ")
