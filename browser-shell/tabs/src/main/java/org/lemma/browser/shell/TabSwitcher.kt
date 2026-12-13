@@ -1076,9 +1076,11 @@ internal class TabSwitcher(
             minimumHeight = style.dp(48)
             addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(trailing, FrameLayout.LayoutParams(style.dp(48), style.dp(48), Gravity.END or
-                if (compact) Gravity.CENTER_VERTICAL else Gravity.TOP))
+                if (compact) Gravity.CENTER_VERTICAL else if (style.isV12) Gravity.BOTTOM else Gravity.TOP))
             if (!compact) {
-                trailing.background = style.ripple(style.surface(style.card, radius = 12))
+                // B46: frame v9-b03 draws the close as a bare x in the title row, not a lifted square over the preview.
+                trailing.background = if (style.isV12) style.ripple(null, radius = 24)
+                    else style.ripple(style.surface(style.card, radius = 12))
             }
             scroll.cards.add(TabSwitcherGestures.Card(this, tab.id, tab.id, trailingControl = trailing, menuAnchor = body))
         }
