@@ -9,8 +9,11 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckedTextView
 import android.widget.CompoundButton
+import android.widget.DatePicker
 import android.widget.EditText
 import android.widget.NumberPicker
 import android.widget.SeekBar
@@ -52,7 +55,11 @@ internal fun AlertDialog.v12Skin() {
         cornerRadius = context.v12Px(20).toFloat()
         setStroke(context.v12Px(1), palette.border)
     }
-    window?.setBackgroundDrawable(InsetDrawable(card, context.v12Px(8)))
+    window?.apply {
+        setBackgroundDrawable(InsetDrawable(card, context.v12Px(8)))
+        addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        setDimAmount(V12Sheet.dim(V12Sheet.night(context)))
+    }
     val decor = window?.decorView ?: return
     decor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) {
@@ -79,11 +86,16 @@ private fun tint(view: View, palette: V12Palette) {
     val context = view.context
     when (view) {
         // Leave the platform-drawn picker internals alone: changing their nested editor padding breaks wheel layout.
-        is NumberPicker, is TimePicker -> return
+        is NumberPicker, is TimePicker, is DatePicker -> return
         is Switch -> view.v12Switch(palette)
         is CompoundButton -> {
             view.v12Text(palette.text, V12Sheet.ROW_TITLE_SP)
             view.buttonTintList = v12ChoiceTint(palette)
+            view.minimumHeight = maxOf(view.minimumHeight, context.v12Px(V12Sheet.ROW))
+        }
+        is CheckedTextView -> {
+            view.v12Text(palette.text, V12Sheet.ROW_TITLE_SP)
+            view.checkMarkTintList = v12ChoiceTint(palette)
             view.minimumHeight = maxOf(view.minimumHeight, context.v12Px(V12Sheet.ROW))
         }
         is Button -> Unit

@@ -30,6 +30,7 @@ import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Px
 import org.lemma.browser.shell.chrome.v12SlotBackground
 import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.pagetools.dp
 import org.mozilla.geckoview.GeckoSession
@@ -316,16 +317,17 @@ internal sealed class FindStatus {
 }
 
 /**
- * B43: in the v12 look find in page sits under the focus bar (frame native-find); the platform look keeps it where it
- * was, just above [before]. Moves [slot] only when it is not already in place.
+ * With the v12 row at the top, find sits beneath it; with the row at the bottom it sits above [before],
+ * like the platform look. Moves [slot] only when it is not already in place.
  */
 internal fun placeFindSlot(chrome: ViewGroup, slot: View, top: View, before: View, v12: Boolean) {
     if (slot.parent !== chrome || top.parent !== chrome || before.parent !== chrome) return
     val index = chrome.indexOfChild(slot)
-    val placed = if (v12) index == chrome.indexOfChild(top) + 1 else index == chrome.indexOfChild(before) - 1
+    val abovePage = v12 && BrowserChromePreferences(chrome.context).addressBarPosition == AddressBarPosition.TOP
+    val placed = if (abovePage) index == chrome.indexOfChild(top) + 1 else index == chrome.indexOfChild(before) - 1
     if (placed) return
     val params = slot.layoutParams
     chrome.removeView(slot)
-    val target = if (v12) chrome.indexOfChild(top) + 1 else chrome.indexOfChild(before)
+    val target = if (abovePage) chrome.indexOfChild(top) + 1 else chrome.indexOfChild(before)
     if (params != null) chrome.addView(slot, target, params) else chrome.addView(slot, target)
 }

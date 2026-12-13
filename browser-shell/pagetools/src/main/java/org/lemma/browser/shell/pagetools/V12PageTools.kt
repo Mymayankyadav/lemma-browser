@@ -72,7 +72,7 @@ internal object V12ReaderTiles {
 
 /**
  * B43 VP03: frame v9-b09's translation bar: one 56 row on the surface under the focus bar, the accent translate icon,
- * the offer in 14/500, Translate as a small accent pill and the options behind a vertical ellipsis, a hairline below.
+ * the offer in 14/500, Translate as a rounded accent button and the options behind a vertical ellipsis, a hairline below.
  * The same views (their names, states and clicks) are rearranged; [apply] with false puts the platform bar back.
  */
 internal class V12TranslateLook(
@@ -136,6 +136,15 @@ internal class V12TranslateLook(
         icon.setImageDrawable(V12IconDrawable(context, V12Icon.TRANSLATE, palette.accent, context.dp(20)))
         message.v12Text(palette.text, 14f, 500)
         button.v12SmallPill(palette, V12ButtonKind.PRIMARY)
+        fun tile(color: Int) = GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = context.dp(8).toFloat()
+        }
+        button.background = StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled), tile(palette.sunken))
+            addState(intArrayOf(), android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(palette.ripple), tile(palette.accent), null))
+        }
         options.setImageDrawable(V12IconDrawable(context, V12Icon.MENU_V, palette.muted, context.dp(22)))
         options.background = v12SlotBackground(palette)
         options.scaleType = ImageView.ScaleType.CENTER
