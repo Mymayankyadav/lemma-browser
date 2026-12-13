@@ -55,6 +55,23 @@ class CompanionStateTest {
         assertFalse(valid.copy(seekSeconds = Double.POSITIVE_INFINITY).valid())
     }
 
+    @Test fun turnTabListContainsOnlyEligibleGroupOriginsAndExactlyOneActiveTab() {
+        val access = CompanionAccess({ true }) { it.contains("never-ask.fixture.invalid") }
+        val active = page.copy(address = page.address + "?token=local#chapter")
+        val other = page.copy(id = "other", address = "https://reference.fixture.invalid:8443/a?x=y", title = "Other\u0000 tab")
+        val blocked = other.copy(id = "blocked", address = "https://never-ask.fixture.invalid/login")
+        val outside = other.copy(id = "outside", group = "another-group")
+        val list = turnTabs(active, listOf(other, active.copy(title = "Lecture 7"), blocked, outside), access)
+        assertEquals(listOf(
+            CompanionTurnTab("other", "Other tab", "https://reference.fixture.invalid:8443", false),
+            CompanionTurnTab(active.id, "Lecture 7", "https://reference.fixture.invalid", true)
+        ), list)
+        assertTrue(turnTabs(blocked, listOf(blocked, active), access).isEmpty())
+        assertEquals(listOf(CompanionTurnTab(active.id, "", "https://reference.fixture.invalid", true)),
+            turnTabs(active, emptyList(), access))
+        assertFalse(turnTabs(active, listOf(active, active), access).any(CompanionTurnTab::active))
+    }
+
     @Test fun settingsChooseOnlyTheirExpectedDefault() {
         assertNull(defaultChip(CompanionDefault.NOTHING, true))
         assertNull(defaultChip(CompanionDefault.SELECTION, false))
