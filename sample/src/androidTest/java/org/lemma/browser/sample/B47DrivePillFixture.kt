@@ -205,6 +205,8 @@ internal object B47DrivePillFixture {
                 check(chrome.findViewById<View>(CoreR.id.b47c_setup_sheet) == null && setupStarts == 0)
                 start(15 * 60_000L)
                 check(pill().text.toString() == "✦ 15 min")
+                check(chrome.findViewById<View>(CoreR.id.b47c_setup_sheet) == null)
+                check(chrome.findViewById<View>(CoreR.id.b47c_session_sheet) == null)
                 update(DriveMode.STOPPED)
                 start()
                 check(pill().isShown)
@@ -312,6 +314,17 @@ internal object B47DrivePillFixture {
         val initial = onUi(test) { activity.resources.configuration.orientation }
         val target = if (initial == Configuration.ORIENTATION_LANDSCAPE) Configuration.ORIENTATION_PORTRAIT
             else Configuration.ORIENTATION_LANDSCAPE
+        val imm = activity.getSystemService(InputMethodManager::class.java)
+        fun showCurrentEditor() {
+            onUi(test) {
+                val editor = chrome.descendants().filterIsInstance<EditText>().single()
+                check(editor.requestFocus())
+                imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+            }
+            await(test, "rotation IME visible") {
+                imeVisible(chrome.descendants().filterIsInstance<EditText>().single())
+            }
+        }
         fun orient(value: Int) {
             onUi(test) {
                 activity.requestedOrientation = if (value == Configuration.ORIENTATION_LANDSCAPE)
@@ -319,9 +332,11 @@ internal object B47DrivePillFixture {
             }
             await(test, "setup rotation to $value") { activity.resources.configuration.orientation == value }
             test.waitForIdleSync()
+            showCurrentEditor()
             onUi(test) {
                 val editor = chrome.descendants().filterIsInstance<EditText>().single()
                 check(editor.text.toString() == draft)
+                check(!imm.isFullscreenMode)
                 check(editor.imeOptions and EditorInfo.IME_FLAG_NO_EXTRACT_UI != 0)
                 val scroll = chrome.findViewById<ScrollView>(CoreR.id.b47c_setup_scroll)
                 check(scroll.height > 0)
@@ -329,11 +344,17 @@ internal object B47DrivePillFixture {
                 val bounds = Rect()
                 check(chrome.findViewById<View>(CoreR.id.b47c_setup_start).getGlobalVisibleRect(bounds))
                 check(bounds.height() >= dp(activity, 48))
+                scroll.scrollTo(0, 0)
             }
         }
         try {
+            showCurrentEditor()
             orient(target)
             orient(initial)
+            onUi(test) { check(chrome.dismissSheet()) }
+            await(test, "rotation IME hidden") {
+                !imeVisible(chrome.descendants().filterIsInstance<EditText>().single())
+            }
         } finally { onUi(test) { activity.requestedOrientation = original } }
     }
 
