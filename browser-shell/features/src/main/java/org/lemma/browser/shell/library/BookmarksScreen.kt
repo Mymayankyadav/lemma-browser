@@ -101,7 +101,8 @@ internal class BookmarksScreen(
         button.setText(if (root) R.string.library_save_current_page else R.string.library_all_bookmarks)
         button.isEnabled = !root || currentPage() != null
         button.headerGlyph(if (root) V12Icon.PLUS else null)
-        val pages = if (root && folderCounts.size == folders.size) folderCounts.values.sum()
+        val pages = if (root && folders.isNotEmpty() && folderCounts.size == folders.size &&
+            (openReadingList == null || readingCount != null)) folderCounts.values.sum()
             else if (!root) folderCounts[folderId] else null
         val saved = pages?.let { savedPages(it + if (root) readingCount.orZero() else 0) }.orEmpty()
         headerCount.text = if (root && saved.isNotEmpty()) {
