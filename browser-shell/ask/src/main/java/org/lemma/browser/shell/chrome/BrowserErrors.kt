@@ -41,7 +41,20 @@ internal data class BrowserFailure(
     val address: String?,
     val code: Int? = null,
     val reason: String? = null,
-)
+    val crashed: Boolean = false,
+) {
+    fun titleResource(v12: Boolean): Int = when {
+        v12 && crashed -> R.string.b47h_crashed_title
+        v12 && type == BrowserError.NETWORK && code == WebRequestError.ERROR_NET_TIMEOUT -> R.string.b47h_timeout_title
+        else -> type.title
+    }
+
+    fun messageResource(v12: Boolean): Int = when {
+        v12 && crashed -> R.string.b47h_crashed_detail
+        v12 && type == BrowserError.NETWORK && code == WebRequestError.ERROR_NET_TIMEOUT -> R.string.b47h_timeout_detail
+        else -> type.message
+    }
+}
 
 internal fun browserErrorPage(
     activity: Activity,
@@ -57,20 +70,27 @@ internal fun browserErrorPage(
         // not grey platform buttons. Ids, actions and TalkBack states are the same in both looks.
         val palette = V12Tokens.palette(activity).takeIf { v12 }
         setBackgroundColor(palette?.page ?: colors.surface)
-        addView(LinearLayout(activity).apply {
+        addView(object : LinearLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val width = if (v12 && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED)
+                    MeasureSpec.makeMeasureSpec(minOf(MeasureSpec.getSize(widthMeasureSpec), activity.v12Px(560)), MeasureSpec.EXACTLY)
+                else widthMeasureSpec
+                super.onMeasure(width, heightMeasureSpec)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(dp(24), dp(24), dp(24), dp(24))
             addView(TextView(activity).apply {
                 id = R.id.browser_error_title
-                setText(failure.type.title)
+                setText(failure.titleResource(v12))
                 setTextColor(colors.ink)
                 textSize = 26f
                 palette?.let { v12Text(it.text, V12_ERROR_TITLE_SP, 600) }
                 if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(TextView(activity).apply {
-                setText(failure.type.message)
+                setText(failure.messageResource(v12))
                 setTextColor(colors.secondary)
                 textSize = 16f
                 palette?.let { v12Text(it.muted, V12_ERROR_MESSAGE_SP) }
@@ -89,7 +109,7 @@ internal fun browserErrorPage(
                 val host = failure.address?.let(::browserDisplayAddress)?.first
                 text = listOfNotNull(host, failure.reason,
                     failure.code?.let { activity.getString(R.string.browser_gecko_error, it) })
-                    .ifEmpty { listOf(activity.getString(R.string.browser_rule_detail)) }
+                    .ifEmpty { listOf(activity.getString(if (v12) failure.messageResource(true) else R.string.browser_rule_detail)) }
                     .joinToString("\n")
                 setTextColor(colors.secondary)
                 textSize = 14f
@@ -113,7 +133,9 @@ internal fun browserErrorPage(
                 }
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { if (palette != null) topMargin = dp(8) })
             addView(details, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            if (v12) gravity = android.view.Gravity.CENTER_HORIZONTAL
+        })
     }
 
 /** B43: the v12 error page type (title 24/600, message 15 muted). */
