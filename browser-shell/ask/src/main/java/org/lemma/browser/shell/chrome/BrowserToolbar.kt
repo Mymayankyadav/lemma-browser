@@ -676,8 +676,10 @@ internal class BrowserToolbar(
             val offset = if (row === top) (visible - fullHeight).toFloat() else 0f
             for (index in 0 until row.childCount) row.getChildAt(index).translationY = offset
         }
-        fun finish() {
-            row.visibility = if (hide) View.GONE else View.VISIBLE
+        fun finish(restoreVisibility: Boolean = true) {
+            // A fullscreen or PiP transition may have hidden the host during a reveal.
+            // Only a synchronous placement/reveal is allowed to force it visible again.
+            if (hide || restoreVisibility) row.visibility = if (hide) View.GONE else View.VISIBLE
             row.layoutParams?.let { params ->
                 params.height = WRAP_CONTENT
                 row.layoutParams = params
@@ -698,7 +700,7 @@ internal class BrowserToolbar(
                 height(animation.animatedValue as Int)
                 if (animation.animatedFraction >= 1f) {
                     v12CollapseAnimator = null
-                    finish()
+                    finish(restoreVisibility = false)
                 }
             }
         }
