@@ -60,9 +60,14 @@ object B43V12SheetFixtures {
     private val chipIds = listOf(R.id.omnibox_scope_all, R.id.omnibox_scope_tabs, R.id.omnibox_scope_bookmarks, R.id.omnibox_scope_history,
         R.id.omnibox_scope_lemma, R.id.omnibox_scope_money, R.id.omnibox_scope_ask)
 
-    @JvmStatic fun addressSheet(activity: MainActivity, instrumentation: Instrumentation) {
-        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight) { view, tokens ->
-            instrumentation.onMain { view.openOmnibox() }
+    @JvmStatic fun addressSheet(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { view, tokens ->
+            awaitTitle(activity, instrumentation)
+            instrumentation.onMain {
+                assertNull("The v12 address label must not draw inside the pill",
+                    activity.findViewById<View>(R.id.browser_omnibox).background)
+                view.openOmnibox()
+            }
             instrumentation.waitForIdleSync()
             instrumentation.onMain {
                 val overlay = activity.findViewById<View>(R.id.omnibox_overlay)
@@ -93,6 +98,16 @@ object B43V12SheetFixtures {
                     assertNull("An action keeps the grey platform button", action.stateListAnimator)
                     target(action, null)
                 }
+                val actions = activity.findViewById<ViewGroup>(R.id.omnibox_edit_actions)
+                assertTrue("The address action row must be visible on a loaded page", actions.isShown)
+                val visibleActions = descendants(actions).filterIsInstance<Button>().filter { it.isShown }.toList()
+                assertTrue("Copy, Share and Edit must be present", visibleActions.size >= 3)
+                for (action in visibleActions) {
+                    assertTrue("Action chip is clipped at the start", action.left >= actions.paddingLeft)
+                    assertTrue("Action chip is clipped at the end", action.right <= actions.width - actions.paddingRight)
+                    assertTrue("Action chip is clipped below the row", action.bottom <= actions.height)
+                    assertTrue("Action chip must have a 48dp target", action.width >= dp(activity, 48) && action.height >= dp(activity, 48))
+                }
                 val field = activity.findViewById<TextView>(R.id.browser_address)
                 assertNull("The v12 field has no underline", field.background)
                 val pill = field.parent as View
@@ -117,6 +132,7 @@ object B43V12SheetFixtures {
                 assertEquals(activity.getString(R.string.omnibox_all), all.text.toString())
                 assertNull(all.contentDescription)
                 assertFalse("Clear is a v12 control", activity.findViewById<View>(R.id.omnibox_clear).isShown)
+                assertTrue("Legacy address press drawable was not restored", activity.findViewById<View>(R.id.browser_omnibox).background != null)
                 activity.findViewById<View>(R.id.omnibox_close).performClick()
                 assertFalse("Close did not close the sheet", activity.findViewById<View>(R.id.omnibox_overlay).isShown)
             }
@@ -535,6 +551,38 @@ object B43V12SheetFixtures {
                 }
                 await(instrumentation, "Back did not close the library page $page") { panel(R.id.library_root)?.isShown != true }
             }
+            for (page in listOf(LibraryPage.HISTORY, LibraryPage.BOOKMARKS, LibraryPage.READING_LIST)) {
+                instrumentation.onMain { view.openLibrary(page) }
+                await(instrumentation, "The inline library page $page did not open") { panel(R.id.library_root)?.isShown == true }
+                instrumentation.onMain {
+                    val root = checkNotNull(panel(R.id.library_root))
+                    assertTrue("$page must have inline search", descendants(root).filterIsInstance<EditText>().any { it.isShown })
+                    descendants(root.findViewById<ViewGroup>(R.id.library_bar)).filterIsInstance<ImageButton>()
+                        .single { it.contentDescription == activity.getString(R.string.library_back) }.performClick()
+                }
+                await(instrumentation, "Inline search swallowed Back on $page") { panel(R.id.library_root)?.isShown != true }
+            }
+            instrumentation.onMain { view.openLibrary(LibraryPage.READING_LIST) }
+            await(instrumentation, "Reading list header did not open") {
+                dialogText(activity, activity.getString(R.string.library_all_bookmarks)) != null
+            }
+            instrumentation.onMain {
+                val all = checkNotNull(dialogText(activity, activity.getString(R.string.library_all_bookmarks)))
+                target(all, all.text.toString())
+                assertTrue("All bookmarks must be enabled", all.isEnabled)
+                all.performClick()
+            }
+            await(instrumentation, "All bookmarks did not navigate to Bookmarks") {
+                dialogText(activity, activity.getString(R.string.library_save_current_page)) != null
+            }
+            instrumentation.onMain {
+                val root = checkNotNull(panel(R.id.library_root))
+                val save = checkNotNull(dialogText(activity, activity.getString(R.string.library_save_current_page)))
+                target(save, save.text.toString())
+                descendants(root.findViewById<ViewGroup>(R.id.library_bar)).filterIsInstance<ImageButton>()
+                    .single { it.contentDescription == activity.getString(R.string.library_back) }.performClick()
+            }
+            await(instrumentation, "Back did not close Bookmarks after navigation") { panel(R.id.library_root)?.isShown != true }
         }
     }
 

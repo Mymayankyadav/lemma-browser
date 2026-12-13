@@ -190,8 +190,13 @@ internal class OmniboxOverlay(
     }
     private val voice = button(R.id.omnibox_voice, R.string.omnibox_voice) { hooks.onVoiceSearch?.let(::openHook) }
     private val image = button(R.id.omnibox_search_image, R.string.omnibox_search_image) { hooks.onSearchImage?.let(::openHook) }
-    private val editButtons = LinearLayout(activity).apply { listOf(paste, copy, shareAction, edit, voice, image).forEach(::addView) }
+    private val actionButtons = listOf(paste, copy, shareAction, edit, voice, image)
+    private val editButtons = LinearLayout(activity).apply { actionButtons.forEach(::addView) }
     private val editActions = scrollRow(R.id.omnibox_edit_actions, editButtons)
+    private val v12EditActions = OmniboxActionFlow(activity, activity.v12Px(V12Omnibox.CHIP_GAP)).apply {
+        id = R.id.omnibox_edit_actions
+        setPaddingRelative(activity.v12Px(8), 0, activity.v12Px(8), 0)
+    }
 
     private val chips = linkedMapOf(
         SuggestionScope.ALL to scopeButton(SuggestionScope.ALL, R.id.omnibox_scope_all, R.string.omnibox_all),
@@ -410,7 +415,7 @@ internal class OmniboxOverlay(
     private fun placeSheet() {
         val top = position == AddressBarPosition.TOP
         v12 = preferences.v12Look
-        for (movable in listOf(askStatus, editActions, scopes, rows, closeButton, fieldRow)) {
+        for (movable in listOf(askStatus, editActions, v12EditActions, scopes, rows, closeButton, fieldRow)) {
             (movable.parent as? ViewGroup)?.removeView(movable)
         }
         scrollContent.removeAllViews()
@@ -424,7 +429,13 @@ internal class OmniboxOverlay(
     private fun placePlatform(top: Boolean) {
         head.visibility = View.GONE
         platformStyles.forEach { (view, style) -> style.restore(view) }
-        (listOf(paste, copy, shareAction, edit, voice, image) + chips.values).forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT) }
+        actionButtons.forEach { button ->
+            if (button.parent !== editButtons) {
+                (button.parent as? ViewGroup)?.removeView(button)
+                editButtons.addView(button)
+            }
+        }
+        (actionButtons + chips.values).forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT) }
         listOf(scopes, editActions).forEach { it.setPadding(0, 0, 0, 0) }
         searchIcon.visibility = View.GONE
         field.background = fieldBackground
@@ -478,9 +489,16 @@ internal class OmniboxOverlay(
         val gap = activity.v12Px(V12Omnibox.CHIP_GAP)
         chips.values.forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = gap } }
         V12Omnibox.actions.forEach { (id, icon) ->
-            editButtons.findViewById<TextView>(id)?.let {
+            actionButtons.firstOrNull { it.id == id }?.let {
                 it.v12Chip(palette, on = false, icon = icon)
-                it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = gap }
+                it.minWidth = activity.v12Px(48)
+                it.minimumWidth = activity.v12Px(48)
+                it.minHeight = activity.v12Px(48)
+                it.minimumHeight = activity.v12Px(48)
+                if (it.parent !== v12EditActions) {
+                    (it.parent as? ViewGroup)?.removeView(it)
+                    v12EditActions.addView(it, ViewGroup.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                }
             }
         }
         listOf(scopes, editActions).forEach { it.setPaddingRelative(activity.v12Px(8), 0, activity.v12Px(8), 0) }
@@ -507,7 +525,7 @@ internal class OmniboxOverlay(
         val actionBlock = verticalLayout().apply {
             if (!top) addView(v12Hairline(activity, palette))
             addView(askStatus)
-            addView(editActions)
+            addView(v12EditActions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         if (top) {
             fieldBlock.addView(fieldWrap)
@@ -796,9 +814,9 @@ internal class OmniboxOverlay(
         listOf(copy, shareAction, edit).forEach { it.visibility = addressActions }
         voice.visibility = if (hooks.onVoiceSearch == null) View.GONE else View.VISIBLE
         image.visibility = if (hooks.onSearchImage == null) View.GONE else View.VISIBLE
-        editActions.visibility = if ((0 until editButtons.childCount).any { editButtons.getChildAt(it).visibility == View.VISIBLE }) {
-            View.VISIBLE
-        } else View.GONE
+        val actionVisibility = if (actionButtons.any { it.visibility == View.VISIBLE }) View.VISIBLE else View.GONE
+        editActions.visibility = actionVisibility
+        v12EditActions.visibility = actionVisibility
         chips.forEach { (scope, button) -> button.visibility = if (scopeAvailable(scope)) View.VISIBLE else View.GONE }
     }
 

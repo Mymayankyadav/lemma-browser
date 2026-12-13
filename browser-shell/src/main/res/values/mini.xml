@@ -17,6 +17,10 @@
     <string name="mini_dock">Dock</string>
     <string name="mini_float">Float</string>
     <string name="mini_minimise">Minimise</string>
+    <string name="mini_minimise_to_bubble">Minimise to bubble</string>
+    <string name="mini_dock_to_bottom">Dock to bottom</string>
+    <string name="mini_dock_to_side">Dock to side</string>
+    <string name="mini_separate_window">Open in a separate window</string>
     <string name="mini_size">Size</string>
     <string name="mini_size_small">Small</string>
     <string name="mini_size_medium">Medium</string>
