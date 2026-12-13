@@ -160,10 +160,11 @@ internal fun prepareFailure(failure: Throwable?, chip: CompanionChip?): PrepareF
     val refused = refusedOf(failure)
     val stage = refused?.stage
     return when {
-        chip == CompanionChip.SELECTION && (stage == "selection" || stage == null && refused != null) -> PrepareFailure.NO_SELECTION
         stage == STAGE_NOT_READY -> PrepareFailure.NOT_READY
         stage == STAGE_TIMEOUT -> PrepareFailure.TOO_SLOW
         stage == STAGE_TOO_LARGE -> PrepareFailure.TOO_LARGE
+        // Anything else that ends a Selection means no usable selection (the page map answers nothing or an empty text).
+        chip == CompanionChip.SELECTION -> PrepareFailure.NO_SELECTION
         stage in pictureStages -> if (chip == CompanionChip.VIDEO_MOMENT) PrepareFailure.VIDEO else PrepareFailure.PICTURE
         stage == "document" || stage == "page" || stage == "picker" || stage == "target" || stage == "begin" -> PrepareFailure.PAGE_CHANGED
         chip == CompanionChip.VIDEO_MOMENT && refused != null -> PrepareFailure.VIDEO

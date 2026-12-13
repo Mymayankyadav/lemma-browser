@@ -167,6 +167,8 @@ class B45PrepareFailureTest {
 
     @Test fun anythingElseKeepsTheGenericWordsAndEveryReasonHasWords() {
         assertEquals(PrepareFailure.GENERIC, prepareFailure(IllegalStateException("x"), CompanionChip.WHOLE_PAGE))
+        assertEquals("A selection that cannot be read means nothing is selected", PrepareFailure.NO_SELECTION,
+            prepareFailure(IllegalStateException("no text"), CompanionChip.SELECTION))
         assertEquals(R.string.companion_pick_failed, PrepareFailure.GENERIC.message)
         assertEquals(PrepareFailure.values().size, PrepareFailure.values().map { it.message }.toSet().size)
     }
