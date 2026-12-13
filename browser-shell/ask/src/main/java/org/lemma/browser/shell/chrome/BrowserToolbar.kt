@@ -341,7 +341,10 @@ internal class BrowserToolbar(
             if (slot == V12Slot.OMNIBOX) {
                 wideRow.addView(pill, LinearLayout.LayoutParams(0, dp(48), 1f))
             } else {
-                controlFor(slot)?.let { wideRow.addView(it, it.buttonParams()) }
+                controlFor(slot)?.let { control ->
+                    control.detach()
+                    wideRow.addView(control, if (control === askOverride) overrideParams() else control.buttonParams())
+                }
             }
         }
         val host = if (layout.omniboxAtTop) top else bottom
@@ -350,12 +353,33 @@ internal class BrowserToolbar(
         if (layout.omniboxAtTop) host.addView(progress, progressParams())
     }
 
+    private var askOverride: View? = null
+
+    /**
+     * B47: during a Drive or Watch session the host shows the session's pill in ✦'s place
+     * (the pill comes from DriveChrome; the host connects the two). Null puts ✦ back.
+     * Only the v12 row has the slot; the earlier look ignores the override.
+     */
+    fun setAskSlotOverride(view: View?) {
+        if (askOverride === view) return
+        val shown = askOverride ?: ask
+        askOverride = view
+        val row = shown.parent as? ViewGroup ?: return
+        val index = row.indexOfChild(shown)
+        row.removeView(shown)
+        val next = view ?: ask
+        next.detach()
+        row.addView(next, index, if (view == null) ask.buttonParams() else overrideParams())
+    }
+
+    private fun overrideParams() = LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)).apply { gravity = Gravity.CENTER_VERTICAL }
+
     private fun controlFor(slot: V12Slot): View? = when (slot) {
         V12Slot.BACK -> back
         V12Slot.FORWARD -> forward
         V12Slot.RELOAD -> reload
         V12Slot.TABS -> tabs
-        V12Slot.ASK -> ask
+        V12Slot.ASK -> askOverride ?: ask
         V12Slot.MENU -> menu
         V12Slot.CLOSE -> close
         V12Slot.TITLE, V12Slot.SITE, V12Slot.OMNIBOX -> null
