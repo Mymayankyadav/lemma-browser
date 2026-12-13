@@ -561,7 +561,7 @@ class DriveChrome(
             setStroke(dp(3), colors.actionBg.toInt())
         }
         if (previous == null) listener(shown)
-        return driving
+        return true
     }
 
     private fun clearSessionPill() {
