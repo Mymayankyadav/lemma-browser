@@ -453,6 +453,7 @@ object B30MenuFixture {
             run.load("link")
             run.load("image")
             run.goBackToLink()
+            checkMoreToolsBack(activity, instrumentation)
             run.checkPendingBookmark()
             run.rowsInOrder("Forward", "Bookmark", "Download page", "Site information", "Reload", "New tab",
                 "Bookmarks", "History", "Downloads", "Reading list", "Find in page", "Desktop site", "Last 15 minutes")
@@ -560,6 +561,62 @@ object B30MenuFixture {
                 }
             }
         }
+
+    /** R19: both Back paths stay in the same window, and a second system Back closes it. */
+    private fun checkMoreToolsBack(activity: MainActivity, instrumentation: Instrumentation) {
+        val preferences = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity)
+        val original = instrumentation.onUi { preferences.v12Look }
+        val more = activity.getString(ShellR.string.b47b_more_tools)
+        val back = activity.getString(ShellR.string.b47b_menu_back)
+        val id = ShellR.id.browser_menu_sheet
+        fun currentSheet() = await("the v12 menu") { instrumentation.onUi { findNativePanel(id) } }
+        fun selectMore(sheet: View) = instrumentation.onUi {
+            val row = sheet.descendants().single { it.isShown && it.isClickable && it.spokenLabel() == more }
+            row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true)
+            check(row.performClick()) { "More tools did not accept activation" }
+        }
+        fun assertSecondPage(sheet: View) = instrumentation.onUi {
+            check(findNativePanel(id) === sheet) { "More tools opened another sheet" }
+            check(sheet.descendants().any { it.isShown && it.isClickable && it.spokenLabel() == "Zoom" })
+            check(sheet.descendants().none { it.isShown && it.isClickable && it.spokenLabel() == "New tab" })
+        }
+        fun assertFirstPage(sheet: View) = instrumentation.onUi {
+            check(findNativePanel(id) === sheet) { "Back dismissed or replaced the menu" }
+            check(sheet.descendants().any { it.isShown && it.isClickable && it.spokenLabel() == more })
+            check(sheet.descendants().any { it.isShown && it.isClickable && it.spokenLabel() == "New tab" })
+            check(sheet.descendants().none { it.isShown && it.isClickable && it.spokenLabel() == "Zoom" })
+        }
+        try {
+            instrumentation.onUi {
+                preferences.v12Look = true
+                check(activity.findViewById<View>(ShellR.id.browser_menu).performClick())
+            }
+            val sheet = currentSheet()
+            selectMore(sheet)
+            instrumentation.waitForIdleSync()
+            assertSecondPage(sheet)
+            instrumentation.onUi {
+                val arrow = (sheet.parent as View).descendants().single { it.isShown && it.spokenLabel() == back }
+                val minimum = (48 * activity.resources.displayMetrics.density).roundToInt()
+                check(arrow.width >= minimum && arrow.height >= minimum)
+                check(arrow.performClick())
+            }
+            instrumentation.waitForIdleSync()
+            assertFirstPage(sheet)
+            selectMore(sheet)
+            instrumentation.waitForIdleSync()
+            assertSecondPage(sheet)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            instrumentation.waitForIdleSync()
+            assertFirstPage(sheet)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("second Back dismissing the v12 menu") {
+                instrumentation.onUi { findNativePanel(id) == null && activity.hasWindowFocus() }.takeIf { it }
+            }
+        } finally {
+            instrumentation.onUi { preferences.v12Look = original }
+        }
+    }
 
     @JvmStatic
     fun visibleControlLabels(instrumentation: Instrumentation): List<String> =
