@@ -539,7 +539,7 @@ class DriveChrome(
                     column.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     tabTray.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     addView(overlay, LayoutParams(MATCH, MATCH))
-                    sheet = overlay as FrameLayout
+                    sheet = overlay
                     overlay.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
                 } else modal(panel.view, "Let $client drive")
             }
