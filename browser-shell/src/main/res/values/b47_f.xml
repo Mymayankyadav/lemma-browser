@@ -5,6 +5,8 @@
     <string name="b47f_personal_space">Your personal browsing space.</string>
     <string name="b47f_blank_tab">Blank tab</string>
     <string name="b47f_wide_search">Search the web or enter an address</string>
+    <string name="b47f_recent_pages">Recent pages</string>
+    <item type="id" name="b47f_recent_pages" />
     <string name="b47f_close_all">Close all</string>
     <plurals name="b47f_inactive_since">
         <item quantity="one">not used for %d day</item>

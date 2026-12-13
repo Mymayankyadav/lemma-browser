@@ -71,6 +71,7 @@ internal class NewTabPage(
     )
     private var hooks = NewTabHooks()
     private var request = 0L
+    private var recentRequest = 0L
     private var ranked = emptyList<NewTabShortcut>()
     private var dialog: AlertDialog? = null
     private val settingsChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -78,6 +79,10 @@ internal class NewTabPage(
     }
     private val shortcutSection = stack().apply { id = R.id.new_tab_shortcuts }
     private val continueSection = stack().apply { id = R.id.new_tab_continue }
+    private val recentSection = if (wideV12 && !privateMode) stack().apply {
+        id = R.id.b47f_recent_pages
+        visibility = GONE
+    } else null
     private val shortcutModeButton = if (!privateMode && v12) actionButton(R.string.b32_settings_new_tab_shortcuts) {
         chooseShortcutMode()
     }.apply {
@@ -132,6 +137,7 @@ internal class NewTabPage(
                 addView(shortcutSection, sectionSpace(18))
                 addView(continueSection, sectionSpace(16))
                 shortcutModeButton?.let { addView(it, sectionSpace(4)) }
+                recentSection?.let { addView(it, sectionSpace(24)) }
             }
         }
         addView(FrameLayout(activity).apply {
@@ -147,6 +153,7 @@ internal class NewTabPage(
     fun refresh() {
         showHostControls()
         refreshShortcuts()
+        refreshRecentPages()
     }
 
     override fun onAttachedToWindow() {
@@ -158,6 +165,7 @@ internal class NewTabPage(
     override fun onDetachedFromWindow() {
         settings?.unregisterOnSharedPreferenceChangeListener(settingsChanged)
         request++
+        recentRequest++
         ranked = emptyList()
         dialog?.dismiss()
         super.onDetachedFromWindow()
@@ -384,6 +392,35 @@ internal class NewTabPage(
                     row.title == resources.getString(R.string.new_tab_reading_list)) V12Icon.READING else V12Icon.ASK))
             }
         }, sectionSpace(6))
+    }
+
+    /** The wide Personal home uses real history rows, never a sample page or a Private history query. */
+    private fun refreshRecentPages() {
+        val section = recentSection ?: return
+        val store = history ?: return
+        val generation = ++recentRequest
+        store.recent(0L, 20) { result ->
+            if (generation != recentRequest || !isAttachedToWindow) return@recent
+            val entries = result.getOrDefault(emptyList()).distinctBy { it.address }.take(3)
+            section.removeAllViews()
+            section.visibility = if (entries.isEmpty()) GONE else VISIBLE
+            if (entries.isEmpty()) return@recent
+            section.addView(TextView(activity).apply {
+                setText(R.string.b47f_recent_pages)
+                v12Text(palette.text, 18f, 600)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+            })
+            section.addView(stack().apply {
+                background = surface(R.color.new_tab_card, 16, bordered = true)
+                entries.forEachIndexed { index, entry ->
+                    if (index > 0) addView(v12Hairline(activity, palette))
+                    val host = android.net.Uri.parse(entry.address).host ?: entry.address
+                    addView(continueButton(NewTabRow(entry.title.ifBlank { host }, host) {
+                        onOpen(entry.address, NewTabDestination.CURRENT_TAB)
+                    }, V12Icon.GLOBE))
+                }
+            }, sectionSpace(16))
+        }
     }
 
     private fun readingListRow(): NewTabRow? {

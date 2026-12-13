@@ -348,6 +348,15 @@ object B29TabFixtures {
             instrumentation.waitForIdleSync()
             onUi(instrumentation) { assertTrue(activity.tray.onBackPressed()) }
             awaitView(activity, instrumentation, R.id.new_tab_search)
+            if (activity.resources.configuration.screenWidthDp >= 600) {
+                awaitView(activity, instrumentation, R.id.b47f_recent_pages)
+                onUi(instrumentation) {
+                    val section = activity.findViewById<View>(R.id.b47f_recent_pages)
+                    PersonalTabsFixture.assertVisibleText(section, activity.getString(R.string.b47f_recent_pages))
+                    assertTrue("Wide Recent pages has no real navigation rows",
+                        views(section).any { it.isClickable && !it.contentDescription.isNullOrBlank() })
+                }
+            }
             onUi(instrumentation) {
                 val page = activity.findViewById<View>(R.id.new_tab_layout)
                 val wide = activity.resources.configuration.screenWidthDp >= 600
