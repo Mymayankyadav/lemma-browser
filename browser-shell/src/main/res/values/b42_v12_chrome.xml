@@ -23,4 +23,13 @@
     <string name="b42_nav_menu">Menu</string>
     <item type="id" name="omnibox_reload" />
     <string name="b46_address_row">Address row</string>
+    <item type="id" name="browser_v12_ai_edge" />
+    <item type="id" name="omnibox_zoom" />
+    <string name="b46_ai_minutes">%1$d min</string>
+    <plurals name="b46_ai_session_minutes">
+        <item quantity="one">Claude session, %1$d minute left. Session controls</item>
+        <item quantity="other">Claude session, %1$d minutes left. Session controls</item>
+    </plurals>
+    <string name="b46_ai_take_over">Take over</string>
+    <string name="b46_ai_stop">Stop</string>
 </resources>

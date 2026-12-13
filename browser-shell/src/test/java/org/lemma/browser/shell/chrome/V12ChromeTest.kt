@@ -31,6 +31,20 @@ class V12ChromeTest {
         }
     }
 
+    @Test fun activeSessionMinutesRoundUpAndNeverAppearInPrivateOrFlagOffChrome() {
+        val now = 12_345L
+        val deadline = now + 23 * 60_000L
+        assertEquals(23, v12AiChromeMinutes(true, false, deadline, now))
+        assertEquals(23, v12AiChromeMinutes(true, false, deadline, now + 59_999))
+        assertEquals(22, v12AiChromeMinutes(true, false, deadline, now + 60_000))
+        assertEquals(1, v12AiChromeMinutes(true, false, deadline, deadline - 1))
+        assertEquals(null, v12AiChromeMinutes(true, false, deadline, deadline))
+        assertEquals(null, v12AiChromeMinutes(true, false, deadline, deadline + 1))
+        assertEquals(null, v12AiChromeMinutes(true, false, null, now))
+        assertEquals(null, v12AiChromeMinutes(false, false, deadline, now))
+        assertEquals(null, v12AiChromeMinutes(true, true, deadline, now))
+    }
+
     @Test fun theSizesAreTheSpecSizes() {
         assertEquals(56, V12Size.FOCUS_BAR_PHONE)
         assertEquals(64, V12Size.FOCUS_BAR_WIDE)

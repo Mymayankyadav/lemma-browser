@@ -324,6 +324,20 @@ object B43V12SheetFixtures {
         val zoomOut = activity.getString(R.string.page_zoom_out)
         val scale = activity.resources.displayMetrics.scaledDensity
         fun openZoom() {
+            if (BrowserChromePreferences(activity).v12Look) {
+                instrumentation.onMain { activity.findViewById<View>(R.id.browser_omnibox).performClick() }
+                instrumentation.waitForIdleSync()
+                instrumentation.onMain {
+                    val button = activity.findViewById<View>(R.id.omnibox_zoom)
+                    val scroll = activity.findViewById<android.widget.HorizontalScrollView>(R.id.omnibox_edit_actions)
+                    scroll.scrollTo(button.left, 0)
+                    assertTrue("Zoom remains reachable from the address panel", button.isShown && button.isEnabled)
+                    target(button, zoom)
+                    assertTrue("Zoom target is under 48dp", button.width >= dp(activity, 48) && button.height >= dp(activity, 48))
+                    button.performClick()
+                }
+                return
+            }
             instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
             val sheet = awaitValue(instrumentation, "The browser menu did not open") { panel(R.id.browser_menu_sheet) }
             instrumentation.onMain {

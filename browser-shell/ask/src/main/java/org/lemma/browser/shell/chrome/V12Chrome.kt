@@ -128,6 +128,50 @@ internal data class V12ChromeLayout(
     }
 }
 
+/** B46D: presentation only. The host owns the real Drive/Watch lifecycle and actions. */
+internal class V12AiChromeSession(
+    val deadlineElapsedRealtimeMillis: Long,
+    val takeOver: () -> Unit,
+    val stop: () -> Unit,
+)
+
+internal fun v12AiChromeMinutes(v12: Boolean, privateMode: Boolean, deadline: Long?, now: Long): Int? {
+    if (!v12 || privateMode || deadline == null || deadline <= now) return null
+    return (1 + (deadline - now - 1) / 60_000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+}
+
+/** The visible pink capsule is inset within the larger, accessible button. */
+internal class V12SessionPillDrawable(
+    context: Context, private val palette: V12Palette, private val label: String,
+) : Drawable() {
+    private val density = context.resources.displayMetrics.density
+    private val background = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accentSoft }
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.accentInk
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, context.resources.displayMetrics)
+    }
+    private val preferredTextSize = ink.textSize
+
+    override fun getIntrinsicWidth() = (64 * density).toInt()
+    override fun getIntrinsicHeight() = (32 * density).toInt()
+    override fun draw(canvas: Canvas) {
+        val radius = bounds.height() / 2f
+        canvas.drawRoundRect(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(),
+            bounds.bottom.toFloat(), radius, radius, background)
+        ink.textSize = preferredTextSize
+        val available = (bounds.width() - 8 * density).coerceAtLeast(1f)
+        if (ink.measureText(label) > available) ink.textSize *= available / ink.measureText(label)
+        val metrics = ink.fontMetrics
+        canvas.drawText(label, bounds.exactCenterX(), bounds.exactCenterY() - (metrics.ascent + metrics.descent) / 2, ink)
+    }
+    override fun setAlpha(alpha: Int) { background.alpha = alpha; ink.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { background.colorFilter = colorFilter; ink.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
 /** Spec sizes, in dp. */
 internal object V12Size {
     const val FOCUS_BAR_PHONE = 56

@@ -102,6 +102,7 @@ internal class OmniboxOverlay(
     private val openAsk: ((String) -> Unit)? get() = if (v12) null else hooks.onAsk ?: companion?.open
     private var hostProviders = emptyList<SuggestionProvider>()
     private var currentAddress: String? = null
+    private var zoomPage: (() -> Unit)? = null
     private var returnFocus: View? = null
     private var completion: InlineCompletion? = null
     private var suppressCompletion = false
@@ -195,7 +196,12 @@ internal class OmniboxOverlay(
         dismiss()
         reloadPage?.invoke()
     }.apply { visibility = View.GONE }
-    private val editButtons = LinearLayout(activity).apply { listOf(reload, paste, copy, shareAction, edit, voice, image).forEach(::addView) }
+    private val zoom = button(R.id.omnibox_zoom, R.string.page_zoom) {
+        val action = zoomPage ?: return@button
+        dismiss()
+        action()
+    }.apply { visibility = View.GONE }
+    private val editButtons = LinearLayout(activity).apply { listOf(reload, paste, copy, shareAction, edit, voice, image, zoom).forEach(::addView) }
     private val editActions = scrollRow(R.id.omnibox_edit_actions, editButtons)
 
     private val chips = linkedMapOf(
@@ -293,9 +299,10 @@ internal class OmniboxOverlay(
         }
     }
 
-    fun show(address: String?, position: AddressBarPosition, restoreFocus: View? = null) {
+    fun show(address: String?, position: AddressBarPosition, restoreFocus: View? = null, zoomPage: (() -> Unit)? = null) {
         if (closed || isShowing) return
         this.position = position
+        this.zoomPage = zoomPage
         returnFocus = restoreFocus
         currentAddress = address?.let { geckoWebAddress(it)?.toASCIIString() }
         chipScope = SuggestionScope.ALL
@@ -329,6 +336,7 @@ internal class OmniboxOverlay(
         setField("", 0)
         completion = null
         currentAddress = null
+        zoomPage = null
         clip = null
         pasteAvailable = false
         sections = emptyList()
@@ -489,6 +497,10 @@ internal class OmniboxOverlay(
         reload.v12Chip(palette, on = false, icon = V12Icon.RELOAD)
         reload.minimumHeight = dp(48)
         reload.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = gap }
+        zoom.v12Chip(palette, on = false, icon = V12Icon.ZOOM)
+        zoom.minimumHeight = dp(48)
+        zoom.minimumWidth = dp(48)
+        zoom.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = gap }
         listOf(scopes, editActions).forEach { it.setPaddingRelative(activity.v12Px(8), 0, activity.v12Px(8), 0) }
         styleChips(palette)
         searchIcon.setImageDrawable(V12IconDrawable(activity, V12Icon.SEARCH, palette.muted, activity.v12Px(V12Omnibox.FIELD_ICON)))
@@ -801,6 +813,7 @@ internal class OmniboxOverlay(
         val addressActions = if (currentAddress == null) View.GONE else View.VISIBLE
         listOf(copy, shareAction, edit).forEach { it.visibility = addressActions }
         reload.visibility = if (v12 && reloadPage != null) addressActions else View.GONE
+        zoom.visibility = if (v12 && zoomPage != null) addressActions else View.GONE
         voice.visibility = if (hooks.onVoiceSearch == null) View.GONE else View.VISIBLE
         image.visibility = if (hooks.onSearchImage == null) View.GONE else View.VISIBLE
         editActions.visibility = if ((0 until editButtons.childCount).any { editButtons.getChildAt(it).visibility == View.VISIBLE }) {

@@ -136,6 +136,8 @@ internal class BrowserToolbar(
     /** B42: true while the v12 chrome is drawn ([org.lemma.browser.shell.omnibox.BrowserChromePreferences.v12Look]). */
     private var v12 = false
     private var v12Wide = false
+    private var activeAiChrome: V12AiChromeSession? = null
+    private var activeAiMenu: android.widget.PopupMenu? = null
     private val palette = V12Tokens.palette(context)
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
 
@@ -184,9 +186,16 @@ internal class BrowserToolbar(
     }
     private val bookmark = iconButton(R.id.browser_bookmark) { actions.bookmark() }
     private val ask = iconButton(R.id.browser_ask) { button ->
-        val entry = button.companionEntry?.takeIf { !privateMode && it.canSend }
-        if (entry != null) entry.open("")
-        else if (!v12 || privateMode) actions.ask()
+        val active = activeAiChrome
+        if (active != null && v12AiChromeMinutes(v12, privateMode, active.deadlineElapsedRealtimeMillis,
+                android.os.SystemClock.elapsedRealtime()) != null) {
+            openActiveAiMenu(button, active)
+        } else if (v12 && !privateMode) {
+            button.companionEntry?.takeIf { it.canOpenDraft() }?.open("")
+        } else {
+            val entry = button.companionEntry?.takeIf { !privateMode && it.canSend }
+            if (entry != null) entry.open("") else actions.ask()
+        }
     }.also { button ->
         if (!privateMode && context is Activity) CompanionBrowser.mountDefaultOnAttach(button, context)
     }
@@ -361,6 +370,37 @@ internal class BrowserToolbar(
         V12Slot.TITLE, V12Slot.SITE, V12Slot.OMNIBOX -> null
     }
 
+    /** A host supplies an already-active session, not permission to begin one. */
+    fun updateActiveAiChrome(session: V12AiChromeSession?) {
+        if (activeAiChrome !== session) {
+            activeAiMenu?.dismiss()
+            activeAiMenu = null
+            activeAiChrome = session
+        }
+        state?.let(::render)
+    }
+
+    private fun openActiveAiMenu(anchor: View, session: V12AiChromeSession) {
+        if (!anchor.isAttachedToWindow || !anchor.isShown) return
+        activeAiMenu?.dismiss()
+        val popup = android.widget.PopupMenu(v12PopupContext(context), anchor)
+        popup.menu.add(0, 1, 0, R.string.b46_ai_take_over)
+        popup.menu.add(0, 2, 1, R.string.b46_ai_stop)
+        popup.setOnMenuItemClickListener { item ->
+            if (activeAiChrome !== session || v12AiChromeMinutes(v12, privateMode,
+                    session.deadlineElapsedRealtimeMillis, android.os.SystemClock.elapsedRealtime()) == null) {
+                false
+            } else when (item.itemId) {
+                1 -> { session.takeOver(); true }
+                2 -> { session.stop(); true }
+                else -> false
+            }
+        }
+        popup.setOnDismissListener { if (activeAiMenu === it) activeAiMenu = null }
+        activeAiMenu = popup
+        try { popup.show() } catch (_: android.view.WindowManager.BadTokenException) { activeAiMenu = null }
+    }
+
     /** B42: switch the colours, the site control and the omnibox between the earlier look and v12. */
     private fun applyLook() {
         val background = if (v12) palette.page else colors.surface
@@ -482,12 +522,30 @@ internal class BrowserToolbar(
             ToolbarShortcut.DRAW_TO_ASK -> forward.showV12(V12Icon.EDIT, R.string.b35_draw, state.address != null, nav = R.string.b42_nav_draw.takeIf { label })
         }
         forward.isLongClickable = availableShortcut() == ToolbarShortcut.FORWARD && state.forward
-        ask.showV12(
-            if (privateMode) V12Icon.PLUS else V12Icon.ASK,
-            if (privateMode) R.string.browser_new_private_tab else R.string.browser_ask,
-            !privateMode || state.capacity,
-            nav = (if (privateMode) R.string.b42_nav_new_tab else R.string.b42_nav_ask).takeIf { label },
-        )
+        val minutes = v12AiChromeMinutes(v12, privateMode, activeAiChrome?.deadlineElapsedRealtimeMillis,
+            android.os.SystemClock.elapsedRealtime())
+        val askWidth = dp(if (minutes == null) 48 else 72)
+        if (ask.parent === wideRow && ask.layoutParams.width != askWidth) {
+            ask.layoutParams = ask.layoutParams.apply { width = askWidth }
+        }
+        if (minutes == null) {
+            ask.showV12(
+                if (privateMode) V12Icon.PLUS else V12Icon.ASK,
+                if (privateMode) R.string.browser_new_private_tab else R.string.browser_ask,
+                !privateMode || state.capacity,
+                nav = (if (privateMode) R.string.b42_nav_new_tab else R.string.b42_nav_ask).takeIf { label },
+            )
+        } else {
+            val key = "active-ai" to minutes
+            if (ask.tag != key) {
+                ask.tag = key
+                ask.setImageDrawable(V12SessionPillDrawable(context, palette, context.getString(R.string.b46_ai_minutes, minutes)))
+            }
+            ask.isEnabled = true
+            ask.alpha = 1f
+            ask.contentDescription = context.resources.getQuantityString(R.plurals.b46_ai_session_minutes, minutes, minutes)
+            ask.tooltipText = ask.contentDescription
+        }
         menu.showV12(V12Icon.MENU_V, R.string.page_menu, nav = R.string.b42_nav_menu.takeIf { label })
         if (state.popup) {
             tabs.showV12(V12Icon.CLOSE, R.string.close_popup, nav = R.string.b42_nav_close.takeIf { label })

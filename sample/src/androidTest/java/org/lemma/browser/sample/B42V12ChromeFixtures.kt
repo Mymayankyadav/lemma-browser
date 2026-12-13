@@ -3,9 +3,13 @@ package org.lemma.browser.sample
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import android.widget.ListView
+import android.view.MenuItem
+import android.view.inspector.WindowInspector
 import java.util.concurrent.atomic.AtomicReference
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
@@ -26,6 +30,8 @@ object B42V12ChromeFixtures {
         val oldPosition = preferences.addressBarPosition
         val oldShortcut = preferences.toolbarShortcut
         var view: ManualTabView? = null
+        var takeovers = 0
+        var stops = 0
         try {
             instrumentation.onMain {
                 shell(activity).close()
@@ -42,13 +48,26 @@ object B42V12ChromeFixtures {
                     activity.findViewById<TextView>(R.id.browser_omnibox).text.toString())
                 val bottomY = screenY(bottomRow)
                 assertTrue("Bottom row should be in the lower half", bottomY > screenY(checkNotNull(view)) + checkNotNull(view).height / 2)
+                val tab = checkNotNull(view)
+                tab.showActiveAiChrome(SystemClock.elapsedRealtime() + 23 * 60_000L,
+                    { takeovers++; tab.clearActiveAiChrome() }, { stops++; tab.clearActiveAiChrome() })
                 preferences.addressBarPosition = AddressBarPosition.TOP
             }
             instrumentation.waitForIdleSync()
             instrumentation.onMain {
                 val topRow = assertOneRow(activity)
                 assertTrue("Top row should be in the upper half", screenY(topRow) < screenY(checkNotNull(view)) + checkNotNull(view).height / 2)
+                assertActive(activity)
+                activity.findViewById<View>(R.id.browser_ask).performClick()
+            }
+            clickSessionAction(instrumentation, activity.getString(R.string.b46_ai_take_over))
+            instrumentation.onMain {
+                assertEquals(1, takeovers)
+                assertEquals(0, stops)
+                assertFalse(activity.findViewById<View>(R.id.browser_v12_ai_edge).isShown)
                 val tab = checkNotNull(view)
+                tab.showActiveAiChrome(SystemClock.elapsedRealtime() + 23 * 60_000L,
+                    { takeovers++; tab.clearActiveAiChrome() }, { stops++; tab.clearActiveAiChrome() })
                 tab.layoutParams = tab.layoutParams.apply { width = dp(activity, 1024) }
             }
             instrumentation.waitForIdleSync()
@@ -62,11 +81,26 @@ object B42V12ChromeFixtures {
                 val bottomRow = assertOneRow(activity)
                 assertTrue("Tablet bottom row should be in the lower half", screenY(bottomRow) > screenY(checkNotNull(view)) + checkNotNull(view).height / 2)
 
+                assertActive(activity)
+                activity.findViewById<View>(R.id.browser_ask).performClick()
+            }
+            clickSessionAction(instrumentation, activity.getString(R.string.b46_ai_stop))
+            instrumentation.onMain {
+                assertEquals(1, takeovers)
+                assertEquals(1, stops)
+                assertFalse(activity.findViewById<View>(R.id.browser_v12_ai_edge).isShown)
+                val tab = checkNotNull(view)
+                tab.showActiveAiChrome(SystemClock.elapsedRealtime() + 23 * 60_000L,
+                    { takeovers++; tab.clearActiveAiChrome() }, { stops++; tab.clearActiveAiChrome() })
                 // Off again: the earlier toolbar comes back with its site chip in the omnibox.
                 preferences.v12Look = false
             }
             instrumentation.waitForIdleSync()
             instrumentation.onMain {
+                assertFalse("Active v12 edge stays after the look is turned off",
+                    activity.findViewById<View>(R.id.browser_v12_ai_edge).isShown)
+                assertEquals(1, takeovers)
+                assertEquals(1, stops)
                 assertFalse("The v12 focus bar stays after the look is turned off",
                     activity.findViewById<View>(R.id.browser_v12_focus_bar)?.isShown == true)
                 assertTrue("The site chip must return to the omnibox",
@@ -80,6 +114,37 @@ object B42V12ChromeFixtures {
                 view?.close()
             }
         }
+    }
+
+    private fun assertActive(activity: Activity) {
+        val ask = activity.findViewById<View>(R.id.browser_ask)
+        assertEquals(activity.resources.getQuantityString(R.plurals.b46_ai_session_minutes, 23, 23),
+            ask.contentDescription.toString())
+        target(ask)
+        assertTrue(activity.findViewById<View>(R.id.browser_v12_ai_edge).isShown)
+    }
+
+    private fun clickSessionAction(instrumentation: Instrumentation, label: String) {
+        instrumentation.waitForIdleSync()
+        instrumentation.onMain {
+            val list = WindowInspector.getGlobalWindowViews().asReversed().asSequence()
+                .flatMap(::descendants).filterIsInstance<ListView>()
+                .first { items -> (0 until items.count).any {
+                    (items.getItemAtPosition(it) as? MenuItem)?.title?.toString() == label
+                } }
+            val position = (0 until list.count).first {
+                (list.getItemAtPosition(it) as? MenuItem)?.title?.toString() == label
+            }
+            val child = checkNotNull(list.getChildAt(position - list.firstVisiblePosition))
+            assertTrue("Session action is under 48dp", child.height >= (48 * child.resources.displayMetrics.density).toInt())
+            assertTrue(list.performItemClick(child, position, list.adapter.getItemId(position)))
+        }
+        instrumentation.waitForIdleSync()
+    }
+
+    private fun descendants(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(descendants(view.getChildAt(i)))
     }
 
     private fun assertOneRow(activity: Activity): ViewGroup {

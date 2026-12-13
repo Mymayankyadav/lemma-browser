@@ -69,6 +69,9 @@ import org.lemma.browser.shell.chrome.ChromeScroll
 import org.lemma.browser.shell.chrome.GeckoChromeSession
 import org.lemma.browser.shell.chrome.NavigationState
 import org.lemma.browser.shell.chrome.ToolbarState
+import org.lemma.browser.shell.chrome.V12AiChromeSession
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12AiChromeMinutes
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.browserDisplayAddress
 import org.lemma.browser.shell.chrome.browserErrorPage
@@ -246,6 +249,17 @@ class ManualTabView private constructor(
     private val citedGroups = mutableMapOf<String, CitedPages>()
     private val popups = mutableListOf<Page>()
     private val viewport = GeckoPageFrame(activity)
+    private var activeAiChrome: V12AiChromeSession? = null
+    private val aiChromeTick = Runnable { refreshActiveAiChrome() }
+    private val aiChromeEdge = View(activity).apply {
+        id = R.id.browser_v12_ai_edge
+        visibility = GONE
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.TRANSPARENT)
+            setStroke(3, V12Tokens.palette(activity).accent)
+        }
+    }
     private val revealToolbar = button(R.string.browser_show_toolbar) { setAutoHidden(false) }.apply {
         setBackgroundResource(android.R.color.transparent)
         contentDescription = resources.getString(R.string.browser_show_toolbar)
@@ -259,6 +273,7 @@ class ManualTabView private constructor(
     }
     private val viewportArea = FrameLayout(activity).apply {
         addView(viewport, FrameParams(MATCH_PARENT, MATCH_PARENT))
+        addView(aiChromeEdge, FrameParams(MATCH_PARENT, MATCH_PARENT))
         addView(revealToolbar, FrameParams(MATCH_PARENT, dp(48), Gravity.BOTTOM))
         addView(slowLoad, FrameParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
     }
@@ -374,6 +389,40 @@ class ManualTabView private constructor(
         onQueryChanged = { query -> ask?.update(addressBarInput(query)) },
         reloadPage = ::reloadOrStop,
     )
+
+    /**
+     * Host presentation hook for a Drive or Watch session that is already active on this mounted
+     * personal browser. Supply the actual monotonic session deadline and existing owner actions.
+     * This does not start or authorize a session. Clear on stop, takeover, or any host invalidation.
+     */
+    fun showActiveAiChrome(deadlineElapsedRealtimeMillis: Long, takeOver: () -> Unit, stop: () -> Unit) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (privateMode || closed || !isAttachedToWindow) return
+        activeAiChrome = V12AiChromeSession(deadlineElapsedRealtimeMillis, takeOver, stop)
+        refreshActiveAiChrome()
+    }
+
+    fun clearActiveAiChrome() {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        activeAiChrome = null
+        refreshActiveAiChrome()
+    }
+
+    private fun refreshActiveAiChrome() {
+        uiHandler.removeCallbacks(aiChromeTick)
+        val session = activeAiChrome
+        val now = SystemClock.elapsedRealtime()
+        if (session != null && session.deadlineElapsedRealtimeMillis <= now) activeAiChrome = null
+        val minutes = v12AiChromeMinutes(chromePreferences.v12Look, privateMode,
+            activeAiChrome?.deadlineElapsedRealtimeMillis, now)
+        val visible = minutes != null && isAttachedToWindow && !closed
+        aiChromeEdge.visibility = if (visible) VISIBLE else GONE
+        toolbar.updateActiveAiChrome(activeAiChrome.takeIf { visible })
+        if (visible && session != null) {
+            val remaining = session.deadlineElapsedRealtimeMillis - now
+            uiHandler.postDelayed(aiChromeTick, 1 + (remaining - 1) % 60_000)
+        }
+    }
 
     data class SelectedTab(val id: String, val address: String)
 
@@ -639,6 +688,7 @@ class ManualTabView private constructor(
     }
 
     override fun onDetachedFromWindow() {
+        clearActiveAiChrome()
         attached?.invalidateMenuActions()
         attached?.dismissEditorSelection()
         backRegistration?.close()
@@ -699,6 +749,7 @@ class ManualTabView private constructor(
             else resources.configuration.screenWidthDp > WIDE_DP
         val position = effectiveAddressPosition()
         toolbar.place(position, chromePreferences.toolbarShortcut, wide, tabStrip, v12 = chromePreferences.v12Look)
+        refreshActiveAiChrome()
         placeFindSlot(browserChrome, findSlot, toolbar.top, answers?.view ?: toolbar.bottom, chromePreferences.v12Look)
         val slowParams = slowLoad.layoutParams as FrameParams
         val slowGravity = Gravity.CENTER_HORIZONTAL or
@@ -1249,7 +1300,16 @@ class ManualTabView private constructor(
         browserChrome.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         browserChrome.importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         omnibox.showAskStatus(answers?.status)
-        omnibox.show(if (forAsk) null else attached?.displayAddress, effectiveAddressPosition(), toolbar.address)
+        val zoom = attached?.takeIf { chromePreferences.v12Look && !forAsk &&
+            menuRegistry.isAvailable(MenuIds.Zoom, it.menuContext(MenuTarget.PAGE)) }?.let { page ->
+            val stamp = PageStamp(page)
+            val action: () -> Unit = {
+                if (stamp.isCurrent()) menuRegistry.perform(MenuIds.Zoom, page.menuContext(MenuTarget.PAGE))
+                Unit
+            }
+            action
+        }
+        omnibox.show(if (forAsk) null else attached?.displayAddress, effectiveAddressPosition(), toolbar.address, zoomPage = zoom)
         if (forAsk) findViewById<EditText>(R.id.browser_address)?.apply {
             setText(ASK_PREFIX)
             setSelection(text.length)
@@ -2379,6 +2439,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        clearActiveAiChrome()
         pageTools.close()
         navigationRules.close()
         privateMenuImages.forEach(::deleteMenuImage)
