@@ -198,10 +198,33 @@ data class CompanionLink(
     }
 }
 
+data class CompanionAsk(
+    val id: String,
+    val question: String,
+    val choices: List<String>,
+    val allowText: Boolean,
+    val expiresAt: Instant,
+) {
+    fun expired(now: Instant): Boolean = now >= expiresAt
+
+    internal fun accepts(reply: String, now: Instant): Boolean =
+        !expired(now) && validQuestion(reply) && (allowText || reply in choices)
+
+    internal companion object {
+        fun validated(id: String, question: String, choices: List<String>, allowText: Boolean,
+                      expiresAt: Instant): CompanionAsk? =
+            CompanionAsk(id, question, choices, allowText, expiresAt).takeIf {
+                CompanionWire.validTabRef(id) && validQuestion(question) &&
+                    choices.size <= 3 && choices.all(::validQuestion)
+            }
+    }
+}
+
 data class CompanionSay @JvmOverloads constructor(
     val text: String,
     val references: List<CompanionReference>,
     val links: List<CompanionLink> = emptyList(),
+    val ask: CompanionAsk? = null,
 )
 
 internal data class CompanionMessage(
