@@ -2,6 +2,13 @@
 package org.lemma.browser.shell.media
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12DialogContext
+import org.lemma.browser.shell.chrome.v12DialogsOn
+import org.lemma.browser.shell.chrome.v12SheetWidth
+import org.lemma.browser.shell.chrome.v12Px
+import org.lemma.browser.shell.chrome.v12Text
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.BitmapFactory
@@ -131,8 +138,9 @@ internal class MediaSaveController(private val activity: Activity, private val h
             val padding = (24 * resources.displayMetrics.density).toInt()
             setPadding(padding, padding, padding, padding / 2)
             textSize = 20f
+            if (v12DialogsOn(activity)) v12Text(V12Tokens.palette(activity).text, 18f, 600)
             text = listOfNotNull(activity.getString(R.string.browser_media_save_options), licenceLabel(page, media)).joinToString("\n")
-        }).setAdapter(ArrayAdapter(activity, android.R.layout.simple_list_item_1, items)) { _, index ->
+        }).setAdapter(ArrayAdapter(v12DialogContext(activity), android.R.layout.simple_list_item_1, items)) { _, index ->
             activity.window.decorView.post {
                 if (page.current() && !closed) when (options[index]) {
                     MediaOption.SITE_DOWNLOAD -> chooseSiteDownload(page, media)
@@ -149,8 +157,11 @@ internal class MediaSaveController(private val activity: Activity, private val h
         }.setNegativeButton(android.R.string.cancel, null)
         showDialog(builder.create())
         dialog?.window?.apply {
-            setGravity(Gravity.BOTTOM)
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            val wide = v12DialogsOn(activity) && V12Sheet.wide(activity)
+            setGravity(if (wide) Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL else Gravity.BOTTOM)
+            if (wide) attributes = attributes.apply { y = activity.v12Px(V12Sheet.PANEL_MARGIN) }
+            setLayout(if (wide) v12SheetWidth(activity, wide) else ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 

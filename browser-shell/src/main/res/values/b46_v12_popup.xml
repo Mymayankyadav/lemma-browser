@@ -21,4 +21,12 @@
         <item name="android:textColor">@color/b46_popup_text</item>
         <item name="android:textSize">15sp</item>
     </style>
+    <style name="B46V12Alert" parent="@android:style/Theme.DeviceDefault.Light.Dialog.Alert">
+        <item name="android:colorAccent">#FFA8476D</item>
+        <item name="android:colorControlActivated">#FFA8476D</item>
+        <item name="android:textColorPrimary">@color/b46_popup_text</item>
+        <item name="android:textColorSecondary">#FF5E5D59</item>
+        <item name="android:listPreferredItemHeight">48dp</item>
+        <item name="android:listPreferredItemHeightSmall">48dp</item>
+    </style>
 </resources>

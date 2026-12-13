@@ -2,6 +2,11 @@
 package org.lemma.browser.shell.settings
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12DialogsOn
+import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12Text
+import android.view.Gravity
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Build
@@ -27,6 +32,8 @@ internal class SettingsEditors(
     private val showFailure: (String) -> Unit,
 ) {
     private var dialog: AlertDialog? = null
+    private val v12 get() = v12DialogsOn(activity)
+    private val palette get() = V12Tokens.palette(activity)
 
     fun close() {
         dialog?.dismiss()
@@ -308,7 +315,16 @@ internal class SettingsEditors(
 
     private fun actionButton(label: String, state: String? = null, action: () -> Unit) = activity.settingsButton(
         if (state == null) label else text(R.string.b32_settings_summary_accessible, label, state), action,
-    )
+    ).apply {
+        if (v12) {
+            v12Text(palette.text, 15f)
+            background = v12RowBackground(palette)
+            stateListAnimator = null
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setPaddingRelative(activity.settingsDp(8), activity.settingsDp(8),
+                activity.settingsDp(8), activity.settingsDp(8))
+        }
+    }
 
     private fun show(
         title: String,
@@ -318,6 +334,7 @@ internal class SettingsEditors(
     ): AlertDialog {
         close()
         val heading = activity.settingsHeading(title, 20f).apply {
+            if (v12) v12Text(palette.text, 18f, 600)
             setPaddingRelative(activity.settingsDp(24), activity.settingsDp(18), activity.settingsDp(24), activity.settingsDp(8))
         }
         val window = V12AlertBuilder(activity).setCustomTitle(heading).setView(ScrollView(activity).apply {

@@ -175,7 +175,12 @@ internal class SiteInformationSheet(
         }
         panel.addView(V12SheetHead(activity, palette, activity.getString(R.string.b32_siteinfo_title),
             activity.getString(R.string.b32_siteinfo_close), grabber = !wide, onClose = { dialog.dismiss() }))
-        val maximumHeight = activity.resources.displayMetrics.heightPixels * 2 / 3
+        val visible = android.graphics.Rect().also(activity.window.decorView::getWindowVisibleDisplayFrame)
+        val available = listOf(visible.height(), dp(activity.resources.configuration.screenHeightDp))
+            .filter { it > 0 }.minOrNull() ?: activity.resources.displayMetrics.heightPixels
+        // Phone frame shows the permission list nearly full height; leave space for the sheet head and feedback.
+        val maximumHeight = if (wide) available * 2 / 3
+            else (available - dp(V12Sheet.HEAD + 56)).coerceAtLeast(dp(V12Sheet.ROW))
         panel.addView(object : ScrollView(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val allowed = MeasureSpec.getSize(heightMeasureSpec)

@@ -3,14 +3,19 @@ package org.lemma.browser.shell.chrome
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
+import android.view.ContextThemeWrapper
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
-import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.EditText
+import android.widget.NumberPicker
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TimePicker
 import android.widget.TextView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
@@ -29,12 +34,15 @@ internal class V12AlertBuilder(context: Context) : AlertDialog.Builder(context, 
     private companion object {
         fun themeFor(context: Context): Int =
             if (!v12DialogsOn(context)) 0
-            else if (V12Tokens.palette(context) === V12Tokens.night) AlertDialog.THEME_DEVICE_DEFAULT_DARK
-            else AlertDialog.THEME_DEVICE_DEFAULT_LIGHT
+            else R.style.B46V12Alert
     }
 }
 
 internal fun v12DialogsOn(context: Context): Boolean = BrowserChromePreferences(context).v12Look
+
+/** Custom native controls must also be constructed with the v12 dialog theme, not the activity's default accent. */
+internal fun v12DialogContext(context: Context): Context =
+    if (v12DialogsOn(context)) ContextThemeWrapper(context, R.style.B46V12Alert) else context
 
 internal fun AlertDialog.v12Skin() {
     val context = context
@@ -70,7 +78,20 @@ private fun AlertDialog.restyle(palette: V12Palette) {
 private fun tint(view: View, palette: V12Palette) {
     val context = view.context
     when (view) {
+        // Leave the platform-drawn picker internals alone: changing their nested editor padding breaks wheel layout.
+        is NumberPicker, is TimePicker -> return
+        is Switch -> view.v12Switch(palette)
+        is CompoundButton -> {
+            view.v12Text(palette.text, V12Sheet.ROW_TITLE_SP)
+            view.buttonTintList = v12ChoiceTint(palette)
+            view.minimumHeight = maxOf(view.minimumHeight, context.v12Px(V12Sheet.ROW))
+        }
         is Button -> Unit
+        is SeekBar -> {
+            view.progressTintList = ColorStateList.valueOf(palette.accent)
+            view.progressBackgroundTintList = ColorStateList.valueOf(palette.border)
+            view.thumbTintList = ColorStateList.valueOf(palette.accent)
+        }
         is EditText -> {
             view.setTextColor(palette.text)
             view.setHintTextColor(palette.tertiary)
@@ -82,11 +103,15 @@ private fun tint(view: View, palette: V12Palette) {
             view.setPadding(context.v12Px(14), context.v12Px(10), context.v12Px(14), context.v12Px(10))
             view.minimumHeight = context.v12Px(V12Sheet.BUTTON)
         }
-        is CompoundButton -> view.setTextColor(palette.text)
         else -> Unit
     }
     if (view is ViewGroup) for (i in 0 until view.childCount) tint(view.getChildAt(i), palette)
 }
+
+private fun v12ChoiceTint(palette: V12Palette): ColorStateList = ColorStateList(
+    arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_checked), intArrayOf()),
+    intArrayOf(palette.tertiary, palette.accent, palette.muted),
+)
 
 /** B46: the context a popup menu is built on: the v12 popup theme with `v12Look` on, the caller's own otherwise. */
 internal fun v12PopupContext(context: Context): Context =

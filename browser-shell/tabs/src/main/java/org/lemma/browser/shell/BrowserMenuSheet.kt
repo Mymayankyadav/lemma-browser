@@ -66,6 +66,7 @@ internal class BrowserMenuSheet(
     private val dialog = Dialog(activity)
     private val palette: V12Palette = V12Tokens.palette(activity)
     private val wide = V12Sheet.wide(activity)
+    private val contextOptions = v12 && header.title in setOf(R.string.browser_link_menu, R.string.browser_image_menu)
     /** B44 (#88): the wide page Menu of the frame native-browser-menu-ipad; set before [setActions]. */
     private val tablet = v12 && wide && header.title == R.string.browser_menu_title
     private val controls = LinearLayout(activity).apply {
@@ -529,6 +530,20 @@ internal class BrowserMenuSheet(
         // A floating dialog must fit the visible window, not the activity's edge-to-edge decor.
         // Otherwise its ScrollView measures behind system insets and its last rows cannot be reached.
         val available = listOf(bounds, screen, visible.height()).filter { it > 0 }.minOrNull() ?: screen
+        if (contextOptions) {
+            // Link/image sheets open at their content height rather than hiding actions behind a half-height scroll.
+            // Measure the actual rows (including large text, wrapped labels and optional actions) at the panel width.
+            val width = v12SheetWidth(activity, wide, V12Sheet.MENU_WIDTH)
+            val measureWidth = if (wide) width else visible.width().takeIf { it > 0 }
+                ?: activity.resources.displayMetrics.widthPixels
+            controls.measure(View.MeasureSpec.makeMeasureSpec(measureWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            val maximum = if (wide) available - 2 * activity.v12Px(V12Sheet.PANEL_MARGIN)
+                else available - activity.v12Px(16)
+            val desired = controls.measuredHeight + activity.v12Px(V12Sheet.HEAD + 1)
+            dialog.window?.setLayout(width, v12ContextMenuHeight(desired, maximum, expanded))
+            return
+        }
         if (v12 && wide) {
             // The frames' dialog: 388 wide, 16 above the bottom edge, never taller than the window inside its margins.
             val inside = (available - 2 * activity.v12Px(V12Sheet.PANEL_MARGIN)).coerceAtLeast(1)
@@ -543,6 +558,12 @@ internal class BrowserMenuSheet(
         }
         dialog.window?.setLayout(MATCH_PARENT, (if (expanded) available else available / 2).coerceAtLeast(1))
     }
+}
+
+/** B46: keep all available context actions visible, with scrolling when the content exceeds the window. */
+internal fun v12ContextMenuHeight(content: Int, maximum: Int, expanded: Boolean): Int {
+    val limit = maximum.coerceAtLeast(1)
+    return if (expanded) limit else content.coerceIn(1, limit)
 }
 
 /** B44: the frame's Menu card on a tablet is 544 dp tall (native-browser-menu-ipad), or the window inside its margins. */

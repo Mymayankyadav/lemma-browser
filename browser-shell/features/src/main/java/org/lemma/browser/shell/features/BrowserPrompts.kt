@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.features
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.shell.chrome.v12DialogContext
 import android.Manifest.permission.CAMERA
 import android.app.Activity
 import android.app.AlertDialog
@@ -277,7 +278,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         }
     }
 
-    private fun dateNumber() = NumberPicker(activity).apply {
+    private fun dateNumber() = NumberPicker(v12DialogContext(activity)).apply {
         id = View.generateViewId()
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     }
@@ -297,7 +298,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         matchesStep: (LocalTime) -> Boolean,
         confirm: (String) -> Unit,
     ) {
-        val picker = TimePicker(activity).apply {
+        val picker = TimePicker(v12DialogContext(activity)).apply {
             setIs24HourView(DateFormat.is24HourFormat(activity))
             hour = initial.hour
             minute = initial.minute
