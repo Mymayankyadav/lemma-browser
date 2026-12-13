@@ -30,6 +30,11 @@ internal data class V12Palette(
     val accentSoft: Int,
     val accentInk: Int,
     val onAccent: Int,
+    /** B43: the status tokens of assets-v12 v12.css (errors, a secure connection, Claude rows, warnings). */
+    val danger: Int = 0,
+    val success: Int = 0,
+    val info: Int = 0,
+    val warning: Int = 0,
 )
 
 internal object V12Tokens {
@@ -39,6 +44,7 @@ internal object V12Tokens {
         border = 0xFFD4D1C9.toInt(), hairline = 0xFFE3E0D7.toInt(), text = 0xFF141413.toInt(),
         muted = 0xFF5E5D59.toInt(), tertiary = 0xFF6C6B66.toInt(), accent = 0xFFA8476D.toInt(),
         accentSoft = 0xFFF3E4E8.toInt(), accentInk = 0xFF7E3150.toInt(), onAccent = 0xFFFFFFFF.toInt(),
+        danger = 0xFFB83A2E.toInt(), success = 0xFF3C744A.toInt(), info = 0xFF2F6DB5.toInt(), warning = 0xFF935F04.toInt(),
     )
 
     /** Spec section 1, night column. */
@@ -47,11 +53,30 @@ internal object V12Tokens {
         border = 0xFF50504D.toInt(), hairline = 0xFF3D3D3A.toInt(), text = 0xFFFAF9F5.toInt(),
         muted = 0xFFC2C0B6.toInt(), tertiary = 0xFF9C9A92.toInt(), accent = 0xFFD885A2.toInt(),
         accentSoft = 0xFF443138.toInt(), accentInk = 0xFFF2B8CB.toInt(), onAccent = 0xFF141413.toInt(),
+        danger = 0xFFF28570.toInt(), success = 0xFF8BAF78.toInt(), info = 0xFF96BDE6.toInt(), warning = 0xFFE0A84F.toInt(),
+    )
+
+    /**
+     * B43 VP03: the private browser's lavender ground (frames native-private-home, -results and -article), read from the
+     * assets-v12 frames: page, card, line and the violet accent; the text and status inks stay the day and night ones.
+     */
+    val privateDay = day.copy(
+        page = 0xFFEDE9F4.toInt(), surface = 0xFFFBFAFA.toInt(), sunken = 0xFFE4DEEE.toInt(), border = 0xFFD9D1E4.toInt(),
+        hairline = 0xFFD9D1E4.toInt(), muted = 0xFF544D65.toInt(), accent = 0xFF6E4592.toInt(),
+        accentSoft = 0xFFE4DBF0.toInt(), accentInk = 0xFF5A3779.toInt(),
+    )
+
+    val privateNight = night.copy(
+        page = 0xFF181521.toInt(), surface = 0xFF251F31.toInt(), sunken = 0xFF413051.toInt(), border = 0xFF40364D.toInt(),
+        hairline = 0xFF40364D.toInt(), muted = 0xFFD1C5DD.toInt(), accent = 0xFFD4ABEE.toInt(),
+        accentSoft = 0xFF413051.toInt(), accentInk = 0xFFE6CCF7.toInt(),
     )
 
     fun palette(context: Context): V12Palette =
         if (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) night
         else day
+
+    fun privatePalette(context: Context): V12Palette = if (palette(context) === night) privateNight else privateDay
 }
 
 /** Spec section 4: the one icon set of the chrome, drawn at 22 (18 in the omnibox). */
@@ -69,6 +94,18 @@ internal enum class V12Icon(val resource: Int) {
     LOCK(R.drawable.v12_icon_lock), UNDO(R.drawable.v12_icon_undo), LIST(R.drawable.v12_icon_list),
     MAP(R.drawable.v12_icon_map), CHEVRON_DOWN(R.drawable.v12_icon_chevron_down),
     CHEVRON_LEFT(R.drawable.v12_icon_chevron_left), CHEVRON_RIGHT(R.drawable.v12_icon_chevron_right),
+    // B43: the few content icons the browser's sheets draw in the frames (rows and chips, never a bar).
+    HISTORY(R.drawable.v12_icon_history), COPY(R.drawable.v12_icon_copy), MIC(R.drawable.v12_icon_mic),
+    CAMERA(R.drawable.v12_icon_camera), LINK(R.drawable.v12_icon_link), IMAGE(R.drawable.v12_icon_image),
+    GLOBE(R.drawable.v12_icon_globe), PRIVATE(R.drawable.v12_icon_private), MINI(R.drawable.v12_icon_mini),
+    STAR(R.drawable.v12_icon_star), READING(R.drawable.v12_icon_reading), LAYERS(R.drawable.v12_icon_layers),
+    TRANSLATE(R.drawable.v12_icon_translate), LISTEN(R.drawable.v12_icon_listen), READER(R.drawable.v12_icon_reader),
+    ZOOM(R.drawable.v12_icon_zoom), DESKTOP(R.drawable.v12_icon_desktop), EXTERNAL(R.drawable.v12_icon_external),
+    GROUP(R.drawable.v12_icon_group), PREVIEW(R.drawable.v12_icon_preview), SCAN(R.drawable.v12_icon_scan),
+    // B43 VP03: the page tools' controls (the reader's player and text size, translation, a phone) and the private note.
+    PLAY(R.drawable.v12_icon_play), PAUSE(R.drawable.v12_icon_pause), MINUS(R.drawable.v12_icon_minus),
+    SMARTPHONE(R.drawable.v12_icon_smartphone), ROTATE_CCW(R.drawable.v12_icon_rotate_ccw),
+    ROTATE_CW(R.drawable.v12_icon_rotate_cw), SHIELD(R.drawable.v12_icon_shield),
 }
 
 /** Where each control sits in the v12 chrome (spec sections 6 to 8). A pure model, so the JVM tests can read it. */

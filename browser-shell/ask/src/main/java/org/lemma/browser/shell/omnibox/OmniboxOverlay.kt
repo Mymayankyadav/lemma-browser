@@ -7,6 +7,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -14,12 +16,16 @@ import android.os.Looper
 import android.os.PersistableBundle
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
@@ -31,6 +37,8 @@ import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -39,6 +47,22 @@ import org.lemma.browser.shell.ask.AddressBarInput
 import org.lemma.browser.shell.ask.CompanionEntry
 import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.ask.companionEntry
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Palette
+import org.lemma.browser.shell.chrome.V12Row
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12SheetHead
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Chip
+import org.lemma.browser.shell.chrome.v12GroupHeading
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12IconButton
+import org.lemma.browser.shell.chrome.v12Px
+import org.lemma.browser.shell.chrome.v12SheetBody
+import org.lemma.browser.shell.chrome.ripple
+import org.lemma.browser.shell.chrome.v12SlotBackground
+import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.features.geckoWebAddress
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.webAddress
@@ -88,6 +112,10 @@ internal class OmniboxOverlay(
     private var backRegistration: AutoCloseable? = null
     private var closed = false
     private var searchPreferencesObserver: AutoCloseable? = null
+    // B43 · BB83: the v12 look of the sheet, applied each time it is placed and redrawn when the look changes while open.
+    private var v12 = false
+    private var lookObserver: AutoCloseable? = null
+    private val platformStyles = mutableMapOf<TextView, PlatformStyle>()
 
     private val field = OmniboxField(activity).apply {
         id = R.id.browser_address
@@ -105,11 +133,33 @@ internal class OmniboxOverlay(
         text = "\u00d7"
         contentDescription = activity.getString(R.string.omnibox_close)
     }
+    private val searchIcon = ImageView(activity).apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        scaleType = ImageView.ScaleType.CENTER
+        visibility = View.GONE
+    }
+    private val clear = ImageButton(activity).apply {
+        id = R.id.omnibox_clear
+        contentDescription = activity.getString(R.string.omnibox_clear)
+        visibility = View.GONE
+        setOnClickListener {
+            field.requestFocus()
+            field.text?.clear()
+        }
+    }
     private val fieldRow = LinearLayout(activity).apply {
         gravity = Gravity.CENTER_VERTICAL
+        addView(searchIcon)
         addView(field, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(clear)
         addView(closeButton)
     }
+    private val fieldBackground: Drawable? = field.background
+    private val fieldPadding = intArrayOf(field.paddingLeft, field.paddingTop, field.paddingRight, field.paddingBottom)
+    private val fieldTextSize = field.textSize
+    private val fieldColors = field.textColors
+    private val fieldHintColors = field.hintTextColors
+    private val fieldTypeface: Typeface? = field.typeface
     private val askStatus = TextView(activity).apply {
         id = R.id.omnibox_ask_status
         textSize = 14f
@@ -152,6 +202,12 @@ internal class OmniboxOverlay(
         SuggestionScope.MONEY to scopeButton(SuggestionScope.MONEY, R.id.omnibox_scope_money, R.string.omnibox_money),
         SuggestionScope.ASK to scopeButton(SuggestionScope.ASK, R.id.omnibox_scope_ask, R.string.omnibox_ask),
     )
+    private val chipLabels = mapOf(
+        SuggestionScope.ALL to R.string.omnibox_all, SuggestionScope.TABS to R.string.omnibox_tabs,
+        SuggestionScope.BOOKMARKS to R.string.omnibox_bookmarks, SuggestionScope.HISTORY to R.string.omnibox_history,
+        SuggestionScope.LEMMA to R.string.omnibox_lemma, SuggestionScope.MONEY to R.string.omnibox_money,
+        SuggestionScope.ASK to R.string.omnibox_ask,
+    )
     private val scopes = scrollRow(R.id.omnibox_scopes, LinearLayout(activity).apply { chips.values.forEach(::addView) })
     private val rows = verticalLayout().apply { id = R.id.omnibox_suggestion_rows }
     private val scrollContent = verticalLayout()
@@ -160,7 +216,13 @@ internal class OmniboxOverlay(
         isFocusable = false
         addView(scrollContent, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
-    private val sheet = OmniboxSheet(activity, fieldRow, results).apply {
+    private val head = verticalLayout().apply {
+        id = R.id.omnibox_v12_head
+        visibility = View.GONE
+    }
+    private val fieldWrap = FrameLayout(activity)
+    private val fieldBlock = verticalLayout().apply { addView(fieldRow) }
+    private val sheet = OmniboxSheet(activity, fieldBlock, results, head).apply {
         id = R.id.omnibox_sheet
         isClickable = true
         elevation = dp(12).toFloat()
@@ -179,6 +241,25 @@ internal class OmniboxOverlay(
     val isShowing: Boolean get() = view.visibility == View.VISIBLE
 
     init {
+        (listOf(closeButton, paste, copy, shareAction, edit, voice, image) + chips.values).forEach {
+            platformStyles[it] = PlatformStyle(it)
+        }
+        lookObserver = preferences.observeChromeChanges {
+            val update = {
+                if (!closed && isShowing && preferences.v12Look != v12) {
+                    placeSheet()
+                    updateControls()
+                    refresh(typedText(), allowInline = false)
+                }
+            }
+            if (Looper.myLooper() == ui.looper) update() else ui.post { update() }
+        }
+        field.setOnFocusChangeListener { _, _ -> if (v12) styleFieldRow(V12Tokens.palette(activity)) }
+        field.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(text: Editable) = updateClear()
+        })
         searchPreferencesObserver = preferences.observeSearchChanges {
             val update = { if (!closed && isShowing) refresh(typedText(), allowInline = false) }
             if (Looper.myLooper() == ui.looper) update() else ui.post { update() }
@@ -282,6 +363,8 @@ internal class OmniboxOverlay(
         closed = true
         searchPreferencesObserver?.close()
         searchPreferencesObserver = null
+        lookObserver?.close()
+        lookObserver = null
         dismiss()
     }
 
@@ -326,17 +409,145 @@ internal class OmniboxOverlay(
 
     private fun placeSheet() {
         val top = position == AddressBarPosition.TOP
+        v12 = preferences.v12Look
+        for (movable in listOf(askStatus, editActions, scopes, rows, closeButton, fieldRow)) {
+            (movable.parent as? ViewGroup)?.removeView(movable)
+        }
         scrollContent.removeAllViews()
+        head.removeAllViews()
+        fieldBlock.removeAllViews()
+        fieldWrap.removeAllViews()
+        if (v12) placeV12(top) else placePlatform(top)
+        sheet.place(position)
+    }
+
+    private fun placePlatform(top: Boolean) {
+        head.visibility = View.GONE
+        platformStyles.forEach { (view, style) -> style.restore(view) }
+        (listOf(paste, copy, shareAction, edit, voice, image) + chips.values).forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT) }
+        listOf(scopes, editActions).forEach { it.setPadding(0, 0, 0, 0) }
+        searchIcon.visibility = View.GONE
+        field.background = fieldBackground
+        field.setPadding(fieldPadding[0], fieldPadding[1], fieldPadding[2], fieldPadding[3])
+        field.setTextSize(TypedValue.COMPLEX_UNIT_PX, fieldTextSize)
+        field.setTextColor(fieldColors)
+        field.setHintTextColor(fieldHintColors)
+        field.typeface = fieldTypeface
+        fieldRow.background = null
+        fieldRow.setPadding(0, 0, 0, 0)
+        fieldRow.addView(closeButton)
+        fieldBlock.addView(fieldRow)
+        updateClear()
         val controlOrder = listOf(askStatus, editActions, scopes, rows)
         (if (top) controlOrder else controlOrder.asReversed()).forEach { scrollContent.addView(it) }
-        sheet.place(position)
         results.fromBottom = !top
+        view.setBackgroundColor(0x66000000)
+        sheet.elevation = dp(12).toFloat()
+        sheet.clipToOutline = false
         sheet.layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, if (top) Gravity.TOP else Gravity.BOTTOM)
         sheet.background = GradientDrawable().apply {
             setColor(themeColor(android.R.attr.colorBackground, Color.WHITE))
             val r = dp(20).toFloat()
             cornerRadii = if (top) floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r) else floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         }
+    }
+
+    /**
+     * B43 · BB83 (#83): the frame's sheet. The head (grabber on a phone, "Search or enter address", Close) and the scope
+     * chips stay at the top; the sections read top down; the action chips and the pill field sit at the keyboard edge.
+     * Tablet and desktop show it as a dialog under the browser row, without the grabber.
+     */
+    private fun placeV12(top: Boolean) {
+        val palette = V12Tokens.palette(activity)
+        val wide = V12Sheet.wide(activity)
+        head.visibility = View.VISIBLE
+        closeButton.apply {
+            text = ""
+            background = V12SlotIcon(activity, palette, V12Icon.CLOSE).drawable
+            stateListAnimator = null
+            minWidth = activity.v12Px(V12Sheet.SLOT)
+            minHeight = activity.v12Px(V12Sheet.SLOT)
+            setPadding(0, 0, 0, 0)
+        }
+        head.addView(V12SheetHead(activity, palette, activity.getString(R.string.omnibox_v12_title),
+            activity.getString(R.string.omnibox_close), grabber = !top && !wide, onClose = { dismiss() }, closeView = closeButton))
+        head.addView(scopes)
+        val gap = activity.v12Px(V12Omnibox.CHIP_GAP)
+        chips.values.forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = gap } }
+        V12Omnibox.actions.forEach { (id, icon) ->
+            editButtons.findViewById<TextView>(id)?.let {
+                it.v12Chip(palette, on = false, icon = icon)
+                it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = gap }
+            }
+        }
+        listOf(scopes, editActions).forEach { it.setPaddingRelative(activity.v12Px(8), 0, activity.v12Px(8), 0) }
+        styleChips(palette)
+        searchIcon.setImageDrawable(V12IconDrawable(activity, V12Icon.SEARCH, palette.muted, activity.v12Px(V12Omnibox.FIELD_ICON)))
+        searchIcon.visibility = View.VISIBLE
+        clear.setImageDrawable(V12IconDrawable(activity, V12Icon.CLOSE, palette.muted, activity.v12Px(V12Omnibox.FIELD_ICON)))
+        clear.background = v12SlotBackground(palette)
+        clear.minimumWidth = activity.v12Px(V12Sheet.SLOT)
+        clear.minimumHeight = activity.v12Px(V12Sheet.SLOT)
+        clear.setPadding(0, 0, 0, 0)
+        field.background = null
+        field.setPadding(activity.v12Px(10), 0, activity.v12Px(4), 0)
+        field.v12Text(palette.text, V12Omnibox.FIELD_SP, 500)
+        field.setHintTextColor(palette.muted)
+        searchIcon.layoutParams = LinearLayout.LayoutParams(activity.v12Px(V12Omnibox.FIELD_ICON), activity.v12Px(V12Omnibox.FIELD_ICON))
+        fieldRow.setPaddingRelative(activity.v12Px(14), 0, activity.v12Px(2), 0)
+        styleFieldRow(palette)
+        updateClear()
+        val inset = activity.v12Px(V12Omnibox.FIELD_INSET)
+        fieldWrap.setPadding(inset, activity.v12Px(8), inset, activity.v12Px(8))
+        fieldWrap.addView(fieldRow, FrameLayout.LayoutParams(MATCH_PARENT, activity.v12Px(V12Omnibox.FIELD)))
+        askStatus.setTextColor(palette.muted)
+        val actionBlock = verticalLayout().apply {
+            if (!top) addView(v12Hairline(activity, palette))
+            addView(askStatus)
+            addView(editActions)
+        }
+        if (top) {
+            fieldBlock.addView(fieldWrap)
+            fieldBlock.addView(actionBlock)
+        } else {
+            fieldBlock.addView(actionBlock)
+            fieldBlock.addView(fieldWrap)
+        }
+        scrollContent.addView(rows)
+        results.fromBottom = false
+        view.setBackgroundColor(V12Sheet.scrim(V12Sheet.night(activity)))
+        val width = if (wide) minOf(activity.v12Px(V12Sheet.DIALOG_WIDTH),
+            activity.resources.displayMetrics.widthPixels - 2 * activity.v12Px(V12Sheet.DIALOG_MARGIN)) else MATCH_PARENT
+        sheet.layoutParams = FrameLayout.LayoutParams(width, WRAP_CONTENT,
+            (if (top) Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL).apply {
+            if (wide) topMargin = activity.v12Px(V12Sheet.DIALOG_MARGIN)
+        }
+        sheet.v12SheetBody(palette, wide, anchoredTop = top)
+    }
+
+    /** The scope chips: one outlined row; the current chip in accent-soft ("All on"); TalkBack "<label> suggestions". */
+    private fun styleChips(palette: V12Palette) {
+        val allOn = activity.getString(R.string.omnibox_v12_all_on)
+        chips.forEach { (scope, button) ->
+            val label = activity.getString(chipLabels.getValue(scope))
+            button.backgroundTintList = null
+            button.text = V12Omnibox.chipLabel(scope, label, button.isSelected, allOn)
+            button.v12Chip(palette, on = button.isSelected)
+            button.contentDescription = activity.getString(R.string.omnibox_v12_chip_name, label)
+        }
+    }
+
+    /** The 48 pill: sunken fill, and the 2 accent ring while the field has focus. */
+    private fun styleFieldRow(palette: V12Palette) {
+        fieldRow.background = GradientDrawable().apply {
+            cornerRadius = activity.v12Px(V12Omnibox.FIELD / 2).toFloat()
+            setColor(palette.sunken)
+            if (field.hasFocus()) setStroke(activity.v12Px(V12Omnibox.FIELD_RING), palette.accent)
+        }
+    }
+
+    private fun updateClear() {
+        clear.visibility = if (v12 && !field.text.isNullOrEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun refresh(raw: String, allowInline: Boolean) {
@@ -349,6 +560,7 @@ internal class OmniboxOverlay(
                 button.stateDescription = if (button.isSelected) activity.getString(R.string.omnibox_scope_selected) else null
             }
         }
+        if (v12) styleChips(V12Tokens.palette(activity))
         // B18's explicit Ask controls still classify their own draft. Scoped lookups keep text in their scope.
         val askText = if (query.scope == SuggestionScope.ASK && query.scopedByPrefix) raw else query.text
         onQueryChanged(askText.takeIf { !privateMode && query.scope in setOf(SuggestionScope.ALL, SuggestionScope.ASK) }.orEmpty())
@@ -400,6 +612,7 @@ internal class OmniboxOverlay(
     }
 
     private fun render(updated: List<SuggestionSection>) {
+        if (v12) return renderV12(updated)
         for (section in updated.drop(sections.size)) {
             val content = verticalLayout()
             val label = text(groupLabel(section.group), 12f).apply {
@@ -419,6 +632,53 @@ internal class OmniboxOverlay(
         if (!privateMode && engine.isComplete && askActions?.parent !== rows) {
             askActions?.let { rows.addView(it, if (position == AddressBarPosition.BOTTOM) 0 else rows.childCount) }
         }
+    }
+
+    /** B43 · BB83: headings 12/600 muted capitals, 48 rows with a 22 icon, hairlines between sections, read top down. */
+    private fun renderV12(updated: List<SuggestionSection>) {
+        val palette = V12Tokens.palette(activity)
+        val typed = typedText()
+        for (section in updated.drop(sections.size)) {
+            val content = verticalLayout()
+            if (rows.childCount > 0 && rows.getChildAt(rows.childCount - 1) !== askActions) content.addView(v12Hairline(activity, palette))
+            content.addView(v12GroupHeading(activity, palette, groupLabel(section.group)))
+            if (section.offline) {
+                content.addView(text(activity.getString(R.string.omnibox_offline), 15f).apply {
+                    setTextColor(palette.muted)
+                    setPadding(dp(16), dp(4), dp(16), dp(8))
+                })
+            } else section.rows.forEach { content.addView(v12SuggestionRow(it, section.group, typed, palette)) }
+            rows.addView(content)
+        }
+        sections = updated
+        if (!privateMode && engine.isComplete && askActions?.parent !== rows) askActions?.let { rows.addView(it, 0) }
+    }
+
+    private fun v12SuggestionRow(row: Suggestion, group: SuggestionGroup, typed: String, palette: V12Palette): View {
+        val title = SpannableString(row.title).apply {
+            V12Omnibox.emphasis(group, row.title, typed)?.let { range ->
+                setSpan(StyleSpan(Typeface.BOLD), range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        return V12Row(activity, palette, V12Omnibox.icon(group, row.action), title, row.subtitle, height = V12Omnibox.ROW).apply {
+            isFocusable = true
+            contentDescription = listOfNotNull(row.title, row.subtitle).joinToString("\n")
+            titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            detailView?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { activate(row.action) }
+            V12Omnibox.fillIn(group, row.action)?.let { value ->
+                addTrailing(v12IconButton(activity, palette, V12Icon.ARROW_LEFT, activity.getString(R.string.omnibox_fill_in, row.title),
+                    palette.muted) { fillIn(value) }.apply { rotation = if (position == AddressBarPosition.TOP) 45f else -45f })
+            }
+        }
+    }
+
+    private fun fillIn(value: String) {
+        untouched = false
+        completion = null
+        field.requestFocus()
+        setField(value, value.length)
+        refresh(value, allowInline = false)
     }
 
     private fun suggestionRow(row: Suggestion) = object : LinearLayout(activity) {
@@ -612,6 +872,58 @@ internal class OmniboxOverlay(
     }
 
     private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density + 0.5f).toInt()
+
+    /** The platform look of a control, kept so that turning the v12 look off restores it exactly. */
+    private class PlatformStyle(view: TextView) {
+        private val text = view.text
+        private val background = view.background
+        private val tint = view.backgroundTintList
+        private val colors = view.textColors
+        private val animator = view.stateListAnimator
+        private val size = view.textSize
+        private val typeface = view.typeface
+        private val padding = intArrayOf(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom)
+        private val minHeight = view.minHeight
+        private val minWidth = view.minWidth
+        private val minimumHeight = view.minimumHeight
+        private val minimumWidth = view.minimumWidth
+        private val description = view.contentDescription
+        private val elevation = view.elevation
+        private val gravity = view.gravity
+        private val drawablePadding = view.compoundDrawablePadding
+
+        fun restore(view: TextView) {
+            view.text = text
+            view.background = background
+            view.backgroundTintList = tint
+            view.setTextColor(colors)
+            view.stateListAnimator = animator
+            view.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
+            view.typeface = typeface
+            view.setPadding(padding[0], padding[1], padding[2], padding[3])
+            view.minHeight = minHeight
+            view.minWidth = minWidth
+            view.minimumHeight = minimumHeight
+            view.minimumWidth = minimumWidth
+            view.contentDescription = description
+            view.elevation = elevation
+            view.gravity = gravity
+            view.compoundDrawablePadding = drawablePadding
+            view.setCompoundDrawablesRelative(null, null, null, null)
+        }
+    }
+
+    /** A 22 icon centred in a 44 slot, with the v12 press ink: the Close control's v12 background. */
+    private class V12SlotIcon(activity: Activity, palette: V12Palette, icon: V12Icon) {
+        val drawable: Drawable = android.graphics.drawable.RippleDrawable(
+            ColorStateList.valueOf(palette.ripple),
+            V12IconDrawable(activity, icon, palette.text, activity.v12Px(V12Sheet.ROW_ICON)),
+            GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            },
+        )
+    }
 
     private companion object {
         val HOST_SCOPES = setOf(SuggestionScope.LEMMA, SuggestionScope.MONEY, SuggestionScope.ANSWERS)

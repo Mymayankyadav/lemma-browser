@@ -19,6 +19,8 @@ import android.text.TextUtils
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
@@ -39,6 +41,20 @@ import org.lemma.browser.approvals.LemmaColors
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12SheetHead
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.ripple
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12SheetBody
+import org.lemma.browser.shell.chrome.v12SheetSize
+import org.lemma.browser.shell.chrome.v12SheetWindow
+import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.chrome.v12Typeface
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.webAddress
 import java.util.concurrent.CompletionStage
 import kotlin.math.roundToInt
@@ -110,6 +126,10 @@ class SendToDevices(
         suppliedDevices: List<BrowserHandoffDevice>,
     ) {
         private val dialog = Dialog(activity)
+        /** B43 VP03: frame browser-open-phone's look while v12 is on (read when the sheet opens); it stays a sheet. */
+        private val v12 = BrowserChromePreferences(activity).v12Look
+        private val palette = V12Tokens.palette(activity)
+        private val wide = V12Sheet.wide(activity)
         private val state = SendToDevicesState(suppliedDevices, qrAvailable = qr != null)
         private var sendTask: Runnable? = null
         private val devices = RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -124,7 +144,7 @@ class SendToDevices(
             val title = activity.title?.takeIf { it.isNotBlank() } ?: origin
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
             dialog.setTitle(R.string.browser_send_tab_to)
-            dialog.setContentView(ScrollView(activity).apply {
+            if (v12) showV12(origin, title) else dialog.setContentView(ScrollView(activity).apply {
                 background = panel(colors.surfaceOverlay, corners = floatArrayOf(24f, 24f, 24f, 24f, 0f, 0f, 0f, 0f))
                 addView(LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
@@ -150,7 +170,7 @@ class SendToDevices(
                     addView(qrCode, row(top = 8))
                 })
             })
-            dialog.window?.apply {
+            if (v12) dialog.v12SheetWindow(activity, wide, secure = false) else dialog.window?.apply {
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
                 addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -170,8 +190,103 @@ class SendToDevices(
                 sheet = null
                 return false
             }
-            dialog.window?.setLayout(minOf(dp(520), activity.resources.displayMetrics.widthPixels), WRAP_CONTENT)
+            if (v12) dialog.v12SheetSize(activity, wide)
+            else dialog.window?.setLayout(minOf(dp(520), activity.resources.displayMetrics.widthPixels), WRAP_CONTENT)
             return true
+        }
+
+        /**
+         * Frame browser-open-phone as a v12 sheet: "Tab to continue" over the tab's card, "Your devices" over the
+         * device cards (the chosen one ringed in accent), Send tab as the accent button and the QR code outlined.
+         */
+        private fun showV12(origin: String, title: CharSequence) {
+            send.v12Button(palette, V12ButtonKind.PRIMARY)
+            qrCode.v12Button(palette, V12ButtonKind.OUTLINED)
+            status.v12Text(palette.muted, 14f)
+            dialog.setContentView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                v12SheetBody(palette, wide)
+                addView(V12SheetHead(activity, palette, activity.getText(R.string.browser_send_tab_to),
+                    activity.getText(R.string.b43_close), grabber = !wide, onClose = dialog::dismiss))
+                addView(ScrollView(activity).apply {
+                    addView(LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(16), dp(2), dp(16), dp(16))
+                        addView(v12Heading(R.string.b43_tab_to_continue), row())
+                        addView(LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            background = v12Card(selected = false)
+                            setPadding(dp(12), dp(12), dp(12), dp(12))
+                            addView(TextView(activity).apply {
+                                text = origin
+                                v12Text(palette.muted, 12f)
+                            })
+                            if (title != origin) addView(TextView(activity).apply {
+                                text = title
+                                v12Text(palette.text, 16f, 650)
+                                maxLines = 2
+                                ellipsize = TextUtils.TruncateAt.END
+                            }, row(top = 2))
+                            addView(TextView(activity).apply {
+                                setText(R.string.b43_personal_tab)
+                                v12Text(palette.muted, 12f)
+                            }, row(top = 4))
+                        }, row(top = 8))
+                        addView(v12Heading(R.string.b43_your_devices), row(top = 20))
+                        addView(devices, row())
+                        addView(status, row())
+                        addView(send, row(top = 12))
+                        addView(qrCode, row(top = 8))
+                    })
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            })
+        }
+
+        private fun v12Heading(label: Int) = TextView(activity).apply {
+            setText(label)
+            v12Text(palette.text, 18f, 675)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+        }
+
+        /** A v12 card: the surface with a hairline edge, radius 16; the chosen device is ringed in accent. */
+        private fun v12Card(selected: Boolean) = GradientDrawable().apply {
+            setColor(palette.surface)
+            cornerRadius = dp(16).toFloat()
+            if (selected) setStroke(dp(2), palette.accent) else setStroke(maxOf(1, dp(1)), palette.hairline)
+        }
+
+        /**
+         * Frame browser-open-phone's device card: the phone on a 48 accent-tinted tile (radius 12), the name 16/650
+         * over its detail 14 (the name's weight is a span from [deviceLabel]), padding 16, gap 12.
+         */
+        private fun RadioButton.v12Device() {
+            buttonDrawable = null
+            setTextColor(palette.text)
+            textSize = 16f
+            typeface = v12Typeface(400)
+            setPaddingRelative(dp(16), dp(16), dp(16), dp(16))
+            val tile = android.graphics.drawable.LayerDrawable(arrayOf(
+                GradientDrawable().apply {
+                    setColor(palette.accentSoft)
+                    cornerRadius = dp(12).toFloat()
+                    setSize(dp(48), dp(48))
+                },
+                android.graphics.drawable.InsetDrawable(V12IconDrawable(activity, V12Icon.SMARTPHONE, palette.accent, dp(24)), dp(12)),
+            ))
+            tile.setBounds(0, 0, dp(48), dp(48))
+            val check = V12IconDrawable(activity, V12Icon.CHECK, palette.accent, dp(20))
+            val mark = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_checked), check)
+                addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
+                setBounds(0, 0, check.intrinsicWidth, check.intrinsicHeight)
+            }
+            setCompoundDrawablesRelative(tile, null, mark, null)
+            compoundDrawablePadding = dp(12)
+            background = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_checked),
+                    RippleDrawable(ColorStateList.valueOf(palette.ripple), v12Card(selected = true), null))
+                addState(intArrayOf(), RippleDrawable(ColorStateList.valueOf(palette.ripple), v12Card(selected = false), null))
+            }
         }
 
         fun close() {
@@ -198,6 +313,7 @@ class SendToDevices(
                         ColorStateList.valueOf(colors.statePressed.toInt()),
                         panel(colors.surfaceRaised, radius = 12f, border = colors.borderSubtle), null,
                     )
+                    if (v12) v12Device()
                 }
                 byRow[radio.id] = device
                 devices.addView(radio, RadioGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
@@ -210,19 +326,26 @@ class SendToDevices(
         }
 
         private fun deviceLabel(device: BrowserHandoffDevice) = SpannableStringBuilder(device.name).apply {
+            if (v12) setSpan(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) TypefaceSpan(v12Typeface(650)) else StyleSpan(Typeface.BOLD),
+                0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
             device.detail?.takeIf { it.isNotBlank() }?.let { detail ->
                 append('\n')
                 val start = length
                 append(detail)
-                setSpan(ForegroundColorSpan(colors.textSecondary.toInt()), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(if (v12) palette.muted else colors.textSecondary.toInt()), start, length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 setSpan(RelativeSizeSpan(0.875f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             if (device.hasWaitingDriveRequest) {
                 append('\n')
                 val start = length
                 append(activity.getText(R.string.browser_device_waiting))
-                setSpan(ForegroundColorSpan(colors.statusWarning.toInt()), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                setSpan(BackgroundColorSpan(colors.statusWarningSubtle.toInt()), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(if (v12) palette.warning else colors.statusWarning.toInt()), start, length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(BackgroundColorSpan(if (v12) palette.warning and 0x00FFFFFF or 0x1F000000 else colors.statusWarningSubtle.toInt()),
+                    start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 setSpan(RelativeSizeSpan(0.875f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }

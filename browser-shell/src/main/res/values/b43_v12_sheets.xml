@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<!-- B43 · the kit's v12 sheets and pages (assets-v12 frames). -->
+<resources>
+    <string name="b43_search_results_title">Search results</string>
+    <!-- B43 VP03: frames native-private-results and native-private-home name the private focus bar. -->
+    <string name="b43_private_results_title">Private results</string>
+    <string name="b43_private_new_tab_title">Private new tab</string>
+    <!-- The browser's own sheets in the v12 look (frames v9-b05, v9-b06, v9-b07). -->
+    <string name="b43_link_options">Link options</string>
+    <string name="b43_image_options">Image options</string>
+    <string name="b43_video_options">Video options</string>
+    <string name="b43_audio_options">Audio options</string>
+    <string name="b43_menu_bookmark">Bookmark</string>
+    <string name="b43_menu_saved">Saved</string>
+    <string name="b43_menu_download">Download</string>
+    <string name="b43_menu_site_info">Site info</string>
+    <string name="b43_private_menu_title">Private browser menu</string>
+    <!-- Find in page (frame native-find): the count in the row; TalkBack still hears find_count. -->
+    <string name="b43_find_count_short">%1$d of %2$d</string>
+    <!-- B43 VP03: the close slot of the page tools' v12 sheets. -->
+    <string name="b43_close">Close</string>
+    <!-- B43 VP03: frame v9-b09's note under the translation choices. -->
+    <string name="b43_translate_on_device">Runs on this phone</string>
+    <!-- B43 VP03: frame v9-b10's text panel. -->
+    <string name="b43_reader_text_size">Text size</string>
+    <string name="b43_reader_spacing">Spacing</string>
+    <string name="b43_reader_tight">Tight</string>
+    <string name="b43_reader_normal">Normal</string>
+    <string name="b43_reader_loose">Loose</string>
+    <!-- B43 VP03: frame native-private-home. -->
+    <string name="b43_private_search">Search privately</string>
+    <!-- B43 VP03: frame browser-open-phone (the Send tab sheet). -->
+    <string name="b43_tab_to_continue">Tab to continue</string>
+    <string name="b43_your_devices">Your devices</string>
+    <string name="b43_personal_tab">Personal tab</string>
+    <string name="b43_private_session_note">Private tabs use a separate session. Websites can still see requests you make while browsing.</string>
+    <!-- B43 VP04: the library screens' detail bar names its parent (frames native-history, native-bookmarks). -->
+    <string name="b43_library_parent">Browser</string>
+    <!-- B43 VP04: frame v9-b14-settings-browser puts Browser settings in the Settings stack. -->
+    <string name="b43_settings_parent">Settings</string>
+    <string name="b43_browser_settings_title">Browser settings</string>
+    <!-- B43 (v9-b03): the tab switcher's detail bar. -->
+    <string name="b43_tab_switcher_title">Tabs</string>
+    <string name="b43_tab_switcher_parent">Browser</string>
+    <string name="b43_tab_switcher_back">Back to the page</string>
+    <string name="b43_tab_switcher_search_title">Search tabs</string>
+    <!-- B43: the tablet rail and library sidebar of the v12 browser frames. -->
+    <string name="b43_sidebar_library">Library</string>
+    <string name="b43_sidebar_assistant">Assistant</string>
+    <string name="b43_rail_today">Today</string>
+    <string name="b43_rail_study">Study</string>
+    <string name="b43_rail_calendar">Calendar</string>
+    <string name="b43_rail_life">Life</string>
+    <string name="b43_rail_progress">Progress</string>
+</resources>

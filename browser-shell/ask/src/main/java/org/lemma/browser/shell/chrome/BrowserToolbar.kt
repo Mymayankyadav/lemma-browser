@@ -90,6 +90,8 @@ internal data class ToolbarState(
     val progress: Int,
     /** B42: the page title for the v12 focus bar. */
     val title: String? = null,
+    /** B43: the page is an error page (its title is the failure's). */
+    val failed: Boolean = false,
 )
 
 internal class BrowserToolbar(
@@ -473,8 +475,10 @@ internal class BrowserToolbar(
     private fun renderV12(state: ToolbarState) {
         val siteLabel = if (privateMode) R.string.browser_site_private else state.siteStatus
         val host = state.address?.let(::browserDisplayAddress)?.first
-        title.text = state.title?.takeIf(String::isNotBlank) ?: state.searchTerms ?: host
-            ?: context.getString(R.string.b42_new_tab_title)
+        title.text = v12FocusBarTitle(state.title, state.searchTerms, host, state.failed,
+            context.getString(if (privateMode) R.string.b43_private_results_title else R.string.b43_search_results_title),
+            context.getString(if (privateMode) R.string.b43_private_new_tab_title else R.string.b42_new_tab_title),
+            context.getString(R.string.tab_loading))
         domain.text = host?.takeIf { state.searchTerms == null }.orEmpty()
         domain.visibility = if (domain.text.isEmpty()) View.GONE else View.VISIBLE
         titles.contentDescription = listOf(title.text, domain.text).filter { it.isNotEmpty() }.joinToString(", ")

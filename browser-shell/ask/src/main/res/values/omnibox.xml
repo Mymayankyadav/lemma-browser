@@ -52,4 +52,12 @@
     <item name="omnibox_scope_lemma" type="id" />
     <item name="omnibox_scope_money" type="id" />
     <item name="omnibox_scope_ask" type="id" />
+    <!-- B43 · BB83: the address sheet in the v12 look. -->
+    <string name="omnibox_v12_title">Search or enter address</string>
+    <string name="omnibox_v12_all_on">All on</string>
+    <string name="omnibox_v12_chip_name">%1$s suggestions</string>
+    <string name="omnibox_clear">Clear address</string>
+    <string name="omnibox_fill_in">Fill in %1$s</string>
+    <item name="omnibox_clear" type="id" />
+    <item name="omnibox_v12_head" type="id" />
 </resources>

@@ -17,14 +17,18 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.webAddress
 
 internal class AskAnswerPanel(activity: Activity, private val openSource: (String) -> Unit) : LinearLayout(activity) {
     private val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    private val ink = if (dark) 0xfff3f1ee.toInt() else 0xff202a31.toInt()
-    private val surface = if (dark) 0xff272c31.toInt() else 0xfff6f5f1.toInt()
-    private val chip = if (dark) 0xff383f44.toInt() else 0xffe7ecee.toInt()
-    private val border = if (dark) 0xff4e585f.toInt() else 0xffced8dc.toInt()
+    /** B43 VP05: frame native-ask-answer's tokens while v12 is on (read when the panel is made). */
+    private val v12 = if (BrowserChromePreferences(activity).v12Look) V12Tokens.palette(activity) else null
+    private val ink = v12?.text ?: if (dark) 0xfff3f1ee.toInt() else 0xff202a31.toInt()
+    private val surface = v12?.surface ?: if (dark) 0xff272c31.toInt() else 0xfff6f5f1.toInt()
+    private val chip = v12?.sunken ?: if (dark) 0xff383f44.toInt() else 0xffe7ecee.toInt()
+    private val border = v12?.hairline ?: if (dark) 0xff4e585f.toInt() else 0xffced8dc.toInt()
     private val title = line(21f).apply { typeface = Typeface.create("serif", Typeface.BOLD) }
     private val body = line(15f).apply { setTextIsSelectable(true) }
     private val sources = LinearLayout(activity)

@@ -23,6 +23,20 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12Palette
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12GroupHeading
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12IconButton
+import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12Switch
+import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.library.v12SearchField
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
 /** Native, embeddable Settings › Browser. All registered rows use the same search and Undo UI. */
 class BrowserSettingsView(
@@ -31,6 +45,9 @@ class BrowserSettingsView(
     host: BrowserSettingsHost = BrowserSettingsHost(),
     private val onClose: () -> Unit,
 ) : LinearLayout(activity) {
+    /** B43 VP04: frame v9-b14-settings-browser's look while v12 is on (read when Settings opens). */
+    private val v12 = BrowserChromePreferences(activity).v12Look
+    private val palette: V12Palette = V12Tokens.palette(activity)
     private val content = activity.settingsColumn()
     private val scroll = ScrollView(activity).apply {
         isFillViewport = true
@@ -43,21 +60,27 @@ class BrowserSettingsView(
         setSingleLine()
         minimumHeight = dp(48)
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+        if (v12) v12SearchField(palette)
     }
     private val noResults = activity.settingsText(text(R.string.b32_settings_no_results), 16f).apply {
         setPaddingRelative(dp(16), dp(16), dp(16), dp(16))
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        if (v12) v12Text(palette.muted, 15f)
     }
     private val changeMessage = activity.settingsText("", 14f).apply {
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        if (v12) v12Text(palette.text, 14f)
     }
-    private val undo = activity.settingsButton(text(R.string.b32_settings_undo)) { undoChange() }
+    private val undo = activity.settingsButton(text(R.string.b32_settings_undo)) { undoChange() }.apply {
+        if (v12) v12Button(palette, V12ButtonKind.QUIET)
+    }
     private val changeBar = LinearLayout(activity).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPaddingRelative(dp(16), dp(4), dp(8), dp(4))
         addView(changeMessage, LayoutParams(0, WRAP_CONTENT, 1f))
         addView(undo, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         visibility = GONE
+        if (v12) setBackgroundColor(palette.surface)
     }
     private var observer: AutoCloseable? = null
     private var safeBrowsingStatus = host.safeBrowsing
@@ -67,12 +90,14 @@ class BrowserSettingsView(
     private val clearNotice = Runnable { clearChangeNotice() }
     private val editors = SettingsEditors(activity, preferences, host.siteSettings, ::showChange, ::showFailure)
     private val groups = BrowserSettingsCatalog(activity, preferences, host, editors) { safeBrowsingStatus }.groups().map { group ->
-        val header = activity.settingsHeading(group.title, 16f).apply {
+        val header = (if (v12) v12GroupHeading(activity, palette, group.title).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+        } else activity.settingsHeading(group.title, 16f)).apply {
             setPaddingRelative(dp(16), dp(20), dp(16), dp(6))
         }
         content.addView(header, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         DisplayGroup(group.title, header, group.rows.map { row ->
-            DisplayRow(activity, row) { hideKeyboard() }.also {
+            DisplayRow(activity, row, palette.takeIf { v12 }) { hideKeyboard() }.also {
                 content.addView(it, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             }
         })
@@ -82,7 +107,11 @@ class BrowserSettingsView(
         orientation = VERTICAL
         isFocusableInTouchMode = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        addView(LinearLayout(activity).apply {
+        if (v12) {
+            setBackgroundColor(palette.page)
+            addView(v12Bar(), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(v12Hairline(activity, palette), LayoutParams(MATCH_PARENT, maxOf(1, dp(1))))
+        } else addView(LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(activity.settingsButton(text(R.string.b32_settings_back)) {
                 hideKeyboard()
@@ -93,8 +122,9 @@ class BrowserSettingsView(
             }, LayoutParams(0, WRAP_CONTENT, 1f))
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(search, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            marginStart = dp(12)
-            marginEnd = dp(12)
+            marginStart = dp(if (v12) 16 else 12)
+            marginEnd = dp(if (v12) 16 else 12)
+            if (v12) topMargin = dp(12)
         })
         content.addView(noResults, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(scroll, LayoutParams(MATCH_PARENT, 0, 1f))
@@ -115,6 +145,32 @@ class BrowserSettingsView(
         }
         requestFocus()
         refresh()
+    }
+
+    /**
+     * Spec section 6's detail bar for the Settings stack (frame v9-b14-settings-browser): Back (44), the title 17/600
+     * over the parent line "Settings" (12 muted), 56 high on a phone and 64 wide.
+     */
+    private fun v12Bar() = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        val wide = V12Sheet.wide(activity)
+        minimumHeight = dp(if (wide) 64 else 56)
+        setPaddingRelative(dp(if (wide) 24 else 8), 0, dp(if (wide) 14 else 8), 0)
+        addView(v12IconButton(activity, palette, V12Icon.BACK, text(R.string.b32_settings_back)) {
+            hideKeyboard()
+            onClose()
+        }, LayoutParams(dp(V12Sheet.SLOT), dp(V12Sheet.SLOT)))
+        addView(activity.settingsColumn().apply {
+            addView(activity.settingsHeading(text(R.string.b43_browser_settings_title), 17f).apply {
+                v12Text(palette.text, 17f, 600)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(activity.settingsText(text(R.string.b43_settings_parent), 12f).apply {
+                v12Text(palette.muted, 12f)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
     }
 
     /** Lets a host prefill the settings search from its own Settings screen. */
@@ -236,15 +292,23 @@ internal class SettingRow(
 
 internal data class SettingGroup(val title: String, val rows: List<SettingRow>)
 
-private class DisplayRow(activity: Activity, private val row: SettingRow, closeKeyboard: () -> Unit) : LinearLayout(activity) {
+private class DisplayRow(
+    activity: Activity,
+    private val row: SettingRow,
+    /** B43 VP04: the v12 tokens when the v12 look is on; null keeps the earlier look. */
+    palette: V12Palette?,
+    closeKeyboard: () -> Unit,
+) : LinearLayout(activity) {
     private val value = activity.settingsText("", 14f).apply {
         setTextColor(activity.settingsThemeColor(android.R.attr.textColorSecondary, currentTextColor))
+        if (palette != null) v12Text(palette.muted, 13f)
     }
     private val toggle = row.checked?.let {
         Switch(activity).apply {
             isClickable = false
             isFocusable = false
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            if (palette != null) v12Switch(palette)
         }
     }
 
@@ -254,15 +318,19 @@ private class DisplayRow(activity: Activity, private val row: SettingRow, closeK
         setPaddingRelative(activity.settingsDp(16), activity.settingsDp(8), activity.settingsDp(16), activity.settingsDp(8))
         val labels = activity.settingsColumn().apply {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(activity.settingsText(row.title, 16f), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(activity.settingsText(row.title, 16f).apply {
+                if (palette != null) v12Text(palette.text, 15f, 500)
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(value, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         addView(labels, LayoutParams(0, WRAP_CONTENT, 1f))
         toggle?.let { addView(it, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = activity.settingsDp(12) }) }
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        if (palette != null) minimumHeight = activity.settingsDp(56)
         row.open?.let { open ->
             val background = TypedValue()
-            if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, background, true)) {
+            if (palette != null) this.background = v12RowBackground(palette)
+            else if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, background, true)) {
                 setBackgroundResource(background.resourceId)
             }
             setOnClickListener {
