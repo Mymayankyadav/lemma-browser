@@ -156,6 +156,13 @@ class CompanionBrowser private constructor(
         }
         override fun expand() { if (sheetHeight == SheetHeight.PEEK) changeHeight(SheetHeight.HALF) }
         override fun reveal(page: CompanionTab, reference: CompanionReference) = showReference(page, reference)
+        override fun canOpenLink(page: CompanionTab, link: CompanionLink): Boolean = linkTarget(page, link) != null
+        override fun openLink(page: CompanionTab, link: CompanionLink) {
+            syncPage(refreshGroups = true)
+            if (closed || !expanded || !ownerInForeground()) return
+            val target = linkTarget(page, link) ?: return status(R.string.companion_reference_missing)
+            if (!selectTab(target.id)) status(R.string.companion_reference_missing)
+        }
         override fun copy(answer: CompanionSay) {
             activity.getSystemService(ClipboardManager::class.java)
                 ?.setPrimaryClip(ClipData.newPlainText(activity.getString(R.string.ask_answer_title), answer.text))
@@ -1092,6 +1099,12 @@ class CompanionBrowser private constructor(
                     .onFailure { status(R.string.companion_pin_failed) }
             }
         }
+    }
+
+    private fun linkTarget(page: CompanionTab, link: CompanionLink): CompanionTab? {
+        val current = tab ?: return null
+        if (current.group != page.group || access.refusal(current) != null || access.refusal(page) != null) return null
+        return link.openTab(current.group, personalTabs(), access)
     }
 
     private fun showReference(page: CompanionTab, reference: CompanionReference) {
