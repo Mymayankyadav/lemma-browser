@@ -254,7 +254,7 @@ internal abstract class LibraryScreen(
 
     private fun back() {
         if (!active) return
-        if (search.visibility == View.VISIBLE) toggleSearch()
+        if (search.visibility == View.VISIBLE && !(v12 && inlineSearch)) toggleSearch()
         else if (!goUp()) dismiss()
     }
 

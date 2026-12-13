@@ -1021,7 +1021,7 @@ class MiniBrowserView(
             }
             add(item(R.string.mini_close) { perform(MiniAction.CLOSE) })
         }
-        showItems(menu, actions)
+        showItems(menu, actions, mainMenu = true)
     }
 
     private fun showResizeSizes(): Unit = showSizes(resize)
@@ -1059,10 +1059,10 @@ class MiniBrowserView(
         return resources.getQuantityString(R.plurals.tab_count, count, count)
     }
 
-    private fun showItems(anchor: View, items: List<MiniMenuItem>) {
+    private fun showItems(anchor: View, items: List<MiniMenuItem>, mainMenu: Boolean = false) {
         controller.onOwnerInput()
         val menuWidth = minOf(width, maxOf(context.miniPx(208), minOf(card.width, context.miniPx(280))))
-        if (menuWidth > 0) menus.show(anchor, menuWidth, items, prefersReducedMotion(), ::isInteractive)
+        if (menuWidth > 0) menus.show(anchor, menuWidth, items, prefersReducedMotion(), ::isInteractive, mainMenu)
     }
 
     private fun windowActions(): List<MiniAccessibilityAction> {

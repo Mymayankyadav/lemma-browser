@@ -55,7 +55,8 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
     LibraryScreen(activity, title, searchHint) {
     /** B43 VP04: the glyph on each row's 36 tile in the v12 look (read when a row is drawn). */
     protected open val rowIcon: V12Icon? get() = null
-    private val rows = LibraryAdapter(ui, v12, palette, { rowIcon }) { showActions(it) }
+    protected open val flatRows: Boolean get() = false
+    private val rows = LibraryAdapter(ui, v12, palette, { rowIcon }, flatRows) { showActions(it) }
     private val list = ListView(ui).apply {
         adapter = rows
         divider = null
@@ -63,7 +64,8 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
         descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         if (v12) {
             // The rows draw their own cards 16 in from the edges; the press shows on the row, not the list.
-            setPaddingRelative(ui.dp(V12Library.CARD_INSET), 0, ui.dp(V12Library.CARD_INSET), ui.dp(V12Library.CARD_INSET))
+            val inset = if (flatRows) 0 else ui.dp(V12Library.CARD_INSET)
+            setPaddingRelative(inset, 0, inset, ui.dp(V12Library.CARD_INSET))
             clipToPadding = false
             selector = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
         }
@@ -82,6 +84,7 @@ private class LibraryAdapter(
     private val v12: Boolean,
     private val palette: V12Palette,
     private val icon: () -> V12Icon?,
+    private val flatRows: Boolean,
     private val menu: (List<LibraryAction>) -> Unit,
 ) : BaseAdapter() {
     private var rows = emptyList<LibraryRow>()
@@ -127,7 +130,8 @@ private class LibraryAdapter(
             bind(row)
             if (v12) {
                 val (first, last) = V12Library.edges(rows, position)
-                v12Card(first, last, if (first) context.v12CardGap(position) else 0, icon())
+                if (flatRows) v12Card(false, false, 0, icon())
+                else v12Card(first, last, if (first) context.v12CardGap(position) else 0, icon())
             }
         }
     }

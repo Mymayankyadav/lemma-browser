@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.mini
 
+import android.app.Activity
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
@@ -13,6 +15,13 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12SheetDialog
+import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
 internal data class MiniMenuItem(
     val label: CharSequence,
@@ -44,10 +53,28 @@ internal fun View.miniAccessibilityActions(actions: () -> List<MiniAccessibility
 /** An activity-owned popover clipped to its window. */
 internal class MiniMenus(private val context: Context, private val colors: MiniColors) {
     private var popup: PopupWindow? = null
+    private var sheet: Dialog? = null
 
-    fun show(anchor: View, width: Int, items: List<MiniMenuItem>, reducedMotion: Boolean, canUse: () -> Boolean) {
+    fun show(anchor: View, width: Int, items: List<MiniMenuItem>, reducedMotion: Boolean, canUse: () -> Boolean,
+        mainMenu: Boolean = false) {
         dismiss()
         if (items.isEmpty() || !anchor.isAttachedToWindow || !canUse()) return
+        val activity = context as? Activity
+        if (mainMenu && activity != null && BrowserChromePreferences(activity).v12Look) {
+            val palette = V12Tokens.palette(activity)
+            val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val dialog = v12SheetDialog(activity, palette, activity.getString(R.string.mini_browser),
+                activity.getString(R.string.b43_close), content, secure = false, panel = V12Sheet.MENU_WIDTH)
+            for (item in items) content.addView(row(item) {
+                dialog.dismiss()
+                if (canUse()) item.action()
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            if (reducedMotion) dialog.window?.setWindowAnimations(0)
+            sheet = dialog
+            dialog.setOnDismissListener { if (sheet === dialog) sheet = null }
+            dialog.show()
+            return
+        }
         val list = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, context.miniPx(4), 0, context.miniPx(4))
@@ -91,6 +118,11 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
             minimumHeight = context.miniPx(48)
             setPadding(context.miniPx(16), context.miniPx(4), context.miniPx(16), context.miniPx(4))
             background = colors.ripple(context, Color.TRANSPARENT, 0)
+            if (BrowserChromePreferences(context).v12Look) {
+                val palette = V12Tokens.palette(context)
+                v12Text(palette.text, 15f)
+                background = v12RowBackground(palette)
+            }
             isFocusable = true
             setOnClickListener { run() }
         }
@@ -100,5 +132,8 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
         val shown = popup
         popup = null
         shown?.dismiss()
+        val dialog = sheet
+        sheet = null
+        dialog?.dismiss()
     }
 }

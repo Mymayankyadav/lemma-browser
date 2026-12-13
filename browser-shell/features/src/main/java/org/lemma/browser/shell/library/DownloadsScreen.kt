@@ -30,6 +30,7 @@ internal class DownloadsScreen(
     private val navigationRules: BrowserNavigationRules,
 ) : LibraryListScreen(activity, R.string.library_downloads, R.string.library_downloads_search) {
     override val rowIcon: V12Icon get() = V12Icon.DOWNLOAD
+    override val flatRows: Boolean get() = true
 
     private var allRecords = emptyList<DownloadRecord>()
     private var category = DownloadCategory.ALL
@@ -89,6 +90,10 @@ internal class DownloadsScreen(
         chips.forEach { (option, chip) ->
             chip.v12Chip(palette, option == category)
             chip.isSelected = option == category
+            chip.minHeight = ui.dp(48)
+            chip.minimumHeight = ui.dp(48)
+            chip.minWidth = ui.dp(48)
+            chip.minimumWidth = ui.dp(48)
         }
         filter.contentDescription = ui.getString(R.string.library_label_value, ui.getString(R.string.library_download_filter),
             categoryLabel)

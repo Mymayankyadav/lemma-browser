@@ -25,6 +25,8 @@ import android.widget.ImageView
 import android.widget.TextView
 import org.lemma.browser.shell.GeckoPageFrame
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import kotlin.math.roundToInt
 
 internal fun Context.miniPx(dp: Float): Int = (dp * resources.displayMetrics.density).roundToInt()
@@ -33,15 +35,16 @@ internal fun Context.miniPx(dp: Int): Int = miniPx(dp.toFloat())
 internal class MiniColors(context: Context) {
     private val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
         Configuration.UI_MODE_NIGHT_YES
-    val surface = color("#FFFFFF", "#3B3B39")
-    val sunk = color("#ECE9E2", "#2E2E2C")
-    val border = color("#D4D1C9", "#50504D")
-    val ink = color("#181716", "#F9F9F5")
-    val secondary = color("#5E5D59", "#CAC9C1")
-    val progress = color("#A8476D", "#E993B2")
-    val ai = color("#2F6DB5", "#8DB8EA")
+    val palette = V12Tokens.palette(context).takeIf { BrowserChromePreferences(context).v12Look }
+    val surface = palette?.surface ?: color("#FFFFFF", "#3B3B39")
+    val sunk = palette?.sunken ?: color("#ECE9E2", "#2E2E2C")
+    val border = palette?.border ?: color("#D4D1C9", "#50504D")
+    val ink = palette?.text ?: color("#181716", "#F9F9F5")
+    val secondary = palette?.muted ?: color("#5E5D59", "#CAC9C1")
+    val progress = palette?.accent ?: color("#A8476D", "#E993B2")
+    val ai = palette?.info ?: color("#2F6DB5", "#8DB8EA")
     val onAi = color("#FFFFFF", "#10233A")
-    val danger = color("#B83A2E", "#F28570")
+    val danger = palette?.danger ?: color("#B83A2E", "#F28570")
 
     fun ripple(context: Context, fill: Int = Color.TRANSPARENT, radius: Int = 8): Drawable =
         RippleDrawable(

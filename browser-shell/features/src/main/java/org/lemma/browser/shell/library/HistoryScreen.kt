@@ -39,6 +39,7 @@ internal class HistoryScreen(
     private var offset = 0
     private var hasMore = false
     private val pageLabel = ui.libraryText(14f, secondary = true)
+    private val pagingRow = LinearLayout(ui)
     private val newer = ui.libraryButton(ui.getString(R.string.library_history_newer)) { turnPage(-1) }
     private val older = ui.libraryButton(ui.getString(R.string.library_history_older)) { turnPage(1) }
 
@@ -60,16 +61,28 @@ internal class HistoryScreen(
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 addView(ui.libraryButton(ui.getString(R.string.library_clear_data)) { clearData() }.apply {
                     v12Button(palette, V12ButtonKind.OUTLINED)
+                    val icon = org.lemma.browser.shell.chrome.V12IconDrawable(ui, V12Icon.TRASH, palette.text, ui.dp(18))
+                    icon.setBounds(0, 0, icon.intrinsicWidth, icon.intrinsicHeight)
+                    setCompoundDrawablesRelative(icon, null, null, null)
+                    compoundDrawablePadding = ui.dp(8)
                 })
             })
         }
         val paging = if (v12) belowSearch else controls
         paging.addView(pageLabel)
-        paging.addView(LinearLayout(ui).apply {
+        paging.addView(pagingRow.apply {
             addView(newer, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(older, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         })
+        if (v12) updatePaging()
         load(scrollToTop = true)
+    }
+
+    private fun updatePaging() {
+        if (!v12) return
+        val visible = if (offset > 0 || hasMore) android.view.View.VISIBLE else android.view.View.GONE
+        pageLabel.visibility = visible
+        pagingRow.visibility = visible
     }
 
     override fun searchChanged() {
@@ -135,6 +148,7 @@ internal class HistoryScreen(
             }.onFailure { hasMore = false; failed() }
             newer.isEnabled = offset > 0
             older.isEnabled = hasMore
+            updatePaging()
             render(scrollToTop)
         }
     }

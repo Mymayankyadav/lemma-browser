@@ -23,6 +23,7 @@ internal class BookmarksScreen(
     private val openTabsInGroup: (String, List<String>) -> Int,
 ) : LibraryListScreen(activity, R.string.history_bookmarks, R.string.history_search_bookmarks) {
     override val rowIcon: V12Icon get() = V12Icon.BOOKMARK
+    override val inlineSearch: Boolean get() = true
 
     private var request = 0
     private var folderId = BookmarkFolder.MOBILE_ID

@@ -29,6 +29,7 @@ internal class ReadingListScreen(
     private val openPage: (String) -> Unit,
 ) : LibraryListScreen(activity, R.string.library_reading_list, R.string.library_reading_search) {
     override val rowIcon: V12Icon get() = V12Icon.READING
+    override val inlineSearch: Boolean get() = true
 
     private data class OfflineCopy(val uri: Uri, val mimeType: String)
 
@@ -57,7 +58,7 @@ internal class ReadingListScreen(
             readFilter.v12ChoiceChip(palette)
             (unreadFilter.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.marginEnd = ui.dp(8)
         }
-        controls.addView(filters)
+        if (v12) belowSearch.addView(filters) else controls.addView(filters)
         files = downloadableCopies(downloads.records())
         observer = downloads.observe { records ->
             val copies = downloadableCopies(records)

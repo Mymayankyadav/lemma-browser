@@ -178,15 +178,15 @@ internal fun android.widget.CompoundButton.v12ChoiceChip(palette: V12Palette) {
         addState(intArrayOf(android.R.attr.state_checked), pill(palette.accentSoft, palette.accentSoft))
         addState(intArrayOf(), pill(palette.surface, palette.border))
     }
-    // The chip is 36 high inside a 44 target.
+    // The chip keeps a 48 dp target.
     background = RippleDrawable(ColorStateList.valueOf(palette.ripple),
         android.graphics.drawable.InsetDrawable(shape, 0, context.dp(4), 0, context.dp(4)), null)
     v12Text(palette.text, 14f, 600)
     setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
         intArrayOf(palette.accentInk, palette.text)))
     gravity = Gravity.CENTER
-    minHeight = context.dp(44)
-    minimumHeight = context.dp(44)
+    minHeight = context.dp(48)
+    minimumHeight = context.dp(48)
     setPaddingRelative(context.dp(14), 0, context.dp(14), 0)
 }
 
