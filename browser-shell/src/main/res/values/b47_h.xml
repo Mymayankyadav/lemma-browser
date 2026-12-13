@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b47h_history_empty_title">No visits here yet</string>
+    <string name="b47h_history_empty_detail">Personal history is empty. Private visits never appear in this list.</string>
+    <item type="id" name="b47h_empty_artwork" />
+    <item type="id" name="b47h_empty_card" />
+</resources>
