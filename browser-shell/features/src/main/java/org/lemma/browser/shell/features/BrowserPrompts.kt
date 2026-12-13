@@ -3,6 +3,16 @@ package org.lemma.browser.shell.features
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import org.lemma.browser.shell.chrome.v12DialogContext
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12DialogsOn
+import org.lemma.browser.shell.chrome.v12Px
+import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12Text
+import android.content.DialogInterface
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.Manifest.permission.CAMERA
 import android.app.Activity
 import android.app.AlertDialog
@@ -90,10 +100,36 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             }
             val palette = (prompt.predefinedValues.orEmpty().toList() + standardColors)
                 .filter(hexColor::matches).distinct().take(12)
+            val choose = DialogInterface.OnClickListener { _, which ->
+                request.finish { result.complete(prompt.confirm(palette[which].lowercase(Locale.ROOT))) }
+            }
             val dialog = V12AlertBuilder(activity)
                 .setTitle(R.string.browser_color)
-                .setItems(palette.toTypedArray()) { _, which ->
-                    request.finish { result.complete(prompt.confirm(palette[which].lowercase(Locale.ROOT))) }
+                .apply {
+                    if (v12DialogsOn(activity)) {
+                        val tokens = V12Tokens.palette(activity)
+                        setAdapter(object : ArrayAdapter<String>(v12DialogContext(activity), android.R.layout.simple_list_item_1, palette) {
+                            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                                val value = getItem(position).orEmpty()
+                                return (super.getView(position, convertView, parent) as TextView).apply {
+                                    v12Text(tokens.text, 15f)
+                                    minHeight = activity.v12Px(48)
+                                    minimumHeight = activity.v12Px(48)
+                                    gravity = Gravity.CENTER_VERTICAL
+                                    background = v12RowBackground(tokens)
+                                    setPaddingRelative(activity.v12Px(16), 0, activity.v12Px(16), 0)
+                                    val swatch = GradientDrawable().apply {
+                                        setColor(Color.parseColor(value))
+                                        cornerRadius = activity.v12Px(8).toFloat()
+                                        setStroke(activity.v12Px(1), tokens.border)
+                                        setBounds(0, 0, activity.v12Px(28), activity.v12Px(28))
+                                    }
+                                    compoundDrawablePadding = activity.v12Px(12)
+                                    setCompoundDrawablesRelative(swatch, null, null, null)
+                                }
+                            }
+                        }, choose)
+                    } else setItems(palette.toTypedArray(), choose)
                 }
                 .setView(color)
                 .setNegativeButton(android.R.string.cancel, null)
