@@ -520,14 +520,28 @@ class DriveChrome(
             }
             setup != null -> {
                 val current = checkNotNull(setup)
-                val panel = createDriveSetup(current.request, current.draft, surfaceOptions.v12) start@{ selection ->
+                val cancel = cancel@{
+                    if (rev != version || setup !== current) return@cancel
+                    current.panel?.hideKeyboard()
+                    setup = null
+                    render()
+                }
+                val panel = createDriveSetup(current.request, current.draft, surfaceOptions.v12, cancel) start@{ selection ->
                     if (rev != version || setup !== current) return@start
                     if (!current.start(selection) || setup !== current) return@start
                     setup = null
                     render()
                 }
                 current.panel = panel
-                modal(panel.view, "Let $client drive")
+                if (surfaceOptions.v12) {
+                    val overlay = createV12SetupOverlay(panel.view,
+                        context.getString(R.string.b47c_setup_title, current.request.client), cancel)
+                    column.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    tabTray.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    addView(overlay, LayoutParams(MATCH, MATCH))
+                    sheet = overlay as FrameLayout
+                    overlay.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+                } else modal(panel.view, "Let $client drive")
             }
         }
         if ((visible || passkey != null || sessionPill != null) && ticker == null) tick(version)
