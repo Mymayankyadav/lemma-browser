@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.CheckedTextView
 import android.widget.LinearLayout
@@ -17,6 +18,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12RowBackground
 import org.lemma.browser.shell.chrome.v12SheetDialog
@@ -26,6 +28,7 @@ import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 internal data class MiniMenuItem(
     val label: CharSequence,
     val checked: Boolean? = null,
+    val icon: V12Icon? = null,
     val action: () -> Unit,
 )
 
@@ -63,8 +66,9 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
         if (mainMenu && activity != null && BrowserChromePreferences(activity).v12Look) {
             val palette = V12Tokens.palette(activity)
             val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val secure = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
             val dialog = v12SheetDialog(activity, palette, activity.getString(R.string.mini_browser),
-                activity.getString(R.string.b43_close), content, secure = false, panel = V12Sheet.MENU_WIDTH)
+                activity.getString(R.string.b43_close), content, secure = secure, panel = V12Sheet.MENU_WIDTH)
             for (item in items) content.addView(row(item) {
                 dialog.dismiss()
                 if (canUse()) item.action()
@@ -122,6 +126,13 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
                 val palette = V12Tokens.palette(context)
                 v12Text(palette.text, 15f)
                 background = v12RowBackground(palette)
+                item.icon?.let { icon ->
+                    val drawable = context.getDrawable(icon.resource)?.mutate()
+                    drawable?.setTint(palette.text)
+                    drawable?.setBounds(0, 0, context.miniPx(22), context.miniPx(22))
+                    setCompoundDrawablesRelative(drawable, null, null, null)
+                    compoundDrawablePadding = context.miniPx(12)
+                }
             }
             isFocusable = true
             setOnClickListener { run() }

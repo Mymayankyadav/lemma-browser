@@ -57,8 +57,9 @@ object B43V12SheetFixtures {
     private val chipIds = listOf(R.id.omnibox_scope_all, R.id.omnibox_scope_tabs, R.id.omnibox_scope_bookmarks, R.id.omnibox_scope_history,
         R.id.omnibox_scope_lemma, R.id.omnibox_scope_money, R.id.omnibox_scope_ask)
 
-    @JvmStatic fun addressSheet(activity: MainActivity, instrumentation: Instrumentation) {
-        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight) { view, tokens ->
+    @JvmStatic fun addressSheet(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { view, tokens ->
+            awaitTitle(activity, instrumentation)
             instrumentation.onMain {
                 assertNull("The v12 address label must not draw inside the pill",
                     activity.findViewById<View>(R.id.browser_omnibox).background)
@@ -95,12 +96,14 @@ object B43V12SheetFixtures {
                     target(action, null)
                 }
                 val actions = activity.findViewById<ViewGroup>(R.id.omnibox_edit_actions)
-                if (actions.isShown) {
-                    for (action in descendants(actions).filterIsInstance<Button>().filter { it.isShown }) {
-                        assertTrue("Action chip is clipped at the start", action.left >= actions.paddingLeft)
-                        assertTrue("Action chip is clipped at the end", action.right <= actions.width - actions.paddingRight)
-                        assertTrue("Action chip must have a 48dp target", action.width >= dp(activity, 48) && action.height >= dp(activity, 48))
-                    }
+                assertTrue("The address action row must be visible on a loaded page", actions.isShown)
+                val visibleActions = descendants(actions).filterIsInstance<Button>().filter { it.isShown }.toList()
+                assertTrue("Copy, Share and Edit must be present", visibleActions.size >= 3)
+                for (action in visibleActions) {
+                    assertTrue("Action chip is clipped at the start", action.left >= actions.paddingLeft)
+                    assertTrue("Action chip is clipped at the end", action.right <= actions.width - actions.paddingRight)
+                    assertTrue("Action chip is clipped below the row", action.bottom <= actions.height)
+                    assertTrue("Action chip must have a 48dp target", action.width >= dp(activity, 48) && action.height >= dp(activity, 48))
                 }
                 val field = activity.findViewById<TextView>(R.id.browser_address)
                 assertNull("The v12 field has no underline", field.background)

@@ -31,6 +31,7 @@ import org.lemma.browser.shell.TabBadge
 import org.lemma.browser.shell.TabBadgeProvider
 import org.lemma.browser.shell.TabFaviconCache
 import org.lemma.browser.shell.chrome.BrowserFailure
+import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.browserErrorPage
 import org.lemma.browser.shell.features.BrowserFullscreen
 import org.lemma.browser.shell.features.DownloadRecord
@@ -1192,7 +1193,23 @@ class MiniBrowserView(
     private fun prefersReducedMotion() = reducedMotion || !ValueAnimator.areAnimatorsEnabled()
     private fun visibleWhen(visible: Boolean) = if (visible) VISIBLE else GONE
     private fun buttonSize() = LinearLayout.LayoutParams(context.miniPx(TARGET), context.miniPx(TARGET))
-    private fun item(label: Int, checked: Boolean? = null, run: () -> Unit) = MiniMenuItem(context.getString(label), checked, run)
+    private fun item(label: Int, checked: Boolean? = null, run: () -> Unit) = MiniMenuItem(
+        context.getString(label), checked, when (label) {
+            R.string.mini_full_browser -> V12Icon.EXTERNAL
+            R.string.mini_float, R.string.mini_dock, R.string.mini_minimise, R.string.mini_restore -> V12Icon.MINI
+            R.string.mini_size -> V12Icon.ZOOM
+            R.string.mini_make_bigger -> V12Icon.PLUS
+            R.string.mini_make_smaller -> V12Icon.MINUS
+            R.string.desktop_site -> V12Icon.DESKTOP
+            R.string.find_in_page -> V12Icon.SEARCH
+            R.string.share_page -> V12Icon.SHARE
+            R.string.mini_close -> V12Icon.CLOSE
+            R.string.mini_back -> V12Icon.BACK
+            R.string.reload_page -> V12Icon.RELOAD
+            R.string.mini_ask, R.string.mini_ask_tutor, R.string.mini_ask_claude -> V12Icon.ASK
+            else -> null
+        }, run,
+    )
 
     private fun button(symbol: MiniSymbol, label: Int, color: Int = colors.ink, run: () -> Unit) =
         miniButton(context, colors, symbol, label, color) { if (isInteractive()) run() }
