@@ -136,7 +136,7 @@ internal class TabSwitcherStyle(
     }
 }
 
-internal enum class TabSwitcherIcon { SEARCH, ADD, MENU, CLOSE, BACK, EXPAND, COLLAPSE, CHECK, PIN, WINDOW, DOCUMENT, CLOCK }
+internal enum class TabSwitcherIcon { SEARCH, ADD, MENU, CLOSE, BACK, EXPAND, COLLAPSE, CHECK, PIN, WINDOW, DOCUMENT, CLOCK, GLOBE, EYE_OFF }
 
 private class SwitcherIconDrawable(
     private val icon: TabSwitcherIcon,
@@ -207,6 +207,16 @@ private class SwitcherIconDrawable(
                 canvas.drawCircle(12f, 12f, 8.5f, paint)
                 line(12f, 7f, 12f, 12f)
                 line(12f, 12f, 16f, 14f)
+            }
+            TabSwitcherIcon.GLOBE -> {
+                canvas.drawCircle(12f, 12f, 8.5f, paint)
+                line(3.5f, 12f, 20.5f, 12f)
+                canvas.drawOval(8f, 3.5f, 16f, 20.5f, paint)
+            }
+            TabSwitcherIcon.EYE_OFF -> {
+                path { moveTo(3f, 12f); cubicTo(6f, 6.5f, 18f, 6.5f, 21f, 12f); cubicTo(18f, 17.5f, 6f, 17.5f, 3f, 12f) }
+                canvas.drawCircle(12f, 12f, 2.6f, paint)
+                line(4f, 4f, 20f, 20f)
             }
         }
         canvas.restore()

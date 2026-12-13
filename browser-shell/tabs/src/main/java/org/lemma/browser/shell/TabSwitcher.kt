@@ -293,9 +293,11 @@ internal class TabSwitcher(
         if (style.isV12 && !searchMode) {
             v12DetailBar(controls)
             header.addView(controls, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            header.addView(profilePicker().apply { minimumHeight = style.dp(44) }, LayoutParams(MATCH_PARENT, style.dp(44)).apply {
-                setMargins(style.dp(8), style.dp(4), style.dp(8), style.dp(8))
-            })
+            // v9-b03: a compact pill at the start in Personal; native-private-tabs: the full-width pair with icons.
+            header.addView(profilePicker().apply { minimumHeight = style.dp(44) },
+                LayoutParams(if (privateMode) MATCH_PARENT else WRAP_CONTENT, style.dp(44)).apply {
+                    setMargins(style.dp(16), style.dp(4), style.dp(16), style.dp(8))
+                })
             return
         }
         if (style.isV12 && searchMode) {
@@ -362,8 +364,13 @@ internal class TabSwitcher(
     private fun profilePicker() = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
         background = style.surface(style.sunk, radius = 24)
-        addView(profileButton(false), weighted())
-        addView(profileButton(true), weighted())
+        if (style.isV12 && !privateMode) {
+            addView(profileButton(false), LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+            addView(profileButton(true), LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+        } else {
+            addView(profileButton(false), weighted())
+            addView(profileButton(true), weighted())
+        }
     }
 
     private fun profileButton(isPrivate: Boolean): Button {
@@ -386,7 +393,14 @@ internal class TabSwitcher(
                 },
                 radius = 24,
             )
-            setPadding(style.dp(3), style.dp(3), style.dp(3), style.dp(3))
+            setPadding(style.dp(if (style.isV12 && !privateMode) 14 else 3), style.dp(3),
+                style.dp(if (style.isV12 && !privateMode) 14 else 3), style.dp(3))
+            if (style.isV12 && privateMode) {
+                setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    style.drawIcon(if (isPrivate) TabSwitcherIcon.EYE_OFF else TabSwitcherIcon.GLOBE,
+                        if (isPrivate) style.purple else style.ink, 18), null, null, null)
+                compoundDrawablePadding = style.dp(6)
+            }
         }
     }
 

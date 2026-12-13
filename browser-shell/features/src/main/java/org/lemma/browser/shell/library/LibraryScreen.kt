@@ -70,6 +70,7 @@ internal abstract class LibraryScreen(
     }
     protected val ui: Context = dialog.context
     protected val controls = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
+    protected val belowSearch = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
     protected val body = FrameLayout(ui)
     private val pageHeading = TextView(ui).apply {
         setText(pageTitle)
@@ -99,7 +100,7 @@ internal abstract class LibraryScreen(
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         minimumHeight = ui.dp(48)
-        visibility = View.GONE
+        visibility = if (v12 && inlineSearch) View.VISIBLE else View.GONE
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = searchChanged()
@@ -110,7 +111,7 @@ internal abstract class LibraryScreen(
             hideKeyboard()
             true
         }
-        if (v12) v12SearchField(palette)
+        if (v12) v12SearchField(palette, outlined = inlineSearch)
     }
     private val searchButton: ImageButton = if (v12) {
         v12IconButton(ui, palette, V12Icon.SEARCH, ui.getString(searchHint)) { toggleSearch() }
@@ -151,15 +152,23 @@ internal abstract class LibraryScreen(
         if (v12) setBackgroundColor(palette.page)
         addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(if (v12) v12Hairline(ui, palette) else ui.libraryDivider())
-        addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+        val searchParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             marginStart = ui.dp(16)
             marginEnd = ui.dp(16)
             if (v12) {
                 topMargin = ui.dp(12)
                 bottomMargin = ui.dp(4)
             }
-        })
-        addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        // The frame's History keeps the field under its "Recent visits" row, so the controls come first there.
+        if (v12 && inlineSearch) {
+            addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(search, searchParams)
+            addView(belowSearch, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        } else {
+            addView(search, searchParams)
+            addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
         addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         addView(notices, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
@@ -167,6 +176,8 @@ internal abstract class LibraryScreen(
     private val expireUndo = Runnable { clearUndo() }
     protected var active = false
         private set
+    /** B46: native-history shows the search field at all times, so its bar has no Search button. */
+    protected open val inlineSearch: Boolean get() = false
     protected val query: String get() = search.text.toString().trim()
 
     /**
@@ -187,7 +198,7 @@ internal abstract class LibraryScreen(
             addView(pageHeading, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(parentLine, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = ui.dp(4) })
-        addView(searchButton, slot())
+        if (!inlineSearch) addView(searchButton, slot())
         addView(v12IconButton(ui, palette, V12Icon.MENU_V, ui.getString(R.string.library_more_options)) {
             showActions(topActions())
         }, slot())
@@ -248,6 +259,7 @@ internal abstract class LibraryScreen(
     }
 
     private fun toggleSearch() {
+        if (v12 && inlineSearch) return
         if (search.visibility == View.VISIBLE) {
             hideKeyboard()
             root.requestFocus()

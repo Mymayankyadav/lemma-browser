@@ -142,10 +142,17 @@ internal fun Context.v12RowTile(palette: V12Palette, icon: V12Icon): Drawable {
 }
 
 /** Frame `.br-search-field`: the sunken 48 pill with the search glyph and a muted hint. */
-internal fun EditText.v12SearchField(palette: V12Palette) {
+internal fun EditText.v12SearchField(palette: V12Palette, outlined: Boolean = false) {
     background = GradientDrawable().apply {
-        setColor(palette.sunken)
-        cornerRadius = context.dp(V12Library.SEARCH_HEIGHT / 2).toFloat()
+        if (outlined) {
+            // native-history: a surface field with a border and a 14 dp radius, always shown under "Recent visits".
+            setColor(palette.surface)
+            setStroke(context.dp(1), palette.border)
+            cornerRadius = context.dp(14).toFloat()
+        } else {
+            setColor(palette.sunken)
+            cornerRadius = context.dp(V12Library.SEARCH_HEIGHT / 2).toFloat()
+        }
     }
     v12Text(palette.text, 16f)
     setHintTextColor(palette.muted)

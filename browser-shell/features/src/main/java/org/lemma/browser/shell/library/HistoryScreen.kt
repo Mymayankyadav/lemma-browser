@@ -27,6 +27,7 @@ internal class HistoryScreen(
     private val clearData: () -> Unit,
 ) : LibraryListScreen(activity, R.string.history_visits, R.string.history_search_visits) {
     override val rowIcon: V12Icon get() = V12Icon.GLOBE
+    override val inlineSearch: Boolean get() = true
 
     private data class Section(val title: String, val rows: List<HistoryEntry>)
 
@@ -62,8 +63,9 @@ internal class HistoryScreen(
                 })
             })
         }
-        controls.addView(pageLabel)
-        controls.addView(LinearLayout(ui).apply {
+        val paging = if (v12) belowSearch else controls
+        paging.addView(pageLabel)
+        paging.addView(LinearLayout(ui).apply {
             addView(newer, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(older, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         })

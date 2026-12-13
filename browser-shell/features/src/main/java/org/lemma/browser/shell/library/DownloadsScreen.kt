@@ -35,15 +35,28 @@ internal class DownloadsScreen(
     private var category = DownloadCategory.ALL
     private var subscription: AutoCloseable? = null
     private val filter = ui.libraryButton(ui.getString(R.string.library_download_all), ::chooseCategory)
+    private val chips = mutableMapOf<DownloadCategory, android.widget.TextView>()
     private val percentage = NumberFormat.getPercentInstance()
 
     override fun shown() {
         if (v12) {
-            filter.v12Chip(palette, false)
-            controls.addView(filter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = ui.dp(16)
-                topMargin = ui.dp(8)
+            // B46 (v9-b13-downloads): one chip per category in a scrolling row; the chosen one is accent-soft.
+            val row = LinearLayout(ui).apply { setPaddingRelative(ui.dp(12), ui.dp(4), ui.dp(12), 0) }
+            DownloadCategory.entries.forEach { option ->
+                val chip = android.widget.TextView(ui).apply {
+                    text = ui.getString(option.label())
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { category = option; render(scrollToTop = true) }
+                }
+                chip.v12Chip(palette, option == category)
+                chips[option] = chip
+                row.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(8) })
+            }
+            controls.addView(android.widget.HorizontalScrollView(ui).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(row)
             })
         } else controls.addView(filter)
         subscription = downloads.observe { records ->
@@ -73,6 +86,10 @@ internal class DownloadsScreen(
     private fun render(scrollToTop: Boolean = false) {
         val categoryLabel = ui.getString(category.label())
         filter.text = categoryLabel
+        chips.forEach { (option, chip) ->
+            chip.v12Chip(palette, option == category)
+            chip.isSelected = option == category
+        }
         filter.contentDescription = ui.getString(R.string.library_label_value, ui.getString(R.string.library_download_filter),
             categoryLabel)
         val search = query
