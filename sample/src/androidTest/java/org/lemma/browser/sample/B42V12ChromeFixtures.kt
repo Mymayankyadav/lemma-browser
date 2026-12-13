@@ -4,11 +4,13 @@ package org.lemma.browser.sample
 import android.app.Activity
 import android.app.Instrumentation
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -136,6 +138,9 @@ object B42V12ChromeFixtures {
             }
             navigate(activity, instrumentation, server.address)
             await(instrumentation, "Article loads") { activity.title.toString() == "B47 article" && gecko(activity) != null }
+            await(instrumentation, "The readable article offers Reader in the pill") {
+                activity.findViewById<View>(R.id.page_reader_button)?.isShown == true
+            }
 
             for (position in listOf(AddressBarPosition.TOP, AddressBarPosition.BOTTOM)) {
                 instrumentation.onMain { preferences.addressBarPosition = position }
@@ -145,9 +150,10 @@ object B42V12ChromeFixtures {
                     val page = checkNotNull(gecko(activity))
                     assertTrue("Page takes at least 84% of the phone window at $position",
                         page.height * 100 >= shell(activity).height * 84)
+                    val reader = activity.findViewById<View>(R.id.page_reader_button)
                     assertTrue("Reader control remains in the address pill",
-                        activity.findViewById<View>(R.id.page_reader_button).parent ===
-                            activity.findViewById(R.id.browser_omnibox_pill))
+                        reader.parent === activity.findViewById(R.id.browser_omnibox_pill))
+                    target(reader)
                     Triple(row, page, page.height)
                 }
                 gesture(instrumentation, page, .8f, .25f)
@@ -159,6 +165,12 @@ object B42V12ChromeFixtures {
                     row.isShown && page.height == shownHeight
                 }
                 val rowY = instrumentation.onMain { screenY(row) }
+                instrumentation.onMain { activity.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                await(instrumentation, "Another app takes focus") { !activity.hasWindowFocus() }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                await(instrumentation, "Returning from another app restores the same row and page") {
+                    activity.hasWindowFocus() && row.isShown && screenY(row) == rowY && page.height == shownHeight
+                }
                 assertTrue(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS))
                 await(instrumentation, "Recents takes window focus") { !activity.hasWindowFocus() }
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
