@@ -69,11 +69,11 @@ class B47LibraryFixture : GuardedBrowserFixtureTest() {
                         if (found && root != null) {
                             val art = root.findViewById<ImageView>(R.id.b47h_empty_artwork)
                             if (look) {
-                                assertNotNull(art)
-                                assertNotNull(art.drawable)
-                                assertTrue(art.isShown)
+                                val shownArt = checkNotNull(art)
+                                assertNotNull(shownArt.drawable)
+                                assertTrue(shownArt.isShown)
                                 assertNotNull(root.findViewById<View>(R.id.b47h_empty_card))
-                                assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, art.importantForAccessibility)
+                                assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, shownArt.importantForAccessibility)
                             } else assertNull(art)
                         }
                     }
@@ -177,7 +177,7 @@ class B47LibraryFixture : GuardedBrowserFixtureTest() {
             click(instrumentation, activity.getString(R.string.library_mobile_bookmarks))
             click(instrumentation, folder.title)
             click(instrumentation, activity.getString(R.string.b47h_bookmark_save_title), buttonOnly = true)
-            awaitText(instrumentation, folder.title)
+            awaitText(instrumentation, activity.getString(R.string.library_save_current_page))
             val saved = LinkedBlockingQueue<List<Bookmark>>()
             store.bookmarks(folder.id, "", org.lemma.browser.shell.history.BookmarkSort.NEWEST) { saved.add(it.getOrThrow()) }
             val row = checkNotNull(saved.poll(15, TimeUnit.SECONDS)).single()
@@ -193,6 +193,7 @@ class B47LibraryFixture : GuardedBrowserFixtureTest() {
                 field.setText("B47 edited")
             }
             click(instrumentation, activity.getString(R.string.b47h_bookmark_save_changes))
+            awaitText(instrumentation, activity.getString(R.string.library_all_bookmarks))
             awaitText(instrumentation, "B47 edited")
             store.bookmarks(folder.id, "", org.lemma.browser.shell.history.BookmarkSort.NEWEST) { saved.add(it.getOrThrow()) }
             val edited = checkNotNull(saved.poll(15, TimeUnit.SECONDS)).single()
