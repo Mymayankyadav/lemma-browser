@@ -2,6 +2,13 @@
 package org.lemma.browser.sample;
 
 import android.app.Instrumentation;
+import android.content.Context;
+import android.view.ViewGroup;
+import kotlin.Unit;
+import kotlin.jvm.functions.Function0;
+import kotlin.jvm.functions.Function1;
+import org.lemma.browser.shell.chrome.V12Tokens;
+import org.lemma.browser.shell.companion.CompanionAskCard;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import org.json.JSONArray;
@@ -75,6 +82,18 @@ final class B34ContractFixture {
             "{\"kind\":\"say\",\"text\":\"Bad time\",\"links\":[{\"label\":\"Bad\",\"tab_ref\":\"x\",\"seek_seconds\":-1}]}")));
         assertNull(CompanionWire.INSTANCE.readSay(new JSONObject(
             "{\"kind\":\"say\",\"text\":\"Invalid quote\",\"refs\":[{\"n\":1,\"element_id\":\"pm:fixture\",\"quote\":null}]}")));
+        B47ConversationFixture.exercise(test);
+    }
+
+    // Kotlin's internal UI class is visible at the JVM boundary; keep the device fixture in the sample module.
+    static ViewGroup questionCard(Context context, CompanionAsk ask, boolean peek, Function0<Instant> clock,
+            Function0<Boolean> answered, Function1<String, Unit> reply) {
+        return new CompanionAskCard(context, V12Tokens.INSTANCE.palette(context), ask, peek, clock,
+            answered, () -> true, reply, () -> Unit.INSTANCE);
+    }
+
+    static void refreshQuestionCard(ViewGroup card) {
+        ((CompanionAskCard) card).refresh();
     }
 
     static void conversationDecoder() throws Exception {
