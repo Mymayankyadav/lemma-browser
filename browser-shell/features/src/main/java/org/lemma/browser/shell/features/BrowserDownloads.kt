@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.features
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest.permission.WRITE_EXTERNAL_STORAGE
 import android.app.Activity
 import android.app.AlertDialog
@@ -37,7 +38,7 @@ internal class BrowserDownloads(
         val repeatable = !privateMode && DownloadRequestObserver.confirmsGet(response)
         val download = response.downloadResponse(body)
         val request = owner.begin { discard(body) } ?: return
-        request.show(AlertDialog.Builder(activity)
+        request.show(V12AlertBuilder(activity)
             .setTitle(R.string.browser_download)
             .setMessage(activity.getString(R.string.browser_download_description, download.name))
             .setNegativeButton(android.R.string.cancel, null)

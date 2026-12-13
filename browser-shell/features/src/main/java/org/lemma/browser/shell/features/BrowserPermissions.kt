@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.features
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest.permission.ACCESS_COARSE_LOCATION
 import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.Manifest.permission.CAMERA
@@ -83,7 +84,7 @@ internal class BrowserPermissions(private val activity: Activity, private val ow
 
     private fun ask(origin: String, kind: Int, cancel: () -> Unit, deny: () -> Unit = cancel, grant: () -> Unit) {
         val request = owner.begin(cancel) ?: return
-        request.show(AlertDialog.Builder(activity)
+        request.show(V12AlertBuilder(activity)
             .setTitle(R.string.browser_site_permission)
             .setMessage(activity.getString(R.string.browser_permission_description, origin, activity.getString(kind)))
             .setNegativeButton(R.string.browser_deny) { _, _ -> request.finish(deny) }

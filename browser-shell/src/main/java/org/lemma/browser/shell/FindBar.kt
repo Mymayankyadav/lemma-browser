@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.chrome.v12PopupContext
 import android.app.Activity
 import android.content.res.ColorStateList
 import android.graphics.Typeface
@@ -158,7 +159,7 @@ internal class FindBar(
 
     private fun showOptions(anchor: View) {
         options?.dismiss()
-        val popup = PopupMenu(context, anchor)
+        val popup = PopupMenu(v12PopupContext(context), anchor)
         options = popup
         val case = popup.menu.add(R.string.page_find_match_case).apply {
             isCheckable = true

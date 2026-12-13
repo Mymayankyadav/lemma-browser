@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.newtab
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
@@ -552,7 +553,7 @@ internal class NewTabPage(
             )
             hooks.openMiniBrowser?.let { open -> add(R.string.new_tab_shortcut_open_mini to { open(shortcut.address) }) }
         }
-        showDialog(AlertDialog.Builder(activity).setTitle(shortcut.name)
+        showDialog(V12AlertBuilder(activity).setTitle(shortcut.name)
             .setItems(actions.map { resources.getString(it.first) }.toTypedArray()) { _, index -> actions[index].second() }
             .create())
     }
@@ -565,7 +566,7 @@ internal class NewTabPage(
             addView(name)
             addView(address, sectionSpace(8))
         }
-        val editor = AlertDialog.Builder(activity)
+        val editor = V12AlertBuilder(activity)
             .setTitle(if (existing == null) R.string.new_tab_add_shortcut else R.string.new_tab_edit_shortcut)
             .setView(ScrollView(activity).apply { addView(fields) })
             .setNegativeButton(android.R.string.cancel, null)

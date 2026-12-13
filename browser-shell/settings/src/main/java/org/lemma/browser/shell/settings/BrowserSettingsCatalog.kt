@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.settings
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.role.RoleManager
@@ -396,7 +397,7 @@ internal class BrowserSettingsCatalog(
     }
 
     private fun openAutofill() {
-        AlertDialog.Builder(activity).setTitle(R.string.b32_settings_password_manager)
+        V12AlertBuilder(activity).setTitle(R.string.b32_settings_password_manager)
             .setMessage(R.string.b32_settings_autofill_how).setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.b32_settings_open_android_settings) { _, _ -> openAndroidSettings(Settings.ACTION_SETTINGS) }
             .show()

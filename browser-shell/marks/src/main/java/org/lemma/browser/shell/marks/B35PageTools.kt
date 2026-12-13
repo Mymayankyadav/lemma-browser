@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.marks
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
@@ -381,7 +382,7 @@ class B35PageTools(
     private fun showDetails(mark: PageMark) {
         if (!usable() || details != null) return
         val text = mark.label ?: mark.number?.toString()
-        val dialog = AlertDialog.Builder(activity).setTitle(R.string.b35_mark_details)
+        val dialog = V12AlertBuilder(activity).setTitle(R.string.b35_mark_details)
             .setMessage(text).setNegativeButton(android.R.string.ok, null)
         if (text != null) dialog.setPositiveButton(R.string.b35_copy) { _, _ ->
             val clipboard = activity.getSystemService(ClipboardManager::class.java)

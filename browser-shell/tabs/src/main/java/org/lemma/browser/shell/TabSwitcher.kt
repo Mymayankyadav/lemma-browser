@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.chrome.v12PopupContext
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.res.Configuration
@@ -598,7 +600,7 @@ internal class TabSwitcher(
             addView(input, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         val label = if (group == null) R.string.switcher_create_group else R.string.switcher_rename_group
-        val edit = AlertDialog.Builder(activity)
+        val edit = V12AlertBuilder(activity)
             .setTitle(if (group == null) R.string.switcher_new_group else R.string.switcher_rename_group)
             .setView(body)
             .setNegativeButton(android.R.string.cancel, null)
@@ -621,7 +623,7 @@ internal class TabSwitcher(
 
     private fun showGroups(anchor: View) {
         if (!preferences.tabGroupsEnabled) {
-            showDialog(AlertDialog.Builder(activity).setTitle(R.string.switcher_groups)
+            showDialog(V12AlertBuilder(activity).setTitle(R.string.switcher_groups)
                 .setMessage(R.string.switcher_groups_off).setPositiveButton(android.R.string.ok, null).create())
             return
         }
@@ -682,7 +684,7 @@ internal class TabSwitcher(
     private fun showGroupColours(group: TabGroup) {
         val colours = TabGroupColour.entries
         val list = LinearLayout(context).apply { orientation = VERTICAL }
-        val picker = AlertDialog.Builder(activity).setTitle(R.string.switcher_change_colour)
+        val picker = V12AlertBuilder(activity).setTitle(R.string.switcher_change_colour)
             .setView(dialogScroll(list)).setNegativeButton(android.R.string.cancel, null).create()
         for (colour in colours) {
             list.addView(style.button(style.groupLabel(colour)) {
@@ -705,7 +707,7 @@ internal class TabSwitcher(
         if (privateMode) return
         val closed = tabs.snapshot.recentlyClosed
         val rows = LinearLayout(context).apply { orientation = VERTICAL }
-        val recent = AlertDialog.Builder(activity).setTitle(R.string.switcher_recent)
+        val recent = V12AlertBuilder(activity).setTitle(R.string.switcher_recent)
             .setView(dialogScroll(rows)).setNegativeButton(android.R.string.cancel, null).create()
         if (closed.isEmpty()) {
             rows.addView(style.text(context.getString(R.string.switcher_no_closed_tabs)))
@@ -746,7 +748,7 @@ internal class TabSwitcher(
             })
             return
         }
-        val menuPopup = PopupMenu(activity, anchor, Gravity.END)
+        val menuPopup = PopupMenu(v12PopupContext(activity), anchor, Gravity.END)
         popup = menuPopup
         for (choice in choices) {
             menuPopup.menu.add(choice.label).setEnabled(choice.enabled).setOnMenuItemClickListener {
@@ -764,7 +766,7 @@ internal class TabSwitcher(
 
     private fun showChoices(title: CharSequence, choices: List<Pair<String, (() -> Unit)?>>) {
         val rows = LinearLayout(context).apply { orientation = VERTICAL }
-        val list = AlertDialog.Builder(activity).setTitle(title)
+        val list = V12AlertBuilder(activity).setTitle(title)
             .setView(dialogScroll(rows)).setNegativeButton(android.R.string.cancel, null).create()
         for ((label, action) in choices) {
             rows.addView(style.button(android.R.string.ok) {

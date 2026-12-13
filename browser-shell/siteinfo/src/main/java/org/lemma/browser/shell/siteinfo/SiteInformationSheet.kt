@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.siteinfo
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
@@ -352,7 +353,7 @@ internal class SiteInformationSheet(
         fun change(changes: Map<SitePermission, PermissionState?>, success: Int) {
             if (changes.containsKey(SitePermission.AUTOPLAY) &&
                 backend.autoplayChangeNeedsReload(site, changes[SitePermission.AUTOPLAY])) {
-                showChild(AlertDialog.Builder(activity).setTitle(R.string.b32_autoplay_reload_title)
+                showChild(V12AlertBuilder(activity).setTitle(R.string.b32_autoplay_reload_title)
                     .setMessage(R.string.b32_autoplay_reload_message)
                     .setNegativeButton(R.string.b32_siteinfo_cancel, null)
                     .setPositiveButton(R.string.b32_autoplay_apply_reload) { _, _ -> applyChange(changes, success) })
@@ -367,7 +368,7 @@ internal class SiteInformationSheet(
                 val states = PermissionState.entries
                 val names = states.map { activity.getString(it.label) }.toTypedArray()
                 val current = control.visibleState
-                showChild(AlertDialog.Builder(activity)
+                showChild(V12AlertBuilder(activity)
                     .setTitle(permission.label)
                     .setSingleChoiceItems(names, current?.ordinal ?: -1) { chooser, index ->
                         chooser.dismiss()
@@ -443,7 +444,7 @@ internal class SiteInformationSheet(
         val clear = button(R.string.b32_siteinfo_clear_for_site)
         clear.setOnClickListener {
             if (!backend.matches(site)) return@setOnClickListener
-            val confirmation = AlertDialog.Builder(activity)
+            val confirmation = V12AlertBuilder(activity)
                 .setTitle(R.string.b32_siteinfo_clear_for_site)
                 .setMessage(activity.getString(R.string.b32_siteinfo_clear_message, site.host))
                 .setNegativeButton(R.string.b32_siteinfo_cancel, null)

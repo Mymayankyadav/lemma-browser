@@ -24,6 +24,11 @@ internal fun openBrowserSettingsDialog(
     dialog.setOnDismissListener { onDismiss() }
     if (host.privateMode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     dialog.show()
+    if (org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity).v12Look) {
+        // B46: the v12 settings page is full-bleed, not the platform dialog's inset card.
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(
+            org.lemma.browser.shell.chrome.V12Tokens.palette(activity).surface))
+    }
     dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
     return dialog
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.settings
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Build
@@ -319,7 +320,7 @@ internal class SettingsEditors(
         val heading = activity.settingsHeading(title, 20f).apply {
             setPaddingRelative(activity.settingsDp(24), activity.settingsDp(18), activity.settingsDp(24), activity.settingsDp(8))
         }
-        val window = AlertDialog.Builder(activity).setCustomTitle(heading).setView(ScrollView(activity).apply {
+        val window = V12AlertBuilder(activity).setCustomTitle(heading).setView(ScrollView(activity).apply {
             addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             setPaddingRelative(activity.settingsDp(24), 0, activity.settingsDp(24), activity.settingsDp(4))
         }).setNegativeButton(android.R.string.cancel, null).apply {

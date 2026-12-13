@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
@@ -1355,7 +1356,7 @@ class ManualTabView private constructor(
             val address = geckoWebAddress(entry.address)?.toASCIIString()
             entry.title.ifBlank { address ?: resources.getString(R.string.tab_loading) }
         }.toTypedArray()
-        showNavigationDialog(AlertDialog.Builder(activity)
+        showNavigationDialog(V12AlertBuilder(activity)
             .setTitle(if (back) R.string.browser_back_history else R.string.browser_forward_history)
             .setItems(labels) { _, index -> if (attached === page) page.jump(entries[index]) }
             .setNegativeButton(android.R.string.cancel, null)
@@ -1383,7 +1384,7 @@ class ManualTabView private constructor(
         }
         val host = browserDisplayAddress(address)?.first ?: return
         val state = resources.getString(page.siteStatus)
-        showNavigationDialog(AlertDialog.Builder(activity)
+        showNavigationDialog(V12AlertBuilder(activity)
             .setTitle(R.string.browser_site_info_title)
             .setMessage("$host\n$state")
             .setPositiveButton(android.R.string.ok, null)
@@ -1921,7 +1922,7 @@ class ManualTabView private constructor(
             setSingleLine()
             importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
         }
-        val dialog = AlertDialog.Builder(activity)
+        val dialog = V12AlertBuilder(activity)
             .setTitle(R.string.browser_edit_bookmark)
             .setView(editor)
             .setNegativeButton(android.R.string.cancel, null)

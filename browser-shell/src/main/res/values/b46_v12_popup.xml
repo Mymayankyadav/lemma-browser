@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B46: the v12 popup menu (day): the surface card with the border line, the text ink and 48 dp rows. -->
+<resources>
+    <color name="b46_popup_surface">#FFFFFFFF</color>
+    <color name="b46_popup_border">#FFD4D1C9</color>
+    <color name="b46_popup_text">#FF141413</color>
+    <color name="b46_popup_ripple">#1F141413</color>
+    <style name="B46V12Popup" parent="@android:style/Theme.DeviceDefault.Light">
+        <item name="android:popupMenuStyle">@style/B46V12PopupMenu</item>
+        <item name="android:textAppearanceLargePopupMenu">@style/B46V12PopupText</item>
+        <item name="android:textAppearanceSmallPopupMenu">@style/B46V12PopupText</item>
+        <item name="android:listPreferredItemHeightSmall">48dp</item>
+        <item name="android:dropDownItemStyle">@style/B46V12PopupText</item>
+    </style>
+    <style name="B46V12PopupMenu" parent="@android:style/Widget.DeviceDefault.PopupMenu">
+        <item name="android:popupBackground">@drawable/b46_v12_popup_card</item>
+        <item name="android:popupElevation">8dp</item>
+        <item name="android:overlapAnchor">true</item>
+    </style>
+    <style name="B46V12PopupText" parent="@android:style/TextAppearance.DeviceDefault.Widget.PopupMenu.Large">
+        <item name="android:textColor">@color/b46_popup_text</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+</resources>

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.media
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.BitmapFactory
@@ -104,7 +105,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 if (momentOnly) saveMoment(page, entry) else showOptions(page, entry)
             }
             if (media.size == 1) select(media.first())
-            else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_choose)
+            else showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_choose)
                 .setItems(media.map { title(page, it) }.toTypedArray()) { _, index ->
                     activity.window.decorView.post { select(media[index]) }
                 }.setNegativeButton(android.R.string.cancel, null).create())
@@ -126,7 +127,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 MediaOption.WHY -> R.string.browser_media_why
             })
         }
-        val builder = AlertDialog.Builder(activity).setCustomTitle(TextView(activity).apply {
+        val builder = V12AlertBuilder(activity).setCustomTitle(TextView(activity).apply {
             val padding = (24 * resources.displayMetrics.density).toInt()
             setPadding(padding, padding, padding, padding / 2)
             textSize = 20f
@@ -140,7 +141,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                     MediaOption.CAPTIONS -> chooseCaptions(page, media)
                     MediaOption.MOMENT -> saveMoment(page, media)
                     MediaOption.LOOKUP -> lookup(page, media)
-                    MediaOption.WHY -> showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_why)
+                    MediaOption.WHY -> showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_why)
                         .setMessage(R.string.browser_media_stream_explanation)
                         .setPositiveButton(android.R.string.ok, null).create())
                 }
@@ -157,7 +158,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
         val links = siteLinks(page, media)
         if (links.isEmpty()) return
         if (links.size == 1) confirmSave(page, media, links.single())
-        else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_site_download)
+        else showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_site_download)
             .setItems(links.map { webMediaAddress(media.links[it])?.host.orEmpty() }.toTypedArray()) { _, index ->
                 activity.window.decorView.post { confirmSave(page, media, links[index]) }
             }.setNegativeButton(android.R.string.cancel, null).create())
@@ -198,7 +199,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
         }
         if (policy == Decision.ASK_EVERY_TIME) {
             val details = listOfNotNull(title(page, media), webMediaAddress(page.address)?.host, licenceLabel(page, media))
-            showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_confirm_save)
+            showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_confirm_save)
                 .setMessage(details.joinToString("\n")).setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.browser_save) { _, _ -> activity.window.decorView.post(::begin) }.create())
         } else begin()
@@ -284,7 +285,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
             val entries = inbox.list()
             activity.runOnUiThread {
                 if (closed || !current()) return@runOnUiThread
-                val builder = AlertDialog.Builder(activity).setTitle(R.string.browser_media_capture_inbox)
+                val builder = V12AlertBuilder(activity).setTitle(R.string.browser_media_capture_inbox)
                     .setPositiveButton(android.R.string.ok, null)
                 if (entries.isEmpty()) builder.setMessage(R.string.browser_media_capture_empty)
                 else builder.setView(ScrollView(activity).apply {
@@ -345,13 +346,13 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 }
             }
             if (destinations.size == 1) save(destinations.first().second)
-            else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_captions)
+            else showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_captions)
                 .setItems(destinations.map { activity.getString(it.first) }.toTypedArray()) { _, choice ->
                     activity.window.decorView.post { save(destinations[choice].second) }
                 }.setNegativeButton(android.R.string.cancel, null).create())
         }
         if (media.captions.size == 1) chooseTrack(0)
-        else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_captions)
+        else showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_captions)
             .setItems(media.captions.toTypedArray()) { _, track ->
                 activity.window.decorView.post { chooseTrack(track) }
             }.setNegativeButton(android.R.string.cancel, null).create())
@@ -359,7 +360,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
 
     private fun openApp(page: MediaSavePage, packageName: String?) {
         if (packageName == null) return
-        showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_open_app)
+        showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_open_app)
             .setMessage(activity.getString(R.string.browser_open_app_description, webMediaAddress(page.address)?.host.orEmpty()))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.browser_open) { _, _ ->

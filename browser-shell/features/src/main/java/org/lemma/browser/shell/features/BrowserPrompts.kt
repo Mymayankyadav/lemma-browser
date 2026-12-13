@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.features
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest.permission.CAMERA
 import android.app.Activity
 import android.app.AlertDialog
@@ -62,7 +63,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                 if (!passwordOnly) addView(user)
                 addView(password)
             }
-            val dialog = AlertDialog.Builder(activity)
+            val dialog = V12AlertBuilder(activity)
                 .setTitle(R.string.browser_auth)
                 .setMessage(origin)
                 .setView(layout)
@@ -88,7 +89,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             }
             val palette = (prompt.predefinedValues.orEmpty().toList() + standardColors)
                 .filter(hexColor::matches).distinct().take(12)
-            val dialog = AlertDialog.Builder(activity)
+            val dialog = V12AlertBuilder(activity)
                 .setTitle(R.string.browser_color)
                 .setItems(palette.toTypedArray()) { _, which ->
                     request.finish { result.complete(prompt.confirm(palette[which].lowercase(Locale.ROOT))) }
@@ -190,7 +191,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                 }
             }
             if (prompt.type == FilePrompt.Type.SINGLE && mimeTypes.any { it.startsWith("image/") }) {
-                request.show(AlertDialog.Builder(activity)
+                request.show(V12AlertBuilder(activity)
                     .setTitle(R.string.browser_choose_image)
                     .setItems(arrayOf(activity.getString(R.string.browser_choose_files), activity.getString(R.string.browser_take_photo))) { _, choice ->
                         if (choice == 0) documents() else takePhoto(request, prompt, result)
@@ -262,7 +263,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             addView(stepError)
             addView(fields)
         }
-        val dialog = AlertDialog.Builder(activity)
+        val dialog = V12AlertBuilder(activity)
             .setTitle(R.string.browser_date)
             .setView(content)
             .setNegativeButton(android.R.string.cancel, null)
@@ -324,7 +325,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             addView(rangeError)
             addView(ScrollView(activity).apply { addView(fields) })
         }
-        val dialog = AlertDialog.Builder(activity).setTitle(R.string.browser_time)
+        val dialog = V12AlertBuilder(activity).setTitle(R.string.browser_time)
             .setView(content)
             .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).create()
         request.show(dialog)
