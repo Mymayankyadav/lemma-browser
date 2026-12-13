@@ -32,6 +32,7 @@ internal object CompanionWire {
     fun safePage(value: String) = value.takeIf { httpsPage.matches(it) && webUri(it) != null }
     fun captureUrl(kind: CaptureKind, value: String) = if (kind == CaptureKind.FILE && value.isEmpty()) "" else safePage(value)
     fun validCode(value: String) = code.matches(value)
+    fun validTabRef(value: String) = opaqueRef.matches(value)
 
     data class PreparedCapture(val request: String, val elementIds: List<String>)
 
@@ -112,19 +113,33 @@ internal object CompanionWire {
         return PreparedCapture(envelope.toString(), wire.optJSONArray("element_ids")?.strings().orEmpty())
     }
 
+    @JvmOverloads
     fun turn(authority: CompanionSendAuthority, id: UUID, question: String, captures: List<UUID>,
-             label: PageLabel, now: Instant): String {
+             label: PageLabel, now: Instant, tabs: List<CompanionTurnTab>? = null): String {
         require(validQuestion(question) && captures.size <= COMPANION_MAX_ATTACHMENTS)
         val wire = JSONObject().put("turn_id", id.toString()).put("sent_at", wireTime(now)).put("question", question)
             .put("capture_ids", JSONArray(captures.map(UUID::toString))).put("url", label.url).put("title", label.title)
+        tabs?.let { wire.put("tabs", wireTabs(it)) }
         return envelope(authority, "handoff_turn").put("turn", wire).toString()
     }
 
-    fun ownerMessage(question: String, captures: List<UUID>): String {
+    @JvmOverloads
+    fun ownerMessage(question: String, captures: List<UUID>, tabs: List<CompanionTurnTab>? = null): String {
         require(validQuestion(question) && captures.size <= COMPANION_MAX_ATTACHMENTS)
         val payload = JSONObject().put("text", question).put("capture_ids", JSONArray(captures.map(UUID::toString)))
+        tabs?.let { payload.put("tabs", wireTabs(it)) }
         require(jsonbBytes(payload) <= 8_192)
         return JSONObject().put("kind", "owner_message").put("payload", payload).toString()
+    }
+
+    private fun wireTabs(tabs: List<CompanionTurnTab>): JSONArray {
+        require(tabs.map(CompanionTurnTab::tabRef).distinct().size == tabs.size && tabs.count(CompanionTurnTab::active) == 1)
+        return JSONArray(tabs.map { tab ->
+            require(validTabRef(tab.tabRef) && tab.title.characters() <= 300)
+            val uri = requireNotNull(webUri(tab.origin))
+            require(uri.rawPath.isNullOrEmpty() && uri.rawQuery == null && uri.rawFragment == null)
+            JSONObject().put("tab_ref", tab.tabRef).put("title", tab.title).put("origin", tab.origin).put("active", tab.active)
+        })
     }
 
     /** PostgreSQL adds a space after structural commas and colons in JSONB text. */
@@ -167,12 +182,9 @@ internal object CompanionWire {
         if (raw != null && refs == null) return null
         val rawLinks = value.optJSONArray("links")
         if (value.has("links") && rawLinks == null) return null
-        val links = rawLinks?.let { array ->
-            (0 until array.length()).mapNotNull { index ->
-                array.optJSONObject(index)?.let(::readLink)
-            }
-        }.orEmpty()
-        return CompanionSay(text, refs.orEmpty(), links)
+        val links = rawLinks?.objects()?.map { readLink(it) ?: return null }
+        if (rawLinks != null && links == null) return null
+        return CompanionSay(text, refs.orEmpty(), links.orEmpty())
     }
 
     private fun readLink(value: JSONObject): CompanionLink? {
