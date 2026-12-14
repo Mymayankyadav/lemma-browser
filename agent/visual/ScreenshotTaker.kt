@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.util.Log
 import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.classify.ProviderOrigins
 import java.io.ByteArrayOutputStream
@@ -46,7 +47,10 @@ object ScreenshotTaker {
     ): DriveScreenshot? {
         val (tabId, navigation, documentEpoch, scrollX, scrollY, viewWidth, viewHeight) = binding
         if (bitmap.isRecycled || viewWidth <= 0 || viewHeight <= 0 ||
-            !density.isFinite() || density <= 0f || !current()) return null
+            !density.isFinite() || density <= 0f || !current()) {
+            Log.w("B48", "Screenshot taker refused: bitmap, viewport, density or capture binding invalid")
+            return null
+        }
         val initialScale = minOf(
             ScreenshotScaling.scaleFor(viewWidth, viewHeight),
             bitmap.width.toFloat() / viewWidth, bitmap.height.toFloat() / viewHeight,
@@ -60,7 +64,10 @@ object ScreenshotTaker {
             // Black out frame footprints on a copy before any further scaling.
             // Expand a source pixel on each edge for the resampling footprint.
             val safeSource = if (privateFrames.isEmpty()) bitmap else {
-                val covered = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+                val covered = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: run {
+                    Log.w("B48", "Screenshot provider cover bitmap copy failed")
+                    return null
+                }
                 coveredSource = covered
                 val canvas = Canvas(covered)
                 val cover = Paint().apply { color = Color.BLACK }
@@ -73,7 +80,10 @@ object ScreenshotTaker {
                 covered
             }
             val encoded = ScreenshotScaling.encode(initialScale) { scale, quality ->
-                if (!current()) return@encode null
+                if (!current()) {
+                    Log.w("B48", "Screenshot capture binding changed before encoding")
+                    return@encode null
+                }
                 val width = ScreenshotScaling.dimension(viewWidth, scale)
                 val height = ScreenshotScaling.dimension(viewHeight, scale)
                 fun project(rect: ScreenshotMarks.Box) = ScreenshotMarks.Box(
@@ -107,14 +117,22 @@ object ScreenshotTaker {
                 } finally {
                     if (marked !== image) marked.recycle()
                 }
-            } ?: return null
+            } ?: run {
+                Log.w("B48", "Screenshot encoding failed")
+                return null
+            }
             val image = pixels ?: return null
-            if (!current()) return null
+            if (!current()) {
+                Log.w("B48", "Screenshot capture binding changed before publication")
+                return null
+            }
+            if (marks.size < rects.size) Log.w("B48", "Screenshot marks omitted: mask overlap, bounds, duplicate or no safe placement")
             val screenshot = DriveScreenshot(ref, tabId, encoded.jpeg, image.width, image.height,
                 encoded.scale, navigation, documentEpoch, scrollX, scrollY, viewWidth, viewHeight, marks, image)
             pixels = null // ownership passes to the seat
             return screenshot
         } catch (_: RuntimeException) {
+            Log.w("B48", "Screenshot bitmap transform or encode failed")
             return null
         } finally {
             pixels?.recycle()
