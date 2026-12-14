@@ -118,7 +118,9 @@ final class B34ContractFixture {
                 case "openLink" -> action.invoke("link:" + ((CompanionLink) args[1]).getTabRef());
                 case "answerAsk" -> action.invoke("reply:" + args[1]);
                 case "expand", "stop", "menu", "keep" -> action.invoke(method.getName());
-                default -> null;
+                // A proxy does not run the interface's defaults: answer "no" for any yes/no question this
+                // fixture does not script (keyboard, voice), never null, which crashes on unboxing.
+                default -> method.getReturnType() == boolean.class ? Boolean.FALSE : null;
             });
         return new CompanionPanel(context, actions);
     }
