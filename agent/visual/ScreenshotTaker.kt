@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import org.lemma.browser.agent.ScreenshotRef
+import org.lemma.browser.agent.classify.ProviderOrigins
 import java.io.ByteArrayOutputStream
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -30,10 +31,8 @@ object ScreenshotTaker {
      */
     data class Frame(val origin: String?, val rect: ScreenshotMarks.Box)
 
-    // TODO(B48B): replace with ProviderOrigins.isProvider when Part B merges.
-    // The stub must not authorize disclosure: all frames are covered until
-    // the provider inventory and origin proof are connected.
-    private fun isProvider(@Suppress("UNUSED_PARAMETER") origin: String): Boolean = false
+    /** Payment, sign-in and human-check frames are black. A frame with no authenticated origin is black too. */
+    private fun isProvider(origin: String): Boolean = ProviderOrigins.isProvider(origin)
 
     fun take(
         ref: ScreenshotRef,
@@ -123,8 +122,9 @@ object ScreenshotTaker {
         }
     }
 
-    // TODO(B48B): enable selective covering only after provider proof is wired.
-    private const val providerInventoryReady = false
+    // The page map reports each frame's origin from the browser's own frame identity (B48 Part E),
+    // never from iframe.src. Frames without one arrive with a null origin and are black.
+    private const val providerInventoryReady = true
 
     private fun draw(canvas: Canvas, marks: List<ScreenshotMark>, textPixels: Float) {
         val background = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(168, 71, 109) }

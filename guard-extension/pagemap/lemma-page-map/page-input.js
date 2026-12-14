@@ -26,6 +26,7 @@ const lemmaPageInput = (() => {
 
   function clear() {
     cancelNativeEdit(preparation);
+    preparation?.disarmKeys?.();
     preparation?.disarm?.();
     preparation?.stopWatchingDocuments?.();
     preparation?.events?.abort();
@@ -275,7 +276,10 @@ const lemmaPageInput = (() => {
       if (item?.node !== active.item.node) return false;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
-      if (!rect || rect.some((value, index) => value !== proof.rect[index]) || !validHit(item, rect, view)) return false;
+      // A scroll gesture moves the page under the finger, so its target's rectangle legitimately changes. Every
+      // other gesture requires the exact rectangle that was proved (B48: a drag of a moving element is refused).
+      if (!active.options.scrollGesture &&
+          (!rect || rect.some((value, index) => value !== proof.rect[index]) || !validHit(item, rect, view))) return false;
       if (['pointerup', 'touchend', 'mouseup'].includes(eventType)) {
         // Recheck after page DOWN handlers, in trusted capture before release
         // reaches any page listener. Do this before checkbox/radio pre-activation
@@ -283,11 +287,18 @@ const lemmaPageInput = (() => {
         // A native select picker can already cover its underlying caption at
         // release. Reuse the private, picker-aware fingerprint used by the
         // native choice confirmation; public maps still reject that backdrop.
-        const fresh = inspect(item, active.options, { confirmChoice: active.options.action === 'select' });
-        if (!embeddedCaptureReady(active) || !fresh?.description.eligible || fresh.proof !== active.proof) return false;
+        if (active.options.scrollGesture) {
+          // The page moved under the finger. Only the capture and the node's privacy are rechecked.
+          if (!embeddedCaptureReady(active) || pagePrivacy.sensitive(item.node)) return false;
+        } else {
+          const fresh = inspect(item, active.options, { confirmChoice: active.options.action === 'select' });
+          if (!embeddedCaptureReady(active) || !fresh?.description.eligible || fresh.proof !== active.proof) return false;
+        }
       }
       for (const member of path) {
         if (member === item.node) return true;
+        // B48: a drag may end on the node its release was proved against (the drop target), never on another.
+        if (active.dropNode && member === active.dropNode && ['pointerup', 'touchend', 'mouseup', 'pointermove', 'touchmove'].includes(eventType)) return true;
         if (member.nodeType === Node.ELEMENT_NODE && item.role === 'clickable' &&
             (map.roleOf(member) === 'clickable' || pagePrivacy.sensitive(member) ||
               member.matches('label,form,[role="slider"],[role="option"]'))) return false;
@@ -507,7 +518,9 @@ const lemmaPageInput = (() => {
     const view = map.viewport();
     const rect = map.viewportRect(node, frames, view);
     if (!rect || rect[2] - rect[0] < 2 || rect[3] - rect[1] < 2 || !validHit(item, rect, view)) return null;
-    const liveRole = map.roleOf(node);
+    const point = options.point === true;
+    // B48: a point target may have no role at all (a canvas, a video, a plain container). It is a region.
+    const liveRole = map.roleOf(node) ?? (point ? 'region' : null);
     if ((item.role === 'clickable') !== (liveRole === 'clickable')) return null;
     const custom = liveRole === 'clickable';
     const initial = pagePrivacy.sensitive(node) ||
@@ -531,7 +544,11 @@ const lemmaPageInput = (() => {
     const downloadTarget = node.matches('a[href][download]');
     switch (options.action) {
       case 'click':
-        eligible = custom ? Boolean(name && !name.includes(pagePrivacy.MASK) && safeCustomClick(node)) :
+        // A point step may land on anything the Owner could tap. What it cannot be is an element the page map
+        // cannot screen, a label (it activates another control) or an embedded surface (a frame is routed).
+        eligible = point ? !node.matches(EMBEDDED_SURFACE) && node.localName !== 'label' &&
+            !(name?.includes(pagePrivacy.MASK)) :
+          custom ? Boolean(name && !name.includes(pagePrivacy.MASK) && safeCustomClick(node)) :
           ['button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab', 'menuitem'].includes(role) ||
           pagePrivacy.editable(node);
         break;
@@ -845,7 +862,194 @@ const lemmaPageInput = (() => {
     }
   }
 
+  const POINT_ANCESTOR_ROLES = ['button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab', 'menuitem',
+    'clickable', 'slider', 'option'];
+
+  // B48 Part B · the element a native tap at (x, y) would reach, walking open and closed shadow roots and
+  // same-origin frames. A cross-origin frame is returned as [frameNode]: the bridge, not this script, can say
+  // which origin the browser itself placed there.
+  function resolvePointTarget(x, y, view) {
+    let px = x + view.left;
+    let py = y + view.top;
+    let root = document;
+    const frames = [];
+    for (let depth = 0; depth < 64; depth++) {
+      let node = root.elementFromPoint(px, py);
+      if (!node) return { unresolved: true };
+      for (let shadowDepth = 0; shadowDepth < 64; shadowDepth++) {
+        const shadow = pagePrivacy.shadowTree(node);
+        if (!shadow) break;
+        if (typeof shadow.elementFromPoint !== 'function') return { unresolved: true };
+        const next = shadow.elementFromPoint(px, py);
+        if (!next || next === node) break;
+        node = next;
+        if (shadowDepth === 63) return { unresolved: true };
+      }
+      if (node.matches(EMBEDDED_SURFACE)) {
+        if (!node.matches('iframe,frame')) return { unresolved: true };
+        let child = null;
+        try { child = node.contentDocument; } catch { /* Cross-origin. */ }
+        if (!child) return { unresolved: true, frameNode: node };
+        const bounds = node.getBoundingClientRect();
+        if (bounds.width <= 0 || bounds.height <= 0) return { unresolved: true };
+        px = (px - bounds.left) * node.offsetWidth / bounds.width - node.clientLeft;
+        py = (py - bounds.top) * node.offsetHeight / bounds.height - node.clientTop;
+        frames.push(node);
+        root = child;
+        continue;
+      }
+      // A span or icon inside a control is that control's tap. A canvas or video is itself the target.
+      let target = node;
+      for (let ancestor = node; ancestor; ancestor = map.parentOf(ancestor)) {
+        if (POINT_ANCESTOR_ROLES.includes(map.roleOf(ancestor)) || pagePrivacy.editable(ancestor) ||
+            ancestor.matches('label,input,select,textarea,button,a[href],canvas,video')) {
+          target = ancestor;
+          break;
+        }
+      }
+      return { node: target, frames };
+    }
+    return { unresolved: true };
+  }
+
+  // B48 Part B · prepare a point step. The element under the point joins a private one-target snapshot and then
+  // takes the ordinary `input-prepare` path, so its description, ticket, fences and release proof are the ones a
+  // ref step on that element would get. `kind` is tap, drag or scroll; a drag also names where it ends.
+  function pointPrepare(options) {
+    const view = map.viewport();
+    const inside = value => Number.isFinite(value) && value >= 0 && value <= 1;
+    if (!inside(options.fx) || !inside(options.fy) || !['tap', 'drag', 'scroll'].includes(options.kind)) return null;
+    if (!map.redactionSecrets('map')) return null;
+    const hit = resolvePointTarget(options.fx * view.width, options.fy * view.height, view);
+    if (hit.unresolved) return hit.frameNode ? { unresolved: true, frameNode: hit.frameNode } : { unresolved: true };
+    let drop = null;
+    if (options.kind === 'drag') {
+      if (!inside(options.toFx) || !inside(options.toFy)) return null;
+      drop = resolvePointTarget(options.toFx * view.width, options.toFy * view.height, view);
+      // A drop never crosses into another document and never lands on something private.
+      if (drop.unresolved || drop.frames.length !== hit.frames.length ||
+          drop.frames.some((frame, index) => frame !== hit.frames[index]) ||
+          pagePrivacy.sensitive(drop.node) || drop.node.matches('input[type="file" i]')) return null;
+    }
+    const registered = map.registerPointTarget(hit.node, hit.frames);
+    if (!registered) return null;
+    const result = handle('input-prepare', { action: 'click', snapshot: registered.snapshot, ref: registered.ref,
+      point: true, scrollGesture: options.kind === 'scroll' });
+    if (!result || !preparation) return null;
+    preparation.dropNode = drop?.node ?? null;
+    return { ...result, snapshot: registered.snapshot, ref: registered.ref, editable: pagePrivacy.editable(hit.node),
+      frameOrigin: null };
+  }
+
+  // The focused element, through shadow roots and same-origin frames. [code] refuses; a cross-origin frame has no
+  // answer here (the bridge reports its browser-identified origin).
+  function findFocused() {
+    if (!document.hasFocus() || !pagePrivacy.canInspectShadows()) return { code: 'not_focused' };
+    let root = document;
+    const frames = [];
+    const visited = new Set();
+    let node;
+    while (root) {
+      node = root.activeElement;
+      if (!node || visited.has(node) || !node.isConnected) return { code: 'not_focused' };
+      visited.add(node);
+      const shadow = pagePrivacy.shadowTree(node);
+      if (shadow?.activeElement) {
+        root = shadow;
+        continue;
+      }
+      if (node.matches('iframe,frame')) {
+        let child = null;
+        try { child = node.contentDocument; } catch { /* Cross-origin. */ }
+        if (!child) return { code: 'unreadable_frame', frameNode: node };
+        frames.push(node);
+        root = child;
+        continue;
+      }
+      break;
+    }
+    if (!node || node === node.ownerDocument.body || node === node.ownerDocument.documentElement ||
+        !hasComposedFocus(node) || !frames.every(hasComposedFocus)) return { code: 'not_focused' };
+    return { node, frames };
+  }
+
+  // B48 Part C · prepare a key press or focused typing. The focused element joins a private one-target snapshot and
+  // takes the ordinary prepare path (typing as a `type` on it, a key as a tap-like action on it). A password,
+  // one-time-code, card or other sensitive recipient is refused here, before any key exists.
+  function keyPrepare(options) {
+    const found = findFocused();
+    if (found.code) return found.frameNode ? { code: found.code, frameNode: found.frameNode } : { code: found.code };
+    const { node, frames } = found;
+    if (pagePrivacy.sensitive(node) || Array.from(formControls(node)).some(pagePrivacy.sensitive) ||
+        frames.some(frame => pagePrivacy.sensitive(frame))) return { code: 'secure_field', sensitive: true };
+    const registered = map.registerPointTarget(node, frames);
+    if (!registered) return null;
+    const typing = typeof options.text === 'string';
+    const prepared = handle('input-prepare', typing
+      ? { action: 'type', snapshot: registered.snapshot, ref: registered.ref, text: options.text }
+      : { action: 'click', snapshot: registered.snapshot, ref: registered.ref, point: true, key: String(options.key) });
+    if (!prepared || !preparation) return null;
+    preparation.keyPrepared = !typing;
+    return { ...prepared, snapshot: registered.snapshot, ref: registered.ref, editable: pagePrivacy.editable(node),
+      plainEditor: plainEditor(node), frameOrigin: null };
+  }
+
+  // The recipient at the moment of delivery. [first] also demands the prepared description unchanged; later
+  // presses of a repeat only need the same node, still focused, still public and enabled.
+  function keyVerify(options) {
+    const active = preparation;
+    if (!active?.keyPrepared || active.ticket !== options.ticket || active.gestureRevoked) return false;
+    const found = findFocused();
+    if (found.code || found.node !== active.item.node || found.frames.length !== active.item.frames.length ||
+        found.frames.some((frame, index) => frame !== active.item.frames[index])) return false;
+    const node = found.node;
+    if (node.matches(':disabled,[aria-disabled="true"]') || pagePrivacy.sensitive(node) ||
+        Array.from(formControls(node)).some(pagePrivacy.sensitive)) return false;
+    if (options.first === true) {
+      const current = map.currentTarget(active.options.ref, active.options.snapshot);
+      const secrets = map.redactionSecrets('map');
+      const fresh = secrets && current && inspect(current, active.options, { currentSecrets: secrets });
+      return fresh?.description.eligible === true && fresh.proof === active.proof;
+    }
+    return true;
+  }
+
+  // Arm the document-start boundary around a key delivery: only the proved key, from the proved recipient, passes.
+  function keyArm(options) {
+    const active = preparation;
+    if (!active?.keyPrepared || active.ticket !== options.ticket || !document.lemmaInputBoundary?.armKeys) return false;
+    const expected = String(active.options.key);
+    const wire = { Enter: 'Enter', Escape: 'Escape', Tab: 'Tab', 'Shift+Tab': 'Tab', Backspace: 'Backspace', Delete: 'Delete',
+      ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', Home: 'Home',
+      End: 'End', PageUp: 'PageUp', PageDown: 'PageDown', Space: ' ' };
+    const wanted = wire[expected];
+    if (!wanted) return false;
+    active.disarmKeys?.();
+    active.disarmKeys = document.lemmaInputBoundary.armKeys((event, path) => {
+      if (!event.isTrusted || preparation !== active || active.gestureRevoked) return false;
+      const key = event.key === 'Spacebar' ? ' ' : event.key;
+      if (key !== wanted && key !== 'Shift') return false;
+      return path.includes(active.item.node);
+    }, () => revokeGesture(active));
+    return true;
+  }
+
+  // Describe, without a ticket, a target a frame's own script located. The frame script owns the node; the top
+  // script only relays this to it. No input is ever armed by this.
+  function frameDescribe(options) {
+    const item = map.currentTarget(options.ref, options.snapshot);
+    const secrets = map.redactionSecrets('map');
+    if (!item || !secrets) return null;
+    const result = inspect(item, { action: 'click', point: true }, { currentSecrets: secrets });
+    return result ? { ...result.description, eligible: false, snapshot: options.snapshot, ref: options.ref } : null;
+  }
+
   function handle(operation, options, notify) {
+    if (operation === 'input-point-prepare') return pointPrepare(options);
+    if (operation === 'input-key-prepare') return keyPrepare(options);
+    if (operation === 'input-key-verify') return keyVerify(options);
+    if (operation === 'input-key-arm') return keyArm(options);
+    if (operation === 'input-frame-describe') return frameDescribe(options);
     if (operation === 'input-point-hit') return pointHit(options);
     if (operation === 'input-focused') return focused(options);
     if (operation === 'input-origins') {

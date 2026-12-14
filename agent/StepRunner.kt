@@ -50,6 +50,21 @@ class StepRunner(
             StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
         private val PASSKEY_HANDOFF =
             StepPermission.YourTurn("Finish this step yourself", "Claude is paused while you finish this step.")
+        private const val HUMAN_CHECK_PROMPT = "Complete the check yourself"
+
+        /**
+         * B48 · a batch has at most one point step (`tap`, `drag`, `scroll_at`), and only `key`, `type_focused` and
+         * `wait` may follow it. Every layer checks this (core's schema, the app's parser and here).
+         */
+        fun validBatch(steps: List<DriveStep>): Boolean {
+            if (steps.size !in 1..MAX_BATCH) return false
+            val first = steps.indexOfFirst { it.kind in POINT_KINDS }
+            if (first < 0) return true
+            return steps.count { it.kind in POINT_KINDS } == 1 &&
+                steps.drop(first + 1).all { it.kind == StepKind.KEY || it.kind == StepKind.TYPE_FOCUSED || it.kind == StepKind.WAIT }
+        }
+
+        internal val POINT_KINDS = setOf(StepKind.POINT_TAP, StepKind.POINT_DRAG, StepKind.POINT_SCROLL)
     }
 
     private class ApprovalBinding {
@@ -84,6 +99,8 @@ class StepRunner(
         var postCheckPending = false
         var postCheckPassed = false
         var appliedAndChecked = false
+        var settlement = StepSettlement()
+        var code: String? = null
     }
 
     private val sessionApprovals = mutableSetOf<String>()
@@ -269,7 +286,7 @@ class StepRunner(
     }
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
-        require(steps.size in 1..MAX_BATCH)
+        require(validBatch(steps)) { "A batch has 1 to $MAX_BATCH steps, at most one point step, and only key, type_focused and wait after it" }
         if (active != null || uncheckedWrite != null) return CompletableFuture<List<StepResult>>().apply {
             val reason = if (active != null) "A drive batch is already active" else "A confirmed write requires a successful guard check"
             completeExceptionally(IllegalStateException(reason))
@@ -292,6 +309,7 @@ class StepRunner(
             return
         }
         if (!valid(batch.step) || batch.step is DriveStep.OpenTab && browser.tabs().size >= MAX_TABS) {
+            if (batch.step.kind in POINT_KINDS) batch.code = "stale_screenshot"
             finish(batch, StepOutcome.BLOCKED)
             return
         }
@@ -309,6 +327,7 @@ class StepRunner(
                         executeSecureFill(batch, prepared, configured)
                     } else handOff(null, SENSITIVE_HANDOFF)
                 } else if (error != null || prepared == null || prepared.context.step !== step) {
+                    batch.code = browser.takeRefusal()
                     finish(batch, StepOutcome.BLOCKED)
                 } else {
                     batch.prepared = prepared
@@ -360,6 +379,14 @@ class StepRunner(
     }
 
     private fun handOff(context: StepContext?, permission: StepPermission.YourTurn) {
+        active?.let { batch ->
+            val step = batch.step
+            batch.code = when {
+                permission.prompt == HUMAN_CHECK_PROMPT -> "human_check"
+                permission === SENSITIVE_HANDOFF && (step.kind == StepKind.KEY || step.kind == StepKind.TYPE_FOCUSED) -> "secure_field"
+                else -> null
+            }
+        }
         interrupt(DriveState(DriveMode.YOUR_TURN, handOff = DriveHandOff(
             permission.prompt, permission.explanation, context?.target?.forDisplay(),
         )), StepOutcome.YOUR_TURN)
@@ -380,20 +407,25 @@ class StepRunner(
         is DriveStep.Scroll -> step.viewports in 1..3
         is DriveStep.Navigate -> step.uri.isWebUri()
         is DriveStep.OpenTab -> step.uri.isWebUri()
-        // B48: each part replaces its line with the real check (specs/B48.md). Until then the step is refused.
+        // B48 (specs/B48.md § Steps, Bounds): refused outside the bounds, at every layer.
         is DriveStep.Key -> step.repeat in 1..10
         is DriveStep.TypeFocused -> step.text.isNotEmpty() && step.text.length <= 300 &&
             step.text.none { it.isISOControl() }
         is DriveStep.Wait -> step.millis in 100L..5000L
-        is DriveStep.PointTap -> false // Part B
-        is DriveStep.PointDrag -> false // Part B
-        is DriveStep.PointScroll -> false // Part B
+        // A point step is also refused unless its screenshot is the seat's latest for this tab and contains its points.
+        is DriveStep.PointTap -> step.count in 1..2 && browser.knowsScreenshot(step)
+        is DriveStep.PointDrag -> step.from != step.to && browser.knowsScreenshot(step)
+        is DriveStep.PointScroll -> step.dx in -ScreenPoint.MAX..ScreenPoint.MAX &&
+            step.dy in -ScreenPoint.MAX..ScreenPoint.MAX && (step.dx != 0 || step.dy != 0) && browser.knowsScreenshot(step)
         else -> true
     }
 
     private fun permission(context: StepContext, batch: Batch? = null): StepPermission {
         val typed = context.step as? DriveStep.Type
-        if (context.target?.sensitive == true || typed?.text?.containsCardNumber() == true) {
+        val typedFocused = context.step as? DriveStep.TypeFocused
+        if (context.target?.sensitive == true || typed?.text?.containsCardNumber() == true ||
+            typedFocused?.text?.containsCardNumber() == true
+        ) {
             return SENSITIVE_HANDOFF
         }
         return try {
@@ -573,7 +605,8 @@ class StepRunner(
         }
         val approval = DriveApproval(++approvalSequence, context.step.kind, target?.forDisplay(), address, canRemember,
             now, now + APPROVAL_TIMEOUT_MS, origins.takeIf { canRemember }.orEmpty(),
-            (context.step as? DriveStep.Type)?.text, (context.step as? DriveStep.Check)?.checked)
+            (context.step as? DriveStep.Type)?.text ?: (context.step as? DriveStep.TypeFocused)?.text,
+            (context.step as? DriveStep.Check)?.checked)
         batch.deadline = scheduler.after(APPROVAL_TIMEOUT_MS) { expire(batch, approval) }
         publish(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval))
     }
@@ -626,7 +659,7 @@ class StepRunner(
         timeout(batch)
         if (requiresRequest && !form && expected == null && liveCapture == null ||
             liveCapture != null && (!requiresRequest || form || expected != null || liveCapture.sessionKey != null ||
-                prepared.context.step.kind != StepKind.CLICK)
+                prepared.context.step.kind != StepKind.CLICK && prepared.context.step.kind != StepKind.POINT_TAP)
         ) {
             finish(batch, StepOutcome.BLOCKED)
             return
@@ -941,14 +974,19 @@ class StepRunner(
                         }
                     }
                     batch.appliedAndChecked = true
-                    try {
-                        prepared.screenAuditOrigin().deliver { origin, failure ->
-                            if (active === batch && batch.prepared === prepared) {
-                                finish(batch, StepOutcome.APPLIED, origin.takeIf { failure == null })
+                    // B48 Part C: the one central settle hook. The input was delivered and the guard check passed;
+                    // wait for the page to go quiet before reporting. It never extends authority: a stop, pause or
+                    // expired deadline finishes the batch as before (an applied, checked step stays applied).
+                    settle(batch, prepared) {
+                        try {
+                            prepared.screenAuditOrigin().deliver { origin, failure ->
+                                if (active === batch && batch.prepared === prepared) {
+                                    finish(batch, StepOutcome.APPLIED, origin.takeIf { failure == null })
+                                }
                             }
+                        } catch (_: RuntimeException) {
+                            if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.APPLIED)
                         }
-                    } catch (_: RuntimeException) {
-                        if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.APPLIED)
                     }
                 } else {
                     finish(batch, StepOutcome.FAILED)
@@ -956,6 +994,20 @@ class StepRunner(
             }
         } catch (_: RuntimeException) {
             finish(batch, StepOutcome.FAILED)
+        }
+    }
+
+    /** Settle [prepared] (500 ms quiet, 8 s cap), keep what it reports for the step result, then continue. */
+    private fun settle(batch: Batch, prepared: PreparedBrowserStep, next: () -> Unit) {
+        fun owns() = active === batch && batch.prepared === prepared
+        try {
+            browser.settle(prepared, ::owns).deliver { settlement, error ->
+                if (!owns()) return@deliver
+                if (error == null && settlement != null) batch.settlement = settlement
+                next()
+            }
+        } catch (_: RuntimeException) {
+            if (owns()) next()
         }
     }
 
@@ -1064,7 +1116,11 @@ class StepRunner(
             return
         }
         batch.secureEvidence = null
-        batch.outcomes.add(StepResult(step.kind, reported, step.action))
+        val settlement = batch.settlement.takeIf { reported == StepOutcome.APPLIED } ?: StepSettlement()
+        val refusal = batch.code.takeIf { reported != StepOutcome.APPLIED && reported != StepOutcome.FILLED }
+        batch.settlement = StepSettlement()
+        batch.code = null
+        batch.outcomes.add(StepResult(step.kind, reported, step.action, settlement.changed, settlement.settled, refusal))
         val hasNext = completed && batch.outcomes.size < batch.steps.size
         if (hasNext) {
             active = batch

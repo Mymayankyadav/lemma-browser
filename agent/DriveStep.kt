@@ -127,6 +127,11 @@ data class StepTarget(
     val requestMethod: String? = null,
     val displayAddress: URI? = null,
     val displaySourceOrigin: String? = null,
+    /**
+     * B48: the origin of the cross-origin frame the target is in, as the browser itself identified the frame
+     * (never iframe.src). Null for the top document. Site list, provider and hand-off rules use it.
+     */
+    val frameOrigin: String? = null,
 )
 
 data class StepContext(
@@ -180,6 +185,19 @@ interface DriveBrowser {
     fun tabs(): List<DriveTab>
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
     fun hasDownloadProgress(): Boolean = false
+    /**
+     * B48 · true only when [step] is a point step whose screenshot is one the seat still holds for the active tab and
+     * contains every point of the step. Anything else is false: a point step is refused until it can be bound.
+     */
+    fun knowsScreenshot(step: DriveStep): Boolean = false
+    /** B48 · why the browser refused the last [prepare] or [perform] (`stale_screenshot`, `not_focused`, …), once. */
+    fun takeRefusal(): String? = null
+    /**
+     * B48 Part C · after [step] was delivered and checked, wait until the page is quiet (nothing in flight, no
+     * change for 500 ms, at most 8 s) and report what changed. A browser without evidence reports `settled = false`.
+     */
+    fun settle(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<StepSettlement> =
+        CompletableFuture.completedFuture(StepSettlement())
     /** Complete with [SensitiveEditorRefusal] if a live editor no longer allows safe typing. */
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
     fun holdRequest(
@@ -246,12 +264,17 @@ data class StepChanges(
     val content: Boolean = false,
 )
 
+/** What settling a step found. [settled] is false when the page did not go quiet within the cap or nothing proved it. */
+data class StepSettlement(val changed: StepChanges = StepChanges(), val settled: Boolean = false)
+
 data class StepResult @JvmOverloads constructor(
     val kind: StepKind,
     val outcome: StepOutcome,
     val action: String = kind.name.lowercase(Locale.ROOT),
     val changed: StepChanges = StepChanges(),
     val settled: Boolean = false,
+    /** Why a step was refused: `stale_screenshot`, `secure_field`, `not_focused`, `human_check`, … (specs/B48.md § Results). */
+    val code: String? = null,
 )
 
 data class SecureFillEvidence(val stepSummaryDigest: String, val signature: String)

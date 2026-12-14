@@ -7,6 +7,10 @@ const lemmaPageSettle = (() => {
   let available = false;
   let observed = new Set();
   let rootDocument = null;
+  // Cross-origin frames this document cannot observe. Their quiet is witnessed by their own scripts
+  // (reported through the background); with no such witness, quiet is unproved.
+  let opaqueFrames = [];
+  let allowOpaque = false;
   const observer = new MutationObserver(records => {
     if (records.length) revision++;
     refresh();
@@ -20,6 +24,7 @@ const lemmaPageSettle = (() => {
       }
       const roots = new Set();
       const pending = [document];
+      const opaque = [];
       let visited = 0;
       while (pending.length) {
         const root = pending.pop();
@@ -34,11 +39,14 @@ const lemmaPageSettle = (() => {
           if (shadow) pending.push(shadow);
           if (node.matches('iframe,frame')) {
             const child = node.contentDocument;
-            // An opaque frame can mutate without the top document noticing.
-            // Part E must supply its own authenticated witness.
+            // An opaque frame can mutate without this document noticing. Its own script supplies the witness.
             if (!child) {
-              available = false;
-              return;
+              if (!allowOpaque) {
+                available = false;
+                return;
+              }
+              opaque.push(node);
+              continue;
             }
             pending.push(child);
           }
@@ -56,15 +64,17 @@ const lemmaPageSettle = (() => {
           observed.add(root);
         }
       }
+      opaqueFrames = opaque;
       available = true;
     } catch {
       available = false;
     }
   }
 
-  function start() {
+  function start(options = {}) {
     stop();
     rootDocument = document;
+    allowOpaque = options.allowOpaque === true;
     refresh();
     return sample();
   }
@@ -72,7 +82,7 @@ const lemmaPageSettle = (() => {
   function sample() {
     if (observer.takeRecords().length) revision++;
     refresh();
-    return available ? { mutationRevision: revision } : null;
+    return available ? { mutationRevision: revision, opaqueFrames: opaqueFrames.slice() } : null;
   }
 
   function stop() {
@@ -81,6 +91,7 @@ const lemmaPageSettle = (() => {
     rootDocument = null;
     revision++;
     available = false;
+    opaqueFrames = [];
   }
 
   return { start, sample, stop };

@@ -201,7 +201,11 @@ def secureFillPageMapAssetsTest = tasks.register('secureFillPageMapAssetsTest') 
         def bundled = new JsonSlurper().parse(output.file('manifest.json').asFile)
         assert bundled.version == base.version
 
-        def scripts = bundled.content_scripts.find { !it.all_frames }.js
+        // The page-map entry is the one that holds bridge.js (it also runs in every frame since B48 Part E).
+        // Exactly one entry must, in both the base and the bundled manifest, and nothing else may differ.
+        assert bundled.content_scripts.count { it.js.contains('bridge.js') } == 1
+        assert base.content_scripts.count { it.js.contains('bridge.js') } == 1
+        def scripts = bundled.content_scripts.find { it.js.contains('bridge.js') }.js
         def additions = ['fill-fields.js', 'secure-input.js']
         assert additions.every { scripts.count(it) == 1 && output.file(it).asFile.isFile() }
         assert scripts.indexOf('fill-fields.js') == scripts.indexOf('privacy.js') + 1

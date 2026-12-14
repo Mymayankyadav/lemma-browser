@@ -7,6 +7,9 @@
     'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
   const editTypes = ['beforeinput', 'textInput', 'input', 'focusout'];
   const probeType = 'lemma-input-boundary-check';
+  // B48 Part C: key events are vetted only while a key step is armed. Owner typing is never affected.
+  const keyTypes = ['keydown', 'keypress', 'keyup'];
+  let activeKeys;
   let probe;
   const relayName = 'lemmaFilterNativeInput';
   const attachedDocument = document;
@@ -36,6 +39,16 @@
     Event.prototype.preventDefault.call(event);
     Event.prototype.stopImmediatePropagation.call(event);
     active.reject();
+  }
+
+  function filterKey(event) {
+    if (!activeKeys || !event.isTrusted) return;
+    let allowed = false;
+    try { allowed = activeKeys.check(event, eventPath.call(event)); } catch { /* Deny when the recipient cannot be verified. */ }
+    if (allowed) return;
+    Event.prototype.preventDefault.call(event);
+    Event.prototype.stopImmediatePropagation.call(event);
+    activeKeys.reject();
   }
 
   function intercept(event) {
@@ -77,6 +90,7 @@
   }
 
   for (const type of [...types, ...editTypes, probeType]) window.addEventListener(type, intercept, { capture: true, passive: false });
+  if (inTop) for (const type of keyTypes) window.addEventListener(type, filterKey, { capture: true, passive: false });
   // The browser-owned input gates use the isolated sandbox of each document.
   // A surviving document or node does not attest that its listeners survived.
   Object.defineProperty(globalThis, 'lemmaAttestInputCapture', { value(node, nonce, windowOnly) {
@@ -97,6 +111,16 @@
       filter,
       canRelay,
       captures,
+      armKeys(check, reject) {
+        const stamp = { check, reject };
+        activeKeys = stamp;
+        // A delivery is a few hundred milliseconds. An abandoned arm must not outlive it.
+        const timer = setTimeout(() => { if (activeKeys === stamp) activeKeys = null; }, 3_000);
+        return () => {
+          clearTimeout(timer);
+          if (activeKeys === stamp) activeKeys = null;
+        };
+      },
       arm(check, reject, checkEdit) {
         const stamp = { check, reject, checkEdit };
         active = stamp;

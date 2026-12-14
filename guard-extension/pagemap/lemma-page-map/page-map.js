@@ -300,6 +300,30 @@ const lemmaPageMap = (() => {
     return discoverClickables && clickable(element) ? 'clickable' : null;
   }
 
+  // B48 Part D · privileged listener evidence. The answer comes from the browser's own event listener service,
+  // reached through the native-editor experiment (lemmaNativeListeners), never from anything the page can say.
+  // At most MAX_LISTENER_CHECKS nodes are asked per map; an unavailable query is no evidence at all.
+  const MAX_LISTENER_CHECKS = 3000;
+  let listenerChecks = 0;
+  let listenerMemo = new WeakMap();
+
+  function resetListenerEvidence() {
+    listenerChecks = 0;
+    listenerMemo = new WeakMap();
+  }
+
+  function nativeListener(node) {
+    const query = Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeListeners')?.value;
+    if (typeof query !== 'function') return false;
+    if (listenerMemo.has(node)) return listenerMemo.get(node);
+    if (listenerChecks >= MAX_LISTENER_CHECKS) return false;
+    listenerChecks++;
+    let found = false;
+    try { found = query(node) === true; } catch { found = false; }
+    listenerMemo.set(node, found);
+    return found;
+  }
+
   function clickable(node) {
     if (node.namespaceURI !== HTML_NAMESPACE || ['html', 'body'].includes(node.localName)) return false;
     const win = pagePrivacy.ownerDocument(node).defaultView;
@@ -308,7 +332,9 @@ const lemmaPageMap = (() => {
     if (!view || !(box.width > 0 && box.height > 0) ||
         box.width * box.height > view.width * view.height / 2) return false;
     if (node.hasAttribute('onclick') || node.hasAttribute('tabindex') && node.tabIndex >= 0 ||
-        node.localName === 'label' && node.control?.localName === 'input') return true;
+        // A label that wraps its own input adds nothing: the input is mapped as itself.
+        node.localName === 'label' && node.control?.localName === 'input' && !node.contains(node.control)) return true;
+    if (nativeListener(node)) return true;
     // A descendant can inherit a pointer cursor without having its own action.
     // An inline declaration is direct evidence even when the parent is also a pointer.
     const parent = parentOf(node);
@@ -1633,9 +1659,46 @@ const lemmaPageMap = (() => {
     });
   }
 
-  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false, screenshotMarks = false } = {}) {
+  // The iframe's content box in this document's viewport, or null when it is transformed or empty.
+  function frameContentBox(iframe, view) {
+    const box = iframe.getBoundingClientRect();
+    if (!(box.width > 0 && box.height > 0) || Math.abs(box.width - iframe.offsetWidth) > 1 ||
+        Math.abs(box.height - iframe.offsetHeight) > 1) return null;
+    const style = pagePrivacy.ownerDocument(iframe).defaultView.getComputedStyle(iframe);
+    const padding = name => Number.parseFloat(style[name]) || 0;
+    const left = box.left - view.left + iframe.clientLeft + padding('paddingLeft');
+    const top = box.top - view.top + iframe.clientTop + padding('paddingTop');
+    const width = iframe.clientWidth - padding('paddingLeft') - padding('paddingRight');
+    const height = iframe.clientHeight - padding('paddingTop') - padding('paddingBottom');
+    return width > 0 && height > 0 ? [left, top, left + width, top + height] : null;
+  }
+
+  // A frame's entries were screened by that frame's own document. This document screens them again with its own
+  // credentials, drops nested frames (no independent origin proof) and keeps only the fields of a public map entry.
+  function frameElements(elements, secrets) {
+    if (!Array.isArray(elements)) return [];
+    const clean = value => typeof value === 'string' ? pagePrivacy.clean(value, secrets) : value;
+    const kept = [];
+    for (const entry of elements) {
+      if (!entry || typeof entry !== 'object' || entry.role === 'frame' || typeof entry.ref !== 'string') continue;
+      const copy = { ref: entry.ref, role: String(entry.role), name: clean(entry.name ?? '') };
+      for (const key of ['type', 'autocomplete', 'where', 'rect', 'states', 'value', 'href']) {
+        if (entry[key] !== undefined) copy[key] = key === 'value' || key === 'href' ? clean(entry[key]) : entry[key];
+      }
+      if (Array.isArray(entry.options)) {
+        copy.options = entry.options.map(option => ({ ...option, name: clean(option.name ?? '') }));
+      }
+      kept.push(copy);
+      if (kept.length >= 150) break;
+    }
+    return kept;
+  }
+
+  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false, screenshotMarks = false,
+    frameReports = [] } = {}) {
     // Capture fresh glyph evidence even after an asynchronous visibility probe.
     glyphInk.clear();
+    resetListenerEvidence();
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
     const anchor = scope === 'element' ? currentTarget(element, snapshot) : null;
     if (scope === 'element' && !anchor) throw new Error('missing-element');
@@ -1704,9 +1767,57 @@ const lemmaPageMap = (() => {
         }
       }
     }
+    // B48 Part E: stitch each cross-origin frame's elements where its iframe is, with refs from this
+    // document's one counter, offset rects, and the origin the browser reported for that frame. A frame that
+    // did not answer in time, or whose embedding cannot be proved, stays a placeholder with no children.
+    const frameRoutes = new Map();
+    if (!semanticOnly) {
+      const byNode = new Map(frameReports.map(report => [report.node, report]));
+      const reserved = new Set(targets.keys());
+      const stitched = [];
+      for (const entry of map.elements) {
+        stitched.push(entry);
+        const owner = entry.role === 'frame' ? targets.get(entry.ref) : null;
+        if (!owner) continue;
+        const report = byNode.get(owner.node) ?? null;
+        if (entry.opaque !== true) continue;
+        const frameMaps = typeof lemmaFrameMaps === 'undefined' ? null : lemmaFrameMaps;
+        const contentBox = report?.reply && frameMaps ? frameContentBox(owner.node, view) : null;
+        const staged = contentBox ? frameMaps.stageFrame({
+          origin: report.origin, frameId: report.frameId, documentId: report.documentId, snapshot: report.reply.id,
+          contentBox, elements: frameElements(report.reply.elements, secrets),
+          allocate: () => 'e' + (++refSequence), reserved }) : null;
+        if (!staged) {
+          entry.name = frameMaps ? frameMaps.unreadable(report?.origin).label : 'Frame (not readable)';
+          entry.unreadable = true;
+          continue;
+        }
+        const viewBox = [0, 0, view.width, view.height];
+        for (const child of staged.entries) {
+          if (child.rect) {
+            const visible = intersect(child.rect, viewBox);
+            child.where = visible ? 'in_view' : child.rect[3] <= 0 ? 'above' : 'below';
+            if (!screenshotMarks) delete child.rect;
+            else if (visible) child.rect = visible;
+            else delete child.rect;
+          } else child.where = entry.where ?? 'in_view';
+          const cost = tokens(JSON.stringify(child)) + 1;
+          if (used + cost > MAX_TOKENS) {
+            map.truncated = true;
+            break;
+          }
+          used += cost;
+          stitched.push(child);
+        }
+        for (const [ref, binding] of staged.bindings) frameRoutes.set(ref, binding);
+      }
+      map.elements = stitched;
+      // Every iframe in view, so a screenshot and the fresh capture compared with it black out the same frames.
+      if (screenshotMarks) map.frames = frameBoxes(frameReports);
+    }
     const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify(entry)]));
     const baseline = snapshots.get(sinceLast);
-    snapshots.set(map.id, { scope, semanticOnly, element: map.element, serialized, targets,
+    snapshots.set(map.id, { scope, semanticOnly, element: map.element, serialized, targets, frameRoutes,
       root: document.documentElement, url: location.href, historyRevision, liveRevision });
     if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
     if (baseline?.scope === scope && baseline.element === map.element && baseline.semanticOnly === semanticOnly) {
@@ -2424,7 +2535,54 @@ const lemmaPageMap = (() => {
   }
 
   const review = () => read({ scope: 'page', semanticOnly: true });
+
+  // B48 Part A · every iframe in view and the origin the browser holds for it (null when it holds none). Screenshots
+  // fill a frame black when its origin is null or a payment, sign-in or human-check provider.
+  function frameBoxes(frameReports = []) {
+    const view = viewport();
+    const byNode = new Map(frameReports.map(report => [report.node, report]));
+    const found = [];
+    const roots = [document];
+    let visited = 0;
+    for (const root of roots) {
+      for (const node of root.querySelectorAll('*')) {
+        if (++visited > MAX_INSPECTED) return found;
+        const shadow = pagePrivacy.shadowTree(node);
+        if (shadow) roots.push(shadow);
+        if (!node.matches('iframe,frame')) continue;
+        const rect = viewportRect(node, [], view);
+        if (!rect) continue;
+        let sameOrigin = null;
+        try { sameOrigin = node.contentDocument?.location.origin ?? null; } catch { sameOrigin = null; }
+        const origin = byNode.get(node)?.origin ?? (/^https?:/.test(sameOrigin ?? '') ? sameOrigin : null);
+        found.push({ rect, origin });
+      }
+    }
+    return found;
+  }
+
+  function frameRoute(ref, id) { return snapshots.get(id)?.frameRoutes?.get(ref) ?? null; }
+
+  // B48 Part B · a point step resolves to the element under the point. That element joins a private, one-target
+  // snapshot of this document so the ordinary prepare, fence and release proofs apply to it unchanged.
+  function registerPointTarget(node, frames) {
+    const credentials = credentialState('map');
+    if (!credentials) return null;
+    const id = documentId + ':' + (++sequence);
+    const ref = 'e' + (++refSequence);
+    const role = roleOf(node) ?? 'region';
+    const targets = new Map([[ref, { node, frames, role }]]);
+    snapshots.set(id, { root: document.documentElement, url: location.href, historyRevision: credentials.historyRevision,
+      liveRevision: credentials.liveRevision, targets, point: true });
+    // Point targets never evict a map the caller may still be using.
+    while (snapshots.size > MAX_SNAPSHOTS) {
+      const victim = [...snapshots.entries()].find(([, version]) => version.point)?.[0] ?? snapshots.keys().next().value;
+      snapshots.delete(victim);
+    }
+    return { snapshot: id, ref };
+  }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget,
+    frameRoute, frameBoxes, registerPointTarget,
     viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };

@@ -373,18 +373,15 @@ class GeckoDriveBrowser(
                     floor(l * sx).toInt(), floor(t * sy).toInt(),
                     ceil(r * sx).toInt(), ceil(b * sy).toInt(),
                 )
-                // Existing redaction extends by one cell on the 32px grid and is then
-                // filtered back up. Reserve two whole cells plus a source-pixel margin.
-                val marginX = ceil(17.0 * captureBinding.viewWidth / bitmap.width).toInt()
-                val marginY = ceil(17.0 * captureBinding.viewHeight / bitmap.height).toInt()
+                // ScreenshotMask.cover paints each rectangle solid with one source pixel of margin;
+                // the scaled copy needs the same again, so marks keep two view pixels clear.
                 val masked = mask.rectangles.map { rect ->
                     val box = project(rect.left, rect.top, rect.right, rect.bottom)
-                    ScreenshotMarks.Box(box.left - marginX, box.top - marginY,
-                        box.right + marginX, box.bottom + marginY)
+                    ScreenshotMarks.Box(box.left - 2, box.top - 2, box.right + 2, box.bottom + 2)
                 }
-                // TODO(B48B): until authenticated provider origins are available,
-                // black every verified mask footprint, including non-provider masks.
-                val frames = masked.map { ScreenshotTaker.Frame(null, it) }
+                // Frames the kit cannot prove (no authenticated origin) and payment, sign-in and
+                // human-check providers are filled black before scaling (specs/B48.md Safety 7).
+                val frames = frameBoxes(data, ::project)
                 val elements = data.optJSONArray("elements")
                 val controls = setOf("button", "link", "textbox", "checkbox", "radio", "combobox",
                     "listbox", "option", "switch", "slider", "spinbutton", "searchbox", "tab", "menuitem")
@@ -420,6 +417,39 @@ class GeckoDriveBrowser(
             } else it
         }
     }
+
+    /** In-view frames of the read, in view pixels. A frame without an authenticated origin has a null origin. */
+    private fun frameBoxes(
+        data: JSONObject, project: (Float, Float, Float, Float) -> ScreenshotMarks.Box,
+    ): List<ScreenshotTaker.Frame> {
+        val reported = data.optJSONArray("frames") ?: return emptyList()
+        return buildList {
+            for (i in 0 until reported.length()) {
+                val frame = reported.optJSONObject(i) ?: continue
+                val rect = frame.optJSONArray("rect")?.takeIf { it.length() == 4 } ?: continue
+                val v = List(4) { rect.optDouble(it).toFloat() }
+                if (v.any { !it.isFinite() } || v[0] >= v[2] || v[1] >= v[3]) continue
+                val origin = frame.opt("origin") as? String
+                add(ScreenshotTaker.Frame(origin?.takeIf { it.isNotEmpty() }, project(v[0], v[1], v[2], v[3])))
+            }
+        }
+    }
+
+    /**
+     * The page to hand to the caller after its guarded, audited read: the same page when it carries no screenshot
+     * or the store retained it, otherwise a copy without it. Call only at that publication boundary.
+     */
+    internal fun publishedPage(page: MappedPage): MappedPage {
+        if (page.visual == null || publishScreenshot(page)) return page
+        discardUnpublishedScreenshot()
+        return MappedPage(page.data, page.screenshot).also {
+            it.snapshotProof = page.snapshotProof
+            it.sourceProof = page.sourceProof
+        }
+    }
+
+    /** A staged screenshot whose read was refused, cancelled or replaced is never retained. */
+    internal fun discardUnpublishedScreenshot() = screenshotStore.discardStaged()
 
     /** Call only at the existing successful audited-read publication boundary. */
     internal fun publishScreenshot(page: MappedPage): Boolean {
@@ -541,7 +571,12 @@ class GeckoDriveBrowser(
 
     override fun onDriveModeChanged(mode: DriveMode) {
         this.mode = mode
-        if (mode != DriveMode.DRIVING) screenshotStore.clear()
+        // A point step can wait for the Owner's approval, so WAITING_FOR_YOU keeps the screenshots (its
+        // staleness checks still apply). Anything that hands the page back to the Owner, and the end
+        // of Drive, drops every one of them.
+        if (mode == DriveMode.STOPPED || mode == DriveMode.YOUR_TURN || mode == DriveMode.YOU_ARE_DRIVING) {
+            screenshotStore.clear()
+        }
         view.updateKeyboardMode(mode)
     }
 

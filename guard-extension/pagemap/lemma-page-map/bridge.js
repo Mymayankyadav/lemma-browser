@@ -25,6 +25,156 @@ function nativeWorkerController() {
   try { return globalThis.lemmaNativeWorkerController?.() ?? null; } catch { return null; }
 }
 
+// A host without a window.top (a unit fixture) is the top document.
+const isTopFrame = !window.top || window === window.top;
+
+// B48 Part E · cross-origin frames. The browser, not the page, says which frame an iframe element is
+// (runtime.getFrameId) and which origin it holds (the background's authenticated port for that frame id).
+// Iframe src and any postMessage are never evidence.
+function iframeElements() {
+  const found = [];
+  const roots = [document];
+  let visited = 0;
+  for (const root of roots) {
+    for (const node of root.querySelectorAll('*')) {
+      if (++visited > 12_000) return found;
+      const shadow = pagePrivacy.shadowTree(node);
+      if (shadow) roots.push(shadow);
+      if (node.matches('iframe,frame')) found.push(node);
+    }
+  }
+  return found;
+}
+
+function opaqueFrameBindings() {
+  const bindings = [];
+  for (const node of iframeElements()) {
+    let readable = false;
+    try { readable = Boolean(node.contentDocument); } catch { readable = false; }
+    if (readable) continue;
+    let frameId = -1;
+    try { frameId = browser.runtime.getFrameId(node); } catch { frameId = -1; }
+    if (Number.isSafeInteger(frameId) && frameId > 0) bindings.push({ node, frameId });
+    if (bindings.length >= 16) break;
+  }
+  return bindings;
+}
+
+// Ask every cross-origin frame for its own map, within the deadline of lemmaFrameMaps. A frame that does not
+// answer is still reported with the origin the browser holds for it, so it can be listed as not readable.
+async function collectFrameReports() {
+  if (!isTopFrame || typeof lemmaFrameMaps === 'undefined') return [];
+  const bindings = opaqueFrameBindings();
+  if (!bindings.length) return [];
+  const answer = await lemmaFrameMaps.withinDeadline(() => browser.runtime.sendMessage({
+    type: 'lemma-frame-read', op: 'read', frames: bindings.map(binding => binding.frameId), options: { scope: 'viewport' },
+  }));
+  const byId = new Map((answer?.frames ?? []).map(frame => [frame.frameId, frame]));
+  return bindings.map(({ node, frameId }) => {
+    const frame = byId.get(frameId);
+    return { node, frameId, origin: frame?.origin ?? null, documentId: frame?.documentId ?? null,
+      reply: frame?.reply ?? null };
+  });
+}
+
+async function frameOriginOf(node) {
+  let frameId = -1;
+  try { frameId = browser.runtime.getFrameId(node); } catch { frameId = -1; }
+  if (!(frameId > 0) || typeof lemmaFrameMaps === 'undefined') return null;
+  const answer = await lemmaFrameMaps.withinDeadline(() => browser.runtime.sendMessage({ type: 'lemma-frame-origin', frameId }));
+  return typeof answer?.origin === 'string' ? answer.origin : null;
+}
+
+// A frame target in a stitched map is described by that frame's own script, through the background. The answer
+// carries the origin the browser reported, and is never a ticket: input into a cross-origin frame is not armed.
+async function describeFrameTarget(options) {
+  const route = lemmaPageMap.frameRoute(options.ref, options.snapshot);
+  if (!route) return null;
+  const answer = await lemmaFrameMaps.withinDeadline(() => browser.runtime.sendMessage({
+    type: 'lemma-frame-read', op: 'describe', frames: [route.frameId],
+    options: { ref: route.localRef, snapshot: route.snapshot },
+  }));
+  const frame = answer?.frames?.[0];
+  if (!frame || frame.origin !== route.origin || frame.documentId !== route.documentId || !frame.reply) return null;
+  return { ...frame.reply, snapshot: options.snapshot, ref: options.ref, eligible: false, frameOrigin: route.origin,
+    frameInput: false };
+}
+
+function contentDigest() {
+  // A 32-bit FNV-1a of the visible text and the element count: enough to tell that content changed, and nothing
+  // from which text could be recovered.
+  const text = (document.body?.innerText ?? '').slice(0, 20_000);
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
+  return `${hash.toString(16)}/${text.length}/${document.getElementsByTagName('*').length}`;
+}
+
+async function settleSample() {
+  const dom = lemmaPageSettle.sample();
+  if (!dom) return null;
+  const frames = dom.opaqueFrames.map(node => {
+    let frameId = -1;
+    try { frameId = browser.runtime.getFrameId(node); } catch { frameId = -1; }
+    return frameId;
+  });
+  if (frames.some(id => !(id > 0))) return null;
+  const traffic = await browser.runtime.sendMessage({ type: 'lemma-settle-sample', frames }).catch(() => null);
+  if (!traffic || !Number.isSafeInteger(traffic.inFlight) || !Number.isSafeInteger(traffic.revision)) return null;
+  if (frames.length && !Array.isArray(traffic.frames)) return null;
+  const framesRevision = (traffic.frames ?? []).reduce((sum, value) => sum + value, 0);
+  return { mutationRevision: dom.mutationRevision + framesRevision, requestRevision: traffic.revision,
+    requestsInFlight: traffic.inFlight, digest: contentDigest(), url: location.href, title: document.title };
+}
+
+let lemmaFrameDocument;
+
+// Sub-frames never open the native page-map port. They answer only their own authenticated extension port.
+function connectFrame() {
+  let link = null;
+  let live = true;
+  const answer = async (message, port) => {
+    const { request, op, options } = message ?? {};
+    if (!Number.isSafeInteger(request) || !live || link !== port) return;
+    const documentId = lemmaFrameDocument ??= crypto.randomUUID();
+    try {
+      let data = null;
+      if (typeof lemmaFillFields !== 'undefined') {
+        lemmaFillFields.enableDetection();
+        if (!lemmaFillFields.hasProof()) throw new Error('redaction-unavailable');
+      }
+      if (op === 'read') data = await lemmaPageMap.read({ scope: 'viewport', screenshotMarks: true });
+      else if (op === 'describe') data = lemmaPageInput.handle('input-frame-describe', options);
+      else if (op === 'settle') data = lemmaPageSettle.sample();
+      port.postMessage({ request, ok: true, data, documentId });
+    } catch {
+      try { port.postMessage({ request, ok: false, documentId }); } catch { /* The background closed. */ }
+    }
+  };
+  const connect = () => {
+    if (!live || link) return;
+    const port = browser.runtime.connect({ name: 'lemma-frame' });
+    link = port;
+    lemmaPageSettle.start();
+    port.onMessage.addListener(message => answer(message, port));
+    port.onDisconnect.addListener(() => { if (link === port) link = null; });
+  };
+  window.addEventListener('pagehide', event => {
+    if (!event.isTrusted) return;
+    live = false;
+    lemmaPageMap.retire();
+    lemmaPageInput.retire();
+    lemmaPageSettle.stop();
+    link?.disconnect();
+    link = null;
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.isTrusted || !event.persisted) return;
+    live = true;
+    connect();
+  });
+  connect();
+}
+
 function matchesHeldTarget(hold, target) {
   return target?.ref === hold.target.ref && target.snapshot === hold.target.snapshot;
 }
@@ -177,7 +327,13 @@ function connectLemmaPage() {
     const { request, operation, options } = message;
     try {
       let data;
-      if (operation === 'read') data = await lemmaPageMap.read(options);
+      if (operation === 'read') {
+        // B48 Part D: the privileged listener query is bound once per document, as the native editor is.
+        if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeListeners !== 'function') {
+          await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+        }
+        data = await lemmaPageMap.read({ ...options, frameReports: options.scope === 'element' ? [] : await collectFrameReports() });
+      }
       else if (operation === 'media-info' || operation === 'media-download-proof') {
         if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeMediaEvidence !== 'function') {
           await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
@@ -186,6 +342,13 @@ function connectLemmaPage() {
           await lemmaPageMap.mediaDownloadProof(options.destination);
       }
       else if (operation === 'read-review') data = await lemmaPageMap.review();
+      else if (operation === 'frame-boxes') data = lemmaPageMap.frameBoxes(await collectFrameReports());
+      else if (operation === 'settle-start') data = lemmaPageSettle.start({ allowOpaque: true }) ? await settleSample() : null;
+      else if (operation === 'settle-sample') data = await settleSample();
+      else if (operation === 'settle-stop') { lemmaPageSettle.stop(); data = true; }
+      else if (operation === 'input-prepare' && lemmaPageMap.frameRoute?.(options.ref, options.snapshot)) {
+        data = await describeFrameTarget(options);
+      }
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
       else if (operation === 'capture-begin') data = options.requestCrop === true ? await beginRequestCrop(options.crop) :
@@ -217,6 +380,11 @@ function connectLemmaPage() {
         const hold = requestHold;
         if (typeof exportFunction === 'function' &&
             (!globalThis.lemmaNativeWidgetBounds || !globalThis.lemmaNativeInputFence) &&
+            (operation === 'input-point-prepare' || operation === 'input-key-prepare')) {
+          await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+        }
+        if (typeof exportFunction === 'function' &&
+            (!globalThis.lemmaNativeWidgetBounds || !globalThis.lemmaNativeInputFence) &&
             (operation === 'input-prepare' || operation === 'input-locate')) {
           await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
         }
@@ -232,6 +400,10 @@ function connectLemmaPage() {
               .catch(() => {});
           } else postPageMessage(port, { ...event, document: location.href });
         });
+        if ((operation === 'input-point-prepare' || operation === 'input-key-prepare') && data?.frameNode) {
+          // The point or the focus is in a cross-origin frame. Say which origin the browser itself holds there.
+          data = { ...(data.code ? { code: data.code } : { unresolved: true }), frameOrigin: await frameOriginOf(data.frameNode) };
+        }
         if (operation === 'input-validate' && data && !data.already) {
           // Give Gecko a paint after the embedded hit-test surfaces were disabled.
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -242,7 +414,8 @@ function connectLemmaPage() {
           if (projected) data.widget = JSON.parse(projected);
         }
         if (operation === 'input-origins') reportOrigin(port, data?.source === true);
-        else if (operation === 'input-prepare' || operation === 'input-hit' || operation === 'input-validate') {
+        else if (operation === 'input-prepare' || operation === 'input-hit' || operation === 'input-validate' ||
+            operation === 'input-point-prepare' || operation === 'input-key-prepare') {
           reportOrigin(port, Boolean(data?.displaySource));
         } else if (operation === 'input-effect' || operation === 'input-commit') {
           refreshOrigin();
@@ -473,8 +646,9 @@ function connectCompanion(retries = 8) {
   });
 }
 
-connectLemmaPage();
-if (typeof lemmaPageMap.companionMap === 'function') {
+if (isTopFrame) connectLemmaPage();
+if (!isTopFrame) connectFrame();
+if (isTopFrame && typeof lemmaPageMap.companionMap === 'function') {
   window.addEventListener('pagehide', event => {
     if (!event.isTrusted) return;
     stopCompanionCapture();

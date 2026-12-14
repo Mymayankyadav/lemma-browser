@@ -209,6 +209,20 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
       } catch { reply(false); }
     }, sandbox, { defineAs: 'lemmaNativeMediaDownloadCheck' });
 
+    // B48 Part D · privileged listener evidence. The answer comes from the event listener service of this very
+    // process, so a page cannot supply or forge it. Only click-like listeners of the page's own (not the system's)
+    // count, on an element of this top document. The page map bounds the number of questions per map.
+    const CLICK_LISTENERS = new Set(['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend']);
+    Cu.exportFunction(candidate => {
+      try {
+        if (window.document !== document) return false;
+        const node = Cu.unwaiveXrays(candidate);
+        if (!node || node.nodeType !== 1 || node.ownerDocument?.defaultView?.top !== window) return false;
+        return Services.els.getListenerInfoFor(node).some(info =>
+          CLICK_LISTENERS.has(info.type) && !info.inSystemEventGroup && info.listenerObject !== null);
+      } catch { return false; }
+    }, sandbox, { defineAs: 'lemmaNativeListeners' });
+
     // Use the current PresShell's visual transform, including the initial zoom
     // on pages without a mobile viewport. Return only widget pixel coordinates.
     Cu.exportFunction((left, top, right, bottom) => {

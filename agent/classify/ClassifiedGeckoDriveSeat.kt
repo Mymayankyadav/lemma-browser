@@ -233,9 +233,12 @@ class ClassifiedGeckoDriveSeat internal constructor(
         val publication = result?.publication?.takeIf { authorized(job) }
         val audited = CompletableFuture<MappedPage>()
         audited.whenComplete { page, failure ->
-            if (failure != null) job.reply.completeExceptionally(failure)
-            else if (!authorized(job)) {
+            if (failure != null) {
+                browser.discardUnpublishedScreenshot()
+                job.reply.completeExceptionally(failure)
+            } else if (!authorized(job)) {
                 page.screenshot?.recycle()
+                browser.discardUnpublishedScreenshot()
                 job.reply.completeExceptionally(IllegalStateException("The collection page or session changed"))
             } else {
                 if (!job.mediaInfo) {
@@ -244,7 +247,14 @@ class ClassifiedGeckoDriveSeat internal constructor(
                         while (collectionSelections.size > 64) collectionSelections.remove(collectionSelections.keys.first())
                     }
                 }
-                if (!job.reply.complete(page)) page.screenshot?.recycle()
+                // B48 Part A: the point-addressable store receives the screenshot only here, after the
+                // guard check and the audit record of this read. A screenshot that cannot be retained
+                // is not delivered at all.
+                val delivered = browser.publishedPage(page)
+                if (!job.reply.complete(delivered)) {
+                    delivered.screenshot?.recycle()
+                    browser.discardUnpublishedScreenshot()
+                }
             }
         }
         try {

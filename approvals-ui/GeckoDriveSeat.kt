@@ -50,6 +50,8 @@ import java.util.concurrent.CompletionStage
 internal fun DriveAudit.completeMapRead(
     context: StepContext, page: MappedPage?, publication: PageMapper.ReadPublication?, reply: CompletableFuture<MappedPage>,
     paymentStatus: PaymentStatus? = null,
+    /** B48: the owner of the screenshot store retains a Drive screenshot only after this audit record. */
+    publish: (MappedPage) -> MappedPage = { it },
 ) {
     val accepted = page?.takeIf { publication != null && it.snapshotProof === publication.snapshot }
     if (accepted != null) accepted.sourceProof = publication?.sourceProof
@@ -62,7 +64,7 @@ internal fun DriveAudit.completeMapRead(
         throw failure
     }
     if (accepted != null) {
-        if (!reply.complete(accepted)) accepted.screenshot?.recycle()
+        if (!reply.complete(publish(accepted))) accepted.screenshot?.recycle()
     } else {
         page?.screenshot?.recycle()
         reply.completeExceptionally(IllegalStateException(paymentStatus?.wireValue ?: "Page map was blocked"))
@@ -347,7 +349,7 @@ class GeckoDriveSeat(
         val current = publication?.takeIf { it.snapshot === page?.snapshotProof && authorizedRead(job) }
         if (current == null) runCatching { job.lease?.cancel() }
         try {
-            visibleAudit.completeMapRead(job.binding.context, page, current, job.reply, payment?.publishedStatus)
+            visibleAudit.completeMapRead(job.binding.context, page, current, job.reply, payment?.publishedStatus, browser::publishedPage)
         } catch (_: RuntimeException) {
             runner.stop()
         }
