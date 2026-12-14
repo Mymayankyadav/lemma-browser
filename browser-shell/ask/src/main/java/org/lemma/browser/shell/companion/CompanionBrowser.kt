@@ -1396,6 +1396,23 @@ class CompanionBrowser private constructor(
         }
     }
 
+    /** Called after the other browser has admitted the replacement, never on Stay. */
+    internal fun cancelPendingDecision(tabId: String) {
+        val now = Instant.now()
+        threads.values.forEach { thread ->
+            val cancelled = thread.messages.filter { message ->
+                message.page?.id == tabId && message.answer?.ask?.let {
+                    !it.expired(now) && it.id !in thread.answeredAsks
+                } == true
+            }
+            thread.answeringAsks.removeAll(cancelled.mapNotNull { it.answer?.ask?.id }.toSet())
+            thread.messages.removeAll(cancelled.toSet())
+            if (thread.liveReply?.page?.id == tabId) thread.liveReply = null
+        }
+        refreshMessages()
+        panelDraft()
+    }
+
     private fun canReply(message: CompanionMessage): Boolean {
         val current = tab ?: return false
         val ask = message.answer?.ask ?: return false
