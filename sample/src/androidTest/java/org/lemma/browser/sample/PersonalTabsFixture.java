@@ -11,7 +11,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.TextView;
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -50,6 +54,35 @@ final class PersonalTabsFixture {
         } finally {
             finishAndReset(instrumentation, getActivity.get());
         }
+    }
+
+    static void withFreshV12Tabs(Instrumentation instrumentation, Supplier<MainActivity> getActivity, Check check)
+            throws Exception {
+        var preferences = new BrowserChromePreferences(instrumentation.getTargetContext());
+        boolean oldLook = preferences.getV12Look();
+        try {
+            instrumentation.runOnMainSync(() -> preferences.setV12Look(true));
+            withFreshTabs(instrumentation, getActivity, check);
+        } finally {
+            instrumentation.runOnMainSync(() -> preferences.setV12Look(oldLook));
+        }
+    }
+
+    /** Called on the UI thread; section labels may be transformed to all caps. */
+    static void assertVisibleText(View root, String label) {
+        assertTrue("Missing visible section: " + label, hasVisibleText(root, label));
+    }
+
+    private static boolean hasVisibleText(View view, String label) {
+        if (!view.isShown()) return false;
+        if (view instanceof TextView && label.equalsIgnoreCase(((TextView) view).getText().toString())) return true;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasVisibleText(group.getChildAt(i), label)) return true;
+            }
+        }
+        return false;
     }
 
     static void finishAndReset(Instrumentation instrumentation, Activity activity) throws Exception {

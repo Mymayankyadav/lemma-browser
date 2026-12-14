@@ -235,8 +235,14 @@ internal class TabSwitcher(
 
         val visible = if (query.isBlank()) all else all.filter(::matchesQuery)
         val pinned = visible.filter(ManualTab::pinned)
+        val inlineSearch = style.isV12 && searchMode && !selecting
+        val recent = if (inlineSearch && !privateMode) tabs.snapshot.recentlyClosed.filter { entry ->
+            query.isBlank() || entry.tabs.any { recentTitle(it).contains(query, ignoreCase = true) ||
+                it.host?.contains(query, ignoreCase = true) == true } ||
+                entry.groups.any { it.name.contains(query, ignoreCase = true) }
+        } else emptyList()
         val days = preferences.inactiveTabsDays
-        val inactive = if (query.isBlank() && days != null) tabs.inactiveTabs(days) else emptyList()
+        val inactive = if (query.isBlank() && days != null && !inlineSearch) tabs.inactiveTabs(days) else emptyList()
         val active = visible.filterNot { it.pinned || it in inactive }
         groupedTabIds = active.mapTo(mutableSetOf(), ManualTab::id)
         if (pinned.isNotEmpty()) {
@@ -257,13 +263,14 @@ internal class TabSwitcher(
         }
         val showAddTile = style.isV12 && (privateMode || wideCards) && !selecting && !searchMode && !listMode &&
             all.size < MAX_TABS
+        if (inlineSearch) sectionHeading(context.getString(R.string.b47f_matching_tabs, active.size))
         addCards(if (showAddTile) items + addTabTile() else items, columns)
-        if (!groupsEnabled && !selecting && query.isBlank()) {
+        if (!groupsEnabled && !selecting && query.isBlank() && !inlineSearch) {
             // The report action explicitly creates these collections even when ordinary groups are hidden.
             addCards(tabs.snapshot.groups.filter { host.citedPages(it.id).isNotEmpty() }
                 .map { groupCard(it, emptyList()) }, columns)
         }
-        if (visible.isEmpty() && items.isEmpty() && !showAddTile) {
+        if (visible.isEmpty() && items.isEmpty() && !showAddTile && recent.isEmpty()) {
             val label = if (query.isBlank()) R.string.switcher_empty else R.string.switcher_no_matches
             content.addView(style.text(context.getString(label), color = style.secondary).apply {
                 gravity = Gravity.CENTER
@@ -271,10 +278,13 @@ internal class TabSwitcher(
                 accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
             }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        if (recent.isNotEmpty()) addInlineRecentlyClosed(recent)
         if (oldScroll != 0) post { if (visibility == VISIBLE) scroll.scrollTo(0, oldScroll) }
     }
 
     fun updatePreview(id: String, frame: Bitmap?) {
+        // A null frame explicitly invalidates the preview; a transient black frame must not erase a painted one.
+        if (style.isV12 && frame != null && frame.isUncomposed()) return
         previews[id]?.forEach { setPreviewImage(it, frame) }
     }
 
@@ -364,8 +374,10 @@ internal class TabSwitcher(
     private fun v12DetailBar(controls: LinearLayout) {
         controls.addView(icon(BACK, R.string.b43_tab_switcher_back) { onBack?.invoke() }, touch())
         controls.addView(v12TitleBlock(context.getString(if (privateMode) R.string.private_tabs else R.string.b43_tab_switcher_title)), weighted())
-        controls.addView(icon(SEARCH, R.string.switcher_search, R.id.tab_switcher_search) { showSearch(true) }, touch())
-        controls.addView(icon(ADD, R.string.new_tab, R.id.tab_switcher_add) { host.newTab() }.also { canAdd = it }, touch())
+        if (!privateMode) {
+            controls.addView(icon(SEARCH, R.string.switcher_search, R.id.tab_switcher_search) { showSearch(true) }, touch())
+            controls.addView(icon(ADD, R.string.new_tab, R.id.tab_switcher_add) { host.newTab() }.also { canAdd = it }, touch())
+        }
         controls.addView(icon(MENU, R.string.switcher_actions, R.id.tab_switcher_overflow, ::switcherMenu), touch())
     }
 
@@ -373,7 +385,7 @@ internal class TabSwitcher(
         gravity = Gravity.CENTER_VERTICAL
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
-            if (!privateMode) addView(style.text(context.getString(R.string.personal_tabs), 32f).apply {
+            if (!privateMode) addView(style.text(context.getString(R.string.personal_tabs), 38f).apply {
                 typeface = Typeface.SERIF
             })
             addView(style.text(context.getString(if (privateMode) R.string.b46_private_activity_note
@@ -383,6 +395,8 @@ internal class TabSwitcher(
             id = R.id.b46_tab_switcher_done
             background = style.ripple(style.surface(style.card, radius = 8, line = style.border), radius = 8)
             setPaddingRelative(style.dp(16), 0, style.dp(16), 0)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(style.drawIcon(CHECK, style.ink, 18), null, null, null)
+            compoundDrawablePadding = style.dp(8)
             isEnabled = tabs.snapshot.selected != null
             doneButton = this
         }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
@@ -571,6 +585,10 @@ internal class TabSwitcher(
             },
             Choice(R.string.switcher_groups) { showGroups(anchor) },
         )
+        if (style.isV12 && privateMode) {
+            choices.add(0, Choice(R.string.switcher_search) { showSearch(true) })
+            choices.add(1, Choice(R.string.browser_new_private_tab, enabled = count < MAX_TABS) { host.newTab() })
+        }
         if (!privateMode) choices += Choice(R.string.switcher_recent, action = ::showRecentlyClosed)
         choices += Choice(if (listMode) R.string.switcher_show_grid else R.string.switcher_show_list) {
             listMode = !listMode
@@ -864,6 +882,12 @@ internal class TabSwitcher(
                     action?.invoke()
                 }.apply {
                     text = label
+                    if (title == context.getString(R.string.switcher_actions)) {
+                        when (label) {
+                            context.getString(R.string.switcher_search) -> id = R.id.tab_switcher_search
+                            context.getString(R.string.browser_new_private_tab) -> id = R.id.tab_switcher_add
+                        }
+                    }
                     gravity = Gravity.CENTER_VERTICAL or Gravity.START
                     isEnabled = action != null
                     setPaddingRelative(style.dp(16), style.dp(4), style.dp(16), style.dp(4))
@@ -931,16 +955,17 @@ internal class TabSwitcher(
     }
 
     private fun addCards(cards: List<View>, columns: Int) {
+        val gap = if (wideCards) 16 else if (style.isV12 && searchMode) 0 else if (style.isV12) 12 else 8
         cards.chunked(columns).forEach { cells ->
             content.addView(LinearLayout(context).apply {
                 gravity = Gravity.TOP
                 cells.forEachIndexed { index, card ->
-                    addView(card, weighted().apply { if (index > 0) marginStart = style.dp(8) })
+                    addView(card, weighted().apply { if (index > 0) marginStart = style.dp(gap) })
                 }
                 repeat(columns - cells.size) {
-                    addView(View(context), LayoutParams(0, 0, 1f).apply { marginStart = style.dp(8) })
+                    addView(View(context), LayoutParams(0, 0, 1f).apply { marginStart = style.dp(gap) })
                 }
-            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(8) })
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(gap) })
         }
     }
 
@@ -968,12 +993,62 @@ internal class TabSwitcher(
     private fun showingGroups(): Boolean = preferences.tabGroupsEnabled && !selecting && query.isBlank() &&
         !(style.isV12 && searchMode)
 
-    private fun sectionHeading(label: Int) {
-        content.addView(style.text(context.getString(label), color = style.secondary).apply {
+    private fun sectionHeading(label: Int) = sectionHeading(context.getString(label))
+
+    private fun sectionHeading(label: CharSequence) {
+        content.addView(style.text(label, color = style.secondary).apply {
             setTypeface(typeface, Typeface.BOLD)
+            if (style.isV12 && searchMode) {
+                textSize = 12f
+                isAllCaps = true
+                letterSpacing = 0.04f
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
             setPadding(0, style.dp(4), 0, style.dp(6))
         })
+    }
+
+    private fun addInlineRecentlyClosed(entries: List<ClosedTabs>) {
+        content.addView(v12Hairline(context, pickerPalette))
+        sectionHeading(R.string.switcher_recent)
+        content.addView(LinearLayout(context).apply {
+            id = R.id.b47f_recently_closed
+            orientation = VERTICAL
+            for (entry in entries) {
+                val first = entry.tabs.firstOrNull()
+                val name = entry.groups.singleOrNull()?.name?.takeIf { entry.isGroup }
+                    ?: first?.let(::recentTitle)
+                    ?: context.getString(R.string.switcher_tabs_closed)
+                addView(LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = style.dp(60)
+                    val icon = FrameLayout(context).apply {
+                        setFavicon(this, Presentation(name, first?.host), null)
+                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    }
+                    addView(icon, LayoutParams(style.dp(28), style.dp(28)).apply { marginEnd = style.dp(12) })
+                    addView(LinearLayout(context).apply {
+                        orientation = VERTICAL
+                        addView(style.text(name, 15f).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                        val detail = if (entry.tabs.size > 1) countLabel(entry.tabs.size) else first?.host
+                        if (detail != null) addView(style.text(detail, 12f, style.secondary).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                    }, weighted())
+                    addView(style.button(R.string.switcher_restore, color = style.accent) {
+                        host.restore(entry)
+                    }.apply {
+                        id = R.id.b47f_restore_tab
+                        tag = entry.id
+                        contentDescription = context.getString(R.string.switcher_restore_label, name)
+                    }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
     private val wideCards: Boolean
@@ -1001,7 +1076,9 @@ internal class TabSwitcher(
 
     private fun inactiveCard(tabs: List<ManualTab>, days: Int): View {
         val title = context.getString(R.string.switcher_inactive_count, tabs.size)
-        val subtitle = resources.getQuantityString(R.plurals.switcher_inactive_since, days, days)
+        val subtitle = resources.getQuantityString(
+            if (style.isV12) R.plurals.b47f_inactive_since else R.plurals.switcher_inactive_since, days, days,
+        )
         val control = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = style.dp(48)
@@ -1021,8 +1098,11 @@ internal class TabSwitcher(
             }, weighted())
             addView(decorativeIcon(if (inactiveExpanded) COLLAPSE else EXPAND), LayoutParams(style.dp(20), style.dp(20)))
         }
-        val close = style.button(R.string.switcher_close_inactive, color = if (style.isV12) style.accent else style.danger) {
+        val close = style.button(if (style.isV12) R.string.b47f_close_all else R.string.switcher_close_inactive,
+            color = if (style.isV12) style.accent else style.danger) {
             host.close(tabs.map(ManualTab::id), R.string.switcher_tabs_closed)
+        }.apply {
+            if (style.isV12) contentDescription = context.getString(R.string.switcher_close_inactive)
         }
         val stacked = resources.configuration.fontScale > 1.3f && resources.configuration.screenWidthDp < 520
         return LinearLayout(context).apply {
@@ -1145,15 +1225,20 @@ internal class TabSwitcher(
             groupColour != null -> style.groupColour(groupColour)
             else -> style.border
         }
-        val shownTitle = if (style.isV12 && privateMode && data.host == null && data.title == context.getString(R.string.new_tab))
-            context.getString(R.string.b43_private_new_tab_title) else data.title
-        val title = style.text(shownTitle).apply {
+        val blank = style.isV12 && data.host == null && data.title == context.getString(R.string.new_tab)
+        val shownTitle = when {
+            blank && privateMode -> context.getString(R.string.b43_private_new_tab_title)
+            blank && wideCards -> context.getString(R.string.b47f_blank_tab)
+            else -> data.title
+        }
+        val title = style.text(shownTitle, if (style.isV12 && searchMode) 15f else 14f).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = if (compact) 1 else 2
             ellipsize = TextUtils.TruncateAt.END
         }
         val subtitle = (data.host ?: if (style.isV12 && privateMode)
-            context.getString(R.string.b46_private_browsing) else null)?.let { host ->
+            context.getString(R.string.b46_private_browsing) else if (style.isV12 && data.title == context.getString(R.string.new_tab))
+            context.getString(R.string.b47f_blank_tab_site) else null)?.let { host ->
             style.text(host, 12f, style.secondary).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -1161,13 +1246,16 @@ internal class TabSwitcher(
         }
         val metadata = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = style.dp(if (compact) 48 else 60)
+            minimumHeight = style.dp(if (compact && !(style.isV12 && searchMode)) 48 else 60)
             // The bottom-end close/selection target must not overlap the tile's title.
             val reserveClose = compact || (style.isV12 && (!privateMode || (selecting && !privateWideCards)))
             if (style.isV12) setPaddingRelative(style.dp(8), style.dp(5), style.dp(if (reserveClose) 48 else 8), style.dp(5))
             else setPadding(style.dp(8), style.dp(5), style.dp(if (compact) 48 else 8), style.dp(5))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(favicon(tab.id, data), LayoutParams(style.dp(22), style.dp(22)).apply { marginEnd = style.dp(7) })
+            val iconSize = style.dp(if (style.isV12 && searchMode) 28 else 22)
+            addView(favicon(tab.id, data), LayoutParams(iconSize, iconSize).apply {
+                marginEnd = style.dp(if (style.isV12 && searchMode) 12 else 7)
+            })
             if (compact && !style.isV12 && resources.configuration.fontScale <= 1.3f) {
                 addView(title, weighted())
                 if (subtitle != null) addView(subtitle, weighted().apply { marginStart = style.dp(6) })
@@ -1231,8 +1319,9 @@ internal class TabSwitcher(
         }
         return FrameLayout(context).apply {
             tag = tab.id
-            background = style.surface(style.card, line = outline, lineWidth = if (current || checked) 2 else 1)
-            clipToOutline = true
+            background = if (style.isV12 && searchMode && !selecting) null else
+                style.surface(style.card, line = outline, lineWidth = if (current || checked) 2 else 1)
+            clipToOutline = !(style.isV12 && searchMode && !selecting)
             minimumHeight = style.dp(48)
             addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(trailing, FrameLayout.LayoutParams(style.dp(48), style.dp(48), Gravity.END or
@@ -1305,20 +1394,30 @@ internal class TabSwitcher(
 
     private fun preview(tab: ManualTab): ImageView = ImageView(context).apply {
         background = style.surface(style.sunk, radius = 0)
+        if (style.isV12) {
+            id = R.id.b47f_tab_preview
+            tag = host.presentation(tab).let { it.host == null && it.title == context.getString(R.string.new_tab) }
+        }
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         setPreviewImage(this, host.presentation(tab).preview)
         previews.getOrPut(tab.id, ::mutableListOf).add(this)
     }
 
     private fun setPreviewImage(view: ImageView, frame: Bitmap?) {
-        if (frame != null) {
+        if (frame != null && (!style.isV12 || !frame.isUncomposed())) {
             view.scaleType = ImageView.ScaleType.CENTER_CROP
             if (privateWideCards) view.setBackgroundColor(style.sunk)
             view.setImageBitmap(frame)
         } else {
-            view.scaleType = ImageView.ScaleType.CENTER
+            view.scaleType = if (style.isV12 && !privateMode && view.tag != true)
+                ImageView.ScaleType.FIT_XY else ImageView.ScaleType.CENTER
             if (privateWideCards) view.setBackgroundColor(style.card)
-            view.setImageDrawable(if (style.isV12 && privateMode) null else style.drawIcon(DOCUMENT, style.secondary, 30))
+            view.setImageDrawable(when {
+                style.isV12 && privateMode -> null
+                style.isV12 && view.tag == true -> style.drawIcon(ADD, style.accent, 24)
+                style.isV12 -> B47TabPreviewDrawable(style.sunk, style.border)
+                else -> style.drawIcon(DOCUMENT, style.secondary, 30)
+            })
         }
     }
 
