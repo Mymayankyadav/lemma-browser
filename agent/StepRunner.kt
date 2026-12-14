@@ -381,9 +381,10 @@ class StepRunner(
         is DriveStep.Navigate -> step.uri.isWebUri()
         is DriveStep.OpenTab -> step.uri.isWebUri()
         // B48: each part replaces its line with the real check (specs/B48.md). Until then the step is refused.
-        is DriveStep.Key -> false // Part C
-        is DriveStep.TypeFocused -> false // Part C
-        is DriveStep.Wait -> false // Part C
+        is DriveStep.Key -> step.repeat in 1..10
+        is DriveStep.TypeFocused -> step.text.isNotEmpty() && step.text.length <= 300 &&
+            step.text.none { it.isISOControl() }
+        is DriveStep.Wait -> step.millis in 100L..5000L
         is DriveStep.PointTap -> false // Part B
         is DriveStep.PointDrag -> false // Part B
         is DriveStep.PointScroll -> false // Part B
