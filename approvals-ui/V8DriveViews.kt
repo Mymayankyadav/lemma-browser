@@ -38,13 +38,18 @@ internal fun DriveChrome.createV8DriveBand(
     stopDescription: String,
     stop: () -> Unit,
 ): V8DriveBand {
-    val tone = if (presentation.amber) palette.statusWarning else palette.statusInfo
-    val tint = if (presentation.amber) palette.statusWarningSubtle else palette.statusInfoSubtle
+    val tone = if (presentation.amber) palette.statusWarning
+        else if (usesV12DrivePresentation) palette.selectionFg else palette.statusInfo
+    val tint = if (presentation.amber) palette.statusWarningSubtle
+        else if (usesV12DrivePresentation) palette.selectionSubtle else palette.statusInfoSubtle
     val row = horizontal().apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(12), 0, dp(8), 0)
     }
-    row.addView(DriveEye(context, tone).apply {
+    val indicator = if (usesV12DrivePresentation)
+        label("✦", LemmaTokens.Type.subhead, tone, bold = true).apply { gravity = Gravity.CENTER }
+    else DriveEye(context, tone)
+    row.addView(indicator.apply {
         background = round(tint, LemmaTokens.Shape.round)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(8) })
@@ -85,18 +90,20 @@ internal fun DriveChrome.createActivityCard(
     toggle: () -> Unit,
 ): Pair<LinearLayout, View> {
     val card = stack().apply {
-        background = round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderSubtle)
+        background = round(palette.surfaceRaised,
+            if (usesV12DrivePresentation) LemmaTokens.Shape.radius4 else LemmaTokens.Shape.radius3, palette.borderSubtle)
     }
     val header = horizontal().apply {
         minimumHeight = dp(48)
-        setPadding(dp(12), dp(4), dp(12), dp(4))
+        setPadding(dp(if (usesV12DrivePresentation) 16 else 12), dp(4), dp(if (usesV12DrivePresentation) 16 else 12), dp(4))
         gravity = Gravity.CENTER_VERTICAL
         contentDescription = "$summary. ${if (expanded) "Hide" else "Show"} What Claude saw"
         isFocusable = true
         setOnClickListener { toggle() }
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     }
-    header.addView(label(summary, LemmaTokens.Type.supporting, palette.textPrimary, bold = true).apply {
+    header.addView(label(summary,
+        if (usesV12DrivePresentation) LemmaTokens.Type.body else LemmaTokens.Type.supporting, palette.textPrimary, bold = true).apply {
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -125,7 +132,8 @@ internal fun DriveChrome.createPaymentSheet(
 ): LinearLayout = sheetBody().apply {
     addView(chip("Owner action", palette.statusWarning, palette.statusWarningSubtle))
     addView(sheetHeadline(payment.amount?.let { "Pay $it" } ?: "Pay in your UPI app"))
-    addView(label("Claude can't pay. Pay in your UPI app; Claude waits.", LemmaTokens.Type.supporting, palette.textSecondary))
+    addView(label("Claude can't pay. Pay in your UPI app; Claude waits.",
+        if (usesV12DrivePresentation) LemmaTokens.Type.body else LemmaTokens.Type.supporting, palette.textSecondary))
     val table = detailsTable().apply { id = R.id.b40_payment_details }
     fieldRow(table, "Payee", payee ?: "Shown in your UPI app")
     fieldRow(table, "Site", payment.site)
@@ -136,12 +144,20 @@ internal fun DriveChrome.createPaymentSheet(
         addView(button("Continue checkout", "Continue checkout", press = retry),
             LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(12) })
     }
-    addView(button("Open UPI app", "Open UPI app from the checkout page", primary = true, press = openCheckout).apply {
+    val checkout = button("Open UPI app", "Open UPI app from the checkout page", primary = true, press = openCheckout).apply {
         id = R.id.b40_open_upi
         isEnabled = !payment.canRetry
-    }, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(12) })
-    addView(button("Give back", "Give back to Claude after your payment handover", press = giveBack),
-        LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(8) })
+    }
+    val resume = button("Give back", "Give back to Claude after your payment handover", press = giveBack)
+    if (usesV12DrivePresentation) {
+        addView(horizontal().apply {
+            addView(resume, LinearLayout.LayoutParams(0, wrap, 1f))
+            addView(checkout, LinearLayout.LayoutParams(0, wrap, 1f).apply { marginStart = dp(8) })
+        }, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(16) })
+    } else {
+        addView(checkout, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(12) })
+        addView(resume, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(8) })
+    }
 }
 
 internal fun DriveChrome.createOrderConfirmation(
@@ -155,13 +171,14 @@ internal fun DriveChrome.createOrderConfirmation(
     addView(sheetBody().apply {
         addView(sheetHeadline("Order confirmed"))
         val card = stack().apply {
-            background = round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderSubtle)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = round(palette.surfaceRaised,
+                if (usesV12DrivePresentation) LemmaTokens.Shape.radius4 else LemmaTokens.Shape.radius3, palette.borderSubtle)
+            setPadding(dp(16), dp(if (usesV12DrivePresentation) 16 else 12), dp(16), dp(12))
             addView(chip("Confirmed", palette.statusSuccess, palette.statusSuccessSubtle))
             if (task.isNotBlank()) addView(heading(task).apply { setPadding(0, dp(8), 0, 0) })
             order.details().forEach { (name, value) -> fieldRow(this, name, value) }
             addView(button("Open order", "Open the merchant's order page", primary = true, press = open),
-                LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(8) })
+                LinearLayout.LayoutParams(if (usesV12DrivePresentation) match else wrap, wrap).apply { topMargin = dp(8) })
         }
         addView(card, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(8) })
         if (activity.isNotEmpty()) {
@@ -173,28 +190,31 @@ internal fun DriveChrome.createOrderConfirmation(
     }, FrameLayout.LayoutParams(match, wrap))
 }
 
-internal fun DriveChrome.sheetBody() = stack().apply { setPadding(dp(16), dp(12), dp(16), dp(12)) }
+internal fun DriveChrome.sheetBody() = stack().apply {
+    setPadding(dp(16), dp(if (usesV12DrivePresentation) 16 else 12), dp(16), dp(if (usesV12DrivePresentation) 20 else 12))
+}
 
 internal fun DriveChrome.sheetHeadline(text: String) = heading(text).apply {
-    textSize = 32f
+    textSize = if (usesV12DrivePresentation) LemmaTokens.Type.headline else 32f
     typeface = resources.getFont(R.font.lemma_drive_display_medium)
-    setPadding(0, dp(8), 0, dp(6))
+    setPadding(0, dp(8), 0, dp(if (usesV12DrivePresentation) 12 else 6))
 }
 
 internal fun DriveChrome.detailsTable() = stack().apply {
-    background = round(palette.surfaceMuted, LemmaTokens.Shape.radius2, palette.borderSubtle)
-    setPadding(dp(12), dp(4), dp(12), dp(4))
+    background = if (usesV12DrivePresentation) round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderSubtle)
+        else round(palette.surfaceMuted, LemmaTokens.Shape.radius2, palette.borderSubtle)
+    setPadding(dp(12), dp(if (usesV12DrivePresentation) 8 else 4), dp(12), dp(if (usesV12DrivePresentation) 8 else 4))
 }
 
 internal fun DriveChrome.sheetNotice(text: String) = label(text, LemmaTokens.Type.supporting, palette.textSecondary).apply {
     setPadding(dp(12), dp(10), dp(12), dp(10))
-    background = round(palette.surfaceMuted, LemmaTokens.Shape.radius2)
+    background = round(if (usesV12DrivePresentation) palette.selectionSubtle else palette.surfaceMuted, LemmaTokens.Shape.radius2)
 }
 
 internal fun DriveChrome.chip(text: String, foreground: Long, fill: Long) =
     label(text, LemmaTokens.Type.caption, foreground, bold = true).apply {
-        setPadding(dp(7), dp(4), dp(7), dp(4))
-        background = round(fill, LemmaTokens.Shape.radius1)
+        setPadding(dp(if (usesV12DrivePresentation) 10 else 7), dp(4), dp(if (usesV12DrivePresentation) 10 else 7), dp(4))
+        background = round(fill, if (usesV12DrivePresentation) LemmaTokens.Shape.round else LemmaTokens.Shape.radius1)
         layoutParams = LinearLayout.LayoutParams(wrap, wrap)
     }
 

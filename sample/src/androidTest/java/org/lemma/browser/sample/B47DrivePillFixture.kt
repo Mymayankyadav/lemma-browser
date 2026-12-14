@@ -26,13 +26,17 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import org.lemma.browser.agent.DriveApproval
+import org.lemma.browser.agent.DriveHandOff
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.StepKind
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.approvals.BrowserSurfaceTheme
 import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.DriveOrderConfirmation
 import org.lemma.browser.approvals.DriveSetupPreset
 import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.approvals.LemmaTokens
@@ -197,6 +201,7 @@ internal object B47DrivePillFixture {
                 chrome.setWatchSessionPresentation(null)
                 chrome.setBrowserSurfaceOptions(options)
                 toolbar.place(true)
+                checkStage2(activity, chrome, scheduler, options)
                 chrome.showSetup(setupRequest()) { setupStarts++; false }
             }
             drawer(activity, test, chrome, ask)
@@ -228,6 +233,43 @@ internal object B47DrivePillFixture {
         } finally {
             onUi(test) { activity.setContentView(FrameLayout(activity)) }
         }
+    }
+
+    /** Compare the actual native approval, handoff and receipt presentation with the flag off and on. */
+    private fun checkStage2(activity: Activity, chrome: DriveChrome, scheduler: FixtureScheduler, options: BrowserSurfaceOptions) {
+        val task = "Fixture task"
+        val expiry = scheduler.nowMillis() + 60_000L
+        for (theme in listOf(BrowserSurfaceTheme.DAY, BrowserSurfaceTheme.NIGHT)) {
+            val themed = options.copy(theme = theme)
+            for (v12 in listOf(false, true)) {
+                chrome.setBrowserSurfaceOptions(themed.copy(v12 = v12))
+                val approval = DriveApproval(47L, StepKind.NAVIGATE, null, "https://fixture.invalid", false,
+                    scheduler.nowMillis(), expiry)
+                chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, expiry)
+                val sheet = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_approval_sheet))
+                val choices = sheet.descendants().filterIsInstance<Button>().map { it.text.toString() }.toList()
+                check(choices.containsAll(listOf("Stop", "Block", "Allow once")))
+                val title = sheet.descendants().filterIsInstance<TextView>().single { it.text.toString().startsWith("Open https://") }
+                val sp = title.textSize / activity.resources.displayMetrics.scaledDensity
+                check(kotlin.math.abs(sp - if (v12) LemmaTokens.Type.headline else 32f) < 1f)
+                chrome.update(DriveState(DriveMode.YOUR_TURN,
+                    handOff = DriveHandOff("Review your order", "You are in control", null)), "Claude", task, expiry)
+                val reason = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_your_turn_reason))
+                check(reason.descendants().filterIsInstance<Button>().single().text.toString() == "Give back to Claude")
+                check(reason.descendants().filterIsInstance<TextView>().any { it.text.toString() == "Your turn" } == v12)
+                chrome.showBlocked()
+                val blocked = chrome.descendants().filterIsInstance<TextView>().single { it.text.toString() == "Step blocked" }
+                val palette = themed.palette(activity)
+                check(blocked.currentTextColor == (if (v12) palette.statusDanger else palette.trustBlocked).toInt())
+                chrome.update(DriveState(DriveMode.STOPPED), "Claude", task, 0)
+                chrome.setOrderConfirmation(DriveOrderConfirmation("Fixture merchant", listOf("Orchid"), "₹1,370"))
+                val receipt = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_order_confirmation))
+                val open = receipt.descendants().filterIsInstance<Button>().single { it.text.toString() == "Open order" }
+                check(open.layoutParams.width == if (v12) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT)
+                chrome.setOrderConfirmation(null)
+            }
+        }
+        chrome.setBrowserSurfaceOptions(options)
     }
 
     private fun setupRequest() = DriveSetupRequest("Claude", "fixture.invalid", "",

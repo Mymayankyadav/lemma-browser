@@ -134,6 +134,7 @@ class DriveChrome(
     private var optionsOverride: BrowserSurfaceOptions? = null
     private var surfaceOptions = BrowserSurfaceOptions.from(context)
     internal val usesV8Surfaces: Boolean get() = surfaceOptions.enabled
+    internal val usesV12DrivePresentation: Boolean get() = surfaceOptions.v12
     internal var palette = if (usesV8Surfaces) surfaceOptions.palette(context) else colors
         private set
 
@@ -413,9 +414,13 @@ class DriveChrome(
     fun showBlocked() {
         toastTimer?.close()
         toastLayer.removeAllViews()
-        val notice = label("Step blocked", LemmaTokens.Type.supporting, palette.trustBlocked, bold = true).apply {
+        val notice = label("Step blocked",
+            if (usesV12DrivePresentation) LemmaTokens.Type.body else LemmaTokens.Type.supporting,
+            if (usesV12DrivePresentation) palette.statusDanger else palette.trustBlocked, bold = true).apply {
             setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = round(palette.trustBlockedSubtle, LemmaTokens.Shape.radius2, palette.trustBlocked)
+            background = if (usesV12DrivePresentation)
+                round(palette.statusDangerSubtle, LemmaTokens.Shape.radius3, palette.borderSubtle)
+            else round(palette.trustBlockedSubtle, LemmaTokens.Shape.radius2, palette.trustBlocked)
             accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         }
         toastLayer.addView(notice, LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
@@ -874,10 +879,16 @@ class DriveChrome(
         companionStrip.visibility = if (usesV8Surfaces && companionStripHost == null) VISIBLE else GONE
         val radius = if (usesV8Surfaces) LemmaTokens.Shape.radius3 else 0f
         handOff.background = round(palette.surfaceRaised, radius, palette.borderSubtle)
-        handOff.setPadding(dp(16), dp(10), dp(16), dp(12))
-        handOff.addView(heading(if (usesV8Surfaces) info.prompt else "Your turn: ${info.prompt.replaceFirstChar { it.lowercase() }}"))
-        handOff.addView(label(info.explanation, LemmaTokens.Type.supporting, palette.textSecondary))
+        handOff.setPadding(dp(16), dp(if (usesV12DrivePresentation) 16 else 10), dp(16), dp(12))
+        val prompt = if (usesV8Surfaces) info.prompt else "Your turn: ${info.prompt.replaceFirstChar { it.lowercase() }}"
+        if (usesV12DrivePresentation) {
+            handOff.addView(chip("Your turn", palette.statusWarning, palette.statusWarningSubtle))
+            handOff.addView(sheetHeadline(prompt))
+        } else handOff.addView(heading(prompt))
+        handOff.addView(label(info.explanation,
+            if (usesV12DrivePresentation) LemmaTokens.Type.body else LemmaTokens.Type.supporting, palette.textSecondary))
         handOff.addView(horizontal().apply {
+            if (usesV12DrivePresentation) setPadding(0, dp(12), 0, 0)
             addView(button("Give back to $client", "Give back to $client", press = giveBack))
             if (!usesV8Surfaces) addView(button("Stop", "Stop $client's drive session", danger = true, press = stop))
         })
@@ -992,7 +1003,8 @@ class DriveChrome(
             gravity = Gravity.CENTER_VERTICAL
             if (usesV8Surfaces) minimumHeight = dp(56)
             val color = if (usesV8Surfaces) palette.textPrimary else palette.trustAi
-            val size = if (usesV8Surfaces) LemmaTokens.Type.supporting else LemmaTokens.Type.caption
+            val size = if (usesV12DrivePresentation) LemmaTokens.Type.body
+                else if (usesV8Surfaces) LemmaTokens.Type.supporting else LemmaTokens.Type.caption
             addView(label(caption, size, color, bold = true),
                 LinearLayout.LayoutParams(0, WRAP, 1f))
             clock?.let { addView(it, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) }) }
@@ -1190,8 +1202,10 @@ class DriveChrome(
             orientation = LinearLayout.VERTICAL
             clipToOutline = true
             elevation = dp(8).toFloat()
-            background = if (restyled) round(palette.surfaceOverlay, LemmaTokens.Shape.radius3, palette.borderSubtle)
-                else round(palette.surfaceOverlay, LemmaTokens.Shape.radius4)
+            background = if (restyled && usesV12DrivePresentation && surfaceId != R.id.b47c_session_sheet)
+                round(palette.surfaceOverlay, LemmaTokens.Shape.radius4, palette.borderSubtle)
+            else if (restyled) round(palette.surfaceOverlay, LemmaTokens.Shape.radius3, palette.borderSubtle)
+            else round(palette.surfaceOverlay, LemmaTokens.Shape.radius4)
             if (restyled) id = surfaceId
             header?.let { addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) }
             addView(ScrollView(context).apply {
@@ -1318,7 +1332,9 @@ class DriveChrome(
         row.addView(label(name, LemmaTokens.Type.supporting, palette.textSecondary).apply {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        row.addView(label(value.ifEmpty { fallback }, LemmaTokens.Type.supporting, palette.textPrimary, bold = usesV8Surfaces).apply {
+        row.addView(label(value.ifEmpty { fallback },
+            if (usesV12DrivePresentation) LemmaTokens.Type.body else LemmaTokens.Type.supporting,
+            palette.textPrimary, bold = usesV8Surfaces).apply {
             gravity = if (usesV8Surfaces) Gravity.START else Gravity.END
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(0, WRAP, 2f).apply { marginStart = dp(6) })
@@ -1368,7 +1384,7 @@ class DriveChrome(
         minimumWidth = dp(if (usesV8Surfaces) LemmaTokens.Shape.button else LemmaTokens.Shape.touch)
         minWidth = minimumWidth
         minHeight = minimumHeight
-        setPadding(dp(9), dp(5), dp(9), dp(5))
+        setPadding(dp(if (usesV12DrivePresentation) 12 else 9), dp(5), dp(if (usesV12DrivePresentation) 12 else 9), dp(5))
         val fg = if (primary) palette.textOnAction else if (danger) palette.statusDangerMenu else palette.textPrimary
         setTextColor(ColorStateList(
             arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
@@ -1377,7 +1393,8 @@ class DriveChrome(
         val fill = if (primary) palette.actionBg else if (usesV8Surfaces) palette.surfaceRaised else palette.surfaceMuted
         background = RippleDrawable(
             ColorStateList.valueOf(palette.statePressed.toInt()),
-            round(fill, LemmaTokens.Shape.radius2, palette.borderSubtle),
+            round(fill, if (usesV12DrivePresentation) LemmaTokens.Shape.radius3 else LemmaTokens.Shape.radius2,
+                if (usesV12DrivePresentation && primary) null else palette.borderSubtle),
             null,
         )
         setOnClickListener { if (isEnabled) press() }
