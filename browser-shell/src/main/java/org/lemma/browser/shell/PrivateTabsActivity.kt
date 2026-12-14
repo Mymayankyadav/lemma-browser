@@ -264,6 +264,10 @@ class PrivateTabsActivity : Activity() {
         privateLaunchStartPage(launch?.action != MOVE_TABS, addresses)?.let(view::setPrivateStartPage)
         when (launch?.action) {
             NEW_TAB -> view.openNewTab(reusePrivateSeed = creatingTray)
+            SWITCH_TAB -> {
+                val opened = addresses == listOf(BLANK) && view.openPrivateBlankForSwitch(creatingTray)
+                launch.endpoint?.let { PrivateTabTransfer.report(it, if (opened) setOf(0) else emptySet()) }
+            }
             OPEN_PAGE -> {
                 view.openPrivateAddresses(addresses)
                 view.showPrivatePage()
@@ -279,10 +283,10 @@ class PrivateTabsActivity : Activity() {
 
     internal fun canOpenPersonal(): Boolean = personalHost?.let { PersonalHandoff.isHost(this, it) } == true
 
-    internal fun openPersonal(url: String): Boolean {
+    internal fun openPersonal(url: String, onOpened: ((Boolean) -> Unit)? = null): Boolean {
         if (closed || !resumed || !::lock.isInitialized || lock.isLocked ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed)) return false
-        return PersonalHandoff.open(this, personalHost, url)
+        return PersonalHandoff.open(this, personalHost, url, onOpened)
     }
 
     private fun isDedicatedProcess(): Boolean {
@@ -345,6 +349,7 @@ class PrivateTabsActivity : Activity() {
     companion object {
         private const val BLANK = "about:blank"
         private const val NEW_TAB = "org.lemma.browser.shell.NEW_PRIVATE_TAB"
+        private const val SWITCH_TAB = "org.lemma.browser.shell.SWITCH_PRIVATE_TAB"
         private const val OPEN_PAGE = "org.lemma.browser.shell.OPEN_PRIVATE_PAGE"
         private const val SHOW_SWITCHER = "org.lemma.browser.shell.SHOW_PRIVATE_SWITCHER"
         private const val MOVE_TABS = "org.lemma.browser.shell.MOVE_TO_PRIVATE"
@@ -356,9 +361,16 @@ class PrivateTabsActivity : Activity() {
         internal fun openNewTab(activity: Activity) { launch(activity, NEW_TAB) }
 
         @JvmOverloads
-        fun open(activity: Activity, startPage: String, personalHost: ComponentName? = PersonalHandoff.hostFor(activity)) =
+        fun open(activity: Activity, startPage: String, personalHost: ComponentName? = PersonalHandoff.hostFor(activity)) {
             if (startPage == BLANK) launch(activity, NEW_TAB, personalHost = personalHost)
             else launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)), personalHost = personalHost)
+        }
+
+        /** A profile switch carries only a blank marker and waits for admission by the destination. */
+        internal fun open(activity: Activity, startPage: String, onOpened: (Boolean) -> Unit): Boolean {
+            if (startPage != BLANK || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+            return launch(activity, SWITCH_TAB, listOf(BLANK), { onOpened(0 in it) })
+        }
 
         fun openSwitcher(activity: Activity, startPage: String) {
             launch(activity, SHOW_SWITCHER, listOfNotNull(privateAddress(startPage)))
