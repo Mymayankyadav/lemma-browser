@@ -510,7 +510,7 @@ function connectLemmaPage() {
       else return;
       const captureReason = operation === 'capture-end' && data === false ? lemmaPageCapture.endReason(options.id) : undefined;
       if (operation === 'read' && !data) console.warn('B48: top map read returned no data');
-      if (operation === 'read-validate' && data !== true) console.warn('B48: map snapshot validation failed');
+      if (operation === 'read-validate' && !data) console.warn('B48: map snapshot validation failed');
       if (operation === 'capture-begin' && !data) console.warn('B48: capture begin returned no mask plan');
       if (operation === 'capture-end' && data === false) console.warn('B48: capture end proof rejected:', captureReason);
       if (['input-prepare', 'input-validate', 'input-hit', 'input-prove', 'input-commit', 'input-effect'].includes(operation) &&
