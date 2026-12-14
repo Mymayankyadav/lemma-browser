@@ -348,6 +348,8 @@ test('saved filters also apply to results beyond the Watch snapshot limit', { ti
   assert.equal((await browser.evaluate('chip()', true)).name, '1 hidden · Show');
 });
 
+// B48 Part D spends the map budget on in-view entries first, so the visible result now
+// also stays in the truncated full map; Watch refs must still apply.
 test('visible results beyond a truncated full map have Watch refs', { timeout: 15_000 }, async t => {
   const padding = '<p>Public catalogue information in a long fixture page.</p>'.repeat(500);
   const html = fixtures['/google'].replace('<div id="search">', padding + '<div id="search">');
@@ -363,7 +365,7 @@ test('visible results beyond a truncated full map have Watch refs', { timeout: 1
       command: { op: 'hide', snapshot: snapshot.snapshot, items: [item.ref] } });
     return { truncated: page.truncated, applied, inFullMap: page.elements.some(entry => entry.name === item.name) };
   })()`, true);
-  assert.deepEqual(observed, { truncated: true, applied: true, inFullMap: false });
+  assert.deepEqual(observed, { truncated: true, applied: true, inFullMap: true });
   assert.equal(await browser.evaluate('getComputedStyle(document.querySelector("#first")).display'), 'none');
 });
 
