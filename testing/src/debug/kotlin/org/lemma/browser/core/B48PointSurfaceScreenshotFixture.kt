@@ -12,6 +12,7 @@ import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.approval.B48StepSummary
 import org.lemma.browser.agent.visual.DriveScreenshot
 import org.lemma.browser.approvals.B48ApprovalVisual
+import org.lemma.browser.approvals.B48V12Look
 import org.lemma.browser.approvals.LemmaColors
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.approvals.PointCrop
@@ -33,6 +34,52 @@ object B48PointSurfaceScreenshotFixture {
         for (palette in palettes) {
             verifyRipple(phone, palette)
             verifyCrop(phone, palette)
+            verifyV12(phone, palette)
+        }
+    }
+
+    /** Part F Done 4: with the host's v12 tokens the ripple and the crop draw them; the same views without them draw the palette's own. */
+    private fun verifyV12(context: Context, palette: LemmaColors) {
+        val look = B48V12Look(surface = 0xFFFFFFFF.toInt(), sunken = 0xFFF0EEE6.toInt(), accent = 0xFFA8476D.toInt(),
+            text = 0xFF141413.toInt(), muted = 0xFF5E5D59.toInt())
+        var time = 0L
+        val ripple = PointRipple(context, nowMillis = { time }, animationsEnabled = { false })
+        ripple.layout(0, 0, 240, 240)
+        try {
+            ripple.look = look
+            ripple.show(120f, 120f, null, null, palette)
+            time = 599L
+            capture(ripple, 240, palette.surfacePage.toInt()) { image ->
+                check(image.getPixel(140, 120) == look.accent) { "the ring takes the v12 accent" }
+                check(image.getPixel(142, 120) == look.surface) { "the halo takes the v12 surface" }
+            }
+            ripple.look = null
+            capture(ripple, 240, palette.surfacePage.toInt()) { image ->
+                check(image.getPixel(140, 120) == palette.trustAi.toInt()) { "v12Look off keeps the existing ring" }
+                check(image.getPixel(142, 120) == palette.surfaceRaised.toInt())
+            }
+        } finally {
+            ripple.clear()
+        }
+        val pixels = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888)
+        pixels.eraseColor(0xff777777.toInt())
+        val ref = ScreenshotRef("s1")
+        val screenshot = DriveScreenshot(ref, "t1", byteArrayOf(), 240, 240, 0.5f, 1L, 1L, 0, 0, 480, 480, emptyList(), pixels)
+        val visual = B48ApprovalVisual(Any(), checkNotNull(B48StepSummary.from(DriveStep.PointTap(ref, ScreenPoint(0, 0)))),
+            screenshot, null)
+        try {
+            val on = checkNotNull(PointCrop.create(context, visual, palette, look))
+            capture(on, PointCrop.SIZE_DP, palette.surfacePage.toInt()) { image ->
+                check(image.getPixel(80, 80) == look.accent) { "the crosshair takes the v12 accent" }
+                check(image.getPixel(20, 20) == look.sunken) { "the padding takes the v12 sunken ground" }
+            }
+            val off = checkNotNull(PointCrop.create(context, visual, palette))
+            capture(off, PointCrop.SIZE_DP, palette.surfacePage.toInt()) { image ->
+                check(image.getPixel(80, 80) == palette.trustAi.toInt()) { "v12Look off keeps the existing crosshair" }
+                check(image.getPixel(20, 20) == palette.surfaceSunken.toInt())
+            }
+        } finally {
+            pixels.recycle()
         }
     }
 

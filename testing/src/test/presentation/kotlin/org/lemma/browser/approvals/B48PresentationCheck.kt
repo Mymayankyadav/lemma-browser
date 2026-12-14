@@ -53,6 +53,31 @@ object B48PresentationCheck {
             log.record(DriveAuditEvent(StepKind.CLICK, "t1", null, StepOutcome.APPLIED), DriveKey.ENTER)
         }.isFailure)
         check(audited.size == steps.size)
+
+        // Part F Done 4: with the host's v12 look on, the ripple, the crop and the new labels use its tokens; with it
+        // off (null), exactly the colours they had before, whichever palette the chrome is in.
+        val v12 = B48V12Look(surface = 0xFFFFFFFF.toInt(), sunken = 0xFFF0EEE6.toInt(), accent = 0xFFA8476D.toInt(),
+            text = 0xFF141413.toInt(), muted = 0xFF5E5D59.toInt())
+        val v12Night = B48V12Look(surface = 0xFF30302E.toInt(), sunken = 0xFF1F1E1D.toInt(), accent = 0xFFD885A2.toInt(),
+            text = 0xFFFAF9F5.toInt(), muted = 0xFFC2C0B6.toInt())
+        val palettes = listOf(LemmaTokens.warmPaper, LemmaTokens.v8Palette(BrowserSurfaceTheme.DAY, false),
+            LemmaTokens.v8Palette(BrowserSurfaceTheme.NIGHT, true))
+        for (palette in palettes) {
+            val off = B48SurfaceLook.resolve(palette, null)
+            check(off == B48SurfaceColors(ring = palette.trustAi.toInt(), ringHalo = palette.surfaceRaised.toInt(),
+                crosshair = palette.trustAi.toInt(), crosshairHalo = palette.surfaceRaised.toInt(),
+                cropGround = palette.surfaceSunken.toInt(), text = palette.textPrimary.toInt(), muted = palette.textSecondary.toInt())) {
+                "v12Look off keeps the existing colours: $off"
+            }
+            for (look in listOf(v12, v12Night)) {
+                val on = B48SurfaceLook.resolve(palette, look)
+                check(on == B48SurfaceColors(ring = look.accent, ringHalo = look.surface, crosshair = look.accent,
+                    crosshairHalo = look.surface, cropGround = look.sunken, text = look.text, muted = look.muted)) {
+                    "v12Look on uses the v12 tokens: $on"
+                }
+                check(on != off) { "the v12 colours must differ from the existing ones" }
+            }
+        }
         println("B48 presentation checks passed")
     }
 }

@@ -51,7 +51,7 @@ sourceSets {
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
             'org/lemma/browser/agent/watch/**',
             'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt',
-            'DrivePresentation.kt', 'LemmaTokens.kt', 'org/lemma/browser/approvals/B40DrivePresentationCheck.kt',
+            'DrivePresentation.kt', 'LemmaTokens.kt', 'B48SurfaceLook.kt', 'org/lemma/browser/approvals/B40DrivePresentationCheck.kt',
             'org/lemma/browser/approvals/B48PresentationCheck.kt',
             'org/lemma/browser/shell/features/SendToDevicesState.kt', 'org/lemma/browser/shell/features/BrowserMediaSurfaceState.kt',
             'org/lemma/browser/shell/features/B40SendToDevicesCheck.kt', 'org/lemma/browser/shell/features/B40MediaSurfaceCheck.kt',

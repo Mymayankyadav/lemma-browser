@@ -44,6 +44,13 @@ internal class PointRipple(
         strokeCap = Paint.Cap.ROUND
     }
     private var colors = LemmaTokens.warmPaper
+
+    /** The host's v12 token colours (B48 Part F Done 4), or null for the palette's own. */
+    var look: B48V12Look? = null
+        set(value) {
+            field = value
+            invalidate()
+        }
     private var startX = 0f
     private var startY = 0f
     private var endX: Float? = null
@@ -125,8 +132,9 @@ internal class PointRipple(
             if (x != null && y != null) canvas.drawLine(startX, startY, x, y, paint)
             else canvas.drawCircle(startX, startY, 20.5f * density, paint)
         }
-        stroke(colors.surfaceRaised, 7f)
-        stroke(colors.trustAi, 3f)
+        val tone = B48SurfaceLook.resolve(colors, look)
+        stroke(tone.ringHalo.toLong() and 0xFFFFFFFFL, 7f)
+        stroke(tone.ring.toLong() and 0xFFFFFFFFL, 3f)
         if (animate) postInvalidateOnAnimation()
     }
 

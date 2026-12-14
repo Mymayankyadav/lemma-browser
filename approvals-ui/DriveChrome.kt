@@ -136,10 +136,15 @@ class DriveChrome(
     private var optionsOverride: BrowserSurfaceOptions? = null
     private var surfaceOptions = BrowserSurfaceOptions.from(context)
     internal val usesV8Surfaces: Boolean get() = surfaceOptions.enabled
+
+    /** B48 Part F: the host's v12 token colours for the point surfaces; null keeps the existing ones. */
+    internal val b48Look: B48V12Look? get() = surfaceOptions.v12
+    private val b48Colors: B48SurfaceColors get() = B48SurfaceLook.resolve(palette, b48Look)
     internal var palette = if (usesV8Surfaces) surfaceOptions.palette(context) else colors
         private set
 
     init {
+        pointRipple.look = b48Look
         setBackgroundColor(palette.surfacePage.toInt())
         page.addView(highlight, LayoutParams(MATCH, MATCH))
         page.addView(pointRipple, LayoutParams(MATCH, MATCH))
@@ -274,6 +279,7 @@ class DriveChrome(
     private fun updateSurfacePalette() {
         palette = if (usesV8Surfaces) surfaceOptions.palette(context) else legacyPalette
         pointRipple.setPalette(palette)
+        pointRipple.look = b48Look
         setBackgroundColor(palette.surfacePage.toInt())
         arrangeChrome()
         render()
@@ -437,6 +443,7 @@ class DriveChrome(
         val remaining = ((sessionEnd - now + 59_999) / 60_000).coerceAtLeast(0)
         if (state.mode == DriveMode.DRIVING) bandDetail?.text =
             listOfNotNull(b48StepLabel, task, "$remaining min left").filter(String::isNotBlank).joinToString(" · ")
+        if (b48Look != null) bandDetail?.setTextColor(b48Colors.muted)
     }
 
     private fun clearB48Dispatch() {
@@ -543,12 +550,12 @@ class DriveChrome(
                 }
                 val b48Label = visual?.summary?.let { b48Label(it.kind, it.key) }
                 val body = if (previewMissing) stack().apply {
-                    addView(heading(checkNotNull(b48Label)))
+                    addView(b48Heading(checkNotNull(b48Label)))
                     addView(label(context.getString(R.string.b48_point_preview_unavailable),
-                        LemmaTokens.Type.supporting, palette.textSecondary))
+                        LemmaTokens.Type.supporting, b48Muted()))
                     addView(button("Block", "Block this step") { if (stillVisible()) passkey.choose(PasskeyChoice.BLOCK) })
                 } else built.content.apply {
-                    if (b48Label != null) addView(heading(b48Label), minOf(2, childCount))
+                    if (b48Label != null) addView(b48Heading(b48Label), minOf(2, childCount))
                     if (pointPreview != null) addView(pointPreview, minOf(3, childCount))
                 }
                 val caption = if (usesV8Surfaces) "Review step" else "$client paused before this step"
@@ -759,7 +766,7 @@ class DriveChrome(
             ellipsize = TextUtils.TruncateAt.END
             if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         })
-        bandDetail = label("", LemmaTokens.Type.caption, palette.textSecondary).apply {
+        bandDetail = label("", LemmaTokens.Type.caption, if (b48Look != null) b48Muted() else palette.textSecondary).apply {
             setLines(2)
             ellipsize = TextUtils.TruncateAt.END
         }.also(copy::addView)
@@ -966,7 +973,8 @@ class DriveChrome(
             content.addView(sheetHeadline(action))
             fieldRow(table, "Site", address)
         } else {
-            content.addView(heading(action))
+            content.addView(if (b48Look != null && visual != null && b48Label(approval.kind, visual.summary.key) != null) b48Heading(action)
+                else heading(action))
             content.addView(label(address, LemmaTokens.Type.caption, palette.textSecondary, mono = true))
         }
         b48ApprovalReady = when {
@@ -974,7 +982,7 @@ class DriveChrome(
                 val row = visual?.let { pointApprovalRow(it) }
                 if (row != null) content.addView(row)
                 else content.addView(label(context.getString(R.string.b48_point_preview_unavailable),
-                    LemmaTokens.Type.caption, palette.textSecondary))
+                    LemmaTokens.Type.caption, b48Muted()))
                 row != null
             }
             approval.kind == StepKind.KEY -> visual?.canPresent == true && visual.summary.key != null
@@ -1285,6 +1293,14 @@ class DriveChrome(
     internal fun heading(text: String) = label(text, LemmaTokens.Type.subhead, palette.textPrimary, bold = true).apply {
         if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
     }
+
+    /** B48 labels take the host's v12 text colour when its v12 look is on, else the palette's own. */
+    internal fun b48Heading(text: String) = if (b48Look == null) heading(text)
+        else label(text, LemmaTokens.Type.subhead, b48Colors.text.toLong() and 0xFFFFFFFFL, bold = true).apply {
+            if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        }
+
+    internal fun b48Muted(): Long = b48Colors.muted.toLong() and 0xFFFFFFFFL
 
     internal fun countdownLabel() = label("", LemmaTokens.Type.caption, palette.textSecondary, mono = true).apply {
         id = R.id.b40_approval_countdown
