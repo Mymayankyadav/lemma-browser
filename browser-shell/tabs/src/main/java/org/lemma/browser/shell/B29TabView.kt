@@ -362,7 +362,11 @@ class ManualTabView private constructor(
             newTab = { openNewTab() },
             share = { attached?.actionAddress?.let(::share) },
             bookmark = ::bookmarkPage,
-            ask = { if (privateMode) openNewTab() else showOmnibox(forAsk = true) },
+            ask = {
+                if (!chromePreferences.v12Look) {
+                    if (privateMode) openNewTab() else showOmnibox(forAsk = true)
+                }
+            },
             tabs = ::toggleTrayOrClosePopup,
             menu = { openMenu() },
             swipeTab = ::swipeTab,
@@ -909,6 +913,13 @@ class ManualTabView private constructor(
     }
 
     private fun backInTab(): Boolean {
+        // R19: a popup is a transient surface; Back closes it before touching the tab's history.
+        if (chromePreferences.v12Look) {
+            popups.lastOrNull()?.let {
+                dismissPopup(it)
+                return true
+            }
+        }
         if (attached?.move(back = true) == true) return true
         val popup = popups.lastOrNull() ?: return false
         dismissPopup(popup)
@@ -1254,6 +1265,7 @@ class ManualTabView private constructor(
     }
 
     private fun showOmnibox(forAsk: Boolean) {
+        if (forAsk && chromePreferences.v12Look) return
         if (closed || privateLocked || switcherOpen || attached == null || omnibox.isShowing) return
         if (fullscreenPage != null || pictureInPicture) return
         siteInformationDialog?.dismiss()
