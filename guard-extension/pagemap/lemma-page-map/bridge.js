@@ -72,6 +72,7 @@ async function collectFrameReports() {
   const byId = new Map((answer?.frames ?? []).map(frame => [frame.frameId, frame]));
   return bindings.map(({ node, frameId }) => {
     const frame = byId.get(frameId);
+    if (!frame?.reply) console.warn('B48: frame map missing authenticated reply');
     return { node, frameId, origin: frame?.origin ?? null, documentId: frame?.documentId ?? null,
       reply: frame?.reply ?? null };
   });
@@ -161,7 +162,10 @@ async function answerFrameInput(operation, options, port, documentId) {
   if (operation === 'input-prepare') {
     // A frame inside this frame has no independent origin proof here: only a direct control is routed.
     const item = lemmaPageMap.currentTarget(options.ref, options.snapshot);
-    if (!item || item.frames.length) return null;
+    if (!item || item.frames.length) {
+      console.warn('B48: frame input target missing or nested');
+      return null;
+    }
   }
   // A held request is the top document's: a frame step never carries one.
   const clean = { ...options, requestClick: false };
@@ -178,6 +182,10 @@ async function answerFrameInput(operation, options, port, documentId) {
     const data = lemmaPageInput.handle('input-validate', clean, notify);
     // The paint after the embedded hit-test surfaces were disabled is the top document's to wait for (below).
     return data ?? null;
+  }
+  if (operation === 'input-prove' && !await lemmaPageInput.bindNativeEditor(options.ticket)) {
+    console.warn('B48: frame input native editor binding or active type ticket unavailable');
+    return 'sensitive';
   }
   return lemmaPageInput.handle(operation, clean, notify);
 }
@@ -204,8 +212,13 @@ function connectFrame() {
         if (options?.documentId !== null && options?.documentId !== documentId) throw new Error('stale-document');
         data = await answerFrameInput(options?.operation, options?.options, port, documentId);
       }
+      if (op === 'read' && !data) console.warn('B48: frame map read returned no data');
+      if (op === 'input' && (data == null || data === false || data === 'sensitive')) {
+        console.warn('B48: frame input operation returned no proof or was refused');
+      }
       port.postMessage({ request, ok: true, data, documentId });
     } catch {
+      console.warn('B48: frame operation failed before reply (redaction, document or handler)');
       try { port.postMessage({ request, ok: false, documentId }); } catch { /* The background closed. */ }
     }
   };
@@ -392,6 +405,9 @@ function connectLemmaPage() {
         if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeListeners !== 'function') {
           await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
         }
+        if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeListeners !== 'function') {
+          console.warn('B48: privileged listener query unavailable for map');
+        }
         data = await lemmaPageMap.read({ ...options, frameReports: options.scope === 'element' ? [] : await collectFrameReports() });
       }
       else if (operation === 'media-info' || operation === 'media-download-proof') {
@@ -493,8 +509,16 @@ function connectLemmaPage() {
       }
       else return;
       const captureReason = operation === 'capture-end' && data === false ? lemmaPageCapture.endReason(options.id) : undefined;
+      if (operation === 'read' && !data) console.warn('B48: top map read returned no data');
+      if (operation === 'read-validate' && data !== true) console.warn('B48: map snapshot validation failed');
+      if (operation === 'capture-begin' && !data) console.warn('B48: capture begin returned no mask plan');
+      if (operation === 'capture-end' && data === false) console.warn('B48: capture end proof rejected:', captureReason);
+      if (['input-prepare', 'input-validate', 'input-hit', 'input-prove', 'input-commit', 'input-effect'].includes(operation) &&
+          (data == null || data === false || data === 'sensitive')) console.warn('B48: input proof refused:', operation);
       if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, document: location.href });
+      else console.warn('B48: native reply dropped: document hidden or port replaced');
     } catch {
+      console.warn('B48: native request handler failed before reply');
       if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: false, document: location.href });
     }
   });
@@ -678,6 +702,7 @@ function connectCompanion(retries = 8) {
     const isCapture = operation === 'begin' || operation === 'end';
     let captureFailure, captureCounters;
     const refuse = (reason, counters) => {
+      console.warn('B48: Companion capture refused:', reason);
       captureFailure = reason;
       captureCounters = counters;
       return operation === 'end' ? false : null;
@@ -708,9 +733,12 @@ function connectCompanion(retries = 8) {
       }
       if (shown && companionPort === port && document.documentElement === root && options.address === location.href) {
         postPageMessage(port, { request, data, captureFailure, captureCounters, address: location.href });
-      }
+      } else if (isCapture) console.warn('B48: Companion capture reply dropped: document or port changed');
     } catch {
-      if (isCapture) captureFailure ??= 'capture-error';
+      if (isCapture) {
+        captureFailure ??= 'capture-error';
+        console.warn('B48: Companion capture failed:', captureFailure);
+      }
       if (shown && companionPort === port) postPageMessage(port, { request, data: null, captureFailure, address: location.href });
     }
   });
