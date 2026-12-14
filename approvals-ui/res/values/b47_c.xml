@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="b47c_session_pill" />
+    <item type="id" name="b47c_session_sheet" />
+    <string name="b47c_pill_label">✦ %1$s</string>
+    <string name="b47c_minutes">%1$d min</string>
+    <string name="b47c_watching">Watching · %1$s</string>
+    <string name="b47c_ending">Ending</string>
+    <plurals name="b47c_minutes_left">
+        <item quantity="one">%d minute left</item>
+        <item quantity="other">%d minutes left</item>
+    </plurals>
+    <string name="b47c_driving_description">%1$s is driving, %2$s. Take over or stop.</string>
+    <string name="b47c_watching_description">%1$s is watching, %2$s. Take over or stop.</string>
+    <string name="b47c_drive_title">Drive session</string>
+    <string name="b47c_watch_title">Watch session</string>
+    <string name="b47c_take_over">Take over</string>
+    <string name="b47c_stop">Stop</string>
+    <string name="b47c_stop_watching">Stop watching</string>
+    <item type="id" name="b47c_setup_sheet" />
+    <item type="id" name="b47c_setup_scroll" />
+    <item type="id" name="b47c_setup_close" />
+    <item type="id" name="b47c_setup_cancel" />
+    <item type="id" name="b47c_setup_start" />
+    <string name="b47c_setup_title">Let %1$s drive</string>
+    <string name="b47c_setup_close">Close Drive setup</string>
+    <string name="b47c_setup_close_glyph">✕</string>
+    <string name="b47c_setup_cancel">Cancel</string>
+    <string name="b47c_setup_intro">Set the task and permissions for this session.</string>
+    <string name="b47c_setup_task">Task</string>
+    <string name="b47c_setup_session_type">Session type</string>
+    <string name="b47c_setup_time_limit">Time limit</string>
+    <string name="b47c_setup_history">Search browsing history</string>
+    <string name="b47c_setup_hour">60 min</string>
+</resources>
