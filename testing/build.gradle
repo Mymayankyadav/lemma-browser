@@ -41,6 +41,7 @@ sourceSets {
             'SecureFill.kt', 'SecureFillRun.kt', 'approval/**',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
             'classify/ReviewReferences.kt',
+            'keys/KeyInput.kt', 'settle/PageSettle.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
             'media/MediaSource.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
@@ -358,7 +359,20 @@ def b40Checks = [
     }
 }
 
+def b48KeyChecks = [
+    b48KeyInputTest: 'org.lemma.browser.agent.classify.KeyInputTest',
+    b48PageSettleTest: 'org.lemma.browser.agent.classify.PageSettleTest',
+].collect { taskName, fixture ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        classpath = sourceSets.agentTest.runtimeClasspath
+        mainClass.set(fixture)
+        timeout.set(Duration.ofSeconds(20))
+    }
+}
+
 tasks.named('check') {
+    dependsOn(b48KeyChecks)
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
