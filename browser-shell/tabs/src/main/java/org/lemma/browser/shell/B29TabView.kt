@@ -55,6 +55,7 @@ import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.profiles.OpenSource
 import org.lemma.browser.shell.profiles.PrivateContexts
+import org.lemma.browser.shell.profiles.ProfileLinkActions
 import org.lemma.browser.shell.profiles.ProfileLinkTarget
 import org.lemma.browser.shell.profiles.ProfileOpenRequest
 import org.lemma.browser.shell.profiles.ProfileResolution
@@ -1512,10 +1513,14 @@ class ManualTabView private constructor(
                 page.browser?.reload()
             }
         }
-        registerMenuAction(MenuIds.NewTab, { _, _ -> canOpenTab() }) { _, _ -> openNewTab() }
+        registerMenuAction(MenuIds.NewTab, { _, _ ->
+            if (privateMode) canOpenTab() else Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        }) { _, _ -> openNewTab() }
         registerMenuAction(MenuIds.NewPrivateTab, { _, _ ->
-            !privateMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        }) { _, _ -> PrivateTabsActivity.openNewTab(activity) }
+            if (privateMode) (activity as? PrivateTabsActivity)?.canOpenPersonal() == true else canOpenTab()
+        }) { _, _ ->
+            if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK) else openPersonalAddress(BLANK)
+        }
         if (history != null) {
             menuHost.clearData = { openLibrary(LibraryPage.DELETE_BROWSING_DATA) }
             registerMenuAction(MenuIds.Bookmarks) { _, _ -> openLibrary(LibraryPage.BOOKMARKS) }
@@ -1552,23 +1557,7 @@ class ManualTabView private constructor(
         answers?.let { panel -> registerMenuAction(MenuIds.PinnedAnswers) { _, _ -> panel.showPins() } }
         memories?.let { controls -> registerMenuAction(MenuIds.BrowsingMemories) { _, _ -> controls.open() } }
 
-        registerMenuAction(MenuIds.OpenLinkNewTab, { _, _ -> canOpenTab() }) { _, context ->
-            context.linkUrl?.let { openBackgroundTab(it) }
-        }
-        registerMenuAction(MenuIds.OpenLinkInGroup, { _, _ -> canOpenTab() && preferences.tabGroupsEnabled }) { page, context ->
-            val url = context.linkUrl ?: return@registerMenuAction
-            val stamp = PageStamp(page)
-            switcher.chooseLinkGroup({ stamp.isCurrent() && canOpenTab() }) { group ->
-                openBackgroundTab(url, group)
-            }
-        }
-        registerMenuAction(MenuIds.OpenLinkPrivateTab, { _, _ ->
-            if (privateMode) canOpenTab() else Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        }) { _, context ->
-            context.linkUrl?.let { url ->
-                if (privateMode) openNewTab(url, checkInitialAttachment = true) else PrivateTabsActivity.open(activity, url)
-            }
-        }
+        ProfileLinkActions.register(this, this)
         registerMenuAction(MenuIds.CopyLink) { _, context -> context.linkUrl?.let(::copyText) }
         registerMenuAction(MenuIds.CopyLinkText) { _, context -> context.linkText?.let(::copyText) }
         registerMenuAction(MenuIds.ShareLink) { _, context -> context.linkUrl?.let(::share) }
@@ -1579,9 +1568,6 @@ class ManualTabView private constructor(
             context.linkUrl?.let { downloadResource(PageStamp(page), it) }
         }
 
-        registerMenuAction(MenuIds.OpenImageNewTab, { _, _ -> canOpenTab() }) { _, context ->
-            context.imageUrl?.let { openNewTab(it, checkInitialAttachment = true) }
-        }
         registerMenuAction(MenuIds.DownloadImage, { page, context -> page.hasMenuTarget(context) && isDownloadable(context.imageUrl) }) { page, context ->
             context.imageUrl?.let { downloadResource(PageStamp(page), it, image = true) }
         }
@@ -1641,6 +1627,15 @@ class ManualTabView private constructor(
     }
 
     private fun canOpenTab() = tabs.snapshot.tabs.size + popups.size < MAX_TABS
+
+    internal fun profileLinkAvailable(kind: TabProfileKind, inGroup: Boolean): Boolean {
+        val opener = attached ?: return false
+        if (!PageStamp(opener).isCurrent()) return false
+        if (kind == opener.profile.kind) return canOpenTab() && (!inGroup || preferences.tabGroupsEnabled)
+        if (inGroup) return false
+        return if (kind == TabProfileKind.PRIVATE) Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            else (activity as? PrivateTabsActivity)?.canOpenPersonal() == true
+    }
 
     override fun openLink(url: String, inGroup: Boolean, kind: TabProfileKind, source: OpenSource) {
         val opener = attached ?: return
@@ -2337,7 +2332,7 @@ class ManualTabView private constructor(
             .filterNot { it.released }.map { it.profile }
         val decision = ProfileRules.resolve(ProfileOpenRequest(OpenSource.POPUP, opener.profile.ref, opener.profile.version), live)
         if (decision !is ProfileResolution.Open || opener.navigation.atNativeHome || opener.failure != null) {
-            showNotice(R.string.tab_open_failed)
+            showNotice(R.string.b49_popup_blocked)
             return null
         }
         if (location.isNotEmpty() && location != BLANK && webAddress(location) == null) return null
@@ -2419,7 +2414,7 @@ class ManualTabView private constructor(
 
     private fun updateToolbar() {
         val page = attached
-        val opener = page?.profile?.openerRef?.takeIf { page.tabId == null && page.showPopupOrigin }
+        val opener = page?.takeIf { it.tabId == null && it.showPopupOrigin }?.profile?.openerRef
         popupOrigin.visibility = if (opener != null && fullscreenPage == null && !pictureInPicture) VISIBLE else GONE
         if (opener != null && page != null) {
             val number = opener.removePrefix("tab-")
@@ -2431,7 +2426,7 @@ class ManualTabView private constructor(
                 if (attached === page && page.showPopupOrigin) {
                     val owner = pages.values.firstOrNull { it.profile.ref == opener && !it.released }
                     dismissPopup(page)
-                    owner?.tabId?.let(::selectFullTab)
+                    owner?.tabId?.let { selectFullTab(it) }
                 }
             }
         }
