@@ -1184,6 +1184,10 @@ const lemmaPageInput = (() => {
       return operation === 'input-editor' && active.sensitivityRefused ? 'sensitive' : null;
     }
     if (operation === 'input-validate' || operation === 'input-hit') {
+      // B48 Part E: in a frame that is the route of a gesture, the top document takes the one-frame lease from the
+      // browser's registry before it asks for the hit. A top document never takes this path.
+      if (operation === 'input-hit' && options.leased === true && window.top && window !== window.top &&
+          !active.item.frames.length) active.embeddedReady = true;
       const fresh = inspect(current, active.options);
       if (active.committed || active.gestureRevoked || !fresh?.description.eligible || fresh.proof !== active.proof) return null;
       if (!fresh.description.already && (!captureAvailable(current) || operation === 'input-hit' && !embeddedCaptureReady(active))) {

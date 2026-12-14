@@ -1809,7 +1809,9 @@ const lemmaPageMap = (() => {
           used += cost;
           stitched.push(child);
         }
-        for (const [ref, binding] of staged.bindings) frameRoutes.set(ref, binding);
+        // The route also keeps the live iframe element: input into the frame is routed through it, and the top
+        // document re-proves, at the moment of input, that this element still is that frame and still sits there.
+        for (const [ref, binding] of staged.bindings) frameRoutes.set(ref, { ...binding, node: owner.node });
       }
       map.elements = stitched;
       // Every iframe in view, so a screenshot and the fresh capture compared with it black out the same frames.
@@ -2584,7 +2586,7 @@ const lemmaPageMap = (() => {
     return { snapshot: id, ref };
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget,
-    frameRoute, frameBoxes, registerPointTarget,
+    frameRoute, frameBoxes, frameContentBox, registerPointTarget,
     viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };

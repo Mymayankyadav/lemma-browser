@@ -71,13 +71,16 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
             val view = DriveGeckoView(activity)
             lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
             browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, ::allowed, { false })
+            // A step in the frame is judged by the origin the browser itself holds for that frame (StepTarget.frameOrigin),
+            // never by the top document's page address (StepContext.page stays the top document).
             runner = StepRunner(browser, { context ->
                 if (allowed(context.page) && context.destination?.let(::allowed) != false &&
-                    (context.target == null || context.page.port == 8766)) StepPermission.Allow else StepPermission.Block
+                    (context.target == null || context.target?.frameOrigin == childOrigin)) StepPermission.Allow
+                else StepPermission.Block
             }, { context ->
                 // This synthetic fixture must never approve a child step under the top site's identity.
                 check(allowed(context.page))
-                check(context.target == null || context.page.port == 8766)
+                check(context.target == null || context.target?.frameOrigin == childOrigin)
                 CompletableFuture.completedFuture(object : GuardLease {
                     override fun finish() = CompletableFuture.completedFuture(true)
                     override fun cancel() = Unit

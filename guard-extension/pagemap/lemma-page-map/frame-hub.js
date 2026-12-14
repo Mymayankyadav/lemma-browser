@@ -10,6 +10,11 @@
 // It also counts requests in flight per tab with a non-blocking webRequest listener, for page settlement.
 function installFrameHub(api) {
   const FRAME_DEADLINE_MS = 300;
+  // A routed input operation waits for the frame's own proof work (a paint, a native fence). The step has its own
+  // 2.5 s gesture budget in the host; this bound only stops a lost reply from outliving it.
+  const INPUT_DEADLINE_MS = 3000;
+  // The only page event a frame may send up. Anything else a frame says is dropped.
+  const FRAME_EVENTS = new Set(['editor-invalidated']);
   const tabs = new Map();
   const traffic = new Map();
 
@@ -25,13 +30,13 @@ function installFrameHub(api) {
     } catch { return null; }
   }
 
-  function ask(frame, op, options) {
+  function ask(frame, op, options, deadline = FRAME_DEADLINE_MS) {
     return new Promise(resolve => {
       const request = ++frame.sequence;
       const timer = setTimeout(() => {
         frame.pending.delete(request);
         resolve(null);
-      }, FRAME_DEADLINE_MS);
+      }, deadline);
       frame.pending.set(request, reply => {
         clearTimeout(timer);
         resolve(reply);
@@ -58,6 +63,12 @@ function installFrameHub(api) {
     const frame = { port, url, origin: webOrigin(url), pending: new Map(), sequence: 0 };
     frames(tab).set(id, frame);
     port.onMessage.addListener(message => {
+      if (message?.request === undefined && FRAME_EVENTS.has(message?.event?.event) && typeof message.documentId === 'string') {
+        // A page event of a frame's gesture goes to the top document, which checks it against its live route.
+        void api.tabs.sendMessage(tab, { type: 'lemma-frame-event', frameId: id, documentId: message.documentId,
+          event: { event: message.event.event, ticket: message.event.ticket } }, { frameId: 0 }).catch(() => {});
+        return;
+      }
       const done = frame.pending.get(message?.request);
       if (!done) return;
       frame.pending.delete(message.request);
@@ -112,6 +123,23 @@ function installFrameHub(api) {
         return { frameId: id, url: frame.url, origin: frame.origin, documentId: reply?.documentId ?? null,
           reply: reply?.ok === true ? reply.data : null };
       })).then(list => ({ frames: list }));
+    }
+    if (message.type === 'lemma-frame-input') {
+      // Input into a cross-origin frame is the frame's own script's work. It is accepted only for the exact frame,
+      // origin and document the top document routed to, and the answer names the same three.
+      const frame = Number.isInteger(message.frameId) && message.frameId > 0 ? frames(tab).get(message.frameId) : null;
+      // The one operation that has no earlier map to name its frame is the focused-element prepare (a key or typing
+      // into whichever frame holds focus): it names the frame by id only, and learns the origin and document here.
+      const learning = message.operation === 'input-key-prepare' && message.origin === null && message.documentId === null;
+      if (!frame || frame.origin === null || typeof message.operation !== 'string' || !message.operation.startsWith('input-') ||
+          !learning && (frame.origin !== message.origin || typeof message.documentId !== 'string')) {
+        return Promise.resolve({ ok: false });
+      }
+      return ask(frame, 'input', { operation: message.operation, options: message.options ?? {}, documentId: message.documentId },
+        INPUT_DEADLINE_MS)
+        .then(reply => reply?.ok === true && typeof reply.documentId === 'string' &&
+          (learning || reply.documentId === message.documentId) && frames(tab).get(message.frameId) === frame
+          ? { ok: true, data: reply.data ?? null, origin: frame.origin, documentId: reply.documentId } : { ok: false });
     }
     if (message.type === 'lemma-frame-origin') {
       const frame = Number.isInteger(message.frameId) ? frames(tab).get(message.frameId) : null;

@@ -142,6 +142,26 @@ object B48PolicyCheck {
         check(policy.evaluate(StepContext(DriveStep.PointTap(shot, at), "t1", page, frameOrigin = "https://widget.example")) ==
             StepPermission.Block) { "a point in an unproven or unlisted frame is refused" }
 
+        // 5b. Input routed into a frame (Part E Done 3): a ref step, typed text, a key or focused typing on a target
+        // in a provider frame pauses with the frame's hand-off before any input; the same step on an unlisted frame
+        // is refused; the top document's own origin is not a frame.
+        val option = ElementRef("123-456-789:1", "e2")
+        val refSteps = listOf(DriveStep.Click(ref), DriveStep.Type(ref, "Pune"), DriveStep.Select(ref, option),
+            DriveStep.Check(ref, true))
+        for ((origin, prompt) in frames) {
+            for (step in refSteps) {
+                val decision = policy.evaluate(StepContext(step, "t1", page, null, target("textbox", "City", frameOrigin = origin)))
+                check(decision is StepPermission.YourTurn && decision.prompt == prompt) { "$origin ${step.kind} in a frame: $decision" }
+            }
+        }
+        for (step in refSteps) {
+            check(policy.evaluate(StepContext(step, "t1", page, null, target("textbox", "City", frameOrigin = "https://widget.example"))) ==
+                StepPermission.Block) { "${step.kind} in an unlisted frame is refused" }
+        }
+        // A frame whose origin is not a web origin the rules know is never judged by the top document's identity.
+        check(policy.evaluate(StepContext(DriveStep.Type(ref, "x"), "t1", page, null, target("textbox", "City", frameOrigin = "not an origin"))) ==
+            StepPermission.Block) { "a malformed frame origin is refused" }
+
         runnerChecks()
         println("B48 point, key, wait and typed-text policy and runner checks passed")
     }
@@ -212,6 +232,43 @@ object B48PolicyCheck {
         val refusing = Browser().apply { failPrepare = true; refusal = "not_focused" }
         val refused = runner(refusing).run(listOf(DriveStep.Key(DriveKey.ENTER))).get().single()
         check(refused.outcome == StepOutcome.BLOCKED && refused.code == "not_focused") { "the refusal code: $refused" }
+
+        // Part E Done 3 and 4: a step routed into a payment, sign-in or human-check frame pauses before any input,
+        // and nothing is performed. The same step on a frame the top document's rules allow reaches the browser.
+        val frameStep = DriveStep.Type(ref, "Pune")
+        val frameBrowser = object : DriveBrowser by Browser() {
+            val performed = mutableListOf<StepKind>()
+            var origin = "https://js.stripe.com"
+            override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> = CompletableFuture.completedFuture(
+                object : PreparedBrowserStep {
+                    override val context = StepContext(step, "t1", URI("https://shop.test/product"), null,
+                        target("textbox", "Frame city", frameOrigin = origin))
+                })
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+                performed += step.context.step.kind
+                return CompletableFuture.completedFuture(true)
+            }
+        }
+        val frameRunner = StepRunner(frameBrowser, { context ->
+            val origin = context.target?.frameOrigin
+            ProviderOrigins.handoff(origin ?: "") ?: if (origin == "https://shop.test") StepPermission.Allow else StepPermission.Block
+        }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }, {}, scheduler)
+        check(frameRunner.giveBack()) { "the frame runner must start" }
+        val paused = frameRunner.run(listOf(frameStep)).get().single()
+        check(paused.outcome != StepOutcome.APPLIED && frameBrowser.performed.isEmpty()) {
+            "a payment frame must pause before any input: $paused, performed ${frameBrowser.performed}"
+        }
+        check(frameRunner.giveBack()) { "the hand-off ends with the Owner giving back" }
+        frameBrowser.origin = "https://shop.test"
+        val allowed = frameRunner.run(listOf(frameStep)).get().single()
+        check(allowed.outcome == StepOutcome.APPLIED && frameBrowser.performed == listOf(StepKind.TYPE)) {
+            "an allowed frame reaches the browser: $allowed"
+        }
 
         // The central settle hook: changed and settled come from the browser, after the input and the guard check.
         val settling = Browser(settlement = StepSettlement(StepChanges(url = true, content = true), settled = true))

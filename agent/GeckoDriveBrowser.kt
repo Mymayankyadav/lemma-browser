@@ -1912,6 +1912,12 @@ class GeckoDriveBrowser(
     private fun parseTarget(ref: ElementRef, data: JSONObject): StepTarget? {
         val form = data.optJSONObject("form")
         val fields = form?.optJSONArray("fields")
+        // B48 Part E: a target the page-map bridge routed into a cross-origin frame carries the origin the browser
+        // itself holds for that frame. The site list, provider and hand-off rules judge it; a frame target with no
+        // such origin is never a target.
+        val frameInput = data.optBoolean("frameInput")
+        val frameOrigin = (data.opt("frameOrigin") as? String)?.takeIf { it.isNotEmpty() }
+        if (frameInput && frameOrigin == null) return null
         return StepTarget(
             ref, data.optString("role"), data.optString("name"), data.optString("type"), data.optBoolean("sensitive"),
             parseUri(form?.opt("uri") as? String ?: data.opt("destination") as? String),
@@ -1927,6 +1933,7 @@ class GeckoDriveBrowser(
             data.optBoolean("downloadTarget"),
             displayAddress = parseUri(data.opt("displayAddress") as? String),
             displaySourceOrigin = parseUri(data.opt("displaySource") as? String)?.screenedDriveOrigin(),
+            frameOrigin = frameOrigin,
         )
     }
 

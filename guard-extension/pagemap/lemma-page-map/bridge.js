@@ -85,20 +85,36 @@ async function frameOriginOf(node) {
   return typeof answer?.origin === 'string' ? answer.origin : null;
 }
 
-// A frame target in a stitched map is described by that frame's own script, through the background. The answer
-// carries the origin the browser reported, and is never a ticket: input into a cross-origin frame is not armed.
-async function describeFrameTarget(options) {
-  const route = lemmaPageMap.frameRoute(options.ref, options.snapshot);
-  if (!route) return null;
-  const answer = await lemmaFrameMaps.withinDeadline(() => browser.runtime.sendMessage({
-    type: 'lemma-frame-read', op: 'describe', frames: [route.frameId],
-    options: { ref: route.localRef, snapshot: route.snapshot },
-  }));
-  const frame = answer?.frames?.[0];
-  if (!frame || frame.origin !== route.origin || frame.documentId !== route.documentId || !frame.reply) return null;
-  return { ...frame.reply, snapshot: options.snapshot, ref: options.ref, eligible: false, frameOrigin: route.origin,
-    frameInput: false };
-}
+// B48 Part E · input into a cross-origin frame is routed by frame-input.js (see there). The browser, not the page,
+// names the frame: runtime.getFrameId for the iframe element, the background's port for its origin and document.
+// Without the module (a unit host that loads fewer scripts) no input is routed into a frame: it is refused.
+const frameInput = typeof lemmaFrameInput === 'undefined' ? null : lemmaFrameInput.create({
+  frameIdOf(node) { try { return browser.runtime.getFrameId(node); } catch { return -1; } },
+  send: message => browser.runtime.sendMessage(message),
+  map: lemmaPageMap,
+  frameMaps: typeof lemmaFrameMaps === 'undefined' ? null : lemmaFrameMaps,
+  boundary: () => document.lemmaInputBoundary,
+  paint: () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  retireLocal: () => lemmaPageInput.retire(),
+  bindWidget: async () => {
+    if (typeof exportFunction === 'function' && !globalThis.lemmaNativeWidgetBounds) {
+      await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+    }
+  },
+  widget: rect => {
+    const projected = globalThis.lemmaNativeWidgetBounds?.(...rect);
+    return projected ? JSON.parse(projected) : null;
+  },
+});
+const releaseFrameGesture = () => frameInput?.release();
+window.addEventListener('pagehide', event => { if (event.isTrusted) releaseFrameGesture(); });
+
+browser.runtime.onMessage.addListener((message, sender) => {
+  if (message?.type !== 'lemma-frame-event' || sender.id !== browser.runtime.id || sender.tab) return undefined;
+  const event = frameInput?.accept(message);
+  if (event && shown && lemmaNativePort) postPageMessage(lemmaNativePort, { ...event, document: location.href });
+  return undefined;
+});
 
 function contentDigest() {
   // A 32-bit FNV-1a of the visible text and the element count: enough to tell that content changed, and nothing
@@ -128,6 +144,44 @@ async function settleSample() {
 
 let lemmaFrameDocument;
 
+// B48 Part E · input into this frame, asked for by the top document through the background. The frame's own page-input
+// state machine runs here, in this document: it proves the target, arms this document's input boundary and the
+// native release fence of this window's own actor, and answers. The top document never touches this document's nodes.
+const FRAME_INPUT_OPERATIONS = new Set(['input-prepare', 'input-validate', 'input-hit', 'input-clear', 'input-screen',
+  'input-confirm-choice', 'input-editor', 'input-prove', 'input-commit', 'input-effect', 'input-key-prepare',
+  'input-key-verify', 'input-key-arm']);
+
+async function answerFrameInput(operation, options, port, documentId) {
+  if (typeof operation !== 'string' || !FRAME_INPUT_OPERATIONS.has(operation) || !options || typeof options !== 'object') return null;
+  if (typeof exportFunction === 'function' && (operation === 'input-prepare' || operation === 'input-key-prepare') &&
+      (!globalThis.lemmaNativeInputFence || !globalThis.lemmaNativeEditor)) {
+    // The actor child of THIS window binds on this frame's own request, named by the frame id the browser gives it.
+    await browser.runtime.sendMessage({ type: 'lemma-bind-native-editor' }).catch(() => false);
+  }
+  if (operation === 'input-prepare') {
+    // A frame inside this frame has no independent origin proof here: only a direct control is routed.
+    const item = lemmaPageMap.currentTarget(options.ref, options.snapshot);
+    if (!item || item.frames.length) return null;
+  }
+  // A held request is the top document's: a frame step never carries one.
+  const clean = { ...options, requestClick: false };
+  const notify = event => {
+    if (event?.event === 'editor-invalidated') {
+      try { port.postMessage({ event: { event: event.event, ticket: event.ticket }, documentId }); } catch { /* closed */ }
+    }
+  };
+  if (operation === 'input-key-prepare') {
+    const data = lemmaPageInput.handle(operation, clean, notify);
+    return data && data.frameNode == null ? data : null;
+  }
+  if (operation === 'input-validate') {
+    const data = lemmaPageInput.handle('input-validate', clean, notify);
+    // The paint after the embedded hit-test surfaces were disabled is the top document's to wait for (below).
+    return data ?? null;
+  }
+  return lemmaPageInput.handle(operation, clean, notify);
+}
+
 // Sub-frames never open the native page-map port. They answer only their own authenticated extension port.
 function connectFrame() {
   let link = null;
@@ -145,6 +199,11 @@ function connectFrame() {
       if (op === 'read') data = await lemmaPageMap.read({ scope: 'viewport', screenshotMarks: true });
       else if (op === 'describe') data = lemmaPageInput.handle('input-frame-describe', options);
       else if (op === 'settle') data = lemmaPageSettle.sample();
+      else if (op === 'input') {
+        // The top named a document. A frame that has since navigated is another document and does nothing.
+        if (options?.documentId !== null && options?.documentId !== documentId) throw new Error('stale-document');
+        data = await answerFrameInput(options?.operation, options?.options, port, documentId);
+      }
       port.postMessage({ request, ok: true, data, documentId });
     } catch {
       try { port.postMessage({ request, ok: false, documentId }); } catch { /* The background closed. */ }
@@ -347,7 +406,10 @@ function connectLemmaPage() {
       else if (operation === 'settle-sample') data = await settleSample();
       else if (operation === 'settle-stop') { lemmaPageSettle.stop(); data = true; }
       else if (operation === 'input-prepare' && lemmaPageMap.frameRoute?.(options.ref, options.snapshot)) {
-        data = await describeFrameTarget(options);
+        data = frameInput ? await frameInput.prepare(options) : null;
+      }
+      else if (operation.startsWith('input-') && frameInput?.owns(operation, options)) {
+        data = await frameInput.operate(operation, options);
       }
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
@@ -377,6 +439,8 @@ function connectLemmaPage() {
         }
         if (!data) forgetRequestHold(hold);
       } else if (operation.startsWith('input-')) {
+        // Any other target ends a frame's gesture: one gesture at a time, in one document.
+        if (['input-prepare', 'input-point-prepare', 'input-key-prepare'].includes(operation)) releaseFrameGesture();
         const hold = requestHold;
         if (typeof exportFunction === 'function' &&
             (!globalThis.lemmaNativeWidgetBounds || !globalThis.lemmaNativeInputFence) &&
@@ -400,6 +464,11 @@ function connectLemmaPage() {
               .catch(() => {});
           } else postPageMessage(port, { ...event, document: location.href });
         });
+        if (operation === 'input-key-prepare' && data?.frameNode) {
+          // The focus is inside a cross-origin frame: that frame's own script proves the focused element and answers.
+          const routed = data.code === 'unreadable_frame' && frameInput ? await frameInput.prepareFocused(data.frameNode, options) : null;
+          if (routed) data = routed;
+        }
         if ((operation === 'input-point-prepare' || operation === 'input-key-prepare') && data?.frameNode) {
           // The point or the focus is in a cross-origin frame. Say which origin the browser itself holds there.
           data = { ...(data.code ? { code: data.code } : { unresolved: true }), frameOrigin: await frameOriginOf(data.frameNode) };

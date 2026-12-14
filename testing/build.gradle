@@ -508,7 +508,8 @@ def registerB40ScreenshotFixture = {
         'org.lemma.browser.sample.B40SurfaceScreenshotTest',
         'org.lemma.browser.sample.B48PointSurfaceScreenshotTest',
         'org.lemma.browser.sample.B48ScreenshotCoverTest',
-        'org.lemma.browser.sample.B48HardSitesTest'].findAll().join(',')
+        'org.lemma.browser.sample.B48HardSitesTest',
+        'org.lemma.browser.sample.B48FramesFixture'].findAll().join(',')
     def connected = sampleProject.tasks.named('connectedDebugAndroidTest')
     if (!selector.isPresent()) {
         connected.configure { task -> task.testData.get().instrumentationRunnerArguments.put('class', classes) }
@@ -528,6 +529,7 @@ def registerB40ScreenshotFixture = {
                     'org.lemma.browser.sample.B48PointSurfaceScreenshotTest',
                     'org.lemma.browser.sample.B48ScreenshotCoverTest',
                     'org.lemma.browser.sample.B48HardSitesTest',
+                    'org.lemma.browser.sample.B48FramesFixture',
                 ]): 'The default device run is missing a required fixture class'
             }
         }

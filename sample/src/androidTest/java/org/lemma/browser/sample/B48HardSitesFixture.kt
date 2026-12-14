@@ -83,6 +83,9 @@ internal object B48HardSitesFixture {
                     val provider = frame?.let(ProviderOrigins::handoff)
                     when {
                         provider != null -> provider
+                        // A frame is judged by its own origin. This seat lists none: input into any other cross-origin
+                        // frame is the Owner's to allow (Part E's positive case is B48FramesFixture).
+                        frame != null -> StepPermission.Block
                         context.target?.sensitive == true ->
                             StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
                         else -> StepPermission.Allow
@@ -398,7 +401,7 @@ internal object B48HardSitesFixture {
     // ------------------------------------------------------------------------------------- the second origin
 
     /** Device-only HTTP server, bound to loopback, serving one inert synthetic frame. */
-    private class FramePage(port: Int, html: String) : AutoCloseable {
+    internal class FramePage(port: Int, html: String) : AutoCloseable {
         private val server = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
         private val body = html.toByteArray(Charsets.UTF_8)
         private val worker = Thread {
