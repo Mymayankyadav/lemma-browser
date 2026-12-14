@@ -109,7 +109,7 @@ internal enum class V12Icon(val resource: Int) {
 }
 
 /** B46D: one row at the selected edge, for both phone and tablet. */
-internal enum class V12Slot { CLOSE, TITLE, SITE, BACK, FORWARD, RELOAD, OMNIBOX, TABS, ASK, MENU }
+internal enum class V12Slot { CLOSE, TITLE, SITE, BACK, FORWARD, RELOAD, OMNIBOX, TABS, PROFILE, ASK, MENU }
 
 internal data class V12ChromeLayout(
     val focusBar: List<V12Slot>,
@@ -121,7 +121,7 @@ internal data class V12ChromeLayout(
         @Suppress("UNUSED_PARAMETER")
         fun of(wide: Boolean, addressAtTop: Boolean): V12ChromeLayout = V12ChromeLayout(
             focusBar = emptyList(),
-            browserRow = listOf(V12Slot.CLOSE, V12Slot.OMNIBOX, V12Slot.ASK, V12Slot.TABS, V12Slot.MENU),
+            browserRow = listOf(V12Slot.CLOSE, V12Slot.OMNIBOX, V12Slot.PROFILE, V12Slot.ASK, V12Slot.TABS, V12Slot.MENU),
             omniboxAtTop = addressAtTop,
             band = emptyList(),
         )
