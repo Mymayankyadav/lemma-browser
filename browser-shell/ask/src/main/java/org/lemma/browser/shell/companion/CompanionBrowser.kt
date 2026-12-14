@@ -9,6 +9,7 @@ import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -16,6 +17,7 @@ import android.os.Looper
 import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -83,6 +85,7 @@ class CompanionBrowser private constructor(
     private val ruleEngine = RuleEngine(RuleDefaults.bundled())
     private val access = CompanionAccess(ruleEngine::requestable, host.askOffForSite)
     private val v12Look = BrowserChromePreferences(activity).v12Look
+    private val composerV12 get() = BrowserChromePreferences(activity).v12Look
     private val pins = PinnedAnswers(activity.applicationContext)
     private val handOffs = CompanionHandOffStore(activity.applicationContext)
     private val pinningHandOffs = mutableSetOf<PendingHandOff>()
@@ -90,6 +93,8 @@ class CompanionBrowser private constructor(
     private val threads = mutableMapOf<String, CompanionThread>()
     private val localDrafts = CompanionDrafts(host.transport?.let { CompanionSender(it, main, Instant::now) })
     private val chips get() = localDrafts.chips
+    // Display-only names, never part of a capture or the wire payload.
+    private val chipNames = mutableMapOf<CompanionChip, String>()
     private var groupSelection: String? = null
     private var groupsByTab: Map<String, String> = emptyMap()
     private var tab: CompanionTab? = null
@@ -101,6 +106,7 @@ class CompanionBrowser private constructor(
     private var overlay: View? = null
     private var chooser: Dialog? = null
     private var backRegistration: AutoCloseable? = null
+    private var consumeKeyboardTap = false
     private var picking = false
     private val expanded get() = localDrafts.open
     private var ownerVisible = true
@@ -143,6 +149,10 @@ class CompanionBrowser private constructor(
         override fun stop() { tab?.group?.let(::stopGroup); refreshHeader() }
         override fun keep() = keepHere()
         override fun addContext() = chooseChip()
+        override fun keyboardVisible() = imeVisible()
+        override fun dismissIme() = dismissKeyboard()
+        override fun voiceAvailable() = companionSpeechAvailable(activity)
+        override fun voice() = speakDraft()
         override fun dismissChip(chip: CompanionChip) {
             localDrafts.remove(chip)
             panelChips()
@@ -335,6 +345,7 @@ class CompanionBrowser private constructor(
         pageMarks?.cancelDrawing()
         syncPage(refreshGroups = true)
         val current = tab
+        if (composerV12 && gecko?.session?.settings?.usePrivateMode == true) return
         val newlyOpened = !expanded
         if (current != null && question.isNotBlank() && access.refusal(current) == null) {
             thread(current).draft = question.trim().limitCharacters(QUESTION_LIMIT)
@@ -354,6 +365,12 @@ class CompanionBrowser private constructor(
     fun hide(): Boolean {
         if (!expanded) return false
         pageMarks?.cancelDrawing()
+        // Ordinary text belongs to the group thread, not the transient capture sheet.
+        // An imported photo and its caption remain a single discardable hand-off draft.
+        if (composerV12 && !localDrafts.handOff && alternate == null) {
+            tab?.let { thread(it).draft = panel.input().text.toString() }
+        }
+        if (composerV12) dismissKeyboard()
         finishAlternate()
         localDrafts.closeSheet()
         unregisterBack()
@@ -365,12 +382,17 @@ class CompanionBrowser private constructor(
         removeOverlay()
         chooser?.dismiss()
         dismissKeyboard()
+        if (isFocusableInTouchMode) isFocusableInTouchMode = false
         layoutPanel()
         return true
     }
 
     /** Handles Back before the browser host closes, including the native picker. */
     fun back(): Boolean {
+        if (composerV12 && expanded && imeVisible()) {
+            dismissKeyboard()
+            return true
+        }
         if (pageMarks?.drawing == true) {
             pageMarks?.cancelDrawing()
             return true
@@ -379,7 +401,33 @@ class CompanionBrowser private constructor(
             finishPicking()
             return true
         }
+        if (composerV12 && expanded && !side && access.refusal(tab) == null && sheetHeight != SheetHeight.PEEK) {
+            changeHeight(if (sheetHeight == SheetHeight.FULL) SheetHeight.HALF else SheetHeight.PEEK)
+            return true
+        }
         return hide()
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (composerV12 && expanded && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            consumeKeyboardTap = false
+            val field = panel.input()
+            if (field.hasFocus() && imeVisible()) {
+                val bounds = Rect()
+                if (!field.getGlobalVisibleRect(bounds) || !bounds.contains(event.rawX.toInt(), event.rawY.toInt())) {
+                    // The first outside tap is solely a keyboard dismissal, even on a sheet control.
+                    consumeKeyboardTap = true
+                    dismissKeyboard()
+                }
+            }
+        }
+        if (consumeKeyboardTap) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                consumeKeyboardTap = false
+            }
+            return true
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -556,7 +604,8 @@ class CompanionBrowser private constructor(
     private fun askFromMenu(request: MenuAskRequest) {
         val context = request.context
         if (!openFrom(context, when (request.intent) {
-                MenuAskIntent.ASK -> ""
+                MenuAskIntent.ASK -> if (composerV12 && context.target == MenuTarget.SELECTION &&
+                    !context.quote.isNullOrBlank()) activity.getString(R.string.b47d_selection_question) else ""
                 MenuAskIntent.EXPLAIN -> activity.getString(R.string.companion_explain)
                 MenuAskIntent.DEFINE -> activity.getString(R.string.companion_define)
             }, defaultContext = context.target == MenuTarget.PAGE)
@@ -584,33 +633,97 @@ class CompanionBrowser private constructor(
     private fun chooseChip() {
         if (!canCompose() || preparing) return
         val page = tab ?: return
-        if (access.captureRefusal(page) != null) return
+        if (!composerV12 && access.captureRefusal(page) != null) return
         if (sheetHeight == SheetHeight.PEEK) changeHeight(SheetHeight.HALF)
+        if (composerV12) {
+            showAddMenu(page)
+            return
+        }
         val choices = CompanionChip.entries.filter { it != CompanionChip.VISIBLE_TEXT }
         choose(activity.getString(R.string.companion_attachment), choices.map { activity.getString(it.label()) },
-            icons = choices.map { it.v12Icon() }) { index ->
-            when (choices[index]) {
-                CompanionChip.SELECTION -> {
-                    selection?.takeIf { it.first == page }?.second?.let { putChip(CompanionChip.SELECTION, listOf(it)) }
-                        ?: prepare(page, CompanionChip.SELECTION, CaptureRequest.Selection())
-                }
-                CompanionChip.ELEMENT, CompanionChip.IMAGE, CompanionChip.VIDEO_MOMENT -> chooseElement(choices[index])
-                CompanionChip.AREA -> chooseArea()
-                CompanionChip.DRAWING -> drawOnPage()
-                CompanionChip.WHOLE_PAGE -> prepare(page, CompanionChip.WHOLE_PAGE, CaptureRequest.Page())
-                CompanionChip.FILE -> chooseFile(page)
-                CompanionChip.ANOTHER_TAB -> chooseOtherTab(page)
-                CompanionChip.VISIBLE_TEXT -> Unit
+            icons = choices.map { it.v12Icon() }) { index -> chooseChip(page, choices[index]) }
+    }
+
+    private fun chooseChip(page: CompanionTab, chip: CompanionChip) {
+        if (composerV12 && (!canCompose() || page != tab || access.captureRefusal(page) != null)) return
+        when (chip) {
+            CompanionChip.SELECTION -> {
+                selection?.takeIf { it.first == page }?.second?.let { putChip(CompanionChip.SELECTION, listOf(it)) }
+                    ?: prepare(page, CompanionChip.SELECTION, CaptureRequest.Selection())
             }
+            CompanionChip.ELEMENT, CompanionChip.IMAGE, CompanionChip.VIDEO_MOMENT -> chooseElement(chip)
+            CompanionChip.AREA -> chooseArea()
+            CompanionChip.DRAWING -> drawOnPage()
+            CompanionChip.WHOLE_PAGE -> prepare(page, CompanionChip.WHOLE_PAGE, CaptureRequest.Page())
+            CompanionChip.FILE -> chooseFile(page)
+            CompanionChip.ANOTHER_TAB -> chooseOtherTab(page)
+            CompanionChip.VISIBLE_TEXT -> Unit
         }
     }
 
+    private fun showAddMenu(page: CompanionTab) {
+        dismissKeyboard()
+        val source = bridge(page)
+        val stamp = generation
+        preparing = true
+        panelDraft()
+        val available: CompletableFuture<List<CompanionChip>> = if (access.captureRefusal(page) == null) {
+            probeCompanionAddItems(source, page, pageMarks != null, otherTabChoices(page).isNotEmpty(), host.pickFile != null)
+        } else CompletableFuture.completedFuture(emptyList())
+        available.whenCompleteAsync({ offered, failure ->
+            if (closed || generation != stamp || page != tab || !expanded) return@whenCompleteAsync
+            preparing = false
+            panelDraft()
+            if (!canCompose() || !ownerCanListen() || !composerV12) return@whenCompleteAsync
+            if (failure != null) return@whenCompleteAsync status(R.string.companion_pick_failed)
+            val tasks = runCatching { host.askClaudeTo?.invoke().orEmpty() }.getOrDefault(emptyList())
+            val safeItems = if (access.captureRefusal(page) == null) offered else emptyList()
+            if (safeItems.isEmpty() && tasks.isEmpty()) return@whenCompleteAsync status(R.string.companion_pick_failed)
+            chooser?.dismiss()
+            val dialog = companionAddMenu(activity, safeItems, tasks, onChip = { chip ->
+                syncPage(refreshGroups = true)
+                if (generation == stamp && ownerCanListen()) chooseChip(page, chip)
+            }, onTask = { task ->
+                syncPage(refreshGroups = true)
+                if (generation == stamp && page == tab && composerV12 && canCompose() && ownerCanListen()) {
+                    // The host supplies and enforces the task's own availability and approval gates.
+                    task.run()
+                }
+            })
+            dialog.setOnDismissListener { if (chooser === dialog) chooser = null }
+            chooser = dialog
+            dialog.show()
+        }, main)
+    }
+
+    private fun speakDraft() {
+        val page = tab ?: return
+        if (!composerV12 || !canCompose() || !ownerCanListen()) return
+        val stamp = generation
+        dismissKeyboard()
+        launchCompanionSpeech(activity) { words ->
+            syncPage()
+            if (closed || !expanded || stamp != generation || page != tab || !canCompose()) return@launchCompanionSpeech
+            val before = thread(page).draft
+            thread(page).draft = (if (before.isBlank()) words else "$before $words").limitCharacters(QUESTION_LIMIT)
+            panelDraft()
+        }
+    }
+
+    private fun otherTabChoices(current: CompanionTab): List<CompanionTab> = if (composerV12) {
+        companionOtherTabs(current, personalTabs()) { access.captureRefusal(it) == null }
+    } else personalTabs().filter { it.id != current.id && access.captureRefusal(it) == null }
+
     private fun chooseOtherTab(current: CompanionTab) {
-        val candidates = personalTabs().filter { it.id != current.id && access.captureRefusal(it) == null }
+        val candidates = otherTabChoices(current)
         if (candidates.isEmpty()) return status(R.string.companion_pick_failed)
         choose(activity.getString(R.string.companion_tab), candidates.map { it.title.ifBlank { it.address } }) { index ->
             val choice = candidates[index]
-            val loaded = sessions.values.mapNotNull(Session::tab).firstOrNull { it.id == choice.id && it.address == choice.address }
+            if (composerV12 && (current != tab || !canCompose() || access.captureRefusal(current) != null ||
+                    otherTabChoices(current).none { it.id == choice.id && it.address == choice.address })) return@choose
+            val loaded = sessions.values.mapNotNull(Session::tab).firstOrNull {
+                it.id == choice.id && it.address == choice.address && (!composerV12 || it.group == current.group)
+            }
             if (loaded != null) prepare(loaded, CompanionChip.ANOTHER_TAB, CaptureRequest.Page())
             else loadOtherTab(current, choice.id)
         }
@@ -651,7 +764,9 @@ class CompanionBrowser private constructor(
             if (alternate !== read || closed) return
             val source = gecko?.session?.let(sessions::get)?.takeIf { it.tab?.id == target }
             val page = source?.tab
-            val refused = page?.let { access.captureRefusal(it) }
+            val refused = page?.let {
+                if (composerV12 && it.group != origin.group) CaptureRefusal.UNAVAILABLE else access.captureRefusal(it)
+            }
             if (refused != null) {
                 finishAlternate()
                 status(CaptureRefused(refused), R.string.companion_pick_failed)
@@ -668,8 +783,11 @@ class CompanionBrowser private constructor(
                         return@whenCompleteAsync
                     }
                     finishAlternate()
-                    if (failure != null || tab != origin) status(failure, R.string.companion_pick_failed)
-                    else putChip(CompanionChip.ANOTHER_TAB, listOf(draft))
+                    if (failure != null || tab != origin || (composerV12 &&
+                            (access.captureRefusal(origin) != null || draft.page.group != origin.group ||
+                                otherTabChoices(origin).none { it.id == draft.page.id && it.address == draft.page.address }))) {
+                        status(failure, R.string.companion_pick_failed)
+                    } else putChip(CompanionChip.ANOTHER_TAB, listOf(draft))
                 }, main)
             }
         }
@@ -732,7 +850,7 @@ class CompanionBrowser private constructor(
                 CompanionChip.VIDEO_MOMENT -> CaptureRequest.Video(entry.id)
                 else -> CaptureRequest.Element(entry.id)
             }
-            prepare(page, chip, request)
+            prepare(page, chip, request, displayName = entry.name.takeIf { composerV12 })
         }
         beginPicking()
         val request = generation
@@ -769,7 +887,8 @@ class CompanionBrowser private constructor(
         }))
     }
 
-    private fun prepare(page: CompanionTab, chip: CompanionChip, request: CaptureRequest, quiet: Boolean = false) {
+    private fun prepare(page: CompanionTab, chip: CompanionChip, request: CaptureRequest, quiet: Boolean = false,
+                        displayName: String? = null) {
         val current = tab ?: return
         val refusal = access.captureRefusal(current) ?: access.captureRefusal(page)
         if (refusal != null) {
@@ -788,13 +907,18 @@ class CompanionBrowser private constructor(
             if (failure != null || access.captureRefusal(page) != null) {
                 if (quiet) panelDraft()
                 else if (failure == null) status(failure, R.string.companion_pick_failed)
-                else prepareFailed(failure, chip, page) { prepare(page, chip, request) }
+                else prepareFailed(failure, chip, page) { prepare(page, chip, request, displayName = displayName) }
+                return@whenCompleteAsync
+            }
+            if (composerV12 && chip == CompanionChip.ANOTHER_TAB &&
+                otherTabChoices(current).none { it.id == page.id && it.address == page.address }) {
+                status(R.string.companion_pick_failed)
                 return@whenCompleteAsync
             }
             if (chip == CompanionChip.SELECTION) {
                 selection = page to draft
             }
-            putChip(chip, listOf(draft))
+            putChip(chip, listOf(draft), displayName)
         }, main)
     }
 
@@ -830,13 +954,15 @@ class CompanionBrowser private constructor(
         panelDraft()
     }
 
-    private fun putChip(chip: CompanionChip, drafts: List<CaptureDraft>) {
+    private fun putChip(chip: CompanionChip, drafts: List<CaptureDraft>, displayName: String? = null) {
         if (drafts.any { draft -> access.captureRefusal(draft.page) != null || CompanionWire.captureUrl(draft.kind, draft.safeUrl) == null
             }
         ) return status(R.string.companion_pick_failed)
         if (!localDrafts.stage(chip, drafts)) {
             status(R.string.companion_limits)
         } else {
+            chipNames.remove(chip)
+            if (composerV12 && displayName != null) chipNames[chip] = displayName
             panelChips()
             status(null)
         }
@@ -845,11 +971,17 @@ class CompanionBrowser private constructor(
     private fun canCompose(): Boolean =
         expanded && !closed && !sending && !preparing && access.refusal(tab) == null
 
+    private fun otherTabChipsAllowed(page: CompanionTab): Boolean = !composerV12 ||
+        chips[CompanionChip.ANOTHER_TAB].orEmpty().all { draft ->
+            draft.page.group == page.group && otherTabChoices(page).any { it.id == draft.page.id && it.address == draft.page.address }
+        }
+
     private fun sendQuestion() {
         syncPage(refreshGroups = true)
         val page = tab ?: return
         if (access.refusal(page) != null) return refreshHeader()
         if (!canCompose() || !ownerCanListen()) return
+        if (!otherTabChipsAllowed(page)) return status(R.string.companion_pick_failed)
         if (sheetHeight == SheetHeight.PEEK && chips.isNotEmpty()) {
             changeHeight(SheetHeight.HALF)
             return
@@ -872,7 +1004,7 @@ class CompanionBrowser private constructor(
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
                 tab == page && ownerCanListen() && access.refusal(page) == null &&
                 (tabs == null || tabs == turnTabs(page, personalTabs(), access)) &&
-                drafts == chips.values.flatten() && drafts.all { draft ->
+                otherTabChipsAllowed(page) && drafts == chips.values.flatten() && drafts.all { draft ->
                     access.captureRefusal(draft.page) == null && bridge(draft.page) != null
                 } && (attached == null ||
                     (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == attached)
@@ -953,6 +1085,7 @@ class CompanionBrowser private constructor(
         label.whenCompleteAsync({ source, _ ->
             if (closed || stamp != generation || topic != thread.topic) return@whenCompleteAsync
             sending = false
+            if (composerV12 && !otherTabChipsAllowed(page)) return@whenCompleteAsync status(R.string.companion_pick_failed)
             val prompt = handoffPrompt(question, PageLabel(source?.url ?: page.address, source?.title ?: page.title), drafts)
             val outcome = openHandoff(prompt, host.openChat, { link ->
                 activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(link))
@@ -1375,18 +1508,27 @@ class CompanionBrowser private constructor(
         val compact = !side && access.refusal(tab) != null
         val available = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val fullHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val availableHeight = (fullHeight - insetTop - insetBottom).coerceAtLeast(1)
+        // adjustResize may already have moved the wrapper above the keyboard. Only subtract the part
+        // still overlapping it, rather than applying the full IME inset a second time.
+        val keyboard = composerV12 && imeVisible()
+        val bottom = if (keyboard && isLaidOut) {
+            val visible = Rect()
+            getWindowVisibleDisplayFrame(visible)
+            val position = IntArray(2).also(::getLocationOnScreen)
+            if (visible.isEmpty) insetBottom else (position[1] + fullHeight - visible.bottom).coerceIn(0, fullHeight)
+        } else insetBottom
+        val availableHeight = (fullHeight - insetTop - bottom).coerceAtLeast(1)
         val dock = activity.dp(sideWidth).coerceAtMost((available - activity.dp(96)).coerceAtLeast(activity.dp(240)))
         val params = if (side) LayoutParams(dock, LayoutParams.MATCH_PARENT, Gravity.END) else {
             val size = if (compact) LayoutParams.WRAP_CONTENT else when (sheetHeight) {
-                SheetHeight.PEEK -> activity.dp(88)
-                SheetHeight.HALF -> (availableHeight * 0.54f).toInt().coerceAtLeast(activity.dp(180))
+                SheetHeight.PEEK -> activity.dp(if (composerV12) 128 else 88)
+                SheetHeight.HALF -> if (keyboard) availableHeight else (availableHeight * 0.54f).toInt().coerceAtLeast(activity.dp(180))
                 SheetHeight.FULL -> availableHeight
             }
             LayoutParams(LayoutParams.MATCH_PARENT, if (compact) size else size.coerceAtMost(availableHeight), Gravity.BOTTOM)
         }
         params.topMargin = if (side) insetTop else 0
-        params.bottomMargin = insetBottom
+        params.bottomMargin = bottom
         params.marginEnd = if (side) insetEnd else 0
         val previous = panel.layoutParams as LayoutParams
         if (previous.width != params.width || previous.height != params.height || previous.gravity != params.gravity ||
@@ -1421,7 +1563,10 @@ class CompanionBrowser private constructor(
         panel.messages(messages, host.makeCard != null || browser.menuHost.makeCard != null, host.saveToNotes != null)
     }
 
-    private fun panelChips() { panel.chips(chips, previewPhotos = localDrafts.handOff) }
+    private fun panelChips() {
+        chipNames.keys.retainAll(chips.keys)
+        panel.chips(chips, previewPhotos = localDrafts.handOff, displayNames = if (composerV12) chipNames else emptyMap())
+    }
     private fun panelDraft() {
         panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing, preserveWhitespace = localDrafts.handOff)
     }
@@ -1462,7 +1607,25 @@ class CompanionBrowser private constructor(
             unavailable = askUnavailable(refusal))
     }
 
+    private fun imeVisible(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+        }
+        val frame = Rect()
+        getWindowVisibleDisplayFrame(frame)
+        return rootView.height - frame.height() > activity.dp(100)
+    }
+
     private fun dismissKeyboard() {
+        if (composerV12 && expanded) {
+            val input = panel.input()
+            val token = activity.currentFocus?.windowToken ?: input.windowToken ?: windowToken
+            if (token != null) activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
+            isFocusableInTouchMode = true
+            requestFocus()
+            input.clearFocus()
+            return
+        }
         val current = activity.currentFocus ?: return
         activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(current.windowToken, 0)
         if (current === address || current === panel.input()) current.clearFocus()
