@@ -595,7 +595,11 @@ class ManualTabView private constructor(
         menuHost.backToWorkspace = { leaveBrowser() }
         registerMenuActions()
         answers?.statusChanged = omnibox::showAskStatus
-        answers?.askFromPins = { showOmnibox(forAsk = true) }
+        answers?.askFromPins = {
+            if (chromePreferences.v12Look) {
+                if (!closed && !privateMode) findViewById<View>(R.id.browser_ask)?.companionEntry?.open?.invoke("")
+            } else showOmnibox(forAsk = true)
+        }
         orientation = VERTICAL
         isSaveFromParentEnabled = false
         isFocusableInTouchMode = true
