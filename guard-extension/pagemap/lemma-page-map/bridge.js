@@ -347,7 +347,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
 });
 
 function connectLemmaPage() {
-  if (!shown || lemmaNativePort) return;
+  // This also runs on a persisted pageshow and on the reconnect timer. Neither may open a native port in a child frame.
+  if (!isTopFrame || !shown || lemmaNativePort) return;
   const port = browser.runtime.connectNative('lemma.page_map');
   lemmaNativePort = port;
   const refreshOrigin = () => {
