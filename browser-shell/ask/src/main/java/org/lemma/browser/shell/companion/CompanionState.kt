@@ -198,10 +198,33 @@ data class CompanionLink(
     }
 }
 
+data class CompanionAsk(
+    val id: String,
+    val question: String,
+    val choices: List<String>,
+    val allowText: Boolean,
+    val expiresAt: Instant,
+) {
+    fun expired(now: Instant): Boolean = now >= expiresAt
+
+    internal fun accepts(reply: String, now: Instant): Boolean =
+        !expired(now) && validQuestion(reply) && (allowText || reply in choices)
+
+    internal companion object {
+        fun validated(id: String, question: String, choices: List<String>, allowText: Boolean,
+                      expiresAt: Instant): CompanionAsk? =
+            CompanionAsk(id, question, choices, allowText, expiresAt).takeIf {
+                CompanionWire.validTabRef(id) && validQuestion(question) &&
+                    choices.size <= 3 && choices.all(::validQuestion)
+            }
+    }
+}
+
 data class CompanionSay @JvmOverloads constructor(
     val text: String,
     val references: List<CompanionReference>,
     val links: List<CompanionLink> = emptyList(),
+    val ask: CompanionAsk? = null,
 )
 
 internal data class CompanionMessage(
@@ -211,12 +234,17 @@ internal data class CompanionMessage(
     val chips: List<CompanionChip> = emptyList(),
     val referenceSources: Map<String, CompanionTab> = emptyMap(),
     val pinPage: CompanionTab? = null,
+    val linkTabs: List<CompanionTab> = emptyList(),
+    val askAttachment: CompanionAttachment? = null,
+    val drawingPreview: ByteArray? = null,
+    val attachmentLabels: Map<CompanionChip, String> = emptyMap(),
 )
 
 internal data class CompanionAnswerRoute(
     val topic: Long,
     val page: CompanionTab,
     val sources: Map<String, CompanionTab>,
+    val tabs: List<CompanionTab> = emptyList(),
 ) {
     fun from(drafts: List<CaptureDraft>): CompanionAnswerRoute {
         val additions = drafts.flatMap { draft -> draft.elementIds.map { it to draft.page } }
@@ -237,6 +265,12 @@ internal class CompanionThread {
     var draftRevision = 0L
         private set
     var liveReply: CompanionAnswerRoute? = null
+    val answeredAsks = mutableSetOf<String>()
+    val answeringAsks = mutableSetOf<String>()
+
+    fun pendingAsk(now: Instant): CompanionMessage? = messages.lastOrNull { message ->
+        message.answer?.ask?.let { !it.expired(now) && it.id !in answeredAsks } == true
+    }
     private val turns = mutableMapOf<String, CompanionAnswerRoute>()
     val pendingLaunches = mutableMapOf<CompanionTab, CompanionWire.Turn>()
     var attachOffer: CompanionAttachOffer? = null
@@ -246,12 +280,19 @@ internal class CompanionThread {
         messages.clear()
         pendingLaunches.clear()
         liveReply = null
+        answeredAsks.clear()
+        answeringAsks.clear()
         draft = ""
         topic++
     }
 
-    fun receive(answer: CompanionSay, route: CompanionAnswerRoute, pinPage: CompanionTab? = null) {
-        messages.add(CompanionMessage(answer = answer, page = route.page, referenceSources = route.sources, pinPage = pinPage))
+    fun receive(answer: CompanionSay, route: CompanionAnswerRoute, pinPage: CompanionTab? = null,
+                askAttachment: CompanionAttachment? = null) {
+        val ask = answer.ask
+        // A relay replay must not create a second card or bind an old question to a new attachment.
+        if (ask != null && messages.any { it.answer?.ask?.id == ask.id }) return
+        messages.add(CompanionMessage(answer = answer, page = route.page, referenceSources = route.sources,
+            pinPage = pinPage, linkTabs = route.tabs, askAttachment = askAttachment))
     }
 
     fun rememberHandOff(code: String, route: CompanionAnswerRoute) {

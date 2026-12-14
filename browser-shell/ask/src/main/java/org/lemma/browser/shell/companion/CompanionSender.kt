@@ -31,6 +31,7 @@ internal class CompanionSender(
         val id: UUID,
         val label: PageLabel,
         val tabs: List<CompanionTurnTab>?,
+        val answerTo: String?,
     )
 
     private var retry: Pending? = null
@@ -65,6 +66,34 @@ internal class CompanionSender(
         onCapturesSent: ((List<SentCapture>) -> Unit)?,
         tabs: List<CompanionTurnTab>?,
         stillAllowed: () -> Boolean,
+    ): CompletionStage<SendResult> = sendInternal(page, question, drafts, attachment, pageLabel,
+        onCapturesSent, tabs, null, stillAllowed)
+
+    /** A reply is never a hand-off or a capture; expiry is checked before authorization and before append. */
+    fun answer(
+        page: CompanionTab, ask: CompanionAsk, reply: String, attachment: CompanionAttachment,
+        tabs: List<CompanionTurnTab>, stillAllowed: () -> Boolean,
+    ): CompletionStage<SendResult> {
+        fun allowed() = ask.accepts(reply, now()) && stillAllowed()
+        return try {
+            check(allowed()) { "Question unavailable" }
+            sendInternal(page, reply, emptyList(), attachment, PageLabel(page.address, page.title),
+                null, tabs, ask.id, ::allowed)
+        } catch (failure: Exception) {
+            CompletableFuture<SendResult>().apply { completeExceptionally(failure) }
+        }
+    }
+
+    private fun sendInternal(
+        page: CompanionTab,
+        question: String,
+        drafts: List<CaptureDraft>,
+        attachment: CompanionAttachment?,
+        pageLabel: PageLabel,
+        onCapturesSent: ((List<SentCapture>) -> Unit)?,
+        tabs: List<CompanionTurnTab>?,
+        answerTo: String?,
+        stillAllowed: () -> Boolean,
     ): CompletionStage<SendResult> {
         require(validQuestion(question) && drafts.size <= COMPANION_MAX_ATTACHMENTS)
         require(stillAllowed())
@@ -76,8 +105,8 @@ internal class CompanionSender(
             val sentAt = now()
             val send = retry?.takeIf {
                 it.authority == authority && it.page == page && it.question == question && it.label == label &&
-                    it.drafts == drafts && it.tabs == tabs && sentAt < it.sentAt.plusSeconds(240)
-            } ?: Pending(authority, page, question, drafts, sentAt, drafts.map { UUID.randomUUID() }, UUID.randomUUID(), label, tabs?.toList())
+                    it.drafts == drafts && it.tabs == tabs && it.answerTo == answerTo && sentAt < it.sentAt.plusSeconds(240)
+            } ?: Pending(authority, page, question, drafts, sentAt, drafts.map { UUID.randomUUID() }, UUID.randomUUID(), label, tabs?.toList(), answerTo)
             retry = send
             // Build every payload before uploading any of them. A refused chip cannot cause a partial Send.
             val uploads = send.drafts.mapIndexed { index, draft ->
@@ -85,7 +114,7 @@ internal class CompanionSender(
             }
             val finalRequest = if (attachment == null) {
                 CompanionWire.turn(authority, send.id, send.question, send.captures, label, send.sentAt, send.tabs)
-            } else CompanionWire.ownerMessage(send.question, send.captures, send.tabs)
+            } else CompanionWire.ownerMessage(send.question, send.captures, send.tabs, send.answerTo)
 
             var chain: CompletionStage<String?> = CompletableFuture.completedFuture(null)
             for (capture in uploads) {
