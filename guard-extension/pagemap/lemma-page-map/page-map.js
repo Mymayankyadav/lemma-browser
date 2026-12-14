@@ -20,7 +20,7 @@ const lemmaPageMap = (() => {
   const highlightPseudos = ['::target-text', '::spelling-error', '::grammar-error', '::search-text',
     '::search-text:current'].filter(pseudo => CSS.supports(`selector(${pseudo})`));
   const fixedListMarkers = new Set(['none', 'disc', 'circle', 'square', 'disclosure-open', 'disclosure-closed']);
-  const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem']);
+  const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem', 'clickable']);
   const nativeRoles = {
     a: 'link', button: 'button', textarea: 'textbox', select: 'combobox', option: 'option',
     summary: 'summary', iframe: 'frame', form: 'form', img: 'img', table: 'table',
@@ -125,7 +125,7 @@ const lemmaPageMap = (() => {
     return ((pixels ? pagePrivacy.shadowTree(element) : element.shadowRoot) ?? element).childNodes;
   }
 
-  function scan(root, frames, limit = MAX_INSPECTED, pixels = false) {
+  function scan(root, frames, limit = MAX_INSPECTED, pixels = false, discoverClickables = false) {
     const nodes = [];
     // Siblings share ancestors. Reuse their foreground style checks only during this synchronous scan.
     const ordinaryForeground = new WeakSet();
@@ -157,7 +157,7 @@ const lemmaPageMap = (() => {
         if (!node.matches('script, style, template, noscript, head') && node.firstChild) hiddenTextRemoved++;
         continue;
       }
-      const role = roleOf(node);
+      const role = roleOf(node, discoverClickables && !pixels);
       const editable = pagePrivacy.editable(node);
       const privateInk = pixels && (branch.privateInk || sensitive || editable);
       nodes.push({ node, frames: branch.frames, role, sensitive, privateInk });
@@ -288,15 +288,44 @@ const lemmaPageMap = (() => {
     return [...new Set([...baseline, ...companionValues])].sort((a, b) => b.length - a.length);
   }
 
-  function roleOf(element) {
+  function roleOf(element, discoverClickables = true) {
     const explicit = pagePrivacy.plain(element.getAttribute('role')).split(' ').find(role => knownRoles.has(role));
     if (explicit) return explicit;
     if (element.localName === 'input') return inputRoles[element.type] ?? 'textbox';
-    if (element.localName === 'a' && !element.hasAttribute('href')) return null;
-    const native = nativeRoles[element.localName];
+    const native = element.localName === 'a' && !element.hasAttribute('href') ? null : nativeRoles[element.localName];
     if (native) return native;
     if (element.isContentEditable) return 'textbox';
-    return element.namespaceURI === HTML_NAMESPACE ? nativeContainerRoles[element.localName] ?? null : null;
+    const container = element.namespaceURI === HTML_NAMESPACE ? nativeContainerRoles[element.localName] : null;
+    if (container) return container;
+    return discoverClickables && clickable(element) ? 'clickable' : null;
+  }
+
+  function clickable(node) {
+    if (node.namespaceURI !== HTML_NAMESPACE || ['html', 'body'].includes(node.localName)) return false;
+    const win = pagePrivacy.ownerDocument(node).defaultView;
+    const view = win?.visualViewport;
+    const box = node.getBoundingClientRect();
+    if (!view || !(box.width > 0 && box.height > 0) ||
+        box.width * box.height > view.width * view.height / 2) return false;
+    if (node.hasAttribute('onclick') || node.hasAttribute('tabindex') && node.tabIndex >= 0 ||
+        node.localName === 'label' && node.control?.localName === 'input') return true;
+    // A descendant can inherit a pointer cursor without having its own action.
+    // An inline declaration is direct evidence even when the parent is also a pointer.
+    const parent = parentOf(node);
+    return win.getComputedStyle(node).cursor === 'pointer' &&
+      (!parent || win.getComputedStyle(parent).cursor !== 'pointer' || node.style.cursor === 'pointer');
+  }
+
+  function outerClickables(nodes, secrets, runs) {
+    const named = new WeakSet();
+    return nodes.filter(item => {
+      if (item.role !== 'clickable') return true;
+      for (let ancestor = parentOf(item.node); ancestor; ancestor = parentOf(ancestor)) {
+        if (named.has(ancestor)) return false;
+      }
+      if (nameOf(item.node, item.role, item.sensitive, secrets, runs)) named.add(item.node);
+      return true;
+    });
   }
 
   function textRange(node, includeWhitespace = false) {
@@ -942,6 +971,11 @@ const lemmaPageMap = (() => {
     return visible?.map((position, index) => position - (index % 2 === 0 ? view.left : view.top)) ?? null;
   }
 
+  function whereInView(node, frames, view, pageRect) {
+    if (viewportRect(node, frames, view)) return 'in_view';
+    return pageRect && pageRect[3] <= view.top ? 'above' : 'below';
+  }
+
   function textFlow(node, cache) {
     const parent = parentOf(node);
     if (!parent) return null;
@@ -1434,6 +1468,14 @@ const lemmaPageMap = (() => {
     if (node.getRootNode().activeElement === node) states.focused = true;
     if ('checked' in node && ['checkbox', 'radio'].includes(node.type)) states.checked = node.checked;
     if (node.localName === 'option') states.selected = node.selected;
+    if (node.localName === 'summary' && node.parentElement?.localName === 'details') {
+      states.expanded = node.parentElement.open;
+    }
+    if ('required' in node && node.required) states.required = true;
+    // Native validity of a secret field can reveal information about its value.
+    if (!sensitive && node.validity && !node.validity.valid) states.invalid = true;
+    if (!sensitive && ['true', 'grammar', 'spelling'].includes(node.getAttribute('aria-invalid'))) states.invalid = true;
+    if (!sensitive && !('invalid' in states) && node.getAttribute('aria-invalid') === 'false') states.invalid = false;
     for (const key of ['checked', 'expanded', 'pressed', 'selected', 'required']) {
       const value = node.getAttribute('aria-' + key);
       if (!(key in states) && ['true', 'false', 'mixed'].includes(value)) {
@@ -1602,9 +1644,10 @@ const lemmaPageMap = (() => {
     const { historyRevision, liveRevision } = credentials;
     const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
     if (!secrets) throw new Error('page-redaction-unavailable');
-    const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, []);
-    const subtree = anchor && scan(anchor.node, anchor.frames);
+    const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, [], MAX_INSPECTED, false, !companion);
+    const subtree = anchor && scan(anchor.node, anchor.frames, MAX_INSPECTED, false, !companion);
     const runs = renderedRuns(nodes, secrets, false, limited);
+    const candidates = outerClickables(subtree?.nodes ?? nodes, secrets, runs);
     const view = viewport();
     const targets = new Map();
     const map = {
@@ -1616,11 +1659,22 @@ const lemmaPageMap = (() => {
     };
     // Reserve space for the false/true truncation change and separators.
     let used = tokens(JSON.stringify(map)) + 2;
-    for (const item of semanticOnly ? nodes : mappedItems(subtree?.nodes ?? nodes, secrets, runs, scope, view)) {
+    const buckets = { in_view: [], below: [], above: [] };
+    const reviewItems = [];
+    for (const item of semanticOnly ? candidates : mappedItems(candidates, secrets, runs, scope, view)) {
       if (semanticOnly && !item.role) continue;
       if (item.node.nodeType !== Node.TEXT_NODE && !item.role && item !== anchor && item.node !== anchor?.node) continue;
-      if (item.node.nodeType !== Node.TEXT_NODE && (!visiblePageRect(item.node, item.frames) ||
-          scope === 'viewport' && !viewportRect(item.node, item.frames, view))) continue;
+      const pageRect = item.node.nodeType === Node.TEXT_NODE ? item.pageRect : visiblePageRect(item.node, item.frames);
+      if (!pageRect) continue;
+      const where = whereInView(item.node, item.frames, view, pageRect);
+      if (scope === 'viewport' && where !== 'in_view') continue;
+      if (semanticOnly) reviewItems.push({ item, where });
+      else buckets[where].push({ item, where });
+    }
+    // Spend the unchanged token budget on the visible page first. Preserve
+    // document order inside each band; semantic review retains its original order.
+    const ordered = semanticOnly ? reviewItems : [...buckets.in_view, ...buckets.below, ...buckets.above];
+    for (const { item, where } of ordered) {
       const entry = item.role || item.node.nodeType === Node.TEXT_NODE
         ? describe(item, secrets, runs)
         : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) };
@@ -1628,6 +1682,13 @@ const lemmaPageMap = (() => {
       if (screenshotMarks && item.node.nodeType === Node.ELEMENT_NODE) {
         const rect = viewportRect(item.node, item.frames, view);
         if (rect) entry.rect = rect;
+      }
+      if (!semanticOnly && entry.role !== 'text') entry.where = where;
+      // The review classifier already recognizes buttons. Keep the discovery
+      // role on public maps, but provide exactly button semantics to review.
+      if (semanticOnly && entry.role === 'clickable') {
+        entry.role = 'button';
+        entry.type = 'button';
       }
       const cost = tokens(JSON.stringify(entry)) + 1;
       if (used + cost > MAX_TOKENS) {
