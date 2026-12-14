@@ -90,8 +90,20 @@ internal class ManualTabs(
     /** Returns accepted input indices so the sending Personal tray can remove exactly those tabs. */
     fun openAddresses(addresses: List<String>): Set<Int> = insert(addresses).indices.toSet()
 
-    private fun insert(addresses: List<String?>): List<ManualTab> {
-        val batch = addresses.take(MAX_TABS - snapshot.tabs.size).map { ManualTab(newId(), it, lastTouchedAt = now()) }
+    /** Reopen a sent Personal address in its original, still-existing group in one commit. */
+    fun canReopenAddress(id: String, address: String, groupId: String?): Boolean =
+        retainLastTab && snapshot.tabs.size < MAX_TABS && snapshot.tabs.none { it.id == id } &&
+            webAddress(address) != null && (groupId == null || snapshot.groups.any { it.id == groupId })
+
+    fun reopenAddress(id: String, address: String, groupId: String?): Boolean {
+        if (!canReopenAddress(id, address, groupId)) return false
+        return insert(listOf(address), groupId).size == 1
+    }
+
+    private fun insert(addresses: List<String?>, groupId: String? = null): List<ManualTab> {
+        val batch = addresses.take(MAX_TABS - snapshot.tabs.size).map {
+            ManualTab(newId(), it, lastTouchedAt = now(), groupId = groupId)
+        }
         if (batch.isEmpty()) return batch
         val ordered = snapshot.tabs.toMutableList()
         val selectedIndex = ordered.indexOfFirst { it.id == snapshot.selected }

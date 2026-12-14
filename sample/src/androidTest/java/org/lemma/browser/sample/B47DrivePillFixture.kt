@@ -26,13 +26,21 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import org.lemma.browser.agent.DriveApproval
+import org.lemma.browser.agent.DriveAudit
+import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.DriveHandOff
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.approvals.BrowserSurfaceTheme
 import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.DriveActivityLog
+import org.lemma.browser.approvals.DriveOrderConfirmation
 import org.lemma.browser.approvals.DriveSetupPreset
 import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.approvals.LemmaTokens
@@ -205,6 +213,7 @@ internal object B47DrivePillFixture {
                 chrome.setWatchSessionPresentation(null)
                 chrome.setBrowserSurfaceOptions(options)
                 toolbar.place(true)
+                checkStage2(activity, chrome, scheduler, options)
                 chrome.showSetup(setupRequest()) { setupStarts++; false }
             }
             drawer(activity, test, chrome, ask)
@@ -236,6 +245,111 @@ internal object B47DrivePillFixture {
         } finally {
             onUi(test) { activity.setContentView(FrameLayout(activity)) }
         }
+    }
+
+    /** Compare the actual native approval, handoff and receipt presentation with the flag off and on. */
+    private fun checkStage2(activity: Activity, chrome: DriveChrome, scheduler: FixtureScheduler, options: BrowserSurfaceOptions) {
+        val task = "Fixture task"
+        val expiry = scheduler.nowMillis() + 60_000L
+        for (theme in listOf(BrowserSurfaceTheme.DAY, BrowserSurfaceTheme.NIGHT)) {
+            val themed = options.copy(theme = theme)
+            for (v12 in listOf(false, true)) {
+                chrome.setBrowserSurfaceOptions(themed.copy(v12 = v12))
+                val approval = DriveApproval(47L, StepKind.NAVIGATE, null, "https://fixture.invalid", false,
+                    scheduler.nowMillis(), expiry)
+                chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval), "Claude", task, expiry)
+                val sheet = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_approval_sheet))
+                val choices = sheet.descendants().filterIsInstance<Button>().map { it.text.toString() }.toList()
+                check(choices.containsAll(listOf("Stop", "Block", "Allow once")))
+                val title = sheet.descendants().filterIsInstance<TextView>().single { it.text.toString().startsWith("Open https://") }
+                val sp = title.textSize / activity.resources.displayMetrics.scaledDensity
+                check(kotlin.math.abs(sp - if (v12) LemmaTokens.Type.headline else 32f) < 1f)
+                // native-drive-tasks: display the waiting task; no action runs just by drawing.
+                var starts = 0
+                var opens = 0
+                val tasks = chrome.v12DriveTasksPage({ starts++ }, { opens++ })
+                check((tasks != null) == v12)
+                tasks?.let { list ->
+                    val labels = list.descendants().filterIsInstance<TextView>().map { it.text.toString() }.toList()
+                    check(labels.containsAll(listOf("Drive tasks", "Active", task, "Needs your approval", "https://fixture.invalid", "Waiting", "Past tasks")))
+                    check(starts == 0 && opens == 0)
+                    check(list.descendants().filterIsInstance<Button>().single { it.text.toString() == "Start a task" }.performClick())
+                    check(starts == 1 && opens == 0)
+                }
+                // native-drive-nursery: only the kit's activity card, never the merchant page.
+                val log = DriveActivityLog(DriveAudit { })
+                log.record(DriveAuditEvent(StepKind.TAB_OPEN, "fixture", "https://fixture.invalid", StepOutcome.APPLIED))
+                chrome.setDriveActivityLog(log)
+                chrome.update(DriveState(DriveMode.DRIVING), "Claude", task, expiry)
+                val activityCard = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_activity_card))
+                check(activityCard.descendants().filterIsInstance<TextView>().any { it.text.toString() == "Opened 1 tab" })
+                val radius = if (v12) LemmaTokens.Shape.radius4 else LemmaTokens.Shape.radius3
+                check((activityCard.background as GradientDrawable).cornerRadius ==
+                    (radius * activity.resources.displayMetrics.density).roundToInt().toFloat())
+                // native-payment / native-payment-app: exercise only the kit's trusted handoff views.
+                checkPaymentPresentation(chrome, task, expiry, v12)
+                chrome.update(DriveState(DriveMode.YOUR_TURN,
+                    handOff = DriveHandOff("Review your order", "You are in control", null)), "Claude", task, expiry)
+                val reason = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_your_turn_reason))
+                check(reason.descendants().filterIsInstance<Button>().single().text.toString() == "Give back to Claude")
+                check(reason.descendants().filterIsInstance<TextView>().any { it.text.toString() == "Your turn" } == v12)
+                chrome.showBlocked()
+                val blocked = chrome.descendants().filterIsInstance<TextView>().single { it.text.toString() == "Step blocked" }
+                val palette = themed.palette(activity)
+                check(blocked.currentTextColor == (if (v12) palette.statusDanger else palette.trustBlocked).toInt())
+                chrome.update(DriveState(DriveMode.STOPPED), "Claude", task, 0)
+                // native-drive-stopped: task and screened audit data; no new session effects.
+                var tasksOpened = 0
+                var returned = 0
+                val stopped = chrome.v12StoppedDrivePage({ tasksOpened++ }, { returned++ })
+                check((stopped != null) == v12)
+                stopped?.let { detail ->
+                    val labels = detail.descendants().filterIsInstance<TextView>().map { it.text.toString() }.toList()
+                    check(labels.containsAll(listOf("Drive session stopped", "Stopped", task, "What Claude saw", "https://fixture.invalid")))
+                    val actions = detail.descendants().filterIsInstance<Button>().toList()
+                    check(actions.map { it.text.toString() } == listOf("View Drive tasks", "Return to page"))
+                    check(tasksOpened == 0 && returned == 0)
+                    check(actions[0].performClick() && actions[1].performClick())
+                    check(tasksOpened == 1 && returned == 1)
+                }
+                chrome.setDriveActivityLog(null)
+                chrome.setOrderConfirmation(DriveOrderConfirmation("Fixture merchant", listOf("Orchid"), "₹1,370"))
+                val receipt = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_order_confirmation))
+                val open = receipt.descendants().filterIsInstance<Button>().single { it.text.toString() == "Open order" }
+                check(open.layoutParams.width == if (v12) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT)
+                chrome.setOrderConfirmation(null)
+            }
+        }
+        chrome.setBrowserSurfaceOptions(options)
+    }
+
+    private fun checkPaymentPresentation(chrome: DriveChrome, task: String, expiry: Long, v12: Boolean) {
+        // PaymentPrompt and its update overload are internal to the kit, just as BrowserToolbar is.
+        // Use the actual native rendering path without widening the production authority.
+        val promptType = Class.forName("org.lemma.browser.agent.payment.PaymentPrompt")
+        val prompt = promptType.getConstructor(String::class.java, String::class.java, Boolean::class.javaPrimitiveType!!)
+            .newInstance("https://fixture.invalid", "₹1,370", false)
+        val update = DriveChrome::class.java.methods.single {
+            it.name.startsWith("update") && it.parameterTypes.size == 6 && it.parameterTypes[4] == promptType
+        }
+        val noop: () -> Unit = {}
+        update.invoke(chrome, DriveState(DriveMode.YOU_ARE_DRIVING), "Claude", task, expiry, prompt, noop)
+        val sheet = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_payment_sheet))
+        val labels = sheet.descendants().filterIsInstance<TextView>().map { it.text.toString() }.toList()
+        check(labels.containsAll(listOf("UPI payment", "Pay ₹1,370", "Open UPI app", "Give back", "Stop")))
+        val checkout = sheet.findViewById<Button>(CoreR.id.b40_open_upi)
+        check(checkout.isEnabled && checkout.performClick())
+        check(chrome.findViewById<View>(CoreR.id.b40_payment_sheet) == null)
+        val before = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_drive_band))
+        check(before.descendants().filterIsInstance<Button>().any { it.text.toString() == "Give back" })
+        check(before.descendants().filterIsInstance<TextView>().any { it.text.toString() == "Tap the site's UPI option" })
+        // Accepted external launch acknowledgement, not a payment result.
+        check(checkNotNull(chrome.paymentAppLaunchAcknowledgement()).invoke())
+        val after = checkNotNull(chrome.findViewById<View>(CoreR.id.b40_drive_band))
+        check(after.descendants().filterIsInstance<Button>().map { it.text.toString() }.toList() == listOf("Done, I paid", "Stop"))
+        val expected = if (v12) "Finish in your UPI app, then return" else "Tap the site's UPI option"
+        check(after.descendants().filterIsInstance<TextView>().any { it.text.toString() == expected })
+        check(chrome.paymentAppLaunchAcknowledgement()?.invoke() == false)
     }
 
     private fun setupRequest() = DriveSetupRequest("Claude", "fixture.invalid", "",

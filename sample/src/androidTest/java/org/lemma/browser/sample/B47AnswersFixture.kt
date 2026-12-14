@@ -61,6 +61,12 @@ class B47AnswersFixture : GuardedBrowserFixtureTest() {
             test.onMain {
                 check(text(activity.getString(R.string.b47i_ask_page))?.isClickable == true)
                 check(views().filterIsInstance<ImageView>().any { it.isShown && it.drawable != null && it.height >= dp(activity, 144) })
+                check(activity.findViewById<View>(R.id.companion_panel)?.isShown != true)
+            }
+            click(activity, test, R.string.b47i_ask_page)
+            await(test, "Companion opened from empty pins") {
+                activity.findViewById<View>(R.id.companion_panel)?.isShown == true &&
+                    text(activity.getString(R.string.b47i_pins_empty_title)) == null
             }
         }
     }
