@@ -485,6 +485,12 @@ class GeckoDriveBrowser(
         val page = source.uri ?: return done(null)
         if (!isAvailable() || !allowsUri(page) || source.loading) return done(null)
         if (step is DriveStep.SecureFill) return prepareSecureFill(step, source, page)
+        // B48C: the current policy falls back to navigation for these kinds.
+        // Do not admit dispatch until the focus, classification and settle ports are joined.
+        when (step) {
+            is DriveStep.Key, is DriveStep.TypeFocused, is DriveStep.Wait -> return done(null)
+            else -> Unit
+        }
         val destination = when (step) {
             is DriveStep.Navigate -> step.uri
             is DriveStep.OpenTab -> step.uri
@@ -628,6 +634,7 @@ class GeckoDriveBrowser(
         if (!beforeDispatch()) return done(false)
         val destination = context.destination
         return when (val action = context.step) {
+            is DriveStep.Key, is DriveStep.TypeFocused, is DriveStep.Wait -> done(false)
             is DriveStep.Navigate -> load(tab, stillAuthorized, target = action.uri) { tab.session.loadUri(action.uri.toASCIIString()) }
             DriveStep.Back -> if (tab.historyTarget(-1) == destination) {
                 load(tab, stillAuthorized, target = destination, historyOffset = -1) { tab.session.goBack() }
