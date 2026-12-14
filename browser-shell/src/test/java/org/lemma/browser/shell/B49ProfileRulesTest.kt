@@ -4,6 +4,7 @@ package org.lemma.browser.shell
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.profiles.OpenSource
@@ -12,6 +13,8 @@ import org.lemma.browser.shell.profiles.ProfileResolution
 import org.lemma.browser.shell.profiles.ProfileRules
 import org.lemma.browser.shell.profiles.TabProfile
 import org.lemma.browser.shell.profiles.TabProfileKind
+import org.lemma.browser.shell.profiles.decodePersonalProfile
+import org.lemma.browser.shell.profiles.encodePersonalProfile
 
 class B49ProfileRulesTest {
     private val personal = TabProfile("tab-1", TabProfileKind.PERSONAL, 7, null, null, "personal")
@@ -94,5 +97,13 @@ class B49ProfileRulesTest {
                 ProfileRules.resolve(ProfileOpenRequest(source, privateTab.ref, privateTab.version, TabProfileKind.PERSONAL),
                     listOf(privateTab)))
         }
+    }
+    @Test fun restoredPersonalMetadataKeepsRefVersionAndOpener() {
+        val child = personal.copy(ref = "tab-3", version = 2, openerRef = personal.ref, openerVersion = personal.version)
+        val restored = decodePersonalProfile(encodePersonalProfile(child))
+        assertEquals(child, restored)
+        assertEquals(personal, decodePersonalProfile(encodePersonalProfile(personal)))
+        assertNull(decodePersonalProfile("tab-3|2|tab-1|"))
+        assertNull(decodePersonalProfile("tab-3|0||"))
     }
 }
