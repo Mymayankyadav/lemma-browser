@@ -1057,3 +1057,33 @@ test('the held request sees fields added by the browser formdata event', { timeo
   await Promise.all([didLoad, released]);
   assert.deepEqual(browser.requests.filter(path => path.startsWith('/submitted')), ['/submitted?query=fiction&sort=price']);
 });
+
+test('B48 focused read binds only the live public editor and never returns a secret', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input id="shelf" aria-label="Shelf search">
+      <input id="other" aria-label="Other search">
+      <input id="secret" type="password" value="PrivateFixtureCanary">`,
+  }, scripts);
+  await browser.load('/');
+  const call = options => browser.evaluate(
+    `lemmaPageInput.handle('input-focused', ${JSON.stringify(options)})`, true);
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  const ref = map.elements.find(entry => entry.name === 'Shelf search').ref;
+  const options = { action: 'type', text: 'Books', snapshot: map.id, ref };
+  await browser.evaluate("document.querySelector('#shelf').focus()");
+  const publicTarget = await call(options);
+  assert.equal(publicTarget.eligible, true);
+  assert.equal(publicTarget.ref, ref);
+  assert.equal(publicTarget.snapshot, map.id);
+  assert.equal(publicTarget.plainEditor, true);
+  await browser.evaluate("document.querySelector('#other').focus()");
+  const different = await call(options);
+  assert.equal(different.ref, null);
+  assert.equal(different.snapshot, null);
+  await browser.evaluate("document.querySelector('#secret').focus()");
+  const secret = await call(options);
+  assert.deepEqual(secret, { code: 'secure_field', sensitive: true });
+  assert.ok(!JSON.stringify(secret).includes('PrivateFixtureCanary'));
+  await browser.evaluate("document.activeElement.blur()");
+  assert.deepEqual(await call(options), { code: 'not_focused' });
+});
