@@ -14,6 +14,10 @@ import android.view.inputmethod.EditorInfo
 import org.json.JSONObject
 import org.lemma.browser.agent.media.MediaSource
 import org.lemma.browser.agent.media.screenMediaDownload
+import org.lemma.browser.agent.visual.DriveScreenshots
+import org.lemma.browser.agent.visual.ScreenshotMarks
+import org.lemma.browser.agent.visual.ScreenshotTaker
+import org.lemma.browser.agent.visual.SeatScreenshots
 import org.lemma.browser.securefill.CodeDigits
 import org.lemma.browser.securefill.FillExposureBoundary
 import org.lemma.browser.securefill.FillKind
@@ -38,6 +42,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.Executor
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /** A refreshed approval, with the verified crop included for a held request. */
 class ApprovalPreview(val bitmap: Bitmap?)
@@ -72,6 +78,7 @@ class GeckoDriveBrowser(
         var loading = false
         var loaded = false
         var history: GeckoSession.HistoryDelegate.HistoryList? = null
+        var scrollX = 0
         var scrollY = 0
 
         fun historyTarget(offset: Int): URI? {
@@ -317,6 +324,8 @@ class GeckoDriveBrowser(
     private var formCrop: FormCrop? = null
     private var stagedRequest: StagedRequest? = null
     private val requestTransports = mutableMapOf<RequestApprovalLease, Tab>()
+    private val screenshotStore = SeatScreenshots()
+    internal val screenshots: DriveScreenshots get() = screenshotStore
     private var mode = DriveMode.YOU_ARE_DRIVING
     private var closed = false
     private var secureFillEnabled = false
@@ -343,14 +352,84 @@ class GeckoDriveBrowser(
     internal fun read(binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false): CompletableFuture<MappedPage> {
         val tab = tabs[activeId]
         if (tab == null || readBinding() != binding) return unavailablePage()
-        val read = if (reviewOnly) tab.mapper.readReview() else tab.mapper.read(request, view)
+        val captureBinding = ScreenshotTaker.Binding(
+            tab.id, tab.navigation, tab.mapper.documentEpoch, tab.scrollX, tab.scrollY, view.width, view.height,
+        )
+        fun currentCapture(): Boolean = readBinding() == binding && mode == DriveMode.DRIVING &&
+            runCatching { view.securePromptOwnsFocus?.invoke() != true }.getOrDefault(false) &&
+            tab.navigation == captureBinding.navigation && tab.scrollX == captureBinding.scrollX &&
+            tab.scrollY == captureBinding.scrollY && view.width == captureBinding.viewWidth &&
+            view.height == captureBinding.viewHeight
+        val read = when {
+            reviewOnly -> tab.mapper.readReview()
+            !request.screenshot -> tab.mapper.read(request, view)
+            !currentCapture() -> tab.mapper.read(request.copy(screenshot = false), view)
+            else -> tab.mapper.readVisual(request, view, ::currentCapture) { bitmap, mask, data ->
+                val ref = screenshotStore.nextRef() ?: return@readVisual null
+                val sx = captureBinding.viewWidth.toDouble() / mask.viewportWidth
+                val sy = captureBinding.viewHeight.toDouble() / mask.viewportHeight
+                if (!sx.isFinite() || !sy.isFinite() || sx <= 0 || sy <= 0) return@readVisual null
+                fun project(l: Float, t: Float, r: Float, b: Float) = ScreenshotMarks.Box(
+                    floor(l * sx).toInt(), floor(t * sy).toInt(),
+                    ceil(r * sx).toInt(), ceil(b * sy).toInt(),
+                )
+                // Existing redaction extends by one cell on the 32px grid and is then
+                // filtered back up. Reserve two whole cells plus a source-pixel margin.
+                val marginX = ceil(17.0 * captureBinding.viewWidth / bitmap.width).toInt()
+                val marginY = ceil(17.0 * captureBinding.viewHeight / bitmap.height).toInt()
+                val masked = mask.rectangles.map { rect ->
+                    val box = project(rect.left, rect.top, rect.right, rect.bottom)
+                    ScreenshotMarks.Box(box.left - marginX, box.top - marginY,
+                        box.right + marginX, box.bottom + marginY)
+                }
+                // TODO(B48B): until authenticated provider origins are available,
+                // black every verified mask footprint, including non-provider masks.
+                val frames = masked.map { ScreenshotTaker.Frame(null, it) }
+                val elements = data.optJSONArray("elements")
+                val controls = setOf("button", "link", "textbox", "checkbox", "radio", "combobox",
+                    "listbox", "option", "switch", "slider", "spinbutton", "searchbox", "tab", "menuitem")
+                val targets = if (!request.marks || elements == null) emptyList() else buildList {
+                    for (i in 0 until elements.length()) {
+                        val entry = elements.optJSONObject(i) ?: continue
+                        if (entry.optString("role") !in controls) continue
+                        val rect = entry.optJSONArray("rect") ?: continue
+                        if (rect.length() != 4) continue
+                        val v = List(4) { rect.optDouble(it).toFloat() }
+                        if (v.any { !it.isFinite() } || v[0] >= v[2] || v[1] >= v[3]) continue
+                        add(ScreenshotMarks.Target(entry.optString("ref"), project(v[0], v[1], v[2], v[3])))
+                    }
+                }
+                val visual = ScreenshotTaker.take(ref, bitmap, captureBinding,
+                    view.resources.displayMetrics.density, targets, masked, frames, ::currentCapture)
+                    ?: return@readVisual null
+                if (screenshotStore.stage(visual)) visual else {
+                    visual.pixels.recycle()
+                    null
+                }
+            }
+        }
         return read.thenApply {
             if (readBinding() != binding) {
                 it.screenshot?.recycle()
+                if (it.visual != null) screenshotStore.discardStaged()
                 throw IllegalStateException("The page changed while reading")
             }
-            it
+            if (it.visual != null && !currentCapture()) {
+                screenshotStore.discardStaged()
+                MappedPage(it.data, it.screenshot).also { page -> page.snapshotProof = it.snapshotProof }
+            } else it
         }
+    }
+
+    /** Call only at the existing successful audited-read publication boundary. */
+    internal fun publishScreenshot(page: MappedPage): Boolean {
+        val visual = page.visual ?: return true
+        val tab = tabs[activeId] ?: return false
+        return mode == DriveMode.DRIVING && readBinding() != null && visual.tabId == tab.id &&
+            visual.navigation == tab.navigation && visual.documentEpoch == tab.mapper.documentEpoch &&
+            visual.scrollX == tab.scrollX && visual.scrollY == tab.scrollY &&
+            visual.viewWidth == view.width && visual.viewHeight == view.height &&
+            screenshotStore.retain(visual)
     }
 
     internal fun validateReadAfterGuard(
@@ -462,6 +541,7 @@ class GeckoDriveBrowser(
 
     override fun onDriveModeChanged(mode: DriveMode) {
         this.mode = mode
+        if (mode != DriveMode.DRIVING) screenshotStore.clear()
         view.updateKeyboardMode(mode)
     }
 
@@ -1106,6 +1186,7 @@ class GeckoDriveBrowser(
         }
         session.scrollDelegate = object : GeckoSession.ScrollDelegate {
             override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+                tab.scrollX = scrollX
                 tab.scrollY = scrollY
             }
         }
@@ -1232,6 +1313,7 @@ class GeckoDriveBrowser(
     override fun close() {
         if (closed) return
         closed = true
+        screenshotStore.close()
         cancelInput()
         downloadChecks.shutdownNow()
         view.releaseSession()
