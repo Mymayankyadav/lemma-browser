@@ -142,7 +142,7 @@ class DriveRulePolicy private constructor(
             else -> ActionClass.NAVIGATE
         }
         val manualOrder = action == ActionClass.ORDER &&
-            (!passkeyEnabled || approvalMetadata == null || context.step !is DriveStep.Click)
+            (!passkeyEnabled || approvalMetadata == null || context.step.clickTargetRef(target) == null)
         if (manualOrder || action in setOf(ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT, ActionClass.SIGN_IN)) {
             return StepPermission.YourTurn(
                 when (action) {
@@ -187,12 +187,14 @@ class DriveRulePolicy private constructor(
 
     private fun evaluatePasskey(context: StepContext, source: Origin, action: ActionClass): StepPermission {
         val sourceRules = rulesFor(source, action) ?: return StepPermission.Block
-        val click = context.step as? DriveStep.Click ?: return StepPermission.Block
         val target = context.target ?: return StepPermission.Block
+        // A tap at a point that resolved to an element takes the passkey approval of the ref click on it; one that
+        // resolved to nothing has no ref and stays refused.
+        val clickRef = context.step.clickTargetRef(target) ?: return StepPermission.Block
         val stepId = context.approvalStepId ?: return StepPermission.Block
         val binder = context.approvalRequestBinder ?: return StepPermission.Block
         val visibleSource = context.page.screenedDriveOrigin() ?: return StepPermission.Block
-        if (target.sensitive || !target.previewComplete || target.ref != click.target ||
+        if (target.sensitive || !target.previewComplete || target.ref != clickRef ||
             context.displaySourceOrigin != visibleSource
         ) return StepPermission.Block
 
@@ -221,7 +223,7 @@ class DriveRulePolicy private constructor(
             endpoint
         }
         val summary = try {
-            ApprovalSummary(sourceRules.request.sessionId, stepId, context.tabId, source, click.target,
+            ApprovalSummary(sourceRules.request.sessionId, stepId, context.tabId, source, clickRef,
                 metadata.details, commitment)
         } catch (_: IllegalArgumentException) {
             return StepPermission.Block

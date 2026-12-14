@@ -160,11 +160,22 @@ data class StepContext(
 @ConsistentCopyVisibility
 data class MediaDownloadEvidence internal constructor(val hasLicenceHint: Boolean)
 
+/**
+ * The element a click-like step acts on: a ref click's own ref, or the element the browser resolved a tap at a point
+ * to (B48 Part B Done 4: it is judged, approved and request-gated exactly as the ref click on that element). A tap
+ * that resolved to no element has none, and so is never offered a click's approval.
+ */
+internal fun DriveStep.clickTargetRef(target: StepTarget?): ElementRef? = when (this) {
+    is DriveStep.Click -> this.target
+    is DriveStep.PointTap -> target?.ref
+    else -> null
+}
+
 internal fun RequestEndpoint.matchesGetLink(context: StepContext): Boolean {
-    val click = context.step as? DriveStep.Click ?: return false
+    val clickRef = context.step.clickTargetRef(context.target) ?: return false
     val target = context.target ?: return false
     val address = uri.toASCIIString()
-    return method == "GET" && target.ref == click.target && target.role == "link" && target.formMethod == null &&
+    return method == "GET" && target.ref == clickRef && target.role == "link" && target.formMethod == null &&
         target.previewComplete && (target.requestMethod == null || target.requestMethod == method) &&
         context.destination?.toASCIIString() == address && target.destination?.toASCIIString() == address
 }
@@ -339,6 +350,9 @@ data class DriveState(
     val handOff: DriveHandOff? = null,
     val activeTarget: StepTarget? = null,
     val passkeyApproval: PasskeyPrompt? = null,
+    /** The exact step a passkey approval is for, and its prepared target, so the seat can present a point step's crop (B48 Part F). */
+    val passkeyStep: DriveStep? = null,
+    val passkeyTarget: StepTarget? = null,
 )
 
 internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()

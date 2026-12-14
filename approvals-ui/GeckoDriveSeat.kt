@@ -412,6 +412,19 @@ class GeckoDriveSeat(
                 view.bindB48Approval(approval, step, shot)
             }
         }
+        // B48 Part F: a point step's passkey approval is presented with its crop, bound to this exact prompt.
+        state.passkeyApproval?.let { prompt ->
+            val step = state.passkeyStep
+            if (step != null && step.kind in b48Kinds) {
+                val shot = when (step) {
+                    is DriveStep.PointTap -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointDrag -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointScroll -> browser.screenshots.get(step.screenshot)
+                    else -> null
+                }
+                view.bindB48PasskeyApproval(prompt, step, shot, state.passkeyTarget)
+            }
+        }
         view.update(if (target == null) state else state.copy(activeTarget = target), client, task, endAt, payment?.prompt) {
             payment?.retryCheckout()
         }

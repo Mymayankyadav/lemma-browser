@@ -476,12 +476,12 @@ class StepRunner(
         permission: StepPermission.Passkey,
     ): Boolean {
         if (active !== batch) return false
-        val click = context.step as? DriveStep.Click ?: return false
         val target = context.target ?: return false
+        val clickRef = context.step.clickTargetRef(target) ?: return false
         val summary = permission.summary
         val requiresRequest = target.formMethod != null || permission.expectedWrite != null
         val destination = (permission.expectedWrite?.uri ?: context.destination)?.httpsDriveOrigin()
-        return click === batch.step && target.ref == click.target && target.previewComplete &&
+        return context.step === batch.step && target.ref == clickRef && target.previewComplete &&
             summary.details !is ApprovalDetails.Code && summary.details !== ApprovalDetails.Password &&
             summary.stepId == batch.approvalBinding?.stepId && summary.tabId == context.tabId &&
             summary.element == target.ref && summary.origin == context.page.httpsDriveOrigin() &&
@@ -555,7 +555,8 @@ class StepRunner(
             if (ownsPasskeyReview(batch, prepared, attempt)) finish(batch, StepOutcome.BLOCKED)
         }
         try {
-            publish(DriveState(DriveMode.WAITING_FOR_YOU, passkeyApproval = prompt))
+            publish(DriveState(DriveMode.WAITING_FOR_YOU, passkeyApproval = prompt, passkeyStep = batch.step,
+                passkeyTarget = prepared.context.target))
         } catch (_: RuntimeException) {
             finish(batch, StepOutcome.BLOCKED)
         }
