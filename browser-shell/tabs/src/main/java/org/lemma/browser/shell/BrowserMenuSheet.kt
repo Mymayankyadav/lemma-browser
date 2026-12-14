@@ -48,6 +48,7 @@ import org.lemma.browser.shell.chrome.v12SlotBackground
 import org.lemma.browser.shell.chrome.v12Switch
 import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.profiles.TabProfileKind
 
 internal data class MenuHeader(val title: Int, val detail: String? = null, val url: String? = null)
 
@@ -219,7 +220,7 @@ internal class BrowserMenuSheet(
             fun addAction(action: MenuAction) {
                 val checked = switchStates[action.id]
                 if (checked != null) addSwitch(action, checked, clicked)
-                else addV12Row(action.label, v12MenuIcon(action.id), claude = false) { clicked(action) }
+                else addV12Row(action.label, v12MenuIcon(action.id), claude = false, destination = action.destination) { clicked(action) }
             }
             renderOverflow = { secondPage ->
                 morePage = secondPage
@@ -269,6 +270,25 @@ internal class BrowserMenuSheet(
         val label = activity.getString(R.string.b47b_more_tools)
         controls.addView(V12Row(activity, palette, v12MenuIcon(MenuIds.MoreTools), label).apply {
             contentDescription = label
+            if (destination != null) {
+                val badgePalette = if (destination == TabProfileKind.PRIVATE) V12Tokens.privatePalette(activity)
+                    else V12Tokens.palette(activity)
+                val ink = if (destination == TabProfileKind.PRIVATE) badgePalette.accentInk else badgePalette.success
+                val badge = TextView(activity).apply {
+                    text = if (destination == TabProfileKind.PRIVATE) "Private" else "Personal"
+                    v12Text(ink, 12f, 600)
+                    val dot = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(ink)
+                        setBounds(0, 0, activity.v12Px(8), activity.v12Px(8))
+                    }
+                    compoundDrawablePadding = activity.v12Px(5)
+                    setCompoundDrawablesRelative(dot, null, null, null)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                addTrailing(badge)
+                contentDescription = "$label, ${badge.text}"
+            }
             titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable = true
             addTrailing(android.widget.ImageView(activity).apply {
@@ -329,13 +349,14 @@ internal class BrowserMenuSheet(
                     else if (contextOptions && action.id == MenuIds.SearchImage && imageSearch != null) {
                         addImageProviders(imageSearch!!)
                     } else addV12Row(action.label, v12MenuIcon(action.id), claude = group == MenuGroup.WITH_CLAUDE ||
-                        action.id in v12ClaudeMenuIds) { clicked(action) }
+                        action.id in v12ClaudeMenuIds, destination = action.destination) { clicked(action) }
                 }
             } else {
                 groupTitle(group)?.let { addHeading(activity.getString(it), size = 14) }
                 rows.forEach { action ->
                     val checked = switchStates[action.id]
                     if (checked != null) addSwitch(action, checked, clicked)
+                    else if (action.destination != null) addV12Row(action.label, v12MenuIcon(action.id), claude = false, destination = action.destination) { clicked(action) }
                     else addButton(action.label) { clicked(action) }
                 }
             }
@@ -408,7 +429,7 @@ internal class BrowserMenuSheet(
     }
 
     fun addButton(label: String, click: () -> Unit) {
-        if (v12) return addV12Row(label, null, claude = false, click)
+        if (v12) return addV12Row(label, null, claude = false, click = click)
         controls.addView(menuButton(activity, label, click),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
@@ -577,7 +598,7 @@ internal class BrowserMenuSheet(
     }
 
     /** B43: a v12 row (22 icon, 15 text); the Claude rows draw their icon in the info ink as in the frames. */
-    private fun addV12Row(label: String, icon: V12Icon?, claude: Boolean, click: () -> Unit) {
+    private fun addV12Row(label: String, icon: V12Icon?, claude: Boolean, destination: TabProfileKind? = null, click: () -> Unit) {
         controls.addView(V12Row(activity, palette, icon, label, iconColor = if (claude) palette.info else palette.text).apply {
             contentDescription = label
             titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -811,7 +832,8 @@ internal fun v12MenuIcon(id: String): V12Icon? = when (id) {
     MenuIds.SiteInformation -> V12Icon.SITE
     MenuIds.Reload, MenuIds.MediaLoop -> V12Icon.RELOAD
     MenuIds.NewTab, MenuIds.OpenLinkNewTab, MenuIds.OpenImageNewTab, MenuIds.AddToHomeScreen, MenuIds.MakeCard -> V12Icon.PLUS
-    MenuIds.NewPrivateTab, MenuIds.OpenLinkPrivateTab -> V12Icon.PRIVATE
+    MenuIds.OpenLinkPrivateTab -> V12Icon.PRIVATE
+    MenuIds.NewPrivateTab, MenuIds.OpenLinkPersonalTab -> V12Icon.PLUS
     MenuIds.OpenPageInMiniBrowser, MenuIds.OpenLinkInMiniBrowser, MenuIds.PagePictureInPicture, MenuIds.MediaPictureInPicture -> V12Icon.MINI
     MenuIds.History -> V12Icon.HISTORY
     MenuIds.ReadingList, MenuIds.AddToReadingList -> V12Icon.READING
