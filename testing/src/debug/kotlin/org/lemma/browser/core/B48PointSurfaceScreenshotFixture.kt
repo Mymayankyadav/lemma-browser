@@ -44,13 +44,13 @@ object B48PointSurfaceScreenshotFixture {
             ripple.show(120f, 120f, null, null, palette)
             time = 599L
             capture(ripple, 240, palette.surfacePage.toInt()) { image ->
-                check(image.getPixel(144, 120) == palette.trustAi.toInt())
+                check(image.getPixel(140, 120) == palette.trustAi.toInt())
                 check(image.getPixel(120, 120) == palette.surfacePage.toInt())
-                check(image.getPixel(146, 120) == palette.surfaceRaised.toInt())
+                check(image.getPixel(142, 120) == palette.surfaceRaised.toInt())
             }
             time = 600L
             capture(ripple, 240, palette.surfacePage.toInt()) { image ->
-                check(image.getPixel(144, 120) == palette.surfacePage.toInt())
+                check(image.getPixel(140, 120) == palette.surfacePage.toInt())
             }
             ripple.show(40f, 80f, 200f, 80f, palette)
             capture(ripple, 240, palette.surfacePage.toInt()) { image ->
@@ -58,6 +58,8 @@ object B48PointSurfaceScreenshotFixture {
                 check(image.getPixel(120, 90) == palette.surfacePage.toInt())
             }
             check(!ripple.isClickable && !ripple.isFocusable)
+            ripple.layout(0, 0, 200, 240)
+            check(ripple.visibility == View.INVISIBLE)
         } finally {
             ripple.clear()
         }
@@ -74,7 +76,11 @@ object B48PointSurfaceScreenshotFixture {
             Any(), checkNotNull(B48StepSummary.from(DriveStep.PointTap(id, point))), screenshot, null,
         )
         try {
-            val crop = checkNotNull(PointCrop.create(context, visual(ScreenPoint(120, 120)), palette))
+            val bound = visual(ScreenPoint(120, 120))
+            check(bound.canPresent)
+            check(!bound.invalidated().canPresent)
+            check(PointCrop.create(context, bound.invalidated(), palette) == null)
+            val crop = checkNotNull(PointCrop.create(context, bound, palette))
             capture(crop, PointCrop.SIZE_DP, palette.surfacePage.toInt()) { image ->
                 check(image.getPixel(80, 80) == palette.trustAi.toInt())
                 check(image.getPixel(80, 90) == palette.trustAi.toInt())

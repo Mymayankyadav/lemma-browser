@@ -11,6 +11,7 @@ import android.view.View
 import android.widget.LinearLayout
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.approval.B48StepSummary
+import org.lemma.browser.agent.approval.isB48Point
 import org.lemma.browser.agent.visual.DriveScreenshot
 import org.lemma.browser.core.R
 import kotlin.math.roundToInt
@@ -21,7 +22,13 @@ internal class B48ApprovalVisual(
     val summary: B48StepSummary,
     val screenshot: DriveScreenshot?,
     val target: StepTarget?,
-)
+    private val bindingValid: Boolean = true,
+) {
+    val canPresent: Boolean get() = bindingValid &&
+        (!summary.kind.isB48Point() || screenshot?.let(summary::matchesScreenshot) == true)
+
+    fun invalidated() = B48ApprovalVisual(owner, summary, null, null, bindingValid = false)
+}
 
 /** Crop only the retained masked screenshot; never capture a new frame or read a page for this preview. */
 internal class PointCrop private constructor(
@@ -69,7 +76,7 @@ internal class PointCrop private constructor(
         fun create(context: Context, visual: B48ApprovalVisual, palette: LemmaColors): PointCrop? {
             val shot = visual.screenshot ?: return null
             val point = visual.summary.point ?: return null
-            if (!visual.summary.matchesScreenshot(shot) || shot.pixels.isRecycled ||
+            if (!visual.canPresent || shot.pixels.isRecycled ||
                 shot.pixels.width != shot.width || shot.pixels.height != shot.height
             ) return null
             val size = (SIZE_DP * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
