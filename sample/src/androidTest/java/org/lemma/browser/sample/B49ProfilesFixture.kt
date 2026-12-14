@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.ActivityManager
+import android.app.Instrumentation
+import android.os.Process
+import android.os.SystemClock
+import android.view.View
+import org.lemma.browser.shell.R
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
+import junit.framework.Assert.assertTrue
+import junit.framework.Assert.assertFalse
+import org.lemma.browser.shell.PrivateTabsActivity
+
+/** Uses the actual dedicated Private process and Gecko storage, not a fake context. */
+@Suppress("DEPRECATION")
+class B49ProfilesFixture : GuardedBrowserFixtureTest() {
+    fun testTemporaryRootDoesNotSurvivePrivateProcessDeath() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+            val manager = context.getSystemService(ActivityManager::class.java)
+            fun pid(): Int? = manager.runningAppProcesses?.singleOrNull {
+                it.processName == context.packageName + ":lemma_private" && it.uid == Process.myUid()
+            }?.pid
+            RootPage().use { page ->
+                fun open(path: String) {
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + path) }
+                    visible(test, "Private, switch to Personal")
+                }
+                try {
+                    open("/seed")
+                    visible(test, "B49 seeded")
+                    click(test, "Read this root")
+                    visible(test, "B49 cookie=yes storage=yes")
+                    val before = checkNotNull(pid())
+                    assertTrue(before != Process.myPid())
+                    val profile = File(context.noBackupFilesDir, "lemma-b6-foreground-private")
+                    assertTrue(profile.isDirectory)
+                    val leftover = File(profile, "b49-old-process-fixture")
+                    leftover.writeText("synthetic previous process data")
+                    // Leave the task without closing it: the session must survive until the kill.
+                    test.uiAutomation.executeShellCommand("am task focus " + activity.taskId).use { descriptor ->
+                        android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+                    }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "return to Personal before killing Private")
+                    assertTrue("The old Private process still exists", pid() == before)
+                    Process.killProcess(before)
+                    await("Old Private process exited") { pid() != before }
+                    open("/read")
+                    visible(test, "B49 cookie=no storage=no")
+                    assertTrue("A fresh process owns the new tab", checkNotNull(pid()) != before)
+                    assertFalse("Startup removed the previous profile's on-disk leftover", leftover.exists())
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testStandalonePrivateRootsDoNotShareStateAndStopEndsTheTray() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+            RootPage().use { page ->
+                fun open(path: String) {
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + path) }
+                    visible(test, "Private, switch to Personal")
+                }
+                try {
+                    open("/seed")
+                    visible(test, "B49 seeded")
+                    click(test, "Read this root")
+                    visible(test, "B49 cookie=yes storage=yes")
+                    test.uiAutomation.executeShellCommand("am task focus " + activity.taskId).use { descriptor ->
+                        android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+                    }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "return to Personal")
+                    open("/read")
+                    visible(test, "B49 cookie=no storage=no")
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close every Private tab through Stop")
+                    open("/read")
+                    visible(test, "B49 cookie=no storage=no")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_overflow)
+                    click(test, "Close all tabs")
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close Private through the switcher")
+                    open("/read")
+                    visible(test, "B49 cookie=no storage=no")
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testPersonalPlusOpensPrivateAndInheritsLinkRoot() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+            RootPage().use { page ->
+                try {
+                    test.runOnMainSync { activity.tray.openTabSwitcher() }
+                    test.runOnMainSync {
+                        assertTrue(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
+                    }
+                    visible(test, "Private, switch to Personal")
+                    // Navigate the just-created standalone tab; do not open another root.
+                    B49DeviceControls.navigate(test, activity, page.address + "/seed")
+                    visible(test, "B49 seeded")
+                    B49DeviceControls.longPress(test, "Read this root")
+                    visible(test, "Open in new tab, Private")
+                    click(test, "Open in new tab, Private")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    // The newly opened background tab is not the seeded, selected opener.
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_tab) { !it.isSelected }
+                    visible(test, "B49 cookie=yes storage=yes")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_overflow)
+                    click(test, "Close all tabs")
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close the opener and child")
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                    visible(test, "B49 cookie=no storage=no")
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    private fun visible(test: Instrumentation, label: String) =
+        assertTrue("Missing visible " + label, PersonalTabsFixture.findControl(test, label, false, 15_000, null))
+
+    private fun click(test: Instrumentation, label: String) =
+        assertTrue("Could not click " + label, PersonalTabsFixture.findControl(test, label, true, 15_000, null))
+
+    private fun await(message: String, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        while (!condition() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50)
+        assertTrue(message, condition())
+    }
+
+    internal class RootPage : AutoCloseable {
+        private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val address = "http://127.0.0.1:" + listener.localPort
+        private val worker = thread(name = "B49 root fixture", isDaemon = true) {
+            while (!listener.isClosed) {
+                try {
+                    listener.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val seed = reader.readLine()?.startsWith("GET /seed ") == true
+                        while (reader.readLine()?.isNotEmpty() == true) Unit
+                        val script = if (seed) """
+                            document.cookie = 'b49root=seed; path=/';
+                            localStorage.setItem('b49root', 'seed');
+                            label.textContent = 'B49 seeded';
+                        """ else """
+                            const cookie = document.cookie.split('; ').includes('b49root=seed') ? 'yes' : 'no';
+                            const storage = localStorage.getItem('b49root') === 'seed' ? 'yes' : 'no';
+                            label.textContent = 'B49 cookie=' + cookie + ' storage=' + storage;
+                        """
+                        val body = """
+                            <!doctype html><meta name="viewport" content="width=device-width">
+                            <title>B49 root</title><h1 id="label">Reading storage</h1>
+                            <a href="/read">Read this root</a>
+                            <script>const label = document.getElementById('label'); $script</script>
+                        """.trimIndent().toByteArray(Charsets.UTF_8)
+                        socket.getOutputStream().apply {
+                            write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                "Cache-Control: no-store\r\nContent-Length: " + body.size + "\r\nConnection: close\r\n\r\n")
+                                .toByteArray(Charsets.US_ASCII))
+                            write(body)
+                            flush()
+                        }
+                    }
+                } catch (_: IOException) {
+                    // A speculative connection may close before sending headers.
+                }
+            }
+        }
+
+        override fun close() {
+            listener.close()
+            worker.join(3_000)
+            check(!worker.isAlive)
+        }
+    }
+}

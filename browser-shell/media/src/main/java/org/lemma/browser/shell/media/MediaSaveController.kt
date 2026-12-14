@@ -1,8 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.media
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12Row
+import org.lemma.browser.shell.chrome.v12GroupHeading
+import org.lemma.browser.shell.chrome.v12SheetDialog
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12DialogContext
+import org.lemma.browser.shell.chrome.v12DialogsOn
+import org.lemma.browser.shell.chrome.v12Px
+import org.lemma.browser.shell.chrome.v12Text
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.view.Gravity
@@ -88,7 +100,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
     private val inbox = MediaCaptureInbox(activity.applicationContext)
     private val audit = File(activity.noBackupFilesDir, "media-save-audit.jsonl")
     private val disk = Executors.newSingleThreadExecutor()
-    private var dialog: AlertDialog? = null
+    private var dialog: Dialog? = null
     private var closed = false
 
     fun show(page: MediaSavePage, momentOnly: Boolean = false) {
@@ -104,7 +116,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 if (momentOnly) saveMoment(page, entry) else showOptions(page, entry)
             }
             if (media.size == 1) select(media.first())
-            else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_choose)
+            else showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_choose)
                 .setItems(media.map { title(page, it) }.toTypedArray()) { _, index ->
                     activity.window.decorView.post { select(media[index]) }
                 }.setNegativeButton(android.R.string.cancel, null).create())
@@ -126,12 +138,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 MediaOption.WHY -> R.string.browser_media_why
             })
         }
-        val builder = AlertDialog.Builder(activity).setCustomTitle(TextView(activity).apply {
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            setPadding(padding, padding, padding, padding / 2)
-            textSize = 20f
-            text = listOfNotNull(activity.getString(R.string.browser_media_save_options), licenceLabel(page, media)).joinToString("\n")
-        }).setAdapter(ArrayAdapter(activity, android.R.layout.simple_list_item_1, items)) { _, index ->
+        fun select(index: Int) {
             activity.window.decorView.post {
                 if (page.current() && !closed) when (options[index]) {
                     MediaOption.SITE_DOWNLOAD -> chooseSiteDownload(page, media)
@@ -140,11 +147,77 @@ internal class MediaSaveController(private val activity: Activity, private val h
                     MediaOption.CAPTIONS -> chooseCaptions(page, media)
                     MediaOption.MOMENT -> saveMoment(page, media)
                     MediaOption.LOOKUP -> lookup(page, media)
-                    MediaOption.WHY -> showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_why)
+                    MediaOption.WHY -> showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_why)
                         .setMessage(R.string.browser_media_stream_explanation)
                         .setPositiveButton(android.R.string.ok, null).create())
                 }
             }
+        }
+        if (v12DialogsOn(activity)) {
+            val palette = V12Tokens.palette(activity)
+            val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            body.addView(v12GroupHeading(activity, palette, activity.getString(R.string.browser_media_save_options)))
+            val sheet = v12SheetDialog(activity, palette, activity.getString(R.string.b46_media_sheet_title),
+                activity.getString(android.R.string.cancel), body, secure = false)
+            options.forEachIndexed { index, option ->
+                val icon = when (option) {
+                    MediaOption.SITE_DOWNLOAD -> V12Icon.DOWNLOAD
+                    MediaOption.SAVE_FILE -> if (media.video) V12Icon.PREVIEW else V12Icon.LISTEN
+                    MediaOption.APP -> V12Icon.EXTERNAL
+                    MediaOption.CAPTIONS -> V12Icon.LIST
+                    MediaOption.MOMENT -> V12Icon.BOOKMARK
+                    MediaOption.LOOKUP -> V12Icon.ASK
+                    MediaOption.WHY -> V12Icon.HELP
+                }
+                val detail = when (option) {
+                    MediaOption.SITE_DOWNLOAD, MediaOption.SAVE_FILE -> licenceLabel(page, media)
+                    MediaOption.CAPTIONS -> media.captions.joinToString(", ").takeIf(String::isNotBlank)
+                    else -> null
+                }
+                body.addView(V12Row(activity, palette, icon, items[index], detail, V12Sheet.LIST_ROW,
+                    iconColor = if (option == MediaOption.LOOKUP) palette.info else palette.muted).apply {
+                    iconView?.background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(palette.sunken)
+                        cornerRadius = activity.v12Px(9).toFloat()
+                    }
+                    iconView?.let { tile ->
+                        tile.layoutParams = tile.layoutParams.apply {
+                            width = activity.v12Px(36)
+                            height = activity.v12Px(36)
+                        }
+                        tile.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    }
+                    contentDescription = items[index]
+                    if (android.os.Build.VERSION.SDK_INT >= 30) stateDescription = detail
+                    titleView.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    detailView?.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    isFocusable = true
+                    setOnClickListener {
+                        if (dialog === sheet) {
+                            sheet.dismiss()
+                            select(index)
+                        }
+                    }
+                })
+            }
+            licenceLabel(page, media)?.let { licence ->
+                body.addView(v12Hairline(activity, palette))
+                body.addView(TextView(activity).apply {
+                    text = licence
+                    v12Text(palette.muted, V12Sheet.ROW_DETAIL_SP)
+                    setPaddingRelative(activity.v12Px(16), activity.v12Px(12), activity.v12Px(16), activity.v12Px(12))
+                })
+            }
+            showDialog(sheet)
+            return
+        }
+        val builder = V12AlertBuilder(activity).setCustomTitle(TextView(activity).apply {
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding, padding, padding / 2)
+            textSize = 20f
+            text = listOfNotNull(activity.getString(R.string.browser_media_save_options), licenceLabel(page, media)).joinToString("\n")
+        }).setAdapter(ArrayAdapter(v12DialogContext(activity), android.R.layout.simple_list_item_1, items)) { _, index ->
+            select(index)
         }.setNegativeButton(android.R.string.cancel, null)
         showDialog(builder.create())
         dialog?.window?.apply {
@@ -157,7 +230,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
         val links = siteLinks(page, media)
         if (links.isEmpty()) return
         if (links.size == 1) confirmSave(page, media, links.single())
-        else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_site_download)
+        else showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_site_download)
             .setItems(links.map { webMediaAddress(media.links[it])?.host.orEmpty() }.toTypedArray()) { _, index ->
                 activity.window.decorView.post { confirmSave(page, media, links[index]) }
             }.setNegativeButton(android.R.string.cancel, null).create())
@@ -198,7 +271,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
         }
         if (policy == Decision.ASK_EVERY_TIME) {
             val details = listOfNotNull(title(page, media), webMediaAddress(page.address)?.host, licenceLabel(page, media))
-            showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_confirm_save)
+            showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_confirm_save)
                 .setMessage(details.joinToString("\n")).setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.browser_save) { _, _ -> activity.window.decorView.post(::begin) }.create())
         } else begin()
@@ -284,7 +357,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
             val entries = inbox.list()
             activity.runOnUiThread {
                 if (closed || !current()) return@runOnUiThread
-                val builder = AlertDialog.Builder(activity).setTitle(R.string.browser_media_capture_inbox)
+                val builder = V12AlertBuilder(activity).setTitle(R.string.browser_media_capture_inbox)
                     .setPositiveButton(android.R.string.ok, null)
                 if (entries.isEmpty()) builder.setMessage(R.string.browser_media_capture_empty)
                 else builder.setView(ScrollView(activity).apply {
@@ -345,13 +418,13 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 }
             }
             if (destinations.size == 1) save(destinations.first().second)
-            else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_captions)
+            else showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_captions)
                 .setItems(destinations.map { activity.getString(it.first) }.toTypedArray()) { _, choice ->
                     activity.window.decorView.post { save(destinations[choice].second) }
                 }.setNegativeButton(android.R.string.cancel, null).create())
         }
         if (media.captions.size == 1) chooseTrack(0)
-        else showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_media_captions)
+        else showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_captions)
             .setItems(media.captions.toTypedArray()) { _, track ->
                 activity.window.decorView.post { chooseTrack(track) }
             }.setNegativeButton(android.R.string.cancel, null).create())
@@ -359,7 +432,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
 
     private fun openApp(page: MediaSavePage, packageName: String?) {
         if (packageName == null) return
-        showDialog(AlertDialog.Builder(activity).setTitle(R.string.browser_open_app)
+        showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_open_app)
             .setMessage(activity.getString(R.string.browser_open_app_description, webMediaAddress(page.address)?.host.orEmpty()))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.browser_open) { _, _ ->
@@ -392,7 +465,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
         return activity.getString(label)
     }
 
-    private fun showDialog(next: AlertDialog) {
+    private fun showDialog(next: Dialog) {
         if (closed || activity.isFinishing || activity.isDestroyed) return
         dismiss()
         dialog = next

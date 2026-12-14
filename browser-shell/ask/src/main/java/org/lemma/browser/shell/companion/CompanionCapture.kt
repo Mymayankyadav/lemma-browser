@@ -100,7 +100,12 @@ internal class CompanionDrafts(private val sender: CompanionSender?) {
     fun send(
         page: CompanionTab, question: String, attachment: CompanionAttachment?, label: PageLabel,
         onCapturesSent: ((List<SentCapture>) -> Unit)?, stillAllowed: () -> Boolean,
-    ) = checkNotNull(sender).send(page, question, selected.values.flatten(), if (handOff) null else attachment, label, onCapturesSent) {
+    ) = send(page, question, attachment, label, onCapturesSent, null, stillAllowed)
+
+    fun send(
+        page: CompanionTab, question: String, attachment: CompanionAttachment?, label: PageLabel,
+        onCapturesSent: ((List<SentCapture>) -> Unit)?, tabs: List<CompanionTurnTab>?, stillAllowed: () -> Boolean,
+    ) = checkNotNull(sender).send(page, question, selected.values.flatten(), if (handOff) null else attachment, label, onCapturesSent, tabs) {
         open && stillAllowed()
     }
 }

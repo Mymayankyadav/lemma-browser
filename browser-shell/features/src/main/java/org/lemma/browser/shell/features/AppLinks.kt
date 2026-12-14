@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.features
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -44,7 +45,7 @@ internal class AppLinks(private val activity: Activity, private val owner: Owner
         val result = GeckoResult<AllowOrDeny>()
         val request = owner.begin { result.complete(fallback) } ?: return result
         val destination = browserOrigin(target.toString()) ?: target.scheme.orEmpty()
-        request.show(AlertDialog.Builder(activity)
+        request.show(V12AlertBuilder(activity)
             .setTitle(R.string.browser_open_app)
             .setMessage(activity.getString(R.string.browser_open_app_description, destination))
             .setNegativeButton(android.R.string.cancel, null)

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.marks
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -19,6 +19,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
+import android.widget.TextView
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.MarksPresentation
 import org.lemma.browser.agent.watch.PageBox
@@ -34,7 +35,12 @@ import org.lemma.browser.agent.watch.ViewStepResult
 import org.lemma.browser.agent.watch.ViewStepWire
 import org.lemma.browser.agent.watch.WatchSession
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.chrome.v12AlertSheet
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Px
+import org.lemma.browser.shell.chrome.v12RoundedButton
+import org.lemma.browser.shell.chrome.v12SheetDialog
+import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.companion.CompanionDrawingHost
 import org.mozilla.geckoview.GeckoView
@@ -411,11 +417,39 @@ class B35PageTools(
         }
         // B45: the v12 look shows what Claude marked in a v12 sheet.
         val shown: android.app.Dialog = if (BrowserChromePreferences(activity).v12Look) {
-            v12AlertSheet(activity, activity.getString(R.string.b35_mark_details), message = text,
-                positive = text?.let { activity.getString(R.string.b35_copy) to copy },
-                negative = activity.getString(android.R.string.ok))
+            val palette = V12Tokens.palette(activity)
+            val inset = activity.v12Px(16)
+            val body = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPaddingRelative(inset, activity.v12Px(12), inset, inset)
+                if (text != null) addView(TextView(activity).apply {
+                    this.text = text
+                    v12Text(palette.text, 15f)
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            val sheet = v12SheetDialog(activity, palette, activity.getString(R.string.b35_mark_details),
+                activity.getString(R.string.b45_close), body, secure = false, centerWide = true, closeTarget = 48)
+            body.addView(LinearLayout(activity).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                addView(Button(activity).apply {
+                    id = android.R.id.button2
+                    setText(android.R.string.ok)
+                    v12RoundedButton(palette, V12ButtonKind.OUTLINED)
+                    setOnClickListener { sheet.dismiss() }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                if (text != null) addView(Button(activity).apply {
+                    id = android.R.id.button1
+                    setText(R.string.b35_copy)
+                    v12RoundedButton(palette, V12ButtonKind.PRIMARY)
+                    setOnClickListener {
+                        sheet.dismiss()
+                        copy()
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = activity.v12Px(8) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { if (text != null) topMargin = inset })
+            sheet
         } else {
-            val dialog = AlertDialog.Builder(activity).setTitle(R.string.b35_mark_details)
+            val dialog = V12AlertBuilder(activity).setTitle(R.string.b35_mark_details)
                 .setMessage(text).setNegativeButton(android.R.string.ok, null)
             if (text != null) dialog.setPositiveButton(R.string.b35_copy) { _, _ -> copy() }
             dialog.create()

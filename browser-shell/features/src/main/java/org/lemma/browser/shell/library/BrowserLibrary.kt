@@ -25,26 +25,54 @@ internal class BrowserLibrary(
     private val regeneratePdf: (String, (Result<InputStream>) -> Unit) -> Unit,
     private val downloadContext: (String) -> GeckoSession?,
     private val navigationRules: BrowserNavigationRules,
+    private val openNewTab: (() -> Unit)? = null,
 ) : AutoCloseable {
     private var screen: LibraryScreen? = null
+    private var clearSheet: android.app.Dialog? = null
 
     fun show(page: LibraryPage, fromHistory: Boolean = false) {
+        if (page == LibraryPage.DELETE_BROWSING_DATA && showClearSheet(fromHistory)) return
         close()
         screen = when (page) {
-            LibraryPage.BOOKMARKS -> BookmarksScreen(activity, history, openHere, openGroup)
-            LibraryPage.READING_LIST -> ReadingListScreen(activity, history, downloads, currentPage, openHere)
+            LibraryPage.BOOKMARKS -> BookmarksScreen(activity, history, openHere, openGroup, currentPage) {
+                show(LibraryPage.READING_LIST)
+            }
+            LibraryPage.READING_LIST -> ReadingListScreen(activity, history, downloads, currentPage, openHere) {
+                show(LibraryPage.BOOKMARKS)
+            }
             LibraryPage.HISTORY -> HistoryScreen(activity, history, openHere, openTabs, openPrivate) {
                 show(LibraryPage.DELETE_BROWSING_DATA, fromHistory = true)
-            }
+            }.apply { this.openNewTab = this@BrowserLibrary.openNewTab }
             LibraryPage.DOWNLOADS -> DownloadsScreen(activity, downloads, reader, regeneratePdf, downloadContext, navigationRules)
             LibraryPage.DELETE_BROWSING_DATA -> ClearBrowsingDataScreen(activity, clearData::clearData,
                 if (fromHistory) ({ show(LibraryPage.HISTORY) }) else null)
         }.also { it.show() }
     }
 
+    /** B47G: under v12 the delete-data page is a sheet over the current page; History stays beneath and refreshes. */
+    private fun showClearSheet(fromHistory: Boolean): Boolean {
+        clearSheet?.dismiss()
+        var sheet: android.app.Dialog? = null
+        sheet = createB47ClearBrowsingDataSheet(activity, clearData::clearData) {
+            if (clearSheet !== sheet) return@createB47ClearBrowsingDataSheet
+            clearSheet = null
+            if (fromHistory && screen is HistoryScreen) show(LibraryPage.HISTORY)
+        } ?: return false
+        if (!fromHistory) {
+            screen?.dismiss()
+            screen = null
+        }
+        clearSheet = sheet
+        sheet.show()
+        return true
+    }
+
     fun readerChanged() { (screen as? DownloadsScreen)?.readerChanged() }
 
     override fun close() {
+        val sheet = clearSheet
+        clearSheet = null
+        sheet?.dismiss()
         screen?.dismiss()
         screen = null
     }

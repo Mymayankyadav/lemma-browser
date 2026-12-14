@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.profiles.TabProfileKind
+
 /** Kotlin `by` does not forward Java interface default methods. Preserve every engine callback. */
 internal fun <T : Any> menuDelegate(type: Class<T>, original: T, overrides: T): T {
     val implementations = overrides.javaClass.declaredMethods.filterNot { it.isSynthetic }
@@ -310,7 +312,10 @@ data class MenuAction(
     val label: String,
     val visible: (MenuContext) -> Boolean = { true },
     val handler: (MenuContext) -> Unit,
-)
+) {
+    var destination: TabProfileKind? = null
+        internal set
+}
 
 /** Stable IDs for the slots reserved by the browser menu. */
 object MenuIds {
@@ -348,12 +353,14 @@ object MenuIds {
     const val PinnedAnswers = "lemma.pinned-answers"
     const val BrowsingMemories = "lemma.browsing-memories"
     const val DriveTasks = "lemma.drive-tasks"
+    const val MoreTools = "page.more-tools"
     const val Settings = "lemma.settings"
     const val BackToWorkspace = "lemma.back-to-workspace"
     const val QuickDelete = "browsing.quick-delete"
     const val OpenLinkNewTab = "link.new-tab"
     const val OpenLinkInGroup = "link.new-tab-in-group"
     const val OpenLinkPrivateTab = "link.private-tab"
+    const val OpenLinkPersonalTab = "link.personal-tab"
     const val OpenLinkInMiniBrowser = "link.mini"
     const val PreviewLink = "link.preview"
     const val CopyLink = "link.copy"
@@ -403,7 +410,7 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
 
     /** Add a row after the reserved rows in the given group. Extensions are personal by default. */
     fun register(target: MenuTarget, action: MenuAction, privateAllowed: Boolean = false) {
-        require(action.id.isNotBlank() && action.id !in knownMenuSlots) { "Invalid extension ID: ${action.id}" }
+        require(action.id.isNotBlank() && action.id !in knownMenuSlots && action.id != MenuIds.MoreTools) { "Invalid extension ID: ${action.id}" }
         require(menuSlots.getValue(target).any { it.group == action.group }) { "Invalid group for $target" }
         val privateGroup = target != MenuTarget.PAGE || action.group in privatePageGroups
         extensions[action.id] = MenuExtension(
@@ -425,8 +432,29 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
     fun actions(context: MenuContext): List<MenuAction> = slots(context.target).mapNotNull { slot ->
         if (resolve(slot, context) == null) return@mapNotNull null
         val group = if (context.isPrivate && slot.id == MenuIds.BackToWorkspace) MenuGroup.WORKSPACE else slot.group
-        MenuAction(slot.id, group, slot.label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }
+        val profileRows = handlers.containsKey(MenuIds.OpenLinkPersonalTab)
+        val label = if (profileRows && slot.id == MenuIds.NewPrivateTab) "New Personal tab" else slot.label
+        MenuAction(slot.id, group, label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }.also {
+            if (profileRows) it.destination = when (slot.id) {
+                MenuIds.NewTab, MenuIds.OpenLinkPrivateTab -> TabProfileKind.PRIVATE
+                MenuIds.NewPrivateTab, MenuIds.OpenLinkPersonalTab -> TabProfileKind.PERSONAL
+                MenuIds.OpenLinkNewTab, MenuIds.OpenLinkInGroup, MenuIds.OpenImageNewTab ->
+                    if (context.isPrivate) TabProfileKind.PRIVATE else TabProfileKind.PERSONAL
+                else -> null
+            }
+        }
     }.distinctBy { it.label.trim().lowercase() }
+
+    /** R19/v9-b08: apply the frame's selection order only for the v12 selection surface.
+     * Other targets and the public, legacy one-argument API retain their registry order.
+     * The existing selection renderer uses the same V12SelectionBar order.
+     */
+    internal fun actions(context: MenuContext, v12Look: Boolean): List<MenuAction> {
+        val offered = actions(context)
+        if (!v12Look || context.target != MenuTarget.SELECTION) return offered
+        val byId = offered.associateBy(MenuAction::id)
+        return V12SelectionBar.order(offered.map(MenuAction::id)).mapNotNull(byId::get)
+    }
 
     fun isAvailable(id: String, context: MenuContext): Boolean =
         slots(context.target).firstOrNull { it.id == id }?.let { resolve(it, context) } != null
@@ -449,6 +477,7 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
 
     private fun resolve(slot: MenuSlot, context: MenuContext): (() -> Unit)? {
         if ((context.isPrivate && !slot.privateAllowed) || !slot.visible(context)) return null
+        if (context.isPrivate && slot.id == MenuIds.OpenLinkPrivateTab && handlers.containsKey(MenuIds.OpenLinkPersonalTab)) return null
         slot.hook?.let { return host.resolve(it, context) }
         val binding = handlers[slot.id]?.takeIf { it.visible(context) } ?: return null
         return { binding.handler(context) }
@@ -591,6 +620,7 @@ private val menuSlots = mapOf(
         row(MenuIds.OpenLinkNewTab, "Open in new tab") { it.linkUrl.isMenuWebAddress() }
         row(MenuIds.OpenLinkInGroup, "Open in new tab in group") { it.linkUrl.isMenuWebAddress() }
         row(MenuIds.OpenLinkPrivateTab, "Open in private tab") { it.linkUrl.isMenuWebAddress() }
+        row(MenuIds.OpenLinkPersonalTab, "Open in Personal tab") { it.isPrivate && it.linkUrl.isMenuWebAddress() }
         row(MenuIds.OpenLinkInMiniBrowser, "Open in mini browser", privateAllowed = false, hook = MenuHook.OPEN_MINI) {
             it.linkUrl.isMenuWebAddress()
         }
@@ -644,3 +674,34 @@ private val menuSlots = mapOf(
 )
 
 private val knownMenuSlots = menuSlots.values.flatten().associateBy(MenuSlot::id)
+
+
+/** B46D: the settled page overflow, retaining only actions the live registry offered.
+ * Context menus and the flag-off registry keep their existing actions and order.
+ */
+internal object V12BrowserOverflow {
+    val icons = listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage)
+    val rows = listOf(MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History,
+        MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings)
+
+    val moreTools = listOf(MenuIds.Bookmarks, MenuIds.ReadingList, MenuIds.RecentTabs,
+        MenuIds.OpenPageInMiniBrowser, MenuIds.PageTranslate, MenuIds.PageListen, MenuIds.ReaderView,
+        MenuIds.PagePictureInPicture, MenuIds.Zoom, MenuIds.Print, MenuIds.AddToHomeScreen,
+        MenuIds.OpenInApp, MenuIds.PinnedAnswers, MenuIds.BrowsingMemories, MenuIds.DriveTasks, MenuIds.QuickDelete)
+
+    fun actions(offered: List<MenuAction>): List<MenuAction> = ordered(icons + rows, offered)
+
+    fun moreActions(offered: List<MenuAction>): List<MenuAction> = ordered(moreTools, offered)
+
+    /** The synthetic navigation row belongs to the sheet, not to the action registry. */
+    fun pageOneIds(offered: List<MenuAction>): List<String> {
+        val ids = actions(offered).map(MenuAction::id)
+        if (moreActions(offered).isEmpty()) return ids
+        return ids.filterNot { it == MenuIds.Settings } + MenuIds.MoreTools + ids.filter { it == MenuIds.Settings }
+    }
+
+    private fun ordered(ids: List<String>, offered: List<MenuAction>): List<MenuAction> {
+        val byId = offered.filterNot { it.group == MenuGroup.WITH_CLAUDE }.associateBy(MenuAction::id)
+        return ids.mapNotNull(byId::get)
+    }
+}

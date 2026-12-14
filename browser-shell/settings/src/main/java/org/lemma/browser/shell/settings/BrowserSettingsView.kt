@@ -29,6 +29,8 @@ import org.lemma.browser.shell.chrome.V12Palette
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Button
+import android.widget.ImageView
+import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.chrome.v12GroupHeading
 import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.v12IconButton
@@ -93,7 +95,7 @@ class BrowserSettingsView(
         val header = (if (v12) v12GroupHeading(activity, palette, group.title).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
         } else activity.settingsHeading(group.title, 16f)).apply {
-            setPaddingRelative(dp(16), dp(20), dp(16), dp(6))
+            setPaddingRelative(dp(16), dp(if (v12) 18 else 20), dp(16), dp(6))
         }
         content.addView(header, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         DisplayGroup(group.title, header, group.rows.map { row ->
@@ -124,7 +126,7 @@ class BrowserSettingsView(
         addView(search, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             marginStart = dp(if (v12) 16 else 12)
             marginEnd = dp(if (v12) 16 else 12)
-            if (v12) topMargin = dp(12)
+            if (v12) topMargin = dp(4)
         })
         content.addView(noResults, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(scroll, LayoutParams(MATCH_PARENT, 0, 1f))
@@ -148,7 +150,7 @@ class BrowserSettingsView(
     }
 
     /**
-     * Spec section 6's detail bar for the Settings stack (frame v9-b14-settings-browser): Back (44), the title 17/600
+     * Spec section 6's detail bar for the Settings stack (frame v9-b14-settings-browser): Back (48), the title 17/600
      * over the parent line "Settings" (12 muted), 56 high on a phone and 64 wide.
      */
     private fun v12Bar() = LinearLayout(activity).apply {
@@ -159,7 +161,7 @@ class BrowserSettingsView(
         addView(v12IconButton(activity, palette, V12Icon.BACK, text(R.string.b32_settings_back)) {
             hideKeyboard()
             onClose()
-        }, LayoutParams(dp(V12Sheet.SLOT), dp(V12Sheet.SLOT)))
+        }, LayoutParams(dp(48), dp(48)))
         addView(activity.settingsColumn().apply {
             addView(activity.settingsHeading(text(R.string.b43_browser_settings_title), 17f).apply {
                 v12Text(palette.text, 17f, 600)
@@ -324,9 +326,25 @@ private class DisplayRow(
             addView(value, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         addView(labels, LayoutParams(0, WRAP_CONTENT, 1f))
+        if (palette != null && (toggle != null || row.open != null)) {
+            // B46: frame v9-b14: the title at the start; its value (muted) and a chevron at the end, a switch alone for
+            // a toggle. The summary stays as the row's state text for TalkBack, and shows under the title for plain info.
+            labels.removeView(value)
+            if (toggle == null) {
+                addView(value, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = activity.settingsDp(12) })
+                value.maxWidth = activity.settingsDp(170)
+                value.maxLines = 1
+                value.ellipsize = android.text.TextUtils.TruncateAt.END
+                value.gravity = Gravity.END
+                addView(ImageView(activity).apply {
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setImageDrawable(V12IconDrawable(activity, V12Icon.CHEVRON_RIGHT, palette.tertiary, activity.settingsDp(18)))
+                }, LayoutParams(activity.settingsDp(18), activity.settingsDp(18)).apply { marginStart = activity.settingsDp(4) })
+            }
+        }
         toggle?.let { addView(it, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = activity.settingsDp(12) }) }
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        if (palette != null) minimumHeight = activity.settingsDp(56)
+        if (palette != null) minimumHeight = activity.settingsDp(52)
         row.open?.let { open ->
             val background = TypedValue()
             if (palette != null) this.background = v12RowBackground(palette)

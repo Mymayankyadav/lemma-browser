@@ -9,8 +9,9 @@ import android.content.res.Configuration
 data class BrowserSurfaceOptions(
     val enabled: Boolean = false,
     val theme: BrowserSurfaceTheme = BrowserSurfaceTheme.SYSTEM,
-    /** B48 Part F: the host's v12 token colours for the point surfaces, or null when its v12 look is off. */
-    val v12: B48V12Look? = null,
+    val v12: Boolean = false,
+    /** The host's v12 token colours for point surfaces, if supplied. */
+    val pointLook: B48V12Look? = null,
 ) {
     fun palette(systemNight: Boolean): LemmaColors = LemmaTokens.v8Palette(theme, systemNight)
 

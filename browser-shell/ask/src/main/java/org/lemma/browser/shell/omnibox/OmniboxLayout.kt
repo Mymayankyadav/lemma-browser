@@ -71,8 +71,8 @@ internal class OmniboxSheet(
             it.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.AT_MOST))
             it.measuredHeight
         } ?: 0
-        field.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight - headHeight, MeasureSpec.AT_MOST))
-        scroll.measure(childWidth, MeasureSpec.makeMeasureSpec(availableHeight - headHeight - field.measuredHeight, MeasureSpec.AT_MOST))
+        field.measure(childWidth, MeasureSpec.makeMeasureSpec((availableHeight - headHeight).coerceAtLeast(0), MeasureSpec.AT_MOST))
+        scroll.measure(childWidth, MeasureSpec.makeMeasureSpec((availableHeight - headHeight - field.measuredHeight).coerceAtLeast(0), MeasureSpec.AT_MOST))
         setMeasuredDimension(width, headHeight + field.measuredHeight + scroll.measuredHeight)
     }
 
@@ -105,5 +105,47 @@ internal class OmniboxResults(context: Context) : ScrollView(context) {
         if (fromBottom) scrollTo(0, (getChildAt(0).height - height - oldDistance).coerceAtLeast(0))
         previousViewportHeight = height
         reset = false
+    }
+}
+
+// B46C: unlike a horizontal strip, the v12 action chips fit whole on every line.
+// Measure with the actual sheet width (not the display width), including in the tablet dialog.
+internal class OmniboxActionFlow(context: Context, private val gap: Int) : ViewGroup(context) {
+    private data class Placement(val view: View, val start: Int, val top: Int)
+    private val placements = mutableListOf<Placement>()
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val available = (width - paddingStart - paddingEnd).coerceAtLeast(0)
+        placements.clear()
+        var used = 0
+        var top = paddingTop
+        var lineHeight = 0
+        for (index in 0 until childCount) {
+            val child = getChildAt(index)
+            if (child.visibility == View.GONE) continue
+            child.measure(MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            val next = if (used == 0) 0 else used + gap
+            if (used > 0 && next + child.measuredWidth > available) {
+                top += lineHeight
+                used = 0
+                lineHeight = 0
+            }
+            val start = if (used == 0) 0 else used + gap
+            placements.add(Placement(child, start, top))
+            used = start + child.measuredWidth
+            lineHeight = maxOf(lineHeight, child.measuredHeight)
+        }
+        setMeasuredDimension(resolveSize(width, widthMeasureSpec),
+            resolveSize(top + lineHeight + paddingBottom, heightMeasureSpec))
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
+        for ((child, start, y) in placements) {
+            val x = if (rtl) width - paddingStart - start - child.measuredWidth else paddingStart + start
+            child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
+        }
     }
 }

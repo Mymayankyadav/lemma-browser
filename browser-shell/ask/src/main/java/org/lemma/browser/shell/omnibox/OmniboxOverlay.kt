@@ -80,6 +80,7 @@ internal class OmniboxOverlay(
     private val onDismiss: () -> Unit = {},
     private val askActions: View? = null,
     private val onQueryChanged: (String) -> Unit = {},
+    private val reloadPage: (() -> Unit)? = null,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
     private val engine = SuggestionEngine(
@@ -98,7 +99,7 @@ internal class OmniboxOverlay(
     private var chipScope = SuggestionScope.ALL
     private var hooks = OmniboxHostHooks()
     private var companion: CompanionEntry? = null
-    private val openAsk: ((String) -> Unit)? get() = hooks.onAsk ?: companion?.open
+    private val openAsk: ((String) -> Unit)? get() = if (v12) null else hooks.onAsk ?: companion?.open
     private var hostProviders = emptyList<SuggestionProvider>()
     private var currentAddress: String? = null
     private var returnFocus: View? = null
@@ -190,8 +191,17 @@ internal class OmniboxOverlay(
     }
     private val voice = button(R.id.omnibox_voice, R.string.omnibox_voice) { hooks.onVoiceSearch?.let(::openHook) }
     private val image = button(R.id.omnibox_search_image, R.string.omnibox_search_image) { hooks.onSearchImage?.let(::openHook) }
-    private val editButtons = LinearLayout(activity).apply { listOf(paste, copy, shareAction, edit, voice, image).forEach(::addView) }
+    private val reload = button(R.id.omnibox_reload, R.string.reload_page) {
+        dismiss()
+        reloadPage?.invoke()
+    }.apply { visibility = View.GONE }
+    private val actionButtons = listOf(reload, paste, copy, shareAction, edit, voice, image)
+    private val editButtons = LinearLayout(activity).apply { actionButtons.forEach(::addView) }
     private val editActions = scrollRow(R.id.omnibox_edit_actions, editButtons)
+    private val v12EditActions = OmniboxActionFlow(activity, activity.v12Px(V12Omnibox.CHIP_GAP)).apply {
+        id = R.id.omnibox_edit_actions
+        setPaddingRelative(activity.v12Px(8), 0, activity.v12Px(8), 0)
+    }
 
     private val chips = linkedMapOf(
         SuggestionScope.ALL to scopeButton(SuggestionScope.ALL, R.id.omnibox_scope_all, R.string.omnibox_all),
@@ -254,7 +264,7 @@ internal class OmniboxOverlay(
             }
             if (Looper.myLooper() == ui.looper) update() else ui.post { update() }
         }
-        field.setOnFocusChangeListener { _, _ -> if (v12) styleFieldRow(V12Tokens.palette(activity)) }
+        field.setOnFocusChangeListener { _, _ -> if (v12) styleFieldRow(v12Palette()) }
         field.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -404,13 +414,14 @@ internal class OmniboxOverlay(
 
     fun showAskStatus(message: Int?) {
         askStatus.text = message?.let(activity::getString).orEmpty()
-        askStatus.visibility = if (message == null || privateMode) View.GONE else View.VISIBLE
+        askStatus.visibility = if (message == null || privateMode || v12) View.GONE else View.VISIBLE
     }
 
     private fun placeSheet() {
         val top = position == AddressBarPosition.TOP
         v12 = preferences.v12Look
-        for (movable in listOf(askStatus, editActions, scopes, rows, closeButton, fieldRow)) {
+        if (v12) askStatus.visibility = View.GONE
+        for (movable in listOf(askStatus, editActions, v12EditActions, scopes, rows, closeButton, fieldRow)) {
             (movable.parent as? ViewGroup)?.removeView(movable)
         }
         scrollContent.removeAllViews()
@@ -424,7 +435,13 @@ internal class OmniboxOverlay(
     private fun placePlatform(top: Boolean) {
         head.visibility = View.GONE
         platformStyles.forEach { (view, style) -> style.restore(view) }
-        (listOf(paste, copy, shareAction, edit, voice, image) + chips.values).forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT) }
+        actionButtons.forEach { button ->
+            if (button.parent !== editButtons) {
+                (button.parent as? ViewGroup)?.removeView(button)
+                editButtons.addView(button)
+            }
+        }
+        (actionButtons + chips.values).forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT) }
         listOf(scopes, editActions).forEach { it.setPadding(0, 0, 0, 0) }
         searchIcon.visibility = View.GONE
         field.background = fieldBackground
@@ -457,8 +474,11 @@ internal class OmniboxOverlay(
      * chips stay at the top; the sections read top down; the action chips and the pill field sit at the keyboard edge.
      * Tablet and desktop show it as a dialog under the browser row, without the grabber.
      */
+    // B46A: the private search sheet uses the private colour tokens, not Personal's rose accent.
+    private fun v12Palette(): V12Palette = if (privateMode) V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
+
     private fun placeV12(top: Boolean) {
-        val palette = V12Tokens.palette(activity)
+        val palette = v12Palette()
         val wide = V12Sheet.wide(activity)
         head.visibility = View.VISIBLE
         closeButton.apply {
@@ -475,11 +495,26 @@ internal class OmniboxOverlay(
         val gap = activity.v12Px(V12Omnibox.CHIP_GAP)
         chips.values.forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = gap } }
         V12Omnibox.actions.forEach { (id, icon) ->
-            editButtons.findViewById<TextView>(id)?.let {
+            actionButtons.firstOrNull { it.id == id }?.let {
                 it.v12Chip(palette, on = false, icon = icon)
-                it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = gap }
+                it.minWidth = activity.v12Px(48)
+                it.minimumWidth = activity.v12Px(48)
+                it.minHeight = activity.v12Px(48)
+                it.minimumHeight = activity.v12Px(48)
+                if (it.parent !== v12EditActions) {
+                    (it.parent as? ViewGroup)?.removeView(it)
+                    v12EditActions.addView(it, ViewGroup.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                }
             }
         }
+        // B47 base: Reload leads the v12 address actions (B46 Part D).
+        if (reload.parent !== v12EditActions) {
+            (reload.parent as? ViewGroup)?.removeView(reload)
+            v12EditActions.addView(reload, 0, ViewGroup.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+        reload.v12Chip(palette, on = false, icon = V12Icon.RELOAD)
+        reload.minimumHeight = dp(48)
+        reload.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = gap }
         listOf(scopes, editActions).forEach { it.setPaddingRelative(activity.v12Px(8), 0, activity.v12Px(8), 0) }
         styleChips(palette)
         searchIcon.setImageDrawable(V12IconDrawable(activity, V12Icon.SEARCH, palette.muted, activity.v12Px(V12Omnibox.FIELD_ICON)))
@@ -504,7 +539,7 @@ internal class OmniboxOverlay(
         val actionBlock = verticalLayout().apply {
             if (!top) addView(v12Hairline(activity, palette))
             addView(askStatus)
-            addView(editActions)
+            addView(v12EditActions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         if (top) {
             fieldBlock.addView(fieldWrap)
@@ -560,10 +595,10 @@ internal class OmniboxOverlay(
                 button.stateDescription = if (button.isSelected) activity.getString(R.string.omnibox_scope_selected) else null
             }
         }
-        if (v12) styleChips(V12Tokens.palette(activity))
+        if (v12) styleChips(v12Palette())
         // B18's explicit Ask controls still classify their own draft. Scoped lookups keep text in their scope.
         val askText = if (query.scope == SuggestionScope.ASK && query.scopedByPrefix) raw else query.text
-        onQueryChanged(askText.takeIf { !privateMode && query.scope in setOf(SuggestionScope.ALL, SuggestionScope.ASK) }.orEmpty())
+        onQueryChanged(askText.takeIf { !v12 && !privateMode && query.scope in setOf(SuggestionScope.ALL, SuggestionScope.ASK) }.orEmpty())
         sections = emptyList()
         rows.removeAllViews()
         results.resetPosition()
@@ -636,7 +671,7 @@ internal class OmniboxOverlay(
 
     /** B43 · BB83: headings 12/600 muted capitals, 48 rows with a 22 icon, hairlines between sections, read top down. */
     private fun renderV12(updated: List<SuggestionSection>) {
-        val palette = V12Tokens.palette(activity)
+        val palette = v12Palette()
         val typed = typedText()
         for (section in updated.drop(sections.size)) {
             val content = verticalLayout()
@@ -651,7 +686,7 @@ internal class OmniboxOverlay(
             rows.addView(content)
         }
         sections = updated
-        if (!privateMode && engine.isComplete && askActions?.parent !== rows) askActions?.let { rows.addView(it, 0) }
+        // B46D: the Companion is entered from the sparkle, not the address sheet.
     }
 
     private fun v12SuggestionRow(row: Suggestion, group: SuggestionGroup, typed: String, palette: V12Palette): View {
@@ -791,11 +826,12 @@ internal class OmniboxOverlay(
         paste.visibility = if (pasteAvailable) View.VISIBLE else View.GONE
         val addressActions = if (currentAddress == null) View.GONE else View.VISIBLE
         listOf(copy, shareAction, edit).forEach { it.visibility = addressActions }
+        reload.visibility = if (v12 && reloadPage != null) addressActions else View.GONE
         voice.visibility = if (hooks.onVoiceSearch == null) View.GONE else View.VISIBLE
         image.visibility = if (hooks.onSearchImage == null) View.GONE else View.VISIBLE
-        editActions.visibility = if ((0 until editButtons.childCount).any { editButtons.getChildAt(it).visibility == View.VISIBLE }) {
-            View.VISIBLE
-        } else View.GONE
+        val actionVisibility = if (actionButtons.any { it.visibility == View.VISIBLE }) View.VISIBLE else View.GONE
+        editActions.visibility = actionVisibility
+        v12EditActions.visibility = actionVisibility
         chips.forEach { (scope, button) -> button.visibility = if (scopeAvailable(scope)) View.VISIBLE else View.GONE }
     }
 

@@ -36,6 +36,9 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
     var status: Int? = null
         private set
     var statusChanged: ((Int?) -> Unit)? = null
+    /** B47I: the pinned answers page's Ask opens the real Ask entry; set by the browser view. */
+    var askFromPins: (() -> Unit)? = null
+    private var pinsPage: V12PinnedAnswersPage? = null
 
     private val panel = AskAnswerPanel(activity, openSource)
     // Fullscreen hides the container while an arriving answer can still update the panel.
@@ -107,8 +110,10 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
             val answers = result.getOrElse { pinError(); return@run }
             pinList?.dismiss()
             pinned?.dismiss()
+            pinsPage?.dismiss()
+            if (BrowserChromePreferences(activity).v12Look && showPinsPage(answers)) return@run
             if (BrowserChromePreferences(activity).v12Look) {
-                // B45: Pinned answers as a v12 sheet.
+                // B45: Pinned answers as a v12 sheet (kept when the page cannot attach to the browser viewport).
                 val sheet = if (answers.isEmpty()) {
                     v12AlertSheet(activity, activity.getString(R.string.ask_pinned_answers),
                         message = activity.getString(R.string.ask_no_pinned_answers), negative = activity.getString(R.string.b45_close))
@@ -133,6 +138,25 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
+    }
+
+    /** B47I: the v12 pinned answers page over the browser content, backed by the same serial pin store. */
+    private fun showPinsPage(answers: List<AskSayAnswer>, justPinned: Boolean = false): Boolean {
+        var page: V12PinnedAnswersPage? = null
+        page = V12PinnedAnswersPage(activity,
+            onAsk = { page?.dismiss(); askFromPins?.invoke() },
+            onOpen = { answer -> page?.dismiss(); show(answer) },
+            onUnpin = { answer ->
+                pins.run({ setPinned(answer, false); list() }) { result ->
+                    if (closed || pinsPage !== page) return@run
+                    page?.render(result.getOrElse { pinError(); return@run })
+                }
+            },
+            onDismiss = { if (pinsPage === page) pinsPage = null },
+        )
+        if (!page.show(answers, justPinned)) return false
+        pinsPage = page
+        return true
     }
 
     private fun show(answer: AskSayAnswer) {
@@ -180,8 +204,11 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         pinList = null
         pinned?.dismiss()
         pinned = null
+        pinsPage?.dismiss()
+        pinsPage = null
         panel.hide()
         statusChanged = null
+        askFromPins = null
     }
 }
 

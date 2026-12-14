@@ -11,6 +11,14 @@ import org.lemma.browser.shell.chrome.V12Icon
 
 /** B43 · the browser menus in the v12 look (frames v9-b05 menu, v9-b06 link menu, v9-b07 image menu). */
 class V12MenuSheetTest {
+    @Test fun contextMenuFitsItsRowsBeforeItNeedsScrolling() {
+        assertEquals(636, v12ContextMenuHeight(636, 780, expanded = false))
+        assertEquals(578, v12ContextMenuHeight(578, 780, expanded = false))
+        assertEquals(400, v12ContextMenuHeight(636, 400, expanded = false))
+        assertEquals(780, v12ContextMenuHeight(636, 780, expanded = true))
+        assertEquals(1, v12ContextMenuHeight(636, 0, expanded = false))
+    }
+
     @Test fun thePageMenuRowsDrawTheFramesIcons() {
         val frame = mapOf(
             MenuIds.Forward to V12Icon.ARROW_RIGHT, MenuIds.Bookmark to V12Icon.STAR, MenuIds.DownloadPage to V12Icon.DOWNLOAD,

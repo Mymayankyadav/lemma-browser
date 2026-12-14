@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.Instrumentation
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.EditText
+import java.io.IOException
+import junit.framework.Assert.assertEquals
+import junit.framework.Assert.assertSame
+import junit.framework.Assert.assertTrue
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+import kotlin.math.roundToInt
+import org.lemma.browser.shell.R
+
+/** The real mode button, native confirmation and two-process replacement. */
+@Suppress("DEPRECATION")
+class B49SwitchFixture : GuardedBrowserFixtureTest() {
+    fun testNarrowTargetsFilledFormStayAndBlankReplacement() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, _, _ ->
+            val root = onMain(test) { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) }
+            val originalWidth = onMain(test) { root.layoutParams.width }
+            try {
+                onMain(test) {
+                    root.layoutParams = root.layoutParams.apply { width = (320 * resourcesDensity(activity)).roundToInt() }
+                }
+                test.waitForIdleSync()
+                onMain(test) {
+                    val mode = activity.findViewById<View>(R.id.b49_profile_switch)
+                    val star = activity.findViewById<View>(R.id.browser_ask)
+                    val row = mode.parent as ViewGroup
+                    val minimum = (48 * resourcesDensity(activity)).roundToInt()
+                    assertEquals("Personal, switch to Private", mode.contentDescription.toString())
+                    assertSame(row, star.parent)
+                    assertEquals(row.indexOfChild(mode) + 1, row.indexOfChild(star))
+                    assertEquals((320 * resourcesDensity(activity)).roundToInt(), root.width)
+                    for (control in listOf(mode, star)) {
+                        val rect = Rect()
+                        assertTrue(control.getGlobalVisibleRect(rect))
+                        assertTrue(rect.width() >= minimum && rect.height() >= minimum)
+                    }
+                }
+                val original = onMain(test) { checkNotNull(activity.tray.selectedPersonalTab()) }
+                onMain(test) { assertTrue(activity.findViewById<View>(R.id.b49_profile_switch).performClick()) }
+                assertTrue(control(test, "Switch to Private?", false))
+                assertTrue(control(test, "Stay", true))
+                await("Stay leaves the open page and selection unchanged") {
+                    onMain(test) { activity.hasWindowFocus() && activity.tray.selectedPersonalTab() == original }
+                }
+
+                FormPage().use { form ->
+                    onMain(test) {
+                        activity.tray.openOmnibox()
+                        activity.findViewById<EditText>(R.id.browser_address).apply {
+                            setText(form.address)
+                            onEditorAction(EditorInfo.IME_ACTION_GO)
+                        }
+                    }
+                    await("The real form loads") { onMain(test) { activity.title.toString() == "B49 unsaved form" } }
+                    assertTrue(PersonalTabsFixture.findControl(test, "Unsaved draft", 15_000, EditText::class.java) { node ->
+                        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep this draft")
+                        })
+                    })
+                    assertTrue(control(test, "Keep this draft", false))
+                    // Close the keyboard, not the page, before tapping the mode button.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        onMain(test) { root.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true }) {
+                        test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    }
+                    val selected = onMain(test) { checkNotNull(activity.tray.selectedPersonalTab()) }
+                    onMain(test) { assertTrue(activity.findViewById<View>(R.id.b49_profile_switch).performClick()) }
+                    assertTrue(control(test, "Switch to Private?", false))
+                    assertTrue(control(test, "Stay", true))
+                    await("Stay restores the form window") { onMain(test) { activity.hasWindowFocus() } }
+                    assertEquals(selected, onMain(test) { activity.tray.selectedPersonalTab() })
+                    assertTrue(control(test, "Keep this draft", false))
+                    onMain(test) { assertTrue(activity.findViewById<View>(R.id.b49_profile_switch).performClick()) }
+                    assertTrue(control(test, "Switch to Private", true, Button::class.java))
+                    assertTrue(control(test, "Private, switch to Personal", false))
+                    await("The old Personal tab was removed after Private admission") {
+                        onMain(test) { activity.tray.selectedPersonalTab()?.id != selected.id }
+                    }
+                    // Private is now a blank native home. Its switch needs no confirmation.
+                    assertTrue(control(test, "Private, switch to Personal", true))
+                    assertTrue(control(test, "Personal, switch to Private", false))
+                    await("Personal receives a fresh native home") {
+                        onMain(test) {
+                            activity.hasWindowFocus() &&
+                                activity.findViewById<View>(R.id.new_tab_search)?.isShown == true
+                        }
+                    }
+                }
+            } finally {
+                if (!onMain(test) { activity.hasWindowFocus() }) test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                onMain(test) { root.layoutParams = root.layoutParams.apply { width = originalWidth } }
+            }
+        }
+    }
+
+    private fun resourcesDensity(activity: MainActivity) = activity.resources.displayMetrics.density
+
+    private fun control(test: Instrumentation, label: String, click: Boolean, type: Class<*>? = null): Boolean =
+        PersonalTabsFixture.findControl(test, label, click, 15_000, type)
+
+    private fun await(message: String, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (condition()) return
+            SystemClock.sleep(50)
+        }
+        assertTrue(message, condition())
+    }
+
+    private fun <T> onMain(test: Instrumentation, action: () -> T): T {
+        val value = AtomicReference<Result<T>>()
+        test.runOnMainSync { value.set(runCatching(action)) }
+        return value.get().getOrThrow()
+    }
+
+    private class FormPage : AutoCloseable {
+        private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val address = "http://127.0.0.1:${listener.localPort}/form"
+        private val worker = thread(name = "B49 form fixture", isDaemon = true) {
+            while (!listener.isClosed) {
+                try {
+                    listener.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        while (reader.readLine()?.isNotEmpty() == true) Unit
+                        val body = """
+                            <!doctype html><meta name="viewport" content="width=device-width">
+                            <title>B49 unsaved form</title>
+                            <label for="draft">Unsaved draft</label><input id="draft" name="draft">
+                            <script>
+                              const draft = document.getElementById('draft');
+                              addEventListener('beforeunload', event => {
+                                if (draft.value) { event.preventDefault(); event.returnValue = ''; }
+                              });
+                            </script>
+                        """.trimIndent().toByteArray(Charsets.UTF_8)
+                        socket.getOutputStream().apply {
+                            write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                            write(body)
+                            flush()
+                        }
+                    }
+                } catch (_: IOException) {
+                    // Gecko can close a speculative connection.
+                }
+            }
+        }
+
+        override fun close() {
+            listener.close()
+            worker.join(3_000)
+            check(!worker.isAlive)
+        }
+    }
+}
