@@ -183,8 +183,10 @@ class MainActivity : ComponentActivity() {
         researchFixture?.setForeground(true)
         if (::companion.isInitialized) {
             companion.setOwnerVisible(true)
-            PendingPersonalOpen.take()?.let { address ->
-                if (!tray.openPersonalAddress(address)) Toast.makeText(this, R.string.browser_link_unavailable, Toast.LENGTH_SHORT).show()
+            PendingPersonalOpen.take()?.let { request ->
+                val opened = tray.openPersonalAddress(request.url)
+                request.complete(opened)
+                if (!opened) Toast.makeText(this, R.string.browser_link_unavailable, Toast.LENGTH_SHORT).show()
             }
         }
     }
