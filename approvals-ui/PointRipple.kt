@@ -18,7 +18,13 @@ internal fun B48StepSummary.matchesScreenshot(shot: DriveScreenshot): Boolean =
         point?.let(shot::contains) == true && (end == null || shot.contains(end))
 
 /** Passive overlay over the Drive page; never receives touches or synthesizes input. */
-internal class PointRipple(context: Context) : View(context) {
+internal class PointRipple(
+    context: Context,
+    private val nowMillis: () -> Long = SystemClock::uptimeMillis,
+    private val animationsEnabled: () -> Boolean = {
+        Build.VERSION.SDK_INT >= 26 && ValueAnimator.areAnimatorsEnabled()
+    },
+) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -54,8 +60,8 @@ internal class PointRipple(context: Context) : View(context) {
         endX = toX
         endY = toY
         colors = palette
-        animate = Build.VERSION.SDK_INT >= 26 && ValueAnimator.areAnimatorsEnabled()
-        started = SystemClock.uptimeMillis()
+        animate = animationsEnabled()
+        started = nowMillis()
         visibility = VISIBLE
         postDelayed(finish, DURATION_MS)
         invalidate()
@@ -74,7 +80,7 @@ internal class PointRipple(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val elapsed = SystemClock.uptimeMillis() - (started ?: return)
+        val elapsed = nowMillis() - (started ?: return)
         if (elapsed >= DURATION_MS) return
         val density = resources.displayMetrics.density
         val alpha = if (animate) (255f * (1f - 0.6f * elapsed / DURATION_MS)).toInt() else 255
