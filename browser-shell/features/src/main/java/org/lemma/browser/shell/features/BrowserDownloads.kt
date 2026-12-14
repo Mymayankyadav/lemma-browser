@@ -38,6 +38,18 @@ internal class BrowserDownloads(
         val repeatable = !privateMode && DownloadRequestObserver.confirmsGet(response)
         val download = response.downloadResponse(body)
         val request = owner.begin { discard(body) } ?: return
+        if (privateMode) {
+            val details = PrivateSaveDetails(download.name, download.totalBytes, download.mimeType.startsWith("image/"))
+            request.show(PrivateSaveSheet.create(activity, details, request::cancel) {
+                request.hide()
+                val permissions = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) arrayOf(WRITE_EXTERNAL_STORAGE) else emptyArray()
+                BrowserSystemActivity.permit(activity, permissions) { allowed ->
+                    if (!allowed) request.cancel()
+                    else request.finish { savePrivate(activity.applicationContext, download) }
+                }
+            })
+            return
+        }
         request.show(V12AlertBuilder(activity)
             .setTitle(R.string.browser_download)
             .setMessage(activity.getString(R.string.browser_download_description, download.name))
@@ -48,8 +60,7 @@ internal class BrowserDownloads(
                 BrowserSystemActivity.permit(activity, permissions) { allowed ->
                     if (!allowed) request.cancel()
                     else request.finish {
-                        if (privateMode) savePrivate(activity.applicationContext, download)
-                        else DownloadController.forContext(activity).let { controller ->
+                        DownloadController.forContext(activity).let { controller ->
                             controller.enqueue(response.uri, download, repeatable, sourceSession, navigationRules) { result ->
                                 val record = result.getOrNull()
                                 if (record != null && onSaved != null) onSaved(record) else controller.finishNotice(result)
