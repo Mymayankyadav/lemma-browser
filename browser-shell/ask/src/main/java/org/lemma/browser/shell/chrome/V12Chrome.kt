@@ -119,9 +119,9 @@ internal data class V12ChromeLayout(
 ) {
     companion object {
         @Suppress("UNUSED_PARAMETER")
-        fun of(wide: Boolean, addressAtTop: Boolean): V12ChromeLayout = V12ChromeLayout(
+        fun of(wide: Boolean, addressAtTop: Boolean, profileSwitch: Boolean = false): V12ChromeLayout = V12ChromeLayout(
             focusBar = emptyList(),
-            browserRow = listOf(V12Slot.CLOSE, V12Slot.OMNIBOX, V12Slot.PROFILE, V12Slot.ASK, V12Slot.TABS, V12Slot.MENU),
+            browserRow = listOf(V12Slot.CLOSE, V12Slot.OMNIBOX) + (if (profileSwitch) listOf(V12Slot.PROFILE) else emptyList()) + listOf(V12Slot.ASK, V12Slot.TABS, V12Slot.MENU),
             omniboxAtTop = addressAtTop,
             band = emptyList(),
         )
