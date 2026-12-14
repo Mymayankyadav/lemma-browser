@@ -255,6 +255,8 @@ class ManualTabView private constructor(
     private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
     private val preferences = TabPreferences(activity)
     private val uiHandler = Handler(Looper.getMainLooper())
+    // Session drains outlive ordinary view callbacks during host teardown.
+    private val portDrainHandler = Handler(Looper.getMainLooper())
     private val style = TabSwitcherStyle(activity, privateMode)
     private var privateLocked = privateMode && initiallyLocked
     private var switcherOpen = showSwitcherInitially
@@ -2581,6 +2583,7 @@ class ManualTabView private constructor(
         popups.clear()
         pages.values.forEach(::closePage)
         pages.clear()
+        if (privateMode) privateContexts.stop()
         tabProfiles.clear()
         miniTabs = null
         // An unvisited, in-memory citation list has no durable browser pages to restore.
@@ -3330,7 +3333,7 @@ class ManualTabView private constructor(
         private var iconHost: TabIconConnection? = null
 
         /** B44 (#86): every extension port this page holds; the session closes only after they disconnect. */
-        private val portDrain = PortDrain<WebExtension.Port>({ task, delay -> uiHandler.postDelayed(task, delay) })
+        private val portDrain = PortDrain<WebExtension.Port>({ task, delay -> portDrainHandler.postDelayed(task, delay) })
         private var retainedForUndo = false
 
         fun setRetainedForUndo(retained: Boolean) {
