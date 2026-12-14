@@ -341,6 +341,7 @@ class ManualTabView private constructor(
     private val findSlot = FrameLayout(activity)
     private var findBar: FindBar? = null
     private var attached: Page? = null
+    private var boundProfileSwitch: Page? = null
     private var lastForegroundTabId: String? = null
     private var closed = false
     private val pageTools = PageTools(
@@ -2419,6 +2420,15 @@ class ManualTabView private constructor(
 
     private fun updateToolbar() {
         val page = attached
+        if (boundProfileSwitch !== page) {
+            boundProfileSwitch = page
+            toolbar.setProfileSwitch(page) {
+                attached?.takeUnless { it.released || it.switchingProfile || closed || privateLocked || switcherOpen }
+                    ?.profile?.let { "${it.ref}:${it.version}" }
+            }
+            toolbar.place(effectiveAddressPosition(), chromePreferences.toolbarShortcut, wide, tabStrip,
+                v12 = chromePreferences.v12Look)
+        }
         val opener = page?.takeIf { it.tabId == null && it.showPopupOrigin }?.profile?.openerRef
         popupOrigin.visibility = if (opener != null && fullscreenPage == null && !pictureInPicture) VISIBLE else GONE
         if (opener != null && page != null) {
