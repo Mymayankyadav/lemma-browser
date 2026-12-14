@@ -1057,3 +1057,69 @@ test('the held request sees fields added by the browser formdata event', { timeo
   await Promise.all([didLoad, released]);
   assert.deepEqual(browser.requests.filter(path => path.startsWith('/submitted')), ['/submitted?query=fiction&sort=price']);
 });
+
+test('B48 a mapped inline custom click uses the ordinary button classifier and input proof', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.custom{display:block;width:180px;height:36px}</style>
+      <div id="custom" class="custom" onclick="window.customClicks++" aria-label="Read catalogue">Read catalogue</div>
+      <button type="button" aria-label="Read catalogue">Read catalogue</button>
+      <script>window.customClicks = 0</script>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const custom = page.elements.find(entry => entry.role === 'clickable');
+  const native = page.elements.find(entry => entry.role === 'button');
+  assert.ok(custom);
+  assert.ok(native);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  const prepare = target => call('input-prepare', { action: 'click', snapshot: page.id, ref: target.ref });
+  const ordinary = await prepare(native);
+  const prepared = await prepare(custom);
+  assert.equal(prepared.eligible, true);
+  for (const key of ['role', 'type', 'name', 'sensitive', 'eligible', 'destination', 'form', 'downloadTarget']) {
+    assert.deepEqual(prepared[key], ordinary[key], key);
+  }
+  const ticket = { ticket: prepared.ticket };
+  const proof = await call('input-validate', ticket);
+  assert.ok(proof);
+  assert.ok(await call('input-hit', ticket));
+  const [left, top, right, bottom] = proof.rect;
+  const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  assert.equal(await browser.evaluate('customClicks'), 1);
+  assert.deepEqual(await call('input-effect', ticket), { effective: true });
+
+  const stale = await prepare(custom);
+  await browser.evaluate("document.querySelector('#custom').removeAttribute('onclick')");
+  assert.equal(await call('input-validate', { ticket: stale.ticket }), null);
+});
+
+test('B48 custom targets with ambiguous activation or redacted names remain ineligible', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.custom{display:block;width:180px;height:36px}</style>
+      <input type="password" value="FixturePrivateValue" hidden>
+      <div class="custom" onclick="void 0" aria-label="Open FixturePrivateValue">Open</div>
+      <label class="custom" for="password" aria-label="Credential label">Credential label</label>
+      <input id="password" type="password">
+      <form><div class="custom" onclick="void 0" aria-label="Form action">Form action</div></form>
+      <div class="custom" onclick="void 0" aria-label="Outer action">
+        <button type="button">Nested control</button>
+      </div>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  assert.doesNotMatch(JSON.stringify(page), /FixturePrivateValue/);
+  for (const name of ['Open ••••', 'Credential label', 'Form action', 'Outer action']) {
+    const target = page.elements.find(entry => entry.role === 'clickable' && entry.name === name);
+    assert.ok(target, name);
+    const options = { action: 'click', snapshot: page.id, ref: target.ref };
+    const prepared = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(options)})`, true);
+    assert.ok(prepared, name);
+    assert.equal(prepared.eligible, false, name);
+    if (name === 'Credential label') assert.equal(prepared.sensitive, true);
+    assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-validate', {ticket:${prepared.ticket}})`, true), null);
+  }
+});
