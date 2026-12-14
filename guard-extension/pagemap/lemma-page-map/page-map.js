@@ -942,6 +942,11 @@ const lemmaPageMap = (() => {
     return visible?.map((position, index) => position - (index % 2 === 0 ? view.left : view.top)) ?? null;
   }
 
+  function whereInView(node, frames, view, pageRect) {
+    if (viewportRect(node, frames, view)) return 'in_view';
+    return pageRect && pageRect[3] <= view.top ? 'above' : 'below';
+  }
+
   function textFlow(node, cache) {
     const parent = parentOf(node);
     if (!parent) return null;
@@ -1434,6 +1439,14 @@ const lemmaPageMap = (() => {
     if (node.getRootNode().activeElement === node) states.focused = true;
     if ('checked' in node && ['checkbox', 'radio'].includes(node.type)) states.checked = node.checked;
     if (node.localName === 'option') states.selected = node.selected;
+    if (node.localName === 'summary' && node.parentElement?.localName === 'details') {
+      states.expanded = node.parentElement.open;
+    }
+    if ('required' in node && node.required) states.required = true;
+    // Native validity of a secret field can reveal information about its value.
+    if (!sensitive && node.validity && !node.validity.valid) states.invalid = true;
+    if (!sensitive && ['true', 'grammar', 'spelling'].includes(node.getAttribute('aria-invalid'))) states.invalid = true;
+    if (!sensitive && !('invalid' in states) && node.getAttribute('aria-invalid') === 'false') states.invalid = false;
     for (const key of ['checked', 'expanded', 'pressed', 'selected', 'required']) {
       const value = node.getAttribute('aria-' + key);
       if (!(key in states) && ['true', 'false', 'mixed'].includes(value)) {
@@ -1616,15 +1629,27 @@ const lemmaPageMap = (() => {
     };
     // Reserve space for the false/true truncation change and separators.
     let used = tokens(JSON.stringify(map)) + 2;
+    const buckets = { in_view: [], below: [], above: [] };
+    const reviewItems = [];
     for (const item of semanticOnly ? nodes : mappedItems(subtree?.nodes ?? nodes, secrets, runs, scope, view)) {
       if (semanticOnly && !item.role) continue;
       if (item.node.nodeType !== Node.TEXT_NODE && !item.role && item !== anchor && item.node !== anchor?.node) continue;
-      if (item.node.nodeType !== Node.TEXT_NODE && (!visiblePageRect(item.node, item.frames) ||
-          scope === 'viewport' && !viewportRect(item.node, item.frames, view))) continue;
+      const pageRect = item.node.nodeType === Node.TEXT_NODE ? item.pageRect : visiblePageRect(item.node, item.frames);
+      if (!pageRect) continue;
+      const where = whereInView(item.node, item.frames, view, pageRect);
+      if (scope === 'viewport' && where !== 'in_view') continue;
+      if (semanticOnly) reviewItems.push({ item, where });
+      else buckets[where].push({ item, where });
+    }
+    // Spend the unchanged token budget on the visible page first. Preserve
+    // document order inside each band; semantic review retains its original order.
+    const ordered = semanticOnly ? reviewItems : [...buckets.in_view, ...buckets.below, ...buckets.above];
+    for (const { item, where } of ordered) {
       const entry = item.role || item.node.nodeType === Node.TEXT_NODE
         ? describe(item, secrets, runs)
         : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) };
       if (entry.role === 'text' && !entry.name) continue;
+      if (!semanticOnly && entry.role !== 'text') entry.where = where;
       const cost = tokens(JSON.stringify(entry)) + 1;
       if (used + cost > MAX_TOKENS) {
         map.truncated = true;
