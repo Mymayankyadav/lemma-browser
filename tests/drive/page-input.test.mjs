@@ -1062,6 +1062,8 @@ test('point hit describes a shadow control and a same-origin frame without armin
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><div id="host" style="position:fixed;left:20px;top:20px"></div>
       <iframe src="/point-frame" style="position:fixed;left:20px;top:120px;width:200px;height:80px;border:0"></iframe>
+      <label for="secret" style="position:fixed;left:250px;top:20px;width:120px;height:50px">Secret control</label>
+      <input id="secret" type="password" value="PointFixtureSecret" hidden>
       <script>
         const shadow = document.querySelector('#host').attachShadow({mode:'open'});
         shadow.innerHTML = '<button style="width:160px;height:60px"><span>Shadow control</span></button>';
@@ -1086,6 +1088,10 @@ test('point hit describes a shadow control and a same-origin frame without armin
   assert.equal(framed.name, 'Frame control');
   assert.equal(framed.frameOrigin, await browser.evaluate('location.origin'));
   assert.equal(framed.eligible, false);
+  const secret = await hit(300, 40);
+  assert.equal(secret.sensitive, true);
+  assert.equal(secret.eligible, false);
+  assert.doesNotMatch(JSON.stringify(secret), /PointFixtureSecret/);
   assert.equal(await hit(-1, 50), null);
 });
 
