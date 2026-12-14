@@ -6,6 +6,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +22,7 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedDispatcher
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
+import org.lemma.browser.shell.profiles.PersonalHandoff
 
 /** Owns Private sessions in their dedicated task and retains them in memory when the owner leaves it. */
 class PrivateTabsActivity : Activity() {
@@ -31,6 +33,7 @@ class PrivateTabsActivity : Activity() {
     private lateinit var lock: PrivateTabLock
     private var tray: ManualTabView? = null
     private var incoming: Launch? = null
+    private var personalHost: ComponentName? = null
     private var resumed = false
     private var topResumed = false
     private var closed = false
@@ -71,9 +74,12 @@ class PrivateTabsActivity : Activity() {
         if (!::lock.isInitialized || closed) dropLaunch() else render()
     }
 
+    @Suppress("DEPRECATION")
     private fun handleLaunch(intent: Intent) {
         dropLaunch()
         val endpoint = intent.extras?.getBinder(PrivateTabTransfer.EXTRA)
+        val host = intent.getParcelableExtra<ComponentName>(PERSONAL_HOST)
+        if (host != null) personalHost = host.takeIf { PersonalHandoff.isHost(this, it) }
         incoming = Launch(intent.action, endpoint)
         setIntent(Intent(this, PrivateTabsActivity::class.java))
     }
@@ -271,6 +277,14 @@ class PrivateTabsActivity : Activity() {
         }
     }
 
+    internal fun canOpenPersonal(): Boolean = personalHost?.let { PersonalHandoff.isHost(this, it) } == true
+
+    internal fun openPersonal(url: String): Boolean {
+        if (closed || !resumed || !::lock.isInitialized || lock.isLocked ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed)) return false
+        return PersonalHandoff.open(this, personalHost, url)
+    }
+
     private fun isDedicatedProcess(): Boolean {
         val processName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             Application.getProcessName()
@@ -337,11 +351,14 @@ class PrivateTabsActivity : Activity() {
         private const val MAX_ADDRESS_LENGTH = 8_192
         // BrowserSystemActivity's existing private ResultReceiver extra; never exported to other apps.
         private const val SYSTEM_RECEIVER = "receiver"
+        private const val PERSONAL_HOST = "org.lemma.browser.shell.personalHost"
 
         internal fun openNewTab(activity: Activity) = launch(activity, NEW_TAB)
 
-        fun open(activity: Activity, startPage: String) =
-            launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)))
+        @JvmOverloads
+        fun open(activity: Activity, startPage: String, personalHost: ComponentName? = PersonalHandoff.hostFor(activity)) =
+            if (startPage == BLANK) launch(activity, NEW_TAB, personalHost = personalHost)
+            else launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)), personalHost = personalHost)
 
         fun openSwitcher(activity: Activity, startPage: String) =
             launch(activity, SHOW_SWITCHER, listOfNotNull(privateAddress(startPage)))
@@ -364,6 +381,7 @@ class PrivateTabsActivity : Activity() {
             action: String,
             addresses: List<String>? = null,
             onMoved: ((Set<Int>) -> Unit)? = null,
+            personalHost: ComponentName? = PersonalHandoff.hostFor(activity),
         ) {
             if (activity.isFinishing || activity.isDestroyed) {
                 onMoved?.invoke(emptySet())
@@ -374,6 +392,7 @@ class PrivateTabsActivity : Activity() {
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )
             if (request != null) intent.putExtras(Bundle().apply { putBinder(PrivateTabTransfer.EXTRA, request) })
+            personalHost?.takeIf { PersonalHandoff.isHost(activity, it) }?.let { intent.putExtra(PERSONAL_HOST, it) }
             try {
                 activity.startActivity(intent)
             } catch (_: ActivityNotFoundException) {
