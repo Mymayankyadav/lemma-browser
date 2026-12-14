@@ -65,25 +65,24 @@ internal object B45WorkflowFixture {
 
     private fun status(activity: MainActivity) = activity.findViewById<TextView>(R.id.companion_status).text.toString()
 
-    /** A row of a v12 sheet is a clickable view labelled with the row's words. */
-    private fun sheetRow(label: String): View? {
-        fun find(view: View): View? {
-            if (view.isShown && view.isClickable && view.contentDescription == label) return view
-            if (view is ViewGroup) for (index in 0 until view.childCount) find(view.getChildAt(index))?.let { return it }
-            return null
-        }
-        return WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull(::find)
+    /** The v12 + menu: the window that carries its message, so a row is never confused with a panel chip. */
+    private fun addMenu(activity: MainActivity): View? = WindowInspector.getGlobalWindowViews().firstOrNull {
+        B34CompanionFixture.textPresent(it, activity.getString(R.string.b47d_add_message))
     }
 
-    private fun clickSheetRow(test: Instrumentation, label: String) {
-        await(test, "the sheet row '$label'") { sheetRow(label)?.performClick() == true }
+    private fun menuRow(root: View, label: String): View? {
+        if (root.isShown && root.isClickable && root.contentDescription == label) return root
+        if (root is ViewGroup) for (index in 0 until root.childCount) menuRow(root.getChildAt(index), label)?.let { return it }
+        return null
     }
 
     private fun addContext(activity: MainActivity, test: Instrumentation, kind: String) {
         await(test, "the Add context button") {
             B34CompanionFixture.described(activity.companion, "Add context")?.performClick() == true
         }
-        clickSheetRow(test, kind)
+        await(test, "the + menu row '$kind'") {
+            addMenu(activity)?.let { menuRow(it, kind) }?.performClick() == true
+        }
     }
 
     private fun touch(view: View, action: Int, x: Float, y: Float) = B34CompanionFixture.motion(view, action, x, y)
@@ -132,14 +131,17 @@ internal object B45WorkflowFixture {
             await(test, "the Add context button") {
                 B34CompanionFixture.described(activity.companion, "Add context")?.performClick() == true
             }
-            await(test, "the + menu offers Whole page and leaves Selection out",
-                detail = { "Whole page=${sheetRow("Whole page") != null} Selection=${sheetRow("Selection") != null}" }) {
-                sheetRow("Whole page") != null && sheetRow("Selection") == null
+            await(test, "the + menu offers Whole page and leaves Selection out", detail = {
+                "menu=${addMenu(activity) != null} Whole page=${addMenu(activity)?.let { menuRow(it, "Whole page") } != null} " +
+                    "Selection=${addMenu(activity)?.let { menuRow(it, "Selection") } != null}"
+            }) {
+                val menu = addMenu(activity)
+                menu != null && menuRow(menu, "Whole page") != null && menuRow(menu, "Selection") == null
             }
 
             // 4. Add context: Whole page becomes a chip with the page text, and removing it works.
             //    (B47: under v12 the chip names what it holds, "This page".)
-            clickSheetRow(test, "Whole page")
+            onUi(test) { check(checkNotNull(menuRow(checkNotNull(addMenu(activity)), "Whole page")).performClick()) }
             await(test, "the Whole page chip", detail = { "status='${status(activity)}'" }) {
                 B34CompanionFixture.described(activity.companion, "Remove This page") != null
             }

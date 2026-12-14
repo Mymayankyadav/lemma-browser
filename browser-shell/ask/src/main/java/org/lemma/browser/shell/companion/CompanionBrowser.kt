@@ -683,12 +683,16 @@ class CompanionBrowser private constructor(
             val safeItems = if (access.captureRefusal(page) == null) offered else emptyList()
             if (safeItems.isEmpty() && tasks.isEmpty()) return@whenCompleteAsync status(R.string.companion_pick_failed)
             chooser?.dismiss()
+            // Re-reading the committed groups can renew the tab's record (and the generation) for the same page, as on
+            // the first + after a new tab is filed; the owner's choice still stands for that page, never for another one.
+            fun samePage(): CompanionTab? = tab?.takeIf { it.id == page.id && it.address == page.address }
             val dialog = companionAddMenu(activity, safeItems, tasks, onChip = { chip ->
                 syncPage(refreshGroups = true)
-                if (generation == stamp && ownerCanListen()) chooseChip(page, chip)
+                val current = samePage()
+                if (current != null && ownerCanListen()) chooseChip(current, chip)
             }, onTask = { task ->
                 syncPage(refreshGroups = true)
-                if (generation == stamp && page == tab && composerV12 && canCompose() && ownerCanListen()) {
+                if (samePage() != null && composerV12 && canCompose() && ownerCanListen()) {
                     // The host supplies and enforces the task's own availability and approval gates.
                     task.run()
                 }
