@@ -9,6 +9,12 @@ import android.os.Build
 import android.os.Looper
 import android.os.Process
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.FileVisitResult
+import java.nio.file.attribute.BasicFileAttributes
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -30,8 +36,26 @@ internal object BrowserRuntime {
     /** The entire Strict Gecko profile belongs to the dead process, not to Personal or Lookup. */
     fun resetPrivateProfileStorage(noBackupFilesDir: File): File {
         val storage = File(noBackupFilesDir, "lemma-b6-foreground-private")
-        check(storage.deleteRecursively() && !storage.exists()) { "Could not remove the previous Strict private Gecko profile" }
-        check(storage.mkdir()) { "Could not create the Strict private Gecko profile" }
+        try {
+            val path = storage.toPath()
+            if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+                // Never follow a link out of the dedicated profile while sweeping old data.
+                Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        Files.delete(file)
+                        return FileVisitResult.CONTINUE
+                    }
+                    override fun postVisitDirectory(dir: Path, exc: java.io.IOException?): FileVisitResult {
+                        if (exc != null) throw exc
+                        Files.delete(dir)
+                        return FileVisitResult.CONTINUE
+                    }
+                })
+            }
+            Files.createDirectory(path)
+        } catch (failure: java.io.IOException) {
+            throw IllegalStateException("Could not reset the Strict private Gecko profile", failure)
+        }
         return storage
     }
 

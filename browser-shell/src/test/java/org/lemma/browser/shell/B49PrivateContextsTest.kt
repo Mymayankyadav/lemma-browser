@@ -27,6 +27,23 @@ class B49PrivateContextsTest {
         assertEquals(listOf(other, root), cleared)
     }
 
+    @Test fun stopAfterIndividualCloseClearsOnlyRemainingRootsAndRetiresTheTray() {
+        val cleared = mutableListOf<String>()
+        val contexts = PrivateContexts { cleared.add(it) }
+        val closed = contexts.newRoot()
+        val live = contexts.newRoot()
+        contexts.retain(closed)
+        contexts.retain(live)
+        contexts.retain(live)
+        contexts.release(closed)
+        contexts.stop()
+        assertEquals(listOf(closed, live), cleared)
+        contexts.release(live)
+        contexts.release(live)
+        assertEquals(listOf(closed, live, live), cleared)
+        assertTrue(runCatching { contexts.retain(live) }.isFailure)
+    }
+
     @Test fun stopClearsEveryLiveRootAndLateSessionCloseClearsAgain() {
         val cleared = mutableListOf<String>()
         val contexts = PrivateContexts { cleared.add(it) }

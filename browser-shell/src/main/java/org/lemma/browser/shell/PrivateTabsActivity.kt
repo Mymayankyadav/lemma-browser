@@ -6,6 +6,8 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
@@ -24,6 +26,7 @@ import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.profiles.PersonalHandoff
+import java.lang.ref.WeakReference
 
 /** Owns Private sessions in their dedicated task and retains them in memory when the owner leaves it. */
 class PrivateTabsActivity : Activity() {
@@ -48,12 +51,15 @@ class PrivateTabsActivity : Activity() {
             return
         }
         // Never admit a tab if the previous Strict process's storage cannot be removed.
-        try {
-            ProfileManager(this).preparePrivateProcess(this)
-        } catch (_: IllegalStateException) {
-            finish()
-            return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                ProfileManager(this).preparePrivateProcess(this)
+            } catch (_: IllegalStateException) {
+                finish()
+                return
+            }
         }
+        activeHost = WeakReference(this)
         title = getText(R.string.private_tabs)
         root = FrameLayout(this).apply {
             isSaveFromParentEnabled = false
@@ -326,6 +332,7 @@ class PrivateTabsActivity : Activity() {
     private fun closeTabs() {
         if (closed) return
         closed = true
+        if (activeHost?.get() === this) activeHost = null
         pendingSystemRequest?.cancel()
         dropLaunch()
         if (::authenticator.isInitialized) authenticator.cancel()
@@ -355,6 +362,24 @@ class PrivateTabsActivity : Activity() {
     private data class Launch(val action: String?, val endpoint: IBinder?)
 
     companion object {
+        private var activeHost: WeakReference<PrivateTabsActivity>? = null
+        internal const val STOP = "org.lemma.browser.shell.STOP_PRIVATE_TABS"
+
+        /** Host entry point for the owner's Private notification or a Drive holding Private tabs.
+         * Does not launch a browser window, and is delivered only to the dedicated same-app receiver. */
+        @JvmStatic
+        fun stop(context: Context) {
+            context.sendBroadcast(Intent(context, PrivateTabsStopReceiver::class.java).setAction(STOP))
+        }
+
+        internal fun stopInPrivateProcess(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+            // If Android started the process just to deliver Stop, sweep stale storage too.
+            // A live host already prepared the profile; finish retires all its roots.
+            ProfileManager(context).preparePrivateProcess(context)
+            activeHost?.get()?.finish()
+        }
+
         private const val BLANK = "about:blank"
         private const val NEW_TAB = "org.lemma.browser.shell.NEW_PRIVATE_TAB"
         private const val SWITCH_TAB = "org.lemma.browser.shell.SWITCH_PRIVATE_TAB"
@@ -425,5 +450,12 @@ class PrivateTabsActivity : Activity() {
                 false
             }
         }
+    }
+}
+
+/** The owner's Stop must work even while the Private task is locked or in the background. */
+class PrivateTabsStopReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == PrivateTabsActivity.STOP) PrivateTabsActivity.stopInPrivateProcess(context)
     }
 }
