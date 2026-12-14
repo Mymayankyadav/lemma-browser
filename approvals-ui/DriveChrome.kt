@@ -32,6 +32,7 @@ import org.lemma.browser.agent.DriveHandOff
 import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.DriveInputFrame
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
@@ -561,7 +562,7 @@ class DriveChrome(
         val visible = usesV8Surfaces && sessionEnd > 0 && state.mode != DriveMode.STOPPED && paymentPrompt == null
         activityInput.visibility = if (visible) VISIBLE else GONE
         if (!visible) return
-        val steps = if (activityExpanded) activity?.steps.orEmpty() else emptyList()
+        val steps = if (activityExpanded) localizedActivity() else emptyList()
         val (card, toggle) = createActivityCard(activity?.summary ?: "No activity yet", steps, activityExpanded, ::toggleActivity)
         card.id = R.id.b40_activity_card
         activityToggle = toggle
@@ -594,7 +595,7 @@ class DriveChrome(
         clearOrderConfirmation()
         val receipt = orderReceipt ?: return
         if (!usesV8Surfaces || setup != null || !receipt.confirmation.visibleFor(state.mode, paymentPrompt != null)) return
-        val view = createOrderConfirmation(receipt.confirmation, task, activity?.steps.orEmpty()) {
+        val view = createOrderConfirmation(receipt.confirmation, task, localizedActivity()) {
             if (orderReceipt === receipt) {
                 orderReceipt = null
                 clearOrderConfirmation()
@@ -1237,6 +1238,21 @@ class DriveChrome(
     internal fun horizontal() = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     internal fun dp(value: Number) = (value.toFloat() * resources.displayMetrics.density).roundToInt()
 
+    private fun localizedActivity() = activity?.steps.orEmpty().map { entry ->
+        entry.copy(localizedLabel = b48Label(entry.kind, entry.key))
+    }
+
+    private fun b48Label(kind: StepKind, key: DriveKey? = null): String? = when (kind) {
+        StepKind.KEY -> key?.let { context.getString(R.string.b48_press_key, it.wireName) }
+            ?: context.getString(R.string.b48_press_unknown_key)
+        StepKind.TYPE_FOCUSED -> context.getString(R.string.b48_type_focused)
+        StepKind.POINT_TAP -> context.getString(R.string.b48_tap)
+        StepKind.POINT_DRAG -> context.getString(R.string.b48_drag)
+        StepKind.POINT_SCROLL -> context.getString(R.string.b48_scroll_at)
+        StepKind.WAIT -> context.getString(R.string.b48_wait)
+        else -> null
+    }
+
     private fun actionName(kind: StepKind, target: StepTarget?): String {
         val action = when (kind) {
             StepKind.CLICK -> "Tap"
@@ -1253,13 +1269,8 @@ class DriveChrome(
             StepKind.RELOAD -> "Reload"
             StepKind.SCROLL -> "Scroll"
             StepKind.READ_MAP -> "Read this page"
-            // B48 (Part F may refine the wording).
-            StepKind.KEY -> "Press a key in"
-            StepKind.TYPE_FOCUSED -> "Type in"
-            StepKind.POINT_TAP -> "Tap"
-            StepKind.POINT_DRAG -> "Drag"
-            StepKind.POINT_SCROLL -> "Scroll"
-            StepKind.WAIT -> "Wait"
+            StepKind.KEY, StepKind.TYPE_FOCUSED, StepKind.POINT_TAP, StepKind.POINT_DRAG,
+            StepKind.POINT_SCROLL, StepKind.WAIT -> return checkNotNull(b48Label(kind))
         }
         val name = target?.name?.ifBlank { "the selected ${target.role}" }
         return if (name == null) action else "$action $name"

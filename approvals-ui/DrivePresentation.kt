@@ -4,8 +4,10 @@ package org.lemma.browser.approvals
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.approval.b48ActionLabel
 
 internal enum class DriveBandAction { TAKE_OVER, GIVE_BACK }
 
@@ -89,7 +91,10 @@ internal class ApprovalCountdown(remainingMillis: Long) {
     fun announcement(label: String): String = "$label, ${seconds / 60} minutes ${seconds % 60} seconds"
 }
 
-internal data class DriveActivityEntry(val kind: StepKind, val origin: String?, val outcome: StepOutcome) {
+internal data class DriveActivityEntry(
+    val kind: StepKind, val origin: String?, val outcome: StepOutcome,
+    val key: DriveKey? = null, val localizedLabel: String? = null,
+) {
     val label: String get() = when (kind) {
         StepKind.NAVIGATE -> "Open page"
         StepKind.BACK -> "Go back"
@@ -105,13 +110,8 @@ internal data class DriveActivityEntry(val kind: StepKind, val origin: String?, 
         StepKind.SCROLL -> "Scroll page"
         StepKind.DOWNLOAD -> "Download file"
         StepKind.READ_MAP -> "Read page"
-        // B48 (Part F may refine the wording).
-        StepKind.KEY -> "Press key"
-        StepKind.TYPE_FOCUSED -> "Type in field"
-        StepKind.POINT_TAP -> "Tap on screen"
-        StepKind.POINT_DRAG -> "Drag on screen"
-        StepKind.POINT_SCROLL -> "Scroll area"
-        StepKind.WAIT -> "Wait"
+        StepKind.KEY, StepKind.TYPE_FOCUSED, StepKind.POINT_TAP, StepKind.POINT_DRAG,
+        StepKind.POINT_SCROLL, StepKind.WAIT -> localizedLabel ?: checkNotNull(b48ActionLabel(kind, key))
     }
 
     val detail: String get() = listOfNotNull(origin, when (outcome) {
@@ -143,7 +143,11 @@ class DriveActivityLog(private val audit: DriveAudit) : DriveAudit {
         if (entries.isEmpty()) "No activity yet" else "${entries.size} ${if (entries.size == 1) "step" else "steps"}"
     }
 
-    override fun record(event: DriveAuditEvent) {
+    override fun record(event: DriveAuditEvent) = record(event, null)
+
+    /** Only the trusted runner may associate a typed key with its own audit event. */
+    internal fun record(event: DriveAuditEvent, key: DriveKey?) {
+        require(key == null || event.kind == StepKind.KEY)
         audit.record(event)
         if (event.outcome == StepOutcome.APPLIED) when (event.kind) {
             StepKind.TAB_OPEN -> opened++
@@ -151,7 +155,7 @@ class DriveActivityLog(private val audit: DriveAudit) : DriveAudit {
             StepKind.TYPE -> typed++
             else -> Unit
         }
-        entries += DriveActivityEntry(event.kind, event.origin, event.outcome)
+        entries += DriveActivityEntry(event.kind, event.origin, event.outcome, key)
         // Presentation failure cannot replace any result from the underlying audit.
         listeners.toList().forEach { listener -> runCatching(listener) }
     }
