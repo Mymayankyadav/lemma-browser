@@ -391,6 +391,30 @@ class ManualTabView private constructor(
         return SelectedTab(page.tabId ?: return null, page.actionAddress ?: return null)
     }
 
+    /** Real, currently seekable media in this exact Personal page, including a live background tab. */
+    fun canSeekPersonalTab(id: String, address: String, seconds: Double): Boolean =
+        !closed && !privateMode && chromePreferences.v12Look && tabs.snapshot.tabs.any { it.id == id } &&
+            pages[id]?.takeIf { it.actionAddress == address }?.canSeekAbsolute(seconds) == true
+
+    /** Must be called after selecting the tab; never seek the previous foreground page. */
+    fun seekPersonalTab(id: String, address: String, seconds: Double): Boolean {
+        if (selectedPersonalTab() != SelectedTab(id, address) || !canSeekPersonalTab(id, address, seconds)) return false
+        return attached?.seekAbsolute(seconds) == true
+    }
+
+    fun canReopenPersonalTab(id: String, address: String, group: String): Boolean =
+        !closed && !privateMode && !privateLocked && chromePreferences.v12Look && canOpenTab() &&
+            (group == "ungrouped" || preferences.tabGroupsEnabled) &&
+            tabs.canReopenAddress(id, address, group.takeUnless { it == "ungrouped" })
+
+    fun reopenPersonalTab(id: String, address: String, group: String): Boolean {
+        if (!canReopenPersonalTab(id, address, group)) return false
+        var reopened = false
+        val saved = change { reopened = tabs.reopenAddress(id, address, group.takeUnless { it == "ungrouped" }) }
+        if (saved && reopened) closeSwitcher()
+        return saved && reopened
+    }
+
     internal fun selectedPersonalSession(tab: SelectedTab): GeckoSession? =
         attached?.session?.takeIf { selectedPersonalTab() == tab && it.isOpen && !it.settings.usePrivateMode }
 
@@ -2884,6 +2908,19 @@ class ManualTabView private constructor(
 
         fun isLooping(context: MenuContext): Boolean =
             targetFor(context)?.loop ?: (loopContext?.let { it.mediaUrl == context.mediaUrl && activeMediaFor(context) != null } == true)
+
+        private fun absoluteSeekPosition(seconds: Double): Double? =
+            companionMediaSeekPosition(seconds, mediaDuration, hasWebDocument && !released &&
+                activeMedia?.isActive == true && mediaFeatures and MediaSession.Feature.SEEK_TO != 0L)
+
+        fun canSeekAbsolute(seconds: Double): Boolean = absoluteSeekPosition(seconds) != null
+
+        fun seekAbsolute(seconds: Double): Boolean {
+            val position = absoluteSeekPosition(seconds) ?: return false
+            val engine = activeMedia ?: return false
+            engine.seekTo(position, false)
+            return true
+        }
 
         fun seekMedia(context: MenuContext, delta: Double) {
             if (hasMenuTarget(context)) { controlMedia(context, "seek", delta.toInt()); return }

@@ -1359,9 +1359,36 @@ class CompanionBrowser private constructor(
     private fun linkTarget(page: CompanionTab, link: CompanionLink, sent: List<CompanionTab>): CompanionLinkTarget? {
         val current = tab ?: return null
         if (!v12Look || current.group != page.group || access.refusal(current) != null || access.refusal(page) != null) return null
-        return resolveConversationLink(link, current.group, sent, personalTabs(), access,
-            canReopen = { original -> original.group == "ungrouped" && host.groupForTab == null &&
-                host.personalTabs == null && omnibox?.personalTabs()?.none { it.id == original.id } == true }, canSeek = false)
+        val live = personalTabs()
+        val seconds = link.seekSeconds
+        val original = sent.filter { if (link.tabRef != null) it.id == link.tabRef else it.address == link.url }.singleOrNull()
+        val candidate = live.singleOrNull { it.id == original?.id }
+        val canSeek = seconds != null && candidate != null && access.refusal(candidate) == null &&
+            canSeekLink(candidate, seconds)
+        return resolveConversationLink(link, current.group, sent, live, access,
+            canReopen = { originalTab -> seconds == null && canReopenLink(originalTab) }, canSeek = canSeek)
+    }
+
+    private fun canSeekLink(target: CompanionTab, seconds: Double): Boolean =
+        if (host.canSeekPersonalTab != null || host.seekPersonalTab != null) {
+            host.seekPersonalTab != null && host.canSeekPersonalTab?.invoke(target, seconds) == true
+        } else browser.canSeekPersonalTab(target.id, target.address, seconds)
+
+    private fun canReopenLink(target: CompanionTab): Boolean =
+        if (host.canReopenPersonalTab != null || host.reopenPersonalTab != null) {
+            host.reopenPersonalTab != null && host.canReopenPersonalTab?.invoke(target) == true
+        } else host.groupForTab == null && host.personalTabs == null &&
+            browser.canReopenPersonalTab(target.id, target.address, target.group)
+
+    private fun reopenLink(target: CompanionTab): Boolean =
+        host.reopenPersonalTab?.invoke(target) ?: browser.reopenPersonalTab(target.id, target.address, target.group)
+
+    private fun seekLink(target: CompanionTab, seconds: Double): Boolean {
+        syncPage(refreshGroups = true)
+        val selected = tab ?: return false
+        if (selected.id != target.id || selected.address != target.address || selected.group != target.group ||
+            access.refusal(selected) != null || !canSeekLink(target, seconds)) return false
+        return host.seekPersonalTab?.invoke(target, seconds) ?: browser.seekPersonalTab(target.id, target.address, seconds)
     }
 
     private fun openConversationLink(page: CompanionTab, link: CompanionLink, sent: List<CompanionTab>) {
@@ -1373,8 +1400,9 @@ class CompanionBrowser private constructor(
             if (closed || !expanded || !ownerInForeground()) return
             val fresh = linkTarget(page, link, sent) ?: return status(R.string.companion_reference_missing)
             if (fresh != target || fresh.outside && !confirmed) return status(R.string.companion_reference_missing)
-            if (fresh.closed) browser.openNewTab(fresh.tab.address)
-            else if (!selectTab(fresh.tab.id)) status(R.string.companion_reference_missing)
+            val opened = if (fresh.closed) reopenLink(fresh.tab)
+                else selectTab(fresh.tab.id) && (link.seekSeconds?.let { seekLink(fresh.tab, it) } ?: true)
+            if (!opened) status(R.string.companion_reference_missing)
         }
         if (target.outside) V12AlertBuilder(activity)
             .setTitle(R.string.b47e_outside_group)

@@ -34,4 +34,10 @@ class CompanionHost @JvmOverloads constructor(
     val watchPolicy: WatchPolicy = WatchPolicy { _, _ -> false },
     val watchAudit: WatchAudit? = null,
     val askClaudeTo: (() -> List<CompanionTask>)? = null,
+    /** Both callbacks must be supplied together for host-owned tabs. Seek is absolute seconds. */
+    val canSeekPersonalTab: ((CompanionTab, Double) -> Boolean)? = null,
+    val seekPersonalTab: ((CompanionTab, Double) -> Boolean)? = null,
+    /** Reopen in the original group, selecting the reopened tab. */
+    val canReopenPersonalTab: ((CompanionTab) -> Boolean)? = null,
+    val reopenPersonalTab: ((CompanionTab) -> Boolean)? = null,
 )
