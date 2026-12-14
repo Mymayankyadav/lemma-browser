@@ -170,6 +170,7 @@ class ManualTabView private constructor(
 ) : LinearLayout(activity), AutoCloseable, BrowserActivityActions {
     private val profiles = ProfileManager(activity)
     private val privateContexts = PrivateContexts { profiles.clearPrivateRoot(activity, it) }
+    private val tabProfiles = mutableMapOf<String, TabProfile>()
     private var nextProfileRef = if (privateMode) 2L else 1L
     private fun newProfile(opener: TabProfile? = null): TabProfile {
         val ref = "tab-${nextProfileRef}"
@@ -971,6 +972,7 @@ class ManualTabView private constructor(
     private fun syncViews() {
         if (closed || privateLocked) return
         val snapshot = tabs.snapshot
+        snapshot.tabs.forEach { tab -> tabProfiles.getOrPut(tab.id) { newProfile() } }
         citedGroups.keys.removeAll { id -> snapshot.groups.none { it.id == id } }
         renderWideTabs(snapshot)
         prunePages()
@@ -1013,6 +1015,7 @@ class ManualTabView private constructor(
         (pages.keys - openId - retained.toSet()).forEach { id ->
             pages.remove(id)?.let(::closePage)
         }
+        tabProfiles.keys.retainAll(openId + retained)
     }
 
     private fun detachPage(retainOwner: ManualPageFeatures? = null) {
@@ -1123,7 +1126,7 @@ class ManualTabView private constructor(
                 pages.remove(vacant.id)?.let(::closePage)
                 tabs.remember(vacant.id, address)
                 tabs.touch(vacant.id)
-                pages[vacant.id] = Page(vacant.id, address, checkInitialAttachment = true)
+                pages[vacant.id] = Page(vacant.id, address, checkInitialAttachment = true, profile = newProfile())
                 accepted.add(index)
                 valid.drop(1)
             } else valid
@@ -2485,6 +2488,7 @@ class ManualTabView private constructor(
         popups.clear()
         pages.values.forEach(::closePage)
         pages.clear()
+        tabProfiles.clear()
         miniTabs = null
         // An unvisited, in-memory citation list has no durable browser pages to restore.
         citedGroups.keys.filter { id -> tabs.snapshot.tabs.none { it.groupId == id } }.forEach { id ->
@@ -2499,9 +2503,12 @@ class ManualTabView private constructor(
         private var initialAddress: String? = null,
         initialTitle: String = "",
         private var checkInitialAttachment: Boolean = false,
-        val profile: TabProfile = newProfile(),
+        val profile: TabProfile = tabId?.let { tabProfiles.getOrPut(it) { newProfile() } } ?: newProfile(),
     ) : BrowserPage.Events {
-        init { if (privateMode) privateContexts.retain(profile.context) }
+        init {
+            if (tabId != null) tabProfiles[tabId] = profile
+            if (privateMode) privateContexts.retain(profile.context)
+        }
         private var rootReleased = false
         private var closingSessions = 0
         private fun releaseRootIfClosed() {
