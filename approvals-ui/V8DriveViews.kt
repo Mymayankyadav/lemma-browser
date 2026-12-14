@@ -192,7 +192,7 @@ internal fun DriveChrome.createOrderConfirmation(
 
 /** v12 detail destinations: the existing host owns the routes and callbacks. */
 internal fun DriveChrome.createDriveTasksPage(
-    task: String, active: Boolean, status: String, summary: String?,
+    task: String, active: Boolean, waiting: Boolean, status: String, summary: String?,
     startTask: (() -> Unit)?, openCurrentTask: (() -> Unit)?,
 ): ScrollView = driveDetailPage("Drive tasks") {
     addView(label("Review tasks, decisions and outcomes.", LemmaTokens.Type.body, palette.textSecondary))
@@ -201,13 +201,13 @@ internal fun DriveChrome.createDriveTasksPage(
     }
     addView(heading("Active").apply { setPadding(0, dp(20), 0, dp(8)) })
     if (active && task.isNotBlank()) {
-        addView(taskCard(task, status, summary, true, openCurrentTask), detailPageRow())
+        addView(taskCard(task, status, summary, true, waiting, openCurrentTask), detailPageRow())
     } else {
         addView(sheetNotice("No active task"), detailPageRow())
     }
     addView(heading("Past tasks").apply { setPadding(0, dp(20), 0, dp(8)) })
     if (!active && task.isNotBlank()) {
-        addView(taskCard(task, status, summary, false, openCurrentTask), detailPageRow())
+        addView(taskCard(task, status, summary, false, false, openCurrentTask), detailPageRow())
     } else {
         // There is no historical task store in DriveChrome. Never invent a previous task.
         addView(sheetNotice("Past tasks are not available in this view"), detailPageRow())
@@ -261,7 +261,7 @@ private fun DriveChrome.driveDetailPage(title: String, content: LinearLayout.() 
     }
 
 private fun DriveChrome.taskCard(
-    task: String, status: String, summary: String?, active: Boolean, open: (() -> Unit)?,
+    task: String, status: String, summary: String?, active: Boolean, waiting: Boolean, open: (() -> Unit)?,
 ): LinearLayout = horizontal().apply {
     gravity = Gravity.CENTER_VERTICAL
     background = round(palette.surfaceRaised, LemmaTokens.Shape.radius4, palette.borderSubtle)
@@ -279,9 +279,11 @@ private fun DriveChrome.taskCard(
             addView(label(it, LemmaTokens.Type.caption, palette.textSecondary))
         }
     }, LinearLayout.LayoutParams(0, wrap, 1f))
-    addView(chip(if (active) "Active" else "Stopped",
-        if (active) palette.selectionFg else palette.statusDanger,
-        if (active) palette.selectionSubtle else palette.statusDangerSubtle))
+    addView(chip(
+        when { waiting -> "Waiting"; active -> "Active"; else -> "Stopped" },
+        when { waiting -> palette.statusWarning; active -> palette.selectionFg; else -> palette.statusDanger },
+        when { waiting -> palette.statusWarningSubtle; active -> palette.selectionSubtle; else -> palette.statusDangerSubtle },
+    ))
     open?.let {
         isFocusable = true
         setOnClickListener { _ -> it() }

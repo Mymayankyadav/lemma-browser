@@ -317,7 +317,9 @@ class DriveChrome(
             DriveMode.YOU_ARE_DRIVING -> "$client is paused"
             DriveMode.STOPPED -> "Stopped"
         }
-        return createDriveTasksPage(task, running, status, activity?.summary, startTask, openCurrentTask)
+        val waiting = running && state.mode in setOf(DriveMode.WAITING_FOR_YOU, DriveMode.YOUR_TURN)
+        val detail = if (running && state.approval != null) state.approval?.displayAddress else activity?.summary
+        return createDriveTasksPage(task, running, waiting, status, detail, startTask, openCurrentTask)
     }
 
     /** A stopped-session snapshot, using only the task and the already screened audit entries. */

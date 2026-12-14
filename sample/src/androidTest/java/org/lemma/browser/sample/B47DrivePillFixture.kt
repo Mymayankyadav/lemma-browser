@@ -263,7 +263,7 @@ internal object B47DrivePillFixture {
                 check((tasks != null) == v12)
                 tasks?.let { list ->
                     val labels = list.descendants().filterIsInstance<TextView>().map { it.text.toString() }.toList()
-                    check(labels.containsAll(listOf("Drive tasks", "Active", task, "Needs your approval", "Past tasks")))
+                    check(labels.containsAll(listOf("Drive tasks", "Active", task, "Needs your approval", "https://fixture.invalid", "Waiting", "Past tasks")))
                     check(starts == 0 && opens == 0)
                     check(list.descendants().filterIsInstance<Button>().single { it.text.toString() == "Start a task" }.performClick())
                     check(starts == 1 && opens == 0)
