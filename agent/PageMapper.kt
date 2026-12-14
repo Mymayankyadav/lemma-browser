@@ -184,27 +184,32 @@ class PageMapper(
                 // B48: one verified frame yields two images. The legacy blurred thumbnail stays the
                 // page's `screenshot`; the Drive screenshot Claude points at is the full-resolution
                 // copy with every mask rectangle painted solid (ScreenshotMask.cover).
-                var covered: Bitmap? = null
+                var blurred: Bitmap? = null
                 capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)) { mask, source, _ ->
-                    if (!canCapture()) null else mask.blur(source)?.also {
+                    if (!canCapture()) null else {
                         verifiedMask = mask
-                        covered = mask.cover(source)
+                        blurred = try { mask.blur(source) } catch (_: RuntimeException) { null }
+                        val solid = try { mask.cover(source) } catch (_: RuntimeException) { null }
+                        solid ?: blurred
                     }
-                }.thenApply { bitmap ->
+                }.thenApply { image ->
                     val mask = verifiedMask
-                    val solid = covered
-                    covered = null
-                    if (bitmap == null || mask == null || solid == null || !canCapture() || epoch != documentEpoch) {
-                        bitmap?.recycle()
+                    val legacy = blurred
+                    blurred = null
+                    val solid = image?.takeUnless { it === legacy }
+                    if (image == null || mask == null || !canCapture() || epoch != documentEpoch || port !== active) {
+                        legacy?.recycle()
                         solid?.recycle()
                         mapped(null)
                     } else {
-                        val screenshot = try {
+                        val screenshot = if (solid == null) null else try {
                             visual(solid, mask, data)
+                        } catch (_: RuntimeException) {
+                            null
                         } finally {
                             solid.recycle()
                         }
-                        MappedPage(data, bitmap, screenshot).also { it.snapshotProof = proof }
+                        MappedPage(data, legacy, screenshot).also { it.snapshotProof = proof }
                     }
                 }
             }
