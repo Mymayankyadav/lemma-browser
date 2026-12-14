@@ -3,6 +3,8 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.os.SystemClock
+import android.graphics.Rect
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -53,6 +55,7 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
             check(originalMembers.size == 2)
             val videoTab = onUi(test) { checkNotNull(owner.tray.selectedPersonalTab()).id }
             val closedTab = originalMembers.single { it != videoTab }
+            val closedAddress = checkNotNull(groupDb.snapshot().tabs().single { it.id == closedTab }.address)
             Bf4PasskeyTlsFixture().use { tls ->
                 val video = tls.registerMediaResource("b36/direct-ask.html")
                 tls.registerMediaResource("b36/direct.mp4")
@@ -128,6 +131,7 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
                     owner.tray.selectedPersonalTab()?.id?.let { it != videoTab } == true
                 }
                 val reopened = onUi(test) { checkNotNull(owner.tray.selectedPersonalTab()) }
+                check(reopened.address == closedAddress) { "The link reopened the wrong page" }
                 check(members() == setOf(videoTab, reopened.id)) { "The link did not reopen into the original named group" }
             }
         } finally {
@@ -135,10 +139,20 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
         }
     }
 
-    private fun clickLink(owner: MainActivity, test: Instrumentation, label: String) = onUi(test) {
-        check(descendants(owner.companion).filterIsInstance<TextView>().single {
-            it.isShown && it.isClickable && it.text.toString() == label
-        }.performClick())
+    private fun clickLink(owner: MainActivity, test: Instrumentation, label: String) {
+        val point = onUi(test) {
+            val link = descendants(owner.companion).filterIsInstance<TextView>().single {
+                it.isShown && it.isClickable && it.text.toString() == label
+            }
+            val bounds = Rect()
+            check(link.getGlobalVisibleRect(bounds)) { "The link is not visible: $label" }
+            bounds.centerX().toFloat() to bounds.centerY().toFloat()
+        }
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.first, point.second, 0)
+            try { test.sendPointerSync(event) } finally { event.recycle() }
+        }
     }
 
     private fun descendants(view: View): Sequence<View> = sequence {
