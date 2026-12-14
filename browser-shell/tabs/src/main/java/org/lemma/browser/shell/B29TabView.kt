@@ -585,7 +585,7 @@ class ManualTabView private constructor(
 
     /** Native owner hand-off only; the receiving activity must authenticate its capability first. */
     fun openPersonalAddress(location: String): Boolean {
-        if (closed || privateMode) return false
+        if (closed || privateMode || (location == BLANK && popups.isNotEmpty())) return false
         val target = if (location == BLANK) NATIVE_NEW_TAB_ADDRESS else webAddress(location)?.toASCIIString() ?: return false
         if (tabs.snapshot.tabs.size >= MAX_TABS) {
             showNotice(R.string.popup_capacity)
@@ -1168,6 +1168,21 @@ class ManualTabView private constructor(
             }
         }
         return accepted
+    }
+
+    /** A switch opens a new native home, not an address editor or an existing tab. */
+    internal fun openPrivateBlankForSwitch(reuseSeed: Boolean): Boolean {
+        if (closed || privateLocked || !privateMode || popups.isNotEmpty() || !canOpenTab()) return false
+        val seed = vacantPrivateId.takeIf { reuseSeed }
+        val previous = tabs.snapshot.selected
+        val saved = change {
+            if (seed != null) tabs.remember(seed, NATIVE_NEW_TAB_ADDRESS)
+            else tabs.open(nativeHome = true)
+        }
+        if (!saved || (seed == null && previous == tabs.snapshot.selected)) return false
+        vacantPrivateId = null
+        closeSwitcher()
+        return attached?.let { it.tabId == tabs.snapshot.selected && it.navigation.atNativeHome } == true
     }
 
     internal fun setPrivateStartPage(address: String) {
@@ -2643,20 +2658,46 @@ class ManualTabView private constructor(
                 attached !== this || activity.isFinishing || activity.isDestroyed) return
             switchingProfile = true
             val previous = profile
+            val sourceRevision = navigationRevision
             profile = profile.copy(version = profile.version + 1)
-            val launched = if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK) == true
-                else PrivateTabsActivity.open(activity, BLANK)
-            if (!launched) {
-                profile = previous
-                switchingProfile = false
-                showNotice(R.string.tab_open_failed)
-                return
+            fun complete(opened: Boolean) {
+                if (closed || released || !switchingProfile) return
+                if (!opened || sourceRevision != navigationRevision) {
+                    profile = previous
+                    switchingProfile = false
+                    updateToolbar()
+                    showNotice(R.string.tab_open_failed)
+                    return
+                }
+                if (tabId == null) {
+                    // The selected popup is the last one. Do not retire any child opened later.
+                    if (popups.lastOrNull() === this) dismissPopup(this)
+                    else {
+                        profile = previous
+                        switchingProfile = false
+                    }
+                    return
+                }
+                // Private may have locked while Personal was coming to the foreground.
+                // Retire the exact admitted source without unlocking or touching other tabs.
+                val removed = if (privateMode && privateLocked) {
+                    tabs.removeForPrivate(listOf(tabId))
+                    prunePages()
+                    true
+                } else change { tabs.removeForPrivate(listOf(tabId)) }
+                if (removed) {
+                    if (!privateMode) (parent as? CompanionBrowser)?.cancelPendingDecision(tabId)
+                    if (privateMode && tabs.snapshot.tabs.isEmpty()) activity.finish()
+                } else {
+                    profile = previous
+                    switchingProfile = false
+                    updateToolbar()
+                }
             }
-            if (tabId == null) {
-                dismissPopup(this)
-            } else if (change { tabs.removeForPrivate(listOf(tabId)) }) {
-                if (privateMode && tabs.snapshot.tabs.isEmpty()) activity.finish()
-            }
+            val launched = if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK, ::complete) == true
+                else PrivateTabsActivity.open(activity, BLANK, ::complete)
+            if (!launched) complete(false)
+            else updateToolbar()
         }
         override val permissionDelegate get() = features.permissions
         override val mediaSessionDelegate get() = media
