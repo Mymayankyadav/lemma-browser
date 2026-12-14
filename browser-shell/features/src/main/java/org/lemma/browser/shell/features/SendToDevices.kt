@@ -45,13 +45,8 @@ import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.chrome.V12Sheet
-import org.lemma.browser.shell.chrome.V12SheetHead
 import org.lemma.browser.shell.chrome.V12Tokens
-import org.lemma.browser.shell.chrome.ripple
 import org.lemma.browser.shell.chrome.v12Button
-import org.lemma.browser.shell.chrome.v12SheetBody
-import org.lemma.browser.shell.chrome.v12SheetSize
-import org.lemma.browser.shell.chrome.v12SheetWindow
 import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.chrome.v12Typeface
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
@@ -65,7 +60,7 @@ fun interface BrowserHandoffQr {
 }
 
 /**
- * Owner-facing sheet for the existing Continue on phone flow. The sender reports
+ * Owner-facing page (v12) or sheet for the existing Continue on phone flow. The sender reports
  * acceptance through its result. Call from the activity's UI thread.
  */
 class SendToDevices(
@@ -121,16 +116,18 @@ class SendToDevices(
 
     private inner class Sheet(
         private val tab: ManualTabView.SelectedTab,
-        origin: String,
+        private val origin: String,
         private val colors: LemmaColors,
         suppliedDevices: List<BrowserHandoffDevice>,
     ) {
         private val dialog = Dialog(activity)
-        /** B43 VP03: frame browser-open-phone's look while v12 is on (read when the sheet opens); it stays a sheet. */
+        // Snapshot the look on entry, as in the legacy sheet.
         private val v12 = BrowserChromePreferences(activity).v12Look
         private val palette = V12Tokens.palette(activity)
         private val wide = V12Sheet.wide(activity)
         private val state = SendToDevicesState(suppliedDevices, qrAvailable = qr != null)
+        private val title = activity.title?.takeIf { it.isNotBlank() } ?: origin
+        private var page: BrowserContentOverlay? = null
         private var sendTask: Runnable? = null
         private val devices = RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
         private val status = label("", LemmaTokens.Type.supporting, colors.textSecondary).apply {
@@ -141,10 +138,9 @@ class SendToDevices(
         private val qrCode = button(R.string.browser_handoff_qr, primary = false) { showQr() }
 
         init {
-            val title = activity.title?.takeIf { it.isNotBlank() } ?: origin
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
             dialog.setTitle(R.string.browser_send_tab_to)
-            if (v12) showV12(origin, title) else dialog.setContentView(ScrollView(activity).apply {
+            if (v12) showV12() else dialog.setContentView(ScrollView(activity).apply {
                 background = panel(colors.surfaceOverlay, corners = floatArrayOf(24f, 24f, 24f, 24f, 0f, 0f, 0f, 0f))
                 addView(LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
@@ -170,7 +166,7 @@ class SendToDevices(
                     addView(qrCode, row(top = 8))
                 })
             })
-            if (v12) dialog.v12SheetWindow(activity, wide, secure = false) else dialog.window?.apply {
+            if (!v12) dialog.window?.apply {
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
                 addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -184,62 +180,174 @@ class SendToDevices(
         }
 
         fun show(): Boolean {
+            if (v12) {
+                val viewport = browserContentViewport(activity)
+                val content = page
+                if (viewport == null || content == null) {
+                    sheet = null
+                    return false
+                }
+                content.showIn(viewport)
+                return true
+            }
             try {
                 dialog.show()
             } catch (_: WindowManager.BadTokenException) {
                 sheet = null
                 return false
             }
-            if (v12) dialog.v12SheetSize(activity, wide)
-            else dialog.window?.setLayout(minOf(dp(520), activity.resources.displayMetrics.widthPixels), WRAP_CONTENT)
+            dialog.window?.setLayout(minOf(dp(520), activity.resources.displayMetrics.widthPixels), WRAP_CONTENT)
             return true
         }
 
-        /**
-         * Frame browser-open-phone as a v12 sheet: "Tab to continue" over the tab's card, "Your devices" over the
-         * device cards (the chosen one ringed in accent), Send tab as the accent button and the QR code outlined.
-         */
-        private fun showV12(origin: String, title: CharSequence) {
+        private fun dismissSurface() {
+            if (v12) page?.dismiss() else dialog.dismiss()
+        }
+
+        /** Native content page: the existing browser chrome stays outside the viewport. */
+        private fun showV12() {
             send.v12Button(palette, V12ButtonKind.PRIMARY)
+            send.contentDescription = activity.getText(R.string.browser_send_tab)
             qrCode.v12Button(palette, V12ButtonKind.OUTLINED)
             status.v12Text(palette.muted, 14f)
-            dialog.setContentView(LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                v12SheetBody(palette, wide)
-                addView(V12SheetHead(activity, palette, activity.getText(R.string.browser_send_tab_to),
-                    activity.getText(R.string.b43_close), grabber = !wide, onClose = dialog::dismiss))
-                addView(ScrollView(activity).apply {
-                    addView(LinearLayout(activity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(16), dp(2), dp(16), dp(16))
-                        addView(v12Heading(R.string.b43_tab_to_continue), row())
-                        addView(LinearLayout(activity).apply {
-                            orientation = LinearLayout.VERTICAL
-                            background = v12Card(selected = false)
-                            setPadding(dp(12), dp(12), dp(12), dp(12))
-                            addView(TextView(activity).apply {
-                                text = origin
-                                v12Text(palette.muted, 12f)
-                            })
-                            if (title != origin) addView(TextView(activity).apply {
-                                text = title
-                                v12Text(palette.text, 16f, 650)
-                                maxLines = 2
-                                ellipsize = TextUtils.TruncateAt.END
-                            }, row(top = 2))
-                            addView(TextView(activity).apply {
-                                setText(R.string.b43_personal_tab)
-                                v12Text(palette.muted, 12f)
-                            }, row(top = 4))
-                        }, row(top = 8))
-                        addView(v12Heading(R.string.b43_your_devices), row(top = 20))
-                        addView(devices, row())
+            val content = BrowserContentOverlay(activity, onBack = { dismissSurface() }, onDismiss = {
+                if (sheet === this && (state.canChoose || state.phase == SendToDevicesState.Phase.SENT)) sheet = null
+            })
+            page = content
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                content.accessibilityPaneTitle = activity.getText(R.string.b47j_continue_title)
+            }
+            content.addView(pageBody().apply {
+                addView(card(if (wide) 24 else 16).apply {
+                    minimumHeight = dp(if (wide) 196 else 148)
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(hero(activity.getText(R.string.b47j_continue_title)))
+                    addView(copy(activity.getText(R.string.b47j_continue_description)), row(top = 12))
+                }, row())
+                val columns = LinearLayout(activity).apply {
+                    orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                    gravity = Gravity.TOP
+                }
+                val tabColumn = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(v12Heading(R.string.b43_tab_to_continue), row())
+                    addView(card(16).apply {
+                        addView(copy(origin, 12f))
+                        addView(TextView(activity).apply {
+                            text = title
+                            v12Text(palette.text, 16f, 650)
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                        }, row(top = 4))
+                        addView(copy(activity.getText(R.string.b43_personal_tab), 12f), row(top = 4))
+                    }, row(top = 16))
+                }
+                val deviceColumn = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(v12Heading(R.string.b43_your_devices), row())
+                    if (state.devices.size == 1) {
+                        addView(card(16).apply {
+                            addView(devices, row())
+                            addView(status, row())
+                            addView(send, row(top = 12).apply { if (wide) width = WRAP_CONTENT })
+                        }, row(top = 16))
+                    } else {
+                        addView(devices, row(top = 8))
                         addView(status, row())
                         addView(send, row(top = 12))
-                        addView(qrCode, row(top = 8))
-                    })
-                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            })
+                    }
+                    addView(qrCode, row(top = 8))
+                }
+                if (wide) {
+                    columns.addView(tabColumn, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.35f).apply { marginEnd = dp(20) })
+                    columns.addView(deviceColumn, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                } else {
+                    columns.addView(tabColumn, row())
+                    columns.addView(deviceColumn, row(top = 24))
+                }
+                addView(columns, row(top = 28))
+                if (state.devices.any { it.hasWaitingDriveRequest }) {
+                    addView(card(16).apply {
+                        addView(v12Heading(R.string.b47j_also_on_phone), row())
+                        addView(copy(activity.getText(R.string.browser_device_waiting)), row(top = 8))
+                        addView(backButton(), row(top = 12))
+                    }, row(top = 24))
+                } else addView(backButton(), row(top = 16))
+            }.let(::scrollPage), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+
+        private fun pageBody() = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(if (wide) 32 else 16), dp(if (wide) 32 else 16),
+                dp(if (wide) 32 else 16), dp(24))
+        }
+
+        private fun scrollPage(body: LinearLayout) = ScrollView(activity).apply {
+            setBackgroundColor(palette.page)
+            isFillViewport = true
+            addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+
+        private fun card(padding: Int) = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = v12Card(selected = false)
+            setPadding(dp(padding), dp(padding), dp(padding), dp(padding))
+        }
+
+        private fun hero(value: CharSequence) = TextView(activity).apply {
+            text = value
+            v12Text(palette.text, if (wide) 34f else 26f, 500)
+            typeface = Typeface.create("serif", Typeface.NORMAL)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+        }
+
+        private fun copy(value: CharSequence, size: Float = 14f) = TextView(activity).apply {
+            text = value
+            v12Text(palette.muted, size)
+        }
+
+        private fun backButton() = button(R.string.b47j_back_to_browser, primary = false) { dismissSurface() }.apply {
+            v12Button(palette, V12ButtonKind.OUTLINED)
+        }
+
+        /** Only a confirmed existing send gets this preview; it never sends again. */
+        private fun showSentPreview(device: BrowserHandoffDevice): Boolean {
+            val content = page ?: return false
+            content.removeAllViews()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                content.accessibilityPaneTitle = activity.getText(R.string.b47j_preview_title)
+            }
+            content.addView(pageBody().apply {
+                addView(card(24).apply {
+                    addView(TextView(activity).apply {
+                        val check = V12IconDrawable(activity, V12Icon.CHECK, palette.accent, dp(18))
+                        check.setBounds(0, 0, dp(18), dp(18))
+                        setCompoundDrawables(check, null, null, null)
+                        background = GradientDrawable().apply {
+                            setColor(palette.accentSoft)
+                            cornerRadius = dp(10).toFloat()
+                        }
+                        gravity = Gravity.CENTER
+                        setPadding(dp(9), dp(9), dp(9), dp(9))
+                    }, LinearLayout.LayoutParams(dp(36), dp(36)))
+                    addView(hero(activity.getString(R.string.b47j_preview_for, device.name)), row(top = 12))
+                    addView(copy(activity.getString(R.string.browser_tab_sent, device.name)), row(top = 8))
+                    addView(card(12).apply {
+                        background = GradientDrawable().apply {
+                            setColor(palette.sunken)
+                            cornerRadius = dp(12).toFloat()
+                            setStroke(maxOf(1, dp(1)), palette.border)
+                        }
+                        addView(TextView(activity).apply {
+                            text = title
+                            v12Text(palette.text, 16f, 650)
+                        })
+                        addView(copy(origin, 12f), row(top = 4))
+                    }, row(top = 16))
+                    addView(backButton(), row(top = 16))
+                }, row())
+            }.let(::scrollPage), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            return show()
         }
 
         private fun v12Heading(label: Int) = TextView(activity).apply {
@@ -252,7 +360,7 @@ class SendToDevices(
         private fun v12Card(selected: Boolean) = GradientDrawable().apply {
             setColor(palette.surface)
             cornerRadius = dp(16).toFloat()
-            if (selected) setStroke(dp(2), palette.accent) else setStroke(maxOf(1, dp(1)), palette.hairline)
+            if (selected) setStroke(dp(2), palette.accent) else setStroke(maxOf(1, dp(1)), palette.border)
         }
 
         /**
@@ -282,7 +390,8 @@ class SendToDevices(
             }
             setCompoundDrawablesRelative(tile, null, mark, null)
             compoundDrawablePadding = dp(12)
-            background = android.graphics.drawable.StateListDrawable().apply {
+            if (state.devices.size == 1) setPaddingRelative(0, 0, 0, 0)
+            background = if (state.devices.size == 1) null else android.graphics.drawable.StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_checked),
                     RippleDrawable(ColorStateList.valueOf(palette.ripple), v12Card(selected = true), null))
                 addState(intArrayOf(), RippleDrawable(ColorStateList.valueOf(palette.ripple), v12Card(selected = false), null))
@@ -292,7 +401,7 @@ class SendToDevices(
         fun close() {
             sendTask?.let(ui::removeCallbacks)
             sendTask = null
-            dialog.dismiss()
+            dismissSurface()
         }
 
         private fun installDevices() {
@@ -316,7 +425,9 @@ class SendToDevices(
                     if (v12) v12Device()
                 }
                 byRow[radio.id] = device
-                devices.addView(radio, RadioGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+                devices.addView(radio, RadioGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    topMargin = if (v12 && state.devices.size == 1) 0 else dp(8)
+                })
             }
             byRow.entries.firstOrNull { it.value.id == state.selectedId }?.let { devices.check(it.key) }
             devices.setOnCheckedChangeListener { _, checked ->
@@ -360,6 +471,11 @@ class SendToDevices(
             if (message != null) status.setText(message)
             for (index in 0 until devices.childCount) devices.getChildAt(index).isEnabled = state.canChoose
             send.isEnabled = state.canSend
+            if (v12) {
+                val selected = state.devices.firstOrNull { it.id == state.selectedId }
+                send.text = if (selected == null) activity.getText(R.string.browser_send_tab)
+                    else activity.getString(R.string.b47j_send_to_device, selected.name)
+            }
             qrCode.visibility = if (state.qrAvailable) View.VISIBLE else View.GONE
             qrCode.isEnabled = state.canShowQr
         }
@@ -370,7 +486,7 @@ class SendToDevices(
             val scheduled = state.scheduleSend(SystemClock.uptimeMillis()) ?: return
             val task = Runnable { deliver(scheduled, anchor) }
             sendTask = task
-            dialog.dismiss()
+            dismissSurface()
             snackbar.show(anchor, colors, activity.getString(R.string.browser_tab_send_pending, scheduled.device.name),
                 onUndo = {
                     if (sheet === this && state.undoSend(scheduled, SystemClock.uptimeMillis())) {
@@ -396,6 +512,9 @@ class SendToDevices(
                 if (sheet !== this || !state.finishDelivery(scheduled, accepted)) return@onResult
                 if (!accepted && availableTab() == tab && activity.hasWindowFocus() && show()) {
                     render()
+                } else if (accepted && v12 && availableTab() == tab && activity.hasWindowFocus() &&
+                    showSentPreview(scheduled.device)) {
+                    // The confirmation is now a native page instead of a snackbar.
                 } else {
                     sheet = null
                     val message = if (accepted) {
@@ -412,12 +531,13 @@ class SendToDevices(
 
         private fun showQr() {
             if (!state.canShowQr || !canAct()) return
-            dialog.dismiss()
+            dismissSurface()
             qr?.show(activity, tab.address)
         }
 
-        private fun canAct(): Boolean = sheet === this && dialog.isShowing &&
-            dialog.window?.decorView?.hasWindowFocus() == true && availableTab() == tab
+        private fun canAct(): Boolean = sheet === this && availableTab() == tab &&
+            if (v12) page?.isShowing == true && activity.hasWindowFocus()
+            else dialog.isShowing && dialog.window?.decorView?.hasWindowFocus() == true
 
         private fun button(label: Int, primary: Boolean, action: () -> Unit) = Button(activity).apply {
             setText(label)
