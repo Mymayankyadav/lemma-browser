@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.os.SystemClock
+import org.json.JSONObject
+import org.lemma.browser.agent.AndroidDriveScheduler
+import org.lemma.browser.agent.DriveGeckoView
+import org.lemma.browser.agent.DriveLifecycle
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.GeckoDriveBrowser
+import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PageMapper
+import org.lemma.browser.agent.PageRead
+import org.lemma.browser.agent.PageScope
+import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.LemmaTokens
+import org.lemma.browser.core.DriveRuntimeFixture
+import org.mozilla.geckoview.WebExtension
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+/** Synthetic cross-origin fixture. Select B48FramesFixture#testCrossOriginForm. */
+class B48FramesFixture : GuardedBrowserFixtureTest() {
+    fun testCrossOriginForm() {
+        val childOrigin = "http://127.0.0.1:8766"
+        val childHtml = """
+            <!doctype html><title>Child form</title>
+            <form><label for="city">Frame city</label><input id="city" type="text">
+            <button type="button" onclick="document.getElementById('result').textContent =
+                document.getElementById('city').value === 'Pune' ? 'Frame form applied' : 'Wrong input'">
+                Apply frame form</button></form><p id="result">Frame form pending</p>
+        """.trimIndent()
+        FixturePage(8766, childHtml).use {
+            FixturePage(0, """
+                <!doctype html><title>Cross origin frame fixture</title>
+                <button>Top control</button>
+                <iframe title="Fixture child" src="$childOrigin/" width="300" height="250"></iframe>
+            """.trimIndent()).use { top ->
+                exercise(URI("http://127.0.0.1:${top.port}/"), childOrigin)
+            }
+        }
+    }
+
+    private fun exercise(top: URI, childOrigin: String) {
+        val activity = activity
+        val instrumentation = instrumentation
+        val installed = CompletableFuture<WebExtension>()
+        val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
+        instrumentation.onUi {
+            PageMapper.install(runtime).accept({ extension -> installed.complete(checkNotNull(extension)) },
+                { error -> installed.completeExceptionally(checkNotNull(error)) })
+        }
+        val extension = installed.get(90, TimeUnit.SECONDS)
+        val scheduler = AndroidDriveScheduler()
+        lateinit var browser: GeckoDriveBrowser
+        lateinit var runner: StepRunner
+        lateinit var lifecycle: DriveLifecycle
+        lateinit var chrome: DriveChrome
+
+        fun allowed(uri: URI): Boolean = uri.scheme == "http" && uri.host == "127.0.0.1" &&
+            uri.port in setOf(top.port, 8766) && uri.rawUserInfo == null
+        instrumentation.onUi {
+            val view = DriveGeckoView(activity)
+            lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
+            browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, ::allowed, { false })
+            runner = StepRunner(browser, { context ->
+                if (allowed(context.page) && context.destination?.let(::allowed) != false &&
+                    (context.target == null || context.page.port == 8766)) StepPermission.Allow else StepPermission.Block
+            }, { context ->
+                // This synthetic fixture must never approve a child step under the top site's identity.
+                check(allowed(context.page))
+                check(context.target == null || context.page.port == 8766)
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                })
+            }, {}, scheduler, onState = {
+                chrome.update(it, "Claude", "Cross-origin fixture", SystemClock.elapsedRealtime() + 60_000)
+            })
+            chrome = DriveChrome(activity, LemmaTokens.warmPaper, scheduler, { runner.pause(PauseReason.TAKE_OVER) },
+                { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
+                browser::crop, browser::locate, runner::pause, browser::locateForDisplay, { browser.refreshApproval(runner, it) })
+            chrome.setBrowserView(view)
+            activity.setContentView(chrome)
+            browser.openOwnerPage(top)
+        }
+        try {
+            fun read(): JSONObject = instrumentation.onUi { browser.read(PageRead(PageScope.PAGE)) }
+                .get(4, TimeUnit.SECONDS).data
+            fun entries(map: JSONObject): List<JSONObject> = map.getJSONArray("elements").let { array ->
+                (0 until array.length()).map(array::getJSONObject)
+            }
+            fun target(map: JSONObject, name: String): JSONObject = entries(map).single {
+                it.optString("name") == name && it.optString("role") != "text"
+            }
+            fun ref(map: JSONObject, name: String): ElementRef = ElementRef(map.getString("id"), target(map, name).getString("ref"))
+            fun awaitMap(predicate: (JSONObject) -> Boolean): JSONObject {
+                val deadline = SystemClock.elapsedRealtime() + 30_000
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    val map = runCatching { read() }.getOrNull()
+                    if (map != null && predicate(map)) return map
+                    SystemClock.sleep(100)
+                }
+                error("Cross-origin fixture map did not contain the expected document or controls")
+            }
+            awaitMap { it.optString("title") == "Cross origin frame fixture" }
+            check(instrumentation.onUi(runner::giveBack))
+            val mapped = awaitMap { map -> entries(map).any { it.optString("name") == "Apply frame form" } }
+            val field = target(mapped, "Frame city")
+            val button = target(mapped, "Apply frame form")
+            check(field.getString("frame") == childOrigin && button.getString("frame") == childOrigin)
+            check(target(mapped, "Top control").optString("frame").isEmpty())
+            val refs = entries(mapped).mapNotNull { it.optString("ref").takeIf(String::isNotEmpty) }
+            check(refs.toSet().size == refs.size)
+
+            fun applied(step: DriveStep) {
+                check(instrumentation.onUi { runner.run(listOf(step)) }.get(35, TimeUnit.SECONDS)
+                    .single().outcome == StepOutcome.APPLIED) { "${step.kind} did not apply" }
+            }
+            applied(DriveStep.Type(ref(mapped, "Frame city"), "Pune"))
+            val afterType = read()
+            applied(DriveStep.Click(ref(afterType, "Apply frame form")))
+            awaitMap { map -> entries(map).any { it.optString("name") == "Frame form applied" } }
+        } finally {
+            instrumentation.onUi {
+                runner.stop()
+                lifecycle.close()
+                browser.close()
+            }
+        }
+    }
+
+    /** Device-only HTTP server, bound to loopback, serving one inert synthetic fixture. */
+    private class FixturePage(port: Int, html: String) : AutoCloseable {
+        private val server = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
+        val port: Int get() = server.localPort
+        private val body = html.toByteArray(Charsets.UTF_8)
+        private val worker = Thread {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                socket.use { client ->
+                    runCatching {
+                        client.soTimeout = 2_000
+                        val input = client.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        while (true) {
+                            val line = input.readLine() ?: return@runCatching
+                            if (line.isEmpty()) break
+                        }
+                        client.getOutputStream().apply {
+                            write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                            write(body)
+                            flush()
+                        }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        override fun close() {
+            server.close()
+            worker.join(3_000)
+        }
+    }
+}
