@@ -353,15 +353,16 @@ class PrivateTabsActivity : Activity() {
         private const val SYSTEM_RECEIVER = "receiver"
         private const val PERSONAL_HOST = "org.lemma.browser.shell.personalHost"
 
-        internal fun openNewTab(activity: Activity) = launch(activity, NEW_TAB)
+        internal fun openNewTab(activity: Activity) { launch(activity, NEW_TAB) }
 
         @JvmOverloads
         fun open(activity: Activity, startPage: String, personalHost: ComponentName? = PersonalHandoff.hostFor(activity)) =
             if (startPage == BLANK) launch(activity, NEW_TAB, personalHost = personalHost)
             else launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)), personalHost = personalHost)
 
-        fun openSwitcher(activity: Activity, startPage: String) =
+        fun openSwitcher(activity: Activity, startPage: String) {
             launch(activity, SHOW_SWITCHER, listOfNotNull(privateAddress(startPage)))
+        }
 
         /** Reports only indices imported into Private. The Personal host retains the remaining tabs. */
         fun move(activity: Activity, addresses: List<String>, onMoved: (Set<Int>) -> Unit) {
@@ -382,10 +383,10 @@ class PrivateTabsActivity : Activity() {
             addresses: List<String>? = null,
             onMoved: ((Set<Int>) -> Unit)? = null,
             personalHost: ComponentName? = PersonalHandoff.hostFor(activity),
-        ) {
+        ): Boolean {
             if (activity.isFinishing || activity.isDestroyed) {
                 onMoved?.invoke(emptySet())
-                return
+                return false
             }
             val request = addresses?.let { PrivateTabTransfer(it, onMoved) }
             val intent = Intent(activity, PrivateTabsActivity::class.java).setAction(action).addFlags(
@@ -393,12 +394,15 @@ class PrivateTabsActivity : Activity() {
             )
             if (request != null) intent.putExtras(Bundle().apply { putBinder(PrivateTabTransfer.EXTRA, request) })
             personalHost?.takeIf { PersonalHandoff.isHost(activity, it) }?.let { intent.putExtra(PERSONAL_HOST, it) }
-            try {
+            return try {
                 activity.startActivity(intent)
+                true
             } catch (_: ActivityNotFoundException) {
                 request?.finish(emptySet())
+                false
             } catch (_: SecurityException) {
                 request?.finish(emptySet())
+                false
             }
         }
     }
