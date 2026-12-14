@@ -396,21 +396,28 @@ class GeckoDriveBrowser(
      * after its guard check and audit record), so a fixture can aim a point step with it.
      */
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> =
-        (readBinding()?.let { read(it, request) } ?: unavailablePage()).thenApply { publishedPage(it) }
+        (readBinding()?.let { read(it, request, legacyThumbnail = true) } ?: unavailablePage()).thenApply { publishedPage(it) }
 
-    internal fun read(binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false): CompletableFuture<MappedPage> {
+    internal fun read(
+        binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false, legacyThumbnail: Boolean = false,
+    ): CompletableFuture<MappedPage> {
         val tab = tabs[activeId]
         if (tab == null || readBinding() != binding) return unavailablePage()
         val captureBinding = ScreenshotTaker.Binding(
             tab.id, tab.navigation, tab.mapper.documentEpoch, tab.scrollX, tab.scrollY, view.width, view.height,
         )
-        fun currentCapture(): Boolean = readBinding() == binding && mode == DriveMode.DRIVING &&
+        fun currentGeometry(): Boolean = readBinding() == binding &&
             runCatching { view.securePromptOwnsFocus?.invoke() != true }.getOrDefault(false) &&
             tab.navigation == captureBinding.navigation && tab.scrollX == captureBinding.scrollX &&
             tab.scrollY == captureBinding.scrollY && view.width == captureBinding.viewWidth &&
             view.height == captureBinding.viewHeight
+        fun currentCapture() = mode == DriveMode.DRIVING && currentGeometry()
+        // Preserve the old local read API's blurred thumbnail, not a point-addressable Drive screenshot.
+        fun currentLegacyCapture() = legacyThumbnail && mode == DriveMode.YOU_ARE_DRIVING && currentGeometry()
+        val legacy = request.screenshot && !reviewOnly && currentLegacyCapture()
         val read = when {
             reviewOnly -> tab.mapper.readReview()
+            legacy -> tab.mapper.read(request, view)
             !request.screenshot -> tab.mapper.read(request, view)
             !currentCapture() -> tab.mapper.read(request.copy(screenshot = false), view)
             else -> tab.mapper.readVisual(request, view, ::currentCapture) { bitmap, mask, data ->
@@ -471,7 +478,10 @@ class GeckoDriveBrowser(
                 if (it.visual != null) screenshotStore.discardStaged()
                 throw IllegalStateException("The page changed while reading")
             }
-            if (it.visual != null && !currentCapture()) {
+            if (legacy && !currentLegacyCapture()) {
+                it.screenshot?.recycle()
+                MappedPage(it.data).also { page -> page.snapshotProof = it.snapshotProof }
+            } else if (it.visual != null && !currentCapture()) {
                 screenshotStore.discardStaged()
                 MappedPage(it.data, it.screenshot).also { page -> page.snapshotProof = it.snapshotProof }
             } else it
