@@ -1383,6 +1383,19 @@ class CompanionBrowser private constructor(
         else open(false)
     }
 
+    /** Read only decisions belonging to the tab being replaced, not its group peers. */
+    internal fun hasPendingDecision(tabId: String): Boolean? {
+        if (closed || Looper.myLooper() != Looper.getMainLooper()) return null
+        val now = Instant.now()
+        return threads.values.any { thread ->
+            thread.messages.any { message ->
+                message.page?.id == tabId && message.answer?.ask?.let {
+                    !it.expired(now) && it.id !in thread.answeredAsks
+                } == true
+            }
+        }
+    }
+
     private fun canReply(message: CompanionMessage): Boolean {
         val current = tab ?: return false
         val ask = message.answer?.ask ?: return false
