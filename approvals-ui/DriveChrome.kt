@@ -302,6 +302,30 @@ class DriveChrome(
         renderActivity()
     }
 
+    /**
+     * Presentation for the host's existing Drive tasks destination. No navigation or session
+     * decisions are performed here; the host may pass its already available actions.
+     * A null result leaves the legacy destination untouched.
+     */
+    fun v12DriveTasksPage(startTask: (() -> Unit)? = null, openCurrentTask: (() -> Unit)? = null): View? {
+        if (!usesV12DrivePresentation) return null
+        val running = state.mode != DriveMode.STOPPED && sessionEnd > 0
+        val status = when (state.mode) {
+            DriveMode.DRIVING -> "$client is driving"
+            DriveMode.WAITING_FOR_YOU -> if (state.approval != null || passkey != null) "Needs your approval" else "Waiting for you"
+            DriveMode.YOUR_TURN -> state.handOff?.prompt ?: "Your turn"
+            DriveMode.YOU_ARE_DRIVING -> "$client is paused"
+            DriveMode.STOPPED -> "Stopped"
+        }
+        return createDriveTasksPage(task, running, status, activity?.summary, startTask, openCurrentTask)
+    }
+
+    /** A stopped-session snapshot, using only the task and the already screened audit entries. */
+    fun v12StoppedDrivePage(viewTasks: (() -> Unit)? = null, returnToPage: (() -> Unit)? = null): View? {
+        if (!usesV12DrivePresentation || state.mode != DriveMode.STOPPED || task.isBlank()) return null
+        return createStoppedDrivePage(client, task, activity?.steps.orEmpty(), viewTasks, returnToPage)
+    }
+
     /** Bind independently verified payee information to the checkout that requested it. */
     fun paymentPayeeUpdater(): ((String?) -> Boolean)? {
         val checkout = paymentPrompt ?: return null
@@ -649,7 +673,12 @@ class DriveChrome(
     private fun v8BandPresentation(now: Long): DriveBandPresentation? {
         if (paymentPrompt != null) return DriveBandPresentation(
             "Payment handoff",
-            if (paymentCheckoutVisible) "Tap the site's UPI option" else "$client is paused",
+            when {
+                usesV12DrivePresentation && paymentCheckoutVisible && paymentLaunch.reported ->
+                    "Finish in your UPI app, then return"
+                paymentCheckoutVisible -> "Tap the site's UPI option"
+                else -> "$client is paused"
+            },
             amber = true,
         )
         return driveBandPresentation(state.mode, client, task, sessionEnd - now, state.handOff?.prompt)

@@ -190,6 +190,107 @@ internal fun DriveChrome.createOrderConfirmation(
     }, FrameLayout.LayoutParams(match, wrap))
 }
 
+/** v12 detail destinations: the existing host owns the routes and callbacks. */
+internal fun DriveChrome.createDriveTasksPage(
+    task: String, active: Boolean, status: String, summary: String?,
+    startTask: (() -> Unit)?, openCurrentTask: (() -> Unit)?,
+): ScrollView = driveDetailPage("Drive tasks") {
+    addView(label("Review tasks, decisions and outcomes.", LemmaTokens.Type.body, palette.textSecondary))
+    startTask?.let { start ->
+        addView(button("Start a task", "Start a task", primary = true, press = start), detailPageRow(16))
+    }
+    addView(heading("Active").apply { setPadding(0, dp(20), 0, dp(8)) })
+    if (active && task.isNotBlank()) {
+        addView(taskCard(task, status, summary, true, openCurrentTask), detailPageRow())
+    } else {
+        addView(sheetNotice("No active task"), detailPageRow())
+    }
+    addView(heading("Past tasks").apply { setPadding(0, dp(20), 0, dp(8)) })
+    if (!active && task.isNotBlank()) {
+        addView(taskCard(task, status, summary, false, openCurrentTask), detailPageRow())
+    } else {
+        // There is no historical task store in DriveChrome. Never invent a previous task.
+        addView(sheetNotice("Past tasks are not available in this view"), detailPageRow())
+    }
+    addView(sheetNotice("Session scope and approvals are attached to the current task."), detailPageRow(16))
+}
+
+internal fun DriveChrome.createStoppedDrivePage(
+    client: String, task: String, steps: List<DriveActivityEntry>,
+    viewTasks: (() -> Unit)?, returnToPage: (() -> Unit)?,
+): ScrollView = driveDetailPage("Drive session stopped") {
+    addView(label("$client has stopped browsing. Review the activity from this session.",
+        LemmaTokens.Type.body, palette.textSecondary))
+    addView(stack().apply {
+        background = round(palette.surfaceRaised, LemmaTokens.Shape.radius4, palette.borderSubtle)
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        addView(chip("Stopped", palette.statusDanger, palette.statusDangerSubtle))
+        addView(heading(task).apply { setPadding(0, dp(12), 0, dp(6)) })
+        addView(label("No further actions will be taken in this session.",
+            LemmaTokens.Type.body, palette.textSecondary))
+        if (viewTasks != null || returnToPage != null) {
+            addView(horizontal().apply {
+                viewTasks?.let { addView(button("View Drive tasks", "View Drive tasks", primary = true, press = it),
+                    LinearLayout.LayoutParams(0, wrap, 1f)) }
+                returnToPage?.let { addView(button("Return to page", "Return to page", press = it),
+                    LinearLayout.LayoutParams(0, wrap, 1f).apply { if (viewTasks != null) marginStart = dp(8) }) }
+            }, detailPageRow(16))
+        }
+    }, detailPageRow(16))
+    addView(heading("What Claude saw").apply { setPadding(0, dp(20), 0, dp(8)) })
+    if (steps.isEmpty()) addView(sheetNotice("No activity yet"), detailPageRow())
+    else addView(stack().apply {
+        background = round(palette.surfaceRaised, LemmaTokens.Shape.radius4, palette.borderSubtle)
+        setPadding(dp(12), dp(4), dp(12), dp(4))
+        steps.forEachIndexed { index, step ->
+            if (index != 0) addView(divider(), LinearLayout.LayoutParams(match, dp(1)))
+            addView(detailRow(step.label, step.detail, fallback = "Applied").apply { minimumHeight = dp(48) })
+        }
+    }, detailPageRow())
+}
+
+private fun DriveChrome.driveDetailPage(title: String, content: LinearLayout.() -> Unit): ScrollView =
+    ScrollView(context).apply {
+        if (Build.VERSION.SDK_INT >= 28) accessibilityPaneTitle = title
+        setBackgroundColor(palette.surfacePage.toInt())
+        isFillViewport = true
+        addView(sheetBody().apply {
+            addView(sheetHeadline(title))
+            content()
+        }, FrameLayout.LayoutParams(match, wrap))
+    }
+
+private fun DriveChrome.taskCard(
+    task: String, status: String, summary: String?, active: Boolean, open: (() -> Unit)?,
+): LinearLayout = horizontal().apply {
+    gravity = Gravity.CENTER_VERTICAL
+    background = round(palette.surfaceRaised, LemmaTokens.Shape.radius4, palette.borderSubtle)
+    setPadding(dp(12), dp(12), dp(12), dp(12))
+    minimumHeight = dp(48)
+    addView(label("✦", LemmaTokens.Type.subhead, palette.selectionFg, bold = true).apply {
+        gravity = Gravity.CENTER
+        background = round(palette.selectionSubtle, LemmaTokens.Shape.radius3)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
+    addView(stack().apply {
+        addView(heading(task))
+        addView(label(status, LemmaTokens.Type.supporting, palette.textSecondary))
+        summary?.takeIf(String::isNotBlank)?.let {
+            addView(label(it, LemmaTokens.Type.caption, palette.textSecondary))
+        }
+    }, LinearLayout.LayoutParams(0, wrap, 1f))
+    addView(chip(if (active) "Active" else "Stopped",
+        if (active) palette.selectionFg else palette.statusDanger,
+        if (active) palette.selectionSubtle else palette.statusDangerSubtle))
+    open?.let {
+        isFocusable = true
+        setOnClickListener { _ -> it() }
+    }
+}
+
+private fun DriveChrome.detailPageRow(top: Int = 0) =
+    LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(top) }
+
 internal fun DriveChrome.sheetBody() = stack().apply {
     setPadding(dp(16), dp(if (usesV12DrivePresentation) 16 else 12), dp(16), dp(if (usesV12DrivePresentation) 20 else 12))
 }
