@@ -42,6 +42,7 @@ import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.approval.B48StepSummary
+import org.lemma.browser.agent.approval.isB48Point
 import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.lemma.browser.agent.payment.PaymentPrompt
@@ -91,6 +92,8 @@ class DriveChrome(
     private val pointRipple = PointRipple(context)
     private var b48StepLabel: String? = null
     private var b48LabelTimer: AutoCloseable? = null
+    private var b48ApprovalVisual: B48ApprovalVisual? = null
+    private var b48ApprovalReady = false
     private var sheet: FrameLayout? = null
     private var positionSheet: (() -> Unit)? = null
     private var shownApprovalId: Long? = null
@@ -161,6 +164,7 @@ class DriveChrome(
 
     fun setBrowserView(view: View) {
         clearB48Dispatch()
+        b48ApprovalVisual = null
         clearOrderConfirmation()
         orderReceipt = null
         browserView?.let(page::removeView)
@@ -329,6 +333,7 @@ class DriveChrome(
         require(approval == null || state.mode == DriveMode.WAITING_FOR_YOU && state.approval == null)
         val retired = passkey?.takeIf { it !== approval }
         this.state = state
+        if (b48ApprovalVisual?.owner !== state.approval && b48ApprovalVisual?.owner !== approval) b48ApprovalVisual = null
         if (state.mode != DriveMode.DRIVING || payment != null) clearB48Dispatch()
         this.passkey = approval
         if (payment == null || payment.site != paymentPrompt?.site) {
@@ -381,6 +386,27 @@ class DriveChrome(
             contentDescription = "$client’s tab"
         }
     } else View(context).apply { visibility = GONE }
+
+    /** Bind before publishing this exact pending approval to update(). Never bind by kind alone. */
+    internal fun bindB48Approval(approval: DriveApproval, step: DriveStep, screenshot: DriveScreenshot? = null): Boolean {
+        b48ApprovalVisual = null
+        val summary = B48StepSummary.from(step) ?: return false
+        if (approval.kind != summary.kind) return false
+        b48ApprovalVisual = B48ApprovalVisual(approval, summary, screenshot, approval.target)
+        return true
+    }
+
+    /** The runner must bind the exact step for a B48 passkey prompt before publishing it. */
+    internal fun bindB48PasskeyApproval(
+        prompt: PasskeyPrompt, step: DriveStep, screenshot: DriveScreenshot? = null, target: StepTarget? = null,
+    ): Boolean {
+        b48ApprovalVisual = null
+        val summary = B48StepSummary.from(step) ?: return false
+        if (target != null && target.ref != prompt.summary.element) return false
+        if (screenshot != null && screenshot.tabId != prompt.summary.tabId) return false
+        b48ApprovalVisual = B48ApprovalVisual(prompt, summary, screenshot, target)
+        return true
+    }
 
     /** UI-only notification from the trusted native dispatch path, after its authorization and staleness checks.
      * The source must be the actual active GeckoView; the screenshot must be its checked binding.
@@ -454,6 +480,7 @@ class DriveChrome(
     }
 
     override fun onDetachedFromWindow() {
+        b48ApprovalVisual = null
         clearB48Dispatch()
         paymentLaunch.update(null)
         val retired = passkey
@@ -513,15 +540,28 @@ class DriveChrome(
             passkey != null -> {
                 fun stillVisible() = this.passkey === passkey && rev == version && isAttachedToWindow &&
                     isShown && windowVisibility == VISIBLE
+                val visual = b48ApprovalVisual?.takeIf { it.owner === passkey }
+                val pointPreview = visual?.takeIf { it.summary.kind.isB48Point() }?.let { pointApprovalRow(it) }
+                val pointMissing = visual?.summary?.kind?.isB48Point() == true && pointPreview == null
                 val built = createPasskeySheet(passkey, client, task) { choice ->
-                    if (stillVisible()) passkey.choose(choice)
+                    if (stillVisible() && (!pointMissing || choice != PasskeyChoice.APPROVE)) passkey.choose(choice)
+                }
+                val b48Label = visual?.summary?.let { b48Label(it.kind, it.key) }
+                val body = if (pointMissing) stack().apply {
+                    addView(heading(checkNotNull(b48Label)))
+                    addView(label(context.getString(R.string.b48_point_preview_unavailable),
+                        LemmaTokens.Type.supporting, palette.textSecondary))
+                    addView(button("Block", "Block this step") { if (stillVisible()) passkey.choose(PasskeyChoice.BLOCK) })
+                } else built.content.apply {
+                    if (b48Label != null) addView(heading(b48Label), minOf(2, childCount))
+                    if (pointPreview != null) addView(pointPreview, minOf(3, childCount))
                 }
                 val caption = if (usesV8Surfaces) "Review step" else "$client paused before this step"
                 val header = approvalHeader(caption, built.approvalClock.takeIf { usesV8Surfaces }) {
                     if (stillVisible()) stop()
                 }
                 passkeySheet = built
-                modal(built.content, built.title, header, surfaceId = R.id.b40_approval_sheet) {
+                modal(body, built.title, header, surfaceId = R.id.b40_approval_sheet) {
                     if (stillVisible() && passkey.markPresented()) {
                         ticker?.close()
                         tick(version)
@@ -921,9 +961,10 @@ class DriveChrome(
         val target = approval.target
         if (target?.requestMethod != null && screenedCrop == null) return
         val address = approval.displayAddress ?: "Address hidden"
+        val visual = b48ApprovalVisual?.takeIf { it.owner === approval }
         val action = if (usesV8Surfaces && approval.kind in setOf(StepKind.NAVIGATE, StepKind.TAB_OPEN)) {
             if (approval.kind == StepKind.TAB_OPEN) "Open $address in a new tab?" else "Open $address?"
-        } else actionName(approval.kind, target)
+        } else b48Label(approval.kind, visual?.summary?.key) ?: actionName(approval.kind, target)
         val table = if (usesV8Surfaces) detailsTable().apply { id = R.id.b40_approval_details } else content
         if (usesV8Surfaces) {
             content.addView(chip("Waiting for approval", palette.statusWarning, palette.statusWarningSubtle))
@@ -932,6 +973,17 @@ class DriveChrome(
         } else {
             content.addView(heading(action))
             content.addView(label(address, LemmaTokens.Type.caption, palette.textSecondary, mono = true))
+        }
+        b48ApprovalReady = when {
+            approval.kind.isB48Point() -> {
+                val row = visual?.let { pointApprovalRow(it) }
+                if (row != null) content.addView(row)
+                else content.addView(label(context.getString(R.string.b48_point_preview_unavailable),
+                    LemmaTokens.Type.caption, palette.textSecondary))
+                row != null
+            }
+            approval.kind == StepKind.KEY -> visual?.summary?.key != null
+            else -> true
         }
         val image = ImageView(context).apply {
             contentDescription = "Preview of ${target?.name.orEmpty().ifEmpty { "the selected element" }}"
@@ -980,7 +1032,9 @@ class DriveChrome(
             content.addView(sheetNotice("Approve only this step"), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
         }
         fun choose(choice: ApprovalChoice) {
-            if (rev == version && state.approval === approval) decide(approval.id, choice)
+            if (rev == version && state.approval === approval &&
+                (choice == ApprovalChoice.BLOCK || b48ApprovalReady)
+            ) decide(approval.id, choice)
         }
         val choices = horizontal()
         val block = button("Block", "Block this step", press = { choose(ApprovalChoice.BLOCK) }).apply {
@@ -1052,7 +1106,7 @@ class DriveChrome(
             }
             val ready = now >= checkNotNull(enableAt) && now < approval.expiresAt
             blockChoice?.isEnabled = ready
-            approvalButtons.forEach { it.isEnabled = ready && cropReady }
+            approvalButtons.forEach { it.isEnabled = ready && cropReady && b48ApprovalReady }
             val total = (approval.expiresAt - approval.shownAt).coerceAtLeast(1)
             approvalRing?.update((approval.expiresAt - now).toFloat() / total)
         }
@@ -1149,6 +1203,7 @@ class DriveChrome(
         blockChoice = null
         approvalButtons = emptyList()
         cropReady = false
+        b48ApprovalReady = false
         tabTray.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
         column.importantForAccessibility = if (tabTray.visibility == VISIBLE) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             else IMPORTANT_FOR_ACCESSIBILITY_AUTO
