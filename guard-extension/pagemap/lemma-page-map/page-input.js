@@ -288,6 +288,9 @@ const lemmaPageInput = (() => {
       }
       for (const member of path) {
         if (member === item.node) return true;
+        if (member.nodeType === Node.ELEMENT_NODE && item.role === 'clickable' &&
+            (map.roleOf(member) === 'clickable' || pagePrivacy.sensitive(member) ||
+              member.matches('label,form,[role="slider"],[role="option"]'))) return false;
         if (member.nodeType === Node.ELEMENT_NODE && member.matches(
           'a[href],button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"],' +
           '[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"]')) return false;
@@ -478,6 +481,25 @@ const lemmaPageInput = (() => {
     return id;
   }
 
+  // A label can activate a different node; a custom form control may submit
+  // without the native submitter metadata. Until those paths have equivalent
+  // proofs, do not authorize them as ordinary custom buttons.
+  function safeCustomClick(node) {
+    if (node.localName === 'label' || !pagePrivacy.canInspectShadows() || pagePrivacy.shadowTree(node)) return false;
+    const interactive = candidate => candidate.matches('form,label,a[href],button,input,select,textarea,summary,[contenteditable]') ||
+      pagePrivacy.editable(candidate) || pagePrivacy.sensitive(candidate) ||
+      ['button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab', 'menuitem', 'slider', 'option', 'clickable']
+        .includes(map.roleOf(candidate));
+    for (let ancestor = map.parentOf(node); ancestor; ancestor = map.parentOf(ancestor)) {
+      if (interactive(ancestor)) return false;
+    }
+    let inspected = 0;
+    for (const child of node.querySelectorAll('*')) {
+      if (++inspected > 128 || interactive(child) || pagePrivacy.shadowTree(child)) return false;
+    }
+    return true;
+  }
+
   function inspect(item, options, { screenTypeText = false, currentSecrets, confirmChoice = false } = {}) {
     if (!item) return null;
     const { node, frames } = item;
@@ -485,13 +507,19 @@ const lemmaPageInput = (() => {
     const view = map.viewport();
     const rect = map.viewportRect(node, frames, view);
     if (!rect || rect[2] - rect[0] < 2 || rect[3] - rect[1] < 2 || !validHit(item, rect, view)) return null;
-    const initial = pagePrivacy.sensitive(node);
-    const type = node.matches('input,button') ? node.type : node.localName;
-    const role = map.roleOf(node);
+    const liveRole = map.roleOf(node);
+    if ((item.role === 'clickable') !== (liveRole === 'clickable')) return null;
+    const custom = liveRole === 'clickable';
+    const initial = pagePrivacy.sensitive(node) ||
+      Boolean(custom && node.localName === 'label' && node.control && pagePrivacy.sensitive(node.control));
+    const type = custom ? 'button' : node.matches('input,button') ? node.type : node.localName;
+    // Both live preparation and semantic review feed the existing classifier
+    // button metadata, not an unknown role that could skip a hand-off.
+    const role = custom ? 'button' : liveRole;
     const secrets = currentSecrets ?? (screenTypeText ? typingSecrets() : map.redactionSecrets());
     if (!secrets && !screenTypeText) return null;
-    const name = confirmChoice ? map.confirmedChoiceName(node, role, initial, secrets) :
-      secrets ? map.liveNames(secrets)(node, role, initial) : 'Sensitive field';
+    const name = confirmChoice ? map.confirmedChoiceName(node, liveRole, initial, secrets) :
+      secrets ? map.liveNames(secrets)(node, liveRole, initial) : 'Sensitive field';
     if (name === null) return null;
     const submit = secrets ? submission(node, secrets) : null;
     const form = submit?.preview ?? null;
@@ -503,7 +531,8 @@ const lemmaPageInput = (() => {
     const downloadTarget = node.matches('a[href][download]');
     switch (options.action) {
       case 'click':
-        eligible = ['button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab', 'menuitem'].includes(role) ||
+        eligible = custom ? Boolean(name && !name.includes(pagePrivacy.MASK) && safeCustomClick(node)) :
+          ['button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab', 'menuitem'].includes(role) ||
           pagePrivacy.editable(node);
         break;
       case 'type':
@@ -687,8 +716,11 @@ const lemmaPageInput = (() => {
       const secrets = map.redactionSecrets('map');
       if (!secrets) return null;
       const role = map.roleOf(item.node) ?? 'region';
-      const name = map.liveNames(secrets)(item.node, role, pagePrivacy.sensitive(item.node));
-      return { view, rect, role, name, snapshot: item.snapshotId };
+      if ((item.role === 'clickable') !== (role === 'clickable')) return null;
+      const sensitive = pagePrivacy.sensitive(item.node) ||
+        Boolean(role === 'clickable' && item.node.localName === 'label' && item.node.control && pagePrivacy.sensitive(item.node.control));
+      const name = map.liveNames(secrets)(item.node, role, sensitive);
+      return { view, rect, role: role === 'clickable' ? 'button' : role, name, snapshot: item.snapshotId };
     }
     if (operation === 'input-prepare') {
       clear();
