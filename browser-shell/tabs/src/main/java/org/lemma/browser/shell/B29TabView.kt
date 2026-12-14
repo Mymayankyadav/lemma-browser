@@ -54,6 +54,7 @@ import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.profiles.OpenSource
+import org.lemma.browser.shell.profiles.PersonalProfileRecords
 import org.lemma.browser.shell.profiles.PrivateContexts
 import org.lemma.browser.shell.profiles.ProfileLinkActions
 import org.lemma.browser.shell.profiles.ProfileLinkTarget
@@ -174,10 +175,17 @@ class ManualTabView private constructor(
     private val profiles = ProfileManager(activity)
     private val privateContexts = PrivateContexts { profiles.clearPrivateRoot(activity, it) }
     private val tabProfiles = mutableMapOf<String, TabProfile>()
-    private var nextProfileRef = if (privateMode) 2L else 1L
+    private val personalProfileRecords = if (privateMode) null else PersonalProfileRecords(activity)
+    private var nextPrivateProfileRef = 2L
+
+    private fun profileForTab(id: String): TabProfile = tabProfiles.getOrPut(id) {
+        personalProfileRecords?.read(id) ?: newProfile().also { personalProfileRecords?.write(id, it) }
+    }
+
     private fun newProfile(opener: TabProfile? = null): TabProfile {
-        val ref = "tab-${nextProfileRef}"
-        nextProfileRef += 2
+        val ref = personalProfileRecords?.allocateRef() ?: "tab-${nextPrivateProfileRef}".also {
+            nextPrivateProfileRef += 2
+        }
         val kind = if (privateMode) TabProfileKind.PRIVATE else TabProfileKind.PERSONAL
         return TabProfile(ref, kind, 1, opener?.ref, opener?.version,
             if (privateMode) opener?.context ?: privateContexts.newRoot() else "personal")
@@ -993,7 +1001,7 @@ class ManualTabView private constructor(
     private fun syncViews() {
         if (closed || privateLocked) return
         val snapshot = tabs.snapshot
-        snapshot.tabs.forEach { tab -> tabProfiles.getOrPut(tab.id) { newProfile() } }
+        snapshot.tabs.forEach { tab -> profileForTab(tab.id) }
         citedGroups.keys.removeAll { id -> snapshot.groups.none { it.id == id } }
         renderWideTabs(snapshot)
         prunePages()
@@ -1037,6 +1045,7 @@ class ManualTabView private constructor(
             pages.remove(id)?.let(::closePage)
         }
         tabProfiles.keys.retainAll(openId + retained)
+        personalProfileRecords?.retain(openId + retained + tabs.snapshot.recentlyClosed.flatMap { entry -> entry.tabs.map(ManualTab::id) })
     }
 
     private fun detachPage(retainOwner: ManualPageFeatures? = null) {
@@ -2328,7 +2337,7 @@ class ManualTabView private constructor(
         findSlot.removeAllViews()
     }
 
-    private fun openPopup(opener: Page, location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? {
+    private fun openPopup(opener: Page, openerVersion: Int, location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? {
         if (closed || privateLocked || switcherOpen || !activity.hasWindowFocus()) return null
         if (opener.released || opener.switchingProfile) {
             showNotice(R.string.b49_popup_blocked)
@@ -2336,7 +2345,7 @@ class ManualTabView private constructor(
         }
         val live = (pages.values.filter { it.tabId in tabs.snapshot.tabs.map(ManualTab::id) } + popups)
             .filterNot { it.released }.map { it.profile }
-        val decision = ProfileRules.resolve(ProfileOpenRequest(OpenSource.POPUP, opener.profile.ref, opener.profile.version), live)
+        val decision = ProfileRules.resolve(ProfileOpenRequest(OpenSource.POPUP, opener.profile.ref, openerVersion), live)
         if (decision !is ProfileResolution.Open || opener.navigation.atNativeHome || opener.failure != null) {
             showNotice(R.string.b49_popup_blocked)
             return null
@@ -2572,15 +2581,19 @@ class ManualTabView private constructor(
         private var initialAddress: String? = null,
         initialTitle: String = "",
         private var checkInitialAttachment: Boolean = false,
-        profile: TabProfile = tabId?.let { tabProfiles.getOrPut(it) { newProfile() } } ?: newProfile(),
+        profile: TabProfile = tabId?.let(::profileForTab) ?: newProfile(),
     ) : BrowserPage.Events, ProfileSwitchHost {
         var profile = profile
             private set
+        private val createdProfileVersion = profile.version
         var switchingProfile = false
             private set
         private var beforeUnloadPending = false
         init {
-            if (tabId != null) tabProfiles[tabId] = profile
+            if (tabId != null) {
+                tabProfiles[tabId] = profile
+                personalProfileRecords?.write(tabId, profile)
+            }
             if (privateMode) privateContexts.retain(profile.context)
         }
         var showPopupOrigin = tabId == null && profile.openerRef != null
@@ -3832,7 +3845,7 @@ class ManualTabView private constructor(
         }
 
         override fun onPopup(location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? =
-            openPopup(this, location, create)
+            openPopup(this, createdProfileVersion, location, create)
 
         override fun onCloseRequest() {
             if (tabId == null) dismissPopup(this)
