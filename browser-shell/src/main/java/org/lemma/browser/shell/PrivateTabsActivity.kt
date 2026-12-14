@@ -20,6 +20,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.window.OnBackInvokedDispatcher
+import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.profiles.PersonalHandoff
@@ -43,6 +44,13 @@ class PrivateTabsActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onCreate(null)
         if (!isDedicatedProcess()) {
+            finish()
+            return
+        }
+        // Never admit a tab if the previous Strict process's storage cannot be removed.
+        try {
+            ProfileManager(this).preparePrivateProcess(this)
+        } catch (_: IllegalStateException) {
             finish()
             return
         }

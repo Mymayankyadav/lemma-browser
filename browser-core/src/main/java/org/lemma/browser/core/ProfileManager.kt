@@ -16,6 +16,11 @@ class ProfileManager @JvmOverloads constructor(
     fun openPersonal(context: Context, uri: String, events: BrowserPage.Events): BrowserPage =
         BrowserPage(context, BrowserProfile.Personal, uri, events)
 
+    /** Clear the previous process's Strict profile before admitting any Private tab. */
+    fun preparePrivateProcess(context: Context) {
+        BrowserRuntime.preparePrivateProcess(context)
+    }
+
     /** Open an embeddable page inside an existing Strict host. Other hosts must use [StrictPrivateEntry]. */
     fun openPrivate(context: Context, uri: String, onTitle: (String) -> Unit): BrowserPage =
         BrowserPage(context, BrowserProfile.Private, uri, onTitle)

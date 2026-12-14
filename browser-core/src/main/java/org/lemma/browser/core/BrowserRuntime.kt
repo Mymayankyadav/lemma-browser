@@ -19,6 +19,21 @@ import org.mozilla.geckoview.GeckoSessionSettings
 internal object BrowserRuntime {
     const val PRIVATE_PROCESS = ForegroundProcessRole.PRIVATE_SUFFIX
     private var runtime: GeckoRuntime? = null
+    private var privateStorage: File? = null
+
+    /** Once per dedicated process, before any tab (including a native blank tab) is admitted. */
+    fun preparePrivateProcess(context: Context): File {
+        requireProfileHost(context, BrowserProfile.Private)
+        return privateStorage ?: resetPrivateProfileStorage(context.noBackupFilesDir).also { privateStorage = it }
+    }
+
+    /** The entire Strict Gecko profile belongs to the dead process, not to Personal or Lookup. */
+    fun resetPrivateProfileStorage(noBackupFilesDir: File): File {
+        val storage = File(noBackupFilesDir, "lemma-b6-foreground-private")
+        check(storage.deleteRecursively() && !storage.exists()) { "Could not remove the previous Strict private Gecko profile" }
+        check(storage.mkdir()) { "Could not create the Strict private Gecko profile" }
+        return storage
+    }
 
     fun engine(context: Context, profile: BrowserProfile): GeckoRuntime {
         requireProfileHost(context, profile)
@@ -143,8 +158,7 @@ internal object BrowserRuntime {
                 .consoleOutput(false)
                 .aboutConfigEnabled(false)
             if (privatePage) {
-                val storage = File(context.noBackupFilesDir, "lemma-b6-foreground-private")
-                check(storage.isDirectory || storage.mkdir()) { "Could not create the Strict private Gecko profile" }
+                val storage = preparePrivateProcess(context)
                 builder.arguments(arrayOf("-profile", storage.absolutePath)).isolatedProcessEnabled(true)
             }
             return GeckoRuntime.create(context, builder.build()).also { it.notifyTelemetryPrefChanged(false) }
