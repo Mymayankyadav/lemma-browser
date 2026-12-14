@@ -314,7 +314,7 @@ internal class BrowserToolbar(
             v12Wide = v12 && wide
             applyLook()
             if (v12) {
-                placeV12(V12ChromeLayout.of(wide, position == AddressBarPosition.TOP))
+                placeV12(V12ChromeLayout.of(wide, position == AddressBarPosition.TOP, profileSwitch != null))
             } else if (wide) {
                 top.addView(tabStrip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 listOf(back, forward, reload).forEach { wideRow.addView(it, it.buttonParams()) }
