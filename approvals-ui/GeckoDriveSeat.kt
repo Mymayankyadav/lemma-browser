@@ -27,6 +27,7 @@ import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
@@ -169,7 +170,11 @@ class GeckoDriveSeat(
         activityLog.record(event)
     }
 
+    private val b48Kinds = setOf(StepKind.POINT_TAP, StepKind.POINT_DRAG, StepKind.POINT_SCROLL, StepKind.KEY, StepKind.TYPE_FOCUSED)
+
     init {
+        // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
+        browser.onTrustedDispatch = { step, screenshot -> view.showDispatchedB48Step(step, gecko, screenshot) }
         view.setDriveActivityLog(activityLog)
         val checked = if (paymentHandover == null) browser else paymentBrowser(browser) { payment }
         val stepPolicy = if (paymentHandover == null) policy else DrivePolicy { context ->
@@ -394,6 +399,19 @@ class GeckoDriveSeat(
 
     private fun renderState(state: DriveState) {
         val target = reading?.takeIf { it.state === state }?.target
+        // B48 Part F: a point or key approval is presented with its crop and key, bound to this exact approval.
+        state.approval?.let { approval ->
+            val step = approval.step
+            if (step != null && step.kind in b48Kinds) {
+                val shot = when (step) {
+                    is DriveStep.PointTap -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointDrag -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointScroll -> browser.screenshots.get(step.screenshot)
+                    else -> null
+                }
+                view.bindB48Approval(approval, step, shot)
+            }
+        }
         view.update(if (target == null) state else state.copy(activeTarget = target), client, task, endAt, payment?.prompt) {
             payment?.retryCheckout()
         }

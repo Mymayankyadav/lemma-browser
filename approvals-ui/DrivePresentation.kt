@@ -143,7 +143,7 @@ class DriveActivityLog(private val audit: DriveAudit) : DriveAudit {
         if (entries.isEmpty()) "No activity yet" else "${entries.size} ${if (entries.size == 1) "step" else "steps"}"
     }
 
-    override fun record(event: DriveAuditEvent) = record(event, null)
+    override fun record(event: DriveAuditEvent) = record(event, event.key)
 
     /** Only the trusted runner may associate a typed key with its own audit event. */
     internal fun record(event: DriveAuditEvent, key: DriveKey?) {

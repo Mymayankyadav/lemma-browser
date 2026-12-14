@@ -210,6 +210,37 @@ class PageMapper(
         }
     }
 
+    /**
+     * B48 Part B · a fresh, full-resolution capture of the view with every mask rectangle painted solid, for the
+     * point step's region check. It is compared and recycled by the caller and never published or retained.
+     */
+    internal fun freshCover(view: GeckoView, canCapture: () -> Boolean): CompletableFuture<Pair<Bitmap, ScreenshotMask>?> {
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        var verified: ScreenshotMask? = null
+        return capture(active, view, JSONObject()) { mask, source, _ ->
+            if (!canCapture()) null else mask.cover(source)?.also { verified = mask }
+        }.thenApply { bitmap ->
+            val mask = verified
+            if (bitmap == null || mask == null || !canCapture() || port !== active) {
+                bitmap?.recycle()
+                null
+            } else bitmap to mask
+        }
+    }
+
+    /** B48 Part A · every iframe in view with the origin the browser holds for it, as the screenshot black-fills them. */
+    internal fun frameBoxes(): CompletableFuture<JSONArray?> {
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        return send(active, "frame-boxes").handle { reply, _ -> reply?.optJSONArray("data") }
+    }
+
+    /** B48 Part C · the page's settle witness: `start`, `sample` or `stop`. Null is no evidence. */
+    internal fun settle(operation: String): CompletableFuture<JSONObject?> {
+        require(operation == "start" || operation == "sample" || operation == "stop")
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        return send(active, "settle-$operation").handle { reply, _ -> reply?.optJSONObject("data") }
+    }
+
     internal fun mediaDownloadProof(destination: URI): CompletableFuture<MediaDownloadEvidence?> {
         val active = port ?: return CompletableFuture.completedFuture(null)
         return send(active, "media-download-proof", JSONObject().put("destination", destination.toASCIIString()))

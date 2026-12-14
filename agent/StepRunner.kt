@@ -606,7 +606,7 @@ class StepRunner(
         val approval = DriveApproval(++approvalSequence, context.step.kind, target?.forDisplay(), address, canRemember,
             now, now + APPROVAL_TIMEOUT_MS, origins.takeIf { canRemember }.orEmpty(),
             (context.step as? DriveStep.Type)?.text ?: (context.step as? DriveStep.TypeFocused)?.text,
-            (context.step as? DriveStep.Check)?.checked)
+            (context.step as? DriveStep.Check)?.checked, context.step)
         batch.deadline = scheduler.after(APPROVAL_TIMEOUT_MS) { expire(batch, approval) }
         publish(DriveState(DriveMode.WAITING_FOR_YOU, approval = approval))
     }
@@ -1106,7 +1106,7 @@ class StepRunner(
                 prepared?.context?.destination?.let { MediaSource.mayBeDownload(it) } == true
             audit.record(DriveAuditEvent(step.kind, prepared?.context?.tabId, origin, audited,
                 if (mediaSave) "media.save" else step.action,
-                secureFillEvidence = secureEvidence, approval = auditApproval))
+                secureFillEvidence = secureEvidence, approval = auditApproval, key = (step as? DriveStep.Key)?.key))
         } catch (failure: RuntimeException) {
             try {
                 stop()

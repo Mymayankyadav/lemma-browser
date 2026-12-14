@@ -150,6 +150,11 @@ data class StepContext(
     val capturedScriptWrite: Boolean = false,
     /** Decoder-backed proof from this live page. Null means that the target is unproven or ordinary. */
     val mediaDownload: MediaDownloadEvidence? = null,
+    /**
+     * B48: the origin the browser itself holds for the cross-origin frame under a point step that found no element
+     * to act on. Only a payment, sign-in or human-check frame can be acted on (with its hand-off); never iframe.src.
+     */
+    val frameOrigin: String? = null,
 )
 
 @ConsistentCopyVisibility
@@ -287,6 +292,8 @@ data class DriveAuditEvent(
     val action: String = kind.name.lowercase(Locale.ROOT),
     val secureFillEvidence: SecureFillEvidence? = null,
     val approval: VerifiedApprovalProof? = null,
+    /** B48: the key a `key` step pressed, from the step itself and never inferred from its action family. */
+    val key: DriveKey? = null,
 )
 
 /** Record synchronously before the corresponding result can leave the runner. */
@@ -319,6 +326,8 @@ data class DriveApproval(
     val sessionOrigins: List<String> = emptyList(),
     val textToEnter: String? = null,
     val checked: Boolean? = null,
+    /** B48: the exact step being approved, so the Owner's sheet can show its crop and key (Part F). */
+    val step: DriveStep? = null,
 )
 
 data class DriveHandOff(val prompt: String, val explanation: String, val target: StepTarget?)

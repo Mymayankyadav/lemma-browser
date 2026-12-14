@@ -112,6 +112,9 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     private data class Session(val client: String, val task: String, val expiresAt: Long)
 
+    private val b48Kinds = setOf(org.lemma.browser.agent.StepKind.POINT_TAP, org.lemma.browser.agent.StepKind.POINT_DRAG,
+        org.lemma.browser.agent.StepKind.POINT_SCROLL, org.lemma.browser.agent.StepKind.KEY, org.lemma.browser.agent.StepKind.TYPE_FOCUSED)
+
     private val scheduler = AndroidDriveScheduler()
     private val gecko = DriveGeckoView(activity)
     private lateinit var runner: ClassifiedStepRunner
@@ -141,6 +144,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
     init {
         runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority)
+        // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
+        browser.onTrustedDispatch = { step, screenshot -> view.showDispatchedB48Step(step, gecko, screenshot) }
         try {
             if (network != null) {
                 if (network.watchSession) network.owner.watchSession(::close)
@@ -350,6 +355,19 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private fun renderState(state: DriveState) {
         val current = session
         val target = reading?.takeIf { it.state === state }?.target
+        // B48 Part F: a point or key approval is presented with its crop and key, bound to this exact approval.
+        state.approval?.let { approval ->
+            val step = approval.step
+            if (step != null && step.kind in b48Kinds) {
+                val shot = when (step) {
+                    is DriveStep.PointTap -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointDrag -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointScroll -> browser.screenshots.get(step.screenshot)
+                    else -> null
+                }
+                view.bindB48Approval(approval, step, shot)
+            }
+        }
         view.update(if (target == null) state else state.copy(activeTarget = target),
             current?.client.orEmpty(), current?.task.orEmpty(), current?.expiresAt ?: 0)
     }

@@ -973,6 +973,62 @@ const lemmaPageInput = (() => {
     return { node, frames };
   }
 
+  // B48 Part C · pressing Enter in a form control submits that form as the browser would: it clicks the form's
+  // default submit button, or, with no submit button, submits a form that has a single text-like field. The
+  // preview is the one a tap on that submit control would show, so Enter classifies, approves and request-gates as
+  // the submit itself (specs/B48.md Safety 4). A form that Enter would not submit has no preview here.
+  const TEXTUAL = ['text', 'search', 'url', 'tel', 'email', 'password', 'number', 'date', 'month', 'week', 'time',
+    'datetime-local'];
+
+  function implicitSubmission(node, secrets) {
+    const form = node.form;
+    if (!form || !node.matches('input,select,textarea,button')) return null;
+    const controls = Array.from(formControls(node));
+    const submitter = controls.find(control => control.matches('button,input') &&
+      ['submit', 'image'].includes(control.type) && !control.matches(':disabled'));
+    if (submitter) return submission(submitter, secrets);
+    const textual = controls.filter(control => control.localName === 'input' && TEXTUAL.includes(control.type));
+    if (node.localName !== 'input' || textual.length !== 1 || textual[0] !== node) return null;
+    const { action, method, encoding } = pagePrivacy.formDetails(form, undefined);
+    const uri = endpoint(action, node.baseURI);
+    const fields = [];
+    const exact = [];
+    let complete = Boolean(uri) && ['get', 'post'].includes(method);
+    let sensitive = false;
+    for (const field of controls) {
+      if (!field.name || field.matches(':disabled') || ['button', 'reset', 'submit'].includes(field.type)) continue;
+      if (['checkbox', 'radio'].includes(field.type) && !field.checked) continue;
+      if (!field.matches('input, textarea, select') || field.type === 'file' ||
+          field.hasAttribute('dirname') || field.name === '_charset_') {
+        complete = false;
+        continue;
+      }
+      const privateName = pagePrivacy.containsCredential(field.name, secrets);
+      const name = privateName ? pagePrivacy.MASK : pagePrivacy.clean(field.name, secrets, 160);
+      if (!name) complete = false;
+      const isSensitive = privateName || pagePrivacy.sensitive(field);
+      sensitive ||= isSensitive;
+      const masked = isSensitive || field.type === 'hidden' && pagePrivacy.sensitiveMarker(field);
+      const values = field.localName === 'select'
+        ? Array.from(field.selectedOptions).filter(option => !option.matches(':disabled')).map(option => option.value)
+        : [field.value];
+      for (const value of values) {
+        if (fields.length >= 40 || field.name.length > 160 || value.length > 4096) {
+          complete = false;
+          break;
+        }
+        const privateValue = !masked && pagePrivacy.containsCredential(value, secrets);
+        sensitive ||= privateValue;
+        const maskValue = masked || privateValue;
+        const clean = maskValue ? pagePrivacy.MASK : pagePrivacy.clean(value, secrets, 512);
+        if (!maskValue && (clean !== value || name !== field.name)) complete = false;
+        fields.push({ name, value: clean, masked: maskValue });
+        exact.push([field.name, value]);
+      }
+    }
+    return { preview: { uri, method, fields, complete, sensitive }, proof: [exact, encoding] };
+  }
+
   // B48 Part C · prepare a key press or focused typing. The focused element joins a private one-target snapshot and
   // takes the ordinary prepare path (typing as a `type` on it, a key as a tap-like action on it). A password,
   // one-time-code, card or other sensitive recipient is refused here, before any key exists.
@@ -990,8 +1046,23 @@ const lemmaPageInput = (() => {
       : { action: 'click', snapshot: registered.snapshot, ref: registered.ref, point: true, key: String(options.key) });
     if (!prepared || !preparation) return null;
     preparation.keyPrepared = !typing;
-    return { ...prepared, snapshot: registered.snapshot, ref: registered.ref, editable: pagePrivacy.editable(node),
+    const result = { ...prepared, snapshot: registered.snapshot, ref: registered.ref, editable: pagePrivacy.editable(node),
       plainEditor: plainEditor(node), frameOrigin: null };
+    if (!typing && options.key === 'Enter' && !result.form) {
+      const secrets = map.redactionSecrets('map');
+      const implicit = secrets && implicitSubmission(node, secrets);
+      if (secrets === null || secrets === undefined) return null;
+      if (implicit) {
+        result.form = implicit.preview;
+        result.displayAddress = pagePrivacy.safeUrl(implicit.preview.uri ?? location.href, node.baseURI, secrets);
+        if (!implicit.preview.complete || !implicit.preview.uri) result.eligible = false;
+        if (implicit.preview.sensitive) {
+          result.sensitive = true;
+          result.eligible = false;
+        }
+      }
+    }
+    return result;
   }
 
   // The recipient at the moment of delivery. [first] also demands the prepared description unchanged; later
@@ -1015,7 +1086,7 @@ const lemmaPageInput = (() => {
   }
 
   // Arm the document-start boundary around a key delivery: only the proved key, from the proved recipient, passes.
-  function keyArm(options) {
+  function keyArm(options, notify) {
     const active = preparation;
     if (!active?.keyPrepared || active.ticket !== options.ticket || !document.lemmaInputBoundary?.armKeys) return false;
     const expected = String(active.options.key);
@@ -1029,7 +1100,15 @@ const lemmaPageInput = (() => {
       if (!event.isTrusted || preparation !== active || active.gestureRevoked) return false;
       const key = event.key === 'Spacebar' ? ' ' : event.key;
       if (key !== wanted && key !== 'Shift') return false;
-      return path.includes(active.item.node);
+      if (!path.includes(active.item.node)) return false;
+      // A held submit starts when the activating event reaches the page: Enter on key down, Space on key up.
+      if (options.requestClick === true && key === wanted && !active.requestSent &&
+          event.type === (expected === 'Space' ? 'keyup' : 'keydown') && ['Enter', 'Space'].includes(expected)) {
+        active.requestSent = true;
+        notify?.({ event: 'request-click', time: performance.timeOrigin + event.timeStamp,
+          ref: active.options.ref, snapshot: active.options.snapshot });
+      }
+      return true;
     }, () => revokeGesture(active));
     return true;
   }
@@ -1048,7 +1127,7 @@ const lemmaPageInput = (() => {
     if (operation === 'input-point-prepare') return pointPrepare(options);
     if (operation === 'input-key-prepare') return keyPrepare(options);
     if (operation === 'input-key-verify') return keyVerify(options);
-    if (operation === 'input-key-arm') return keyArm(options);
+    if (operation === 'input-key-arm') return keyArm(options, notify);
     if (operation === 'input-frame-describe') return frameDescribe(options);
     if (operation === 'input-point-hit') return pointHit(options);
     if (operation === 'input-focused') return focused(options);
