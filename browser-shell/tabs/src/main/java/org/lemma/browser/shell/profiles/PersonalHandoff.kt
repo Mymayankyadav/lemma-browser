@@ -24,6 +24,7 @@ object PersonalHandoff {
     private const val EXTRA = "org.lemma.browser.personalHandoff"
     private const val DESCRIPTOR = "org.lemma.browser.shell.PersonalHandoff"
     private const val READ = IBinder.FIRST_CALL_TRANSACTION
+    private const val REPORT = READ + 1
     private const val TIMEOUT_MS = 10_000L
     private val hosts = WeakHashMap<Activity, ComponentName>()
 
@@ -47,10 +48,10 @@ object PersonalHandoff {
         }
     }
 
-    internal fun open(activity: Activity, component: ComponentName?, url: String): Boolean {
+    internal fun open(activity: Activity, component: ComponentName?, url: String, onOpened: ((Boolean) -> Unit)? = null): Boolean {
         if (component == null || !isHost(activity, component) || activity.isFinishing || activity.isDestroyed) return false
         val target = canonical(url) ?: return false
-        val capability = UrlCapability(target)
+        val capability = UrlCapability(target, onOpened)
         val intent = Intent(ACTION).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtras(Bundle().apply { putBinder(EXTRA, capability) })
         return try {
@@ -66,7 +67,10 @@ object PersonalHandoff {
     }
 
     /** Call only from the registered, non-exported host activity. The returned URL is one-use. */
-    fun receive(intent: Intent): String? {
+    fun receive(intent: Intent): String? = receiveRequest(intent)?.url
+
+    /** Receiving hosts acknowledge only after their fresh tab has actually been selected. */
+    fun receiveRequest(intent: Intent): ReceivedPersonalOpen? {
         if (intent.action != ACTION || intent.data != null || intent.clipData != null) return null
         val extras = intent.extras ?: return null
         if (extras.keySet() != setOf(EXTRA)) return null
@@ -77,7 +81,8 @@ object PersonalHandoff {
             request.writeInterfaceToken(DESCRIPTOR)
             if (!endpoint.transact(READ, request, reply, 0)) return null
             reply.readException()
-            reply.readString()?.let(::canonical)
+            val url = reply.readString()?.let(::canonical) ?: return null
+            ReceivedPersonalOpen(url) { opened -> report(endpoint, opened) }
         } catch (_: RemoteException) {
             null
         } catch (_: RuntimeException) {
@@ -88,34 +93,76 @@ object PersonalHandoff {
         }
     }
 
+    private fun report(endpoint: IBinder, opened: Boolean) {
+        val request = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            request.writeInterfaceToken(DESCRIPTOR)
+            request.writeInt(if (opened) 1 else 0)
+            if (endpoint.transact(REPORT, request, reply, 0)) reply.readException()
+        } catch (_: RemoteException) {
+            // The sender has exited; no source tab remains to retire.
+        } catch (_: RuntimeException) {
+            // The sender will time out without retiring its tab.
+        } finally {
+            request.recycle()
+            reply.recycle()
+        }
+    }
+
+    class ReceivedPersonalOpen internal constructor(val url: String, private val report: (Boolean) -> Unit) {
+        private var completed = false
+        fun complete(opened: Boolean) {
+            if (completed) return
+            completed = true
+            report(opened)
+        }
+    }
+
     private fun canonical(url: String): String? = when {
         url == "about:blank" -> url
         url.length > 8192 -> null
         else -> webAddress(url)?.toASCIIString()?.takeIf { it.length <= 8192 }
     }
 
-    private class UrlCapability(url: String) : Binder() {
+    private class UrlCapability(url: String, onOpened: ((Boolean) -> Unit)?) : Binder() {
         private val main = Handler(Looper.getMainLooper())
         private val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
         private val value = OneUsePersonalUrl(url, deadline)
         private val timeout = Runnable { clear() }
+        private var callback = onOpened
+        private var claimed = false
 
         init { main.postDelayed(timeout, TIMEOUT_MS) }
 
-        fun clear() {
+        @Synchronized fun clear() = finish(false)
+
+        private fun finish(opened: Boolean) {
             value.clear()
             main.removeCallbacks(timeout)
+            val listener = callback
+            callback = null
+            if (listener != null) main.post { listener(opened) }
         }
 
-        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code != READ) return super.onTransact(code, data, reply, flags)
+        @Synchronized override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code != READ && code != REPORT) return super.onTransact(code, data, reply, flags)
             if (reply == null || Binder.getCallingUid() != Process.myUid()) return false
             data.enforceInterface(DESCRIPTOR)
-            if (data.dataAvail() != 0) return false
-            val url = value.take(SystemClock.elapsedRealtime())
-            clear()
-            reply.writeNoException()
-            reply.writeString(url)
+            if (SystemClock.elapsedRealtime() >= deadline) finish(false)
+            if (code == READ) {
+                if (data.dataAvail() != 0) return false
+                val url = value.take(SystemClock.elapsedRealtime())
+                if (url != null) claimed = true
+                if (callback == null) finish(false)
+                reply.writeNoException()
+                reply.writeString(url)
+            } else {
+                val opened = data.readInt()
+                if (data.dataAvail() != 0 || opened !in 0..1 || !claimed) return false
+                finish(opened == 1)
+                reply.writeNoException()
+            }
             return true
         }
     }
