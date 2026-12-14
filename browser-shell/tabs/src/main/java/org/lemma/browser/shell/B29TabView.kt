@@ -53,6 +53,13 @@ import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
+import org.lemma.browser.shell.profiles.OpenSource
+import org.lemma.browser.shell.profiles.PrivateContexts
+import org.lemma.browser.shell.profiles.ProfileOpenRequest
+import org.lemma.browser.shell.profiles.ProfileResolution
+import org.lemma.browser.shell.profiles.ProfileRules
+import org.lemma.browser.shell.profiles.TabProfile
+import org.lemma.browser.shell.profiles.TabProfileKind
 import org.lemma.browser.shell.ask.AskChatTransport
 import org.lemma.browser.shell.ask.AskControls
 import org.lemma.browser.shell.ask.AttachedAskPanel
@@ -162,6 +169,15 @@ class ManualTabView private constructor(
     private val onSystemOwnerReady: () -> Unit = {},
 ) : LinearLayout(activity), AutoCloseable, BrowserActivityActions {
     private val profiles = ProfileManager(activity)
+    private val privateContexts = PrivateContexts { profiles.clearPrivateRoot(activity, it) }
+    private var nextProfileRef = if (privateMode) 2L else 1L
+    private fun newProfile(opener: TabProfile? = null): TabProfile {
+        val ref = "tab-${nextProfileRef}"
+        nextProfileRef += 2
+        val kind = if (privateMode) TabProfileKind.PRIVATE else TabProfileKind.PERSONAL
+        return TabProfile(ref, kind, 1, opener?.ref, opener?.version,
+            if (privateMode) opener?.context ?: privateContexts.newRoot() else "personal")
+    }
     private val downloadOwner = WeakReference(this)
     // Private activities never construct a personal history, memory, or pinned-answer store.
     private val history = if (privateMode) null else HistoryStore.personal(activity)
@@ -988,7 +1004,7 @@ class ManualTabView private constructor(
 
     private fun prunePages() {
         val openId = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
-        val retained = undo?.entry?.tabs?.map(ManualTab::id).orEmpty()
+        val retained = if (privateMode) emptyList() else undo?.entry?.tabs?.map(ManualTab::id).orEmpty()
         if (miniTabs != null) (pages.keys - openId).forEach(::returnMiniTab)
         if (attached?.tabId?.let { it !in openId } == true) detachPage()
         pages.forEach { (id, page) ->
@@ -1220,7 +1236,13 @@ class ManualTabView private constructor(
         checkInitialAttachment: Boolean = false,
         reusePrivateSeed: Boolean = false,
     ) {
-        if (closed || privateLocked || !canOpenTab()) return
+        if (closed || privateLocked) return
+        if (!privateMode && address == null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PrivateTabsActivity.openNewTab(activity)
+            return
+        }
+        if (!canOpenTab()) return
+        val opener = attached?.profile?.takeIf { address != null }
         popups.firstOrNull()?.let(::dismissPopup)
         // A newly created Private tray already has one selected tab. Claim it for this first launch.
         val seed = if (reusePrivateSeed) vacantPrivateId else null
@@ -1237,6 +1259,10 @@ class ManualTabView private constructor(
                 seed != null -> tabs.remember(seed, NATIVE_NEW_TAB_ADDRESS)
                 homepage != null -> tabs.openAddresses(listOf(homepage))
                 else -> tabs.open(nativeHome = true)
+            }
+            val id = tabs.snapshot.selected
+            if (opener != null && id != null && id != current && seed == null) {
+                pages[id] = Page(id, profile = newProfile(opener))
             }
         }
         if (!opened || (seed == null && current == tabs.snapshot.selected)) return
@@ -1599,7 +1625,7 @@ class ManualTabView private constructor(
         if (!canOpenTab()) return
         change {
             val id = menuTabs.openBackground(url, group) ?: return@change
-            pages[id] = Page(id, url, checkInitialAttachment = true)
+            pages[id] = Page(id, url, checkInitialAttachment = true, profile = newProfile(attached?.profile))
         }
     }
 
@@ -2260,17 +2286,24 @@ class ManualTabView private constructor(
     }
 
     private fun openPopup(opener: Page, location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? {
-        if (closed || privateLocked || switcherOpen || attached !== opener || !activity.hasWindowFocus()) return null
-        if (opener.navigation.atNativeHome || opener.failure != null) return null
+        if (closed || privateLocked || switcherOpen || !activity.hasWindowFocus()) return null
+        val live = (pages.values.filter { it.tabId in tabs.snapshot.tabs.map(ManualTab::id) } + popups)
+            .filterNot { it.released }.map { it.profile }
+        val decision = ProfileRules.resolve(ProfileOpenRequest(OpenSource.POPUP, opener.profile.ref, opener.profile.version), live)
+        if (decision !is ProfileResolution.Open || opener.navigation.atNativeHome || opener.failure != null) {
+            showNotice(R.string.tab_open_failed)
+            return null
+        }
         if (location.isNotEmpty() && location != BLANK && webAddress(location) == null) return null
         if (tabs.snapshot.tabs.size + popups.size >= MAX_TABS) {
             showNotice(R.string.popup_capacity)
             return null
         }
-        val popup = Page()
+        val popup = Page(profile = newProfile(opener.profile))
         val child = try {
             create(popup)
         } catch (_: IllegalStateException) {
+            closePage(popup)
             showNotice(R.string.tab_open_failed)
             return null
         }
@@ -2466,7 +2499,17 @@ class ManualTabView private constructor(
         private var initialAddress: String? = null,
         initialTitle: String = "",
         private var checkInitialAttachment: Boolean = false,
+        val profile: TabProfile = newProfile(),
     ) : BrowserPage.Events {
+        init { if (privateMode) privateContexts.retain(profile.context) }
+        private var rootReleased = false
+        private var closingSessions = 0
+        private fun releaseRootIfClosed() {
+            if (privateMode && released && browser == null && closingSessions == 0 && !rootReleased) {
+                rootReleased = true
+                privateContexts.release(profile.context)
+            }
+        }
         val features = ManualPageFeatures(
             activity, privateMode,
             sourceSession = downloadOwner.let { owner -> { address -> owner.get()?.downloadContext(address) } },
@@ -3213,7 +3256,7 @@ class ManualTabView private constructor(
             val address = initialAddress ?: return null
             loadAfterBind = false
             return try {
-                val page = if (privateMode) profiles.openPrivate(activity, address, this)
+                val page = if (privateMode) profiles.openPrivateRoot(activity, address, profile.context, this)
                     else profiles.openPersonal(activity, address, this)
                 bind(page, address)
                 if (loadAfterBind) page.navigate(address)
@@ -3441,7 +3484,16 @@ class ManualTabView private constructor(
             // B44 (#86): the peers were asked to disconnect above; the session closes once they have.
             val closing = browser
             browser = null
-            if (closing != null) portDrain.closeThen({}) { closing.close() }
+            if (closing != null) {
+                closingSessions++
+                portDrain.closeThen({}) {
+                    try { closing.close() } finally {
+                        closingSessions--
+                        releaseRootIfClosed()
+                    }
+                }
+            }
+            releaseRootIfClosed()
         }
 
         override fun onTitle(title: String) {
