@@ -28,5 +28,29 @@ object ProviderOriginsTest {
         }
         check(ProviderOrigins.handoff("https://challenges.cloudflare.com") == ClassifiedAction.HUMAN_CHECK.handoff())
         check(ProviderOrigins.handoff("https://github.com") == ClassifiedAction.SIGN_IN.handoff())
+
+        // The test-only list (B48 Part B): empty, refused unless debuggable, loopback only, and it only ever adds a hand-off.
+        val frame = "http://127.0.0.1:8766"
+        check(ProviderOrigins.kind(frame) == null) { "the list starts empty" }
+        check(!ProviderOrigins.setTestHumanCheckOrigins(listOf(frame), debuggable = false)) { "a release build refuses" }
+        check(ProviderOrigins.kind(frame) == null) { "a refused call leaves the list empty" }
+        for (bad in listOf("https://stripe.com", "http://127.0.0.1", "http://localhost:8766", "http://127.0.0.1:8766/path",
+            "http://127.0.0.1:8766?x=1", "https://127.0.0.1:8766", "http://user@127.0.0.1:8766", "http://192.168.0.1:8766", "nonsense")) {
+            check(!ProviderOrigins.setTestHumanCheckOrigins(listOf(frame, bad), debuggable = true)) { "refused: $bad" }
+            check(ProviderOrigins.kind(frame) == null) { "a refused call leaves nothing behind: $bad" }
+        }
+        check(ProviderOrigins.setTestHumanCheckOrigins(listOf(frame), debuggable = true))
+        check(ProviderOrigins.kind(frame) == ProviderOrigins.Kind.HUMAN_CHECK)
+        check(ProviderOrigins.kind("$frame/") == ProviderOrigins.Kind.HUMAN_CHECK)
+        check(ProviderOrigins.handoff(frame) == ClassifiedAction.HUMAN_CHECK.handoff())
+        check(ProviderOrigins.kind("http://127.0.0.1:8767") == null) { "another port is not listed" }
+        check(ProviderOrigins.kind("http://127.0.0.1:8765") == null)
+        check(ProviderOrigins.kind("https://js.stripe.com") == ProviderOrigins.Kind.PAYMENT) { "production hosts are unchanged" }
+        check(ProviderOrigins.kind("https://github.com") == ProviderOrigins.Kind.SIGN_IN) { "a bare origin stays conservative" }
+        ProviderOrigins.clearTestHumanCheckOrigins()
+        check(ProviderOrigins.kind(frame) == null) { "cleared" }
+        check(ProviderOrigins.setTestHumanCheckOrigins(listOf(frame), debuggable = true))
+        check(!ProviderOrigins.setTestHumanCheckOrigins(listOf(frame), debuggable = false))
+        check(ProviderOrigins.kind(frame) == null) { "a later release call empties it" }
     }
 }

@@ -42,5 +42,6 @@ public final class B48HardSitesTest extends GuardedBrowserFixtureTest {
     public void testCookieBanner() throws Exception { drive(B48HardSitesFixture::cookieBanner); }
     public void testNestedScroller() throws Exception { drive(B48HardSitesFixture::nestedScroller); }
     public void testInfiniteList() throws Exception { drive(B48HardSitesFixture::infiniteList); }
+    public void testPointTapOnHumanCheckFramePauses() throws Exception { drive(B48PointFixture::humanCheckFrame); }
     public void testScreenshotCoversSecretsAndKeepsPagesLegible() throws Exception { drive(B48ScreenshotFixture::run); }
 }
