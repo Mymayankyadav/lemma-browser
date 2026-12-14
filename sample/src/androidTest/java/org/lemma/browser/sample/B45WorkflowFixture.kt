@@ -138,9 +138,10 @@ internal object B45WorkflowFixture {
             }
 
             // 4. Add context: Whole page becomes a chip with the page text, and removing it works.
+            //    (B47: under v12 the chip names what it holds, "This page".)
             clickSheetRow(test, "Whole page")
             await(test, "the Whole page chip", detail = { "status='${status(activity)}'" }) {
-                B34CompanionFixture.described(activity.companion, "Remove Whole page") != null
+                B34CompanionFixture.described(activity.companion, "Remove This page") != null
             }
 
             // 5. Add context: Area, drawn over the page.
@@ -202,7 +203,7 @@ internal object B45WorkflowFixture {
             val fallback = "Why does the annual plan cost less?"
             onUi(test) { fake.sendAuthorityFails = true }
             addContext(activity, test, "Whole page")
-            await(test, "the Whole page chip for the fallback") { B34CompanionFixture.described(activity.companion, "Remove Whole page") != null }
+            await(test, "the Whole page chip for the fallback") { B34CompanionFixture.described(activity.companion, "Remove This page") != null }
             onUi(test) {
                 activity.findViewById<EditText>(R.id.companion_compose).setText(fallback)
                 check(activity.findViewById<View>(R.id.companion_send).performClick())
