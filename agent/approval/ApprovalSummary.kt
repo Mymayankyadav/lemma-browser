@@ -102,7 +102,7 @@ sealed class ApprovalDetails(val action: ActionClass) {
  * This does not change the authenticated approval JSON or its digest.
  * Focused text is deliberately not retained.
  */
-internal data class B48StepSummary private constructor(
+internal class B48StepSummary private constructor(
     val kind: StepKind,
     val key: DriveKey? = null,
     val screenshot: ScreenshotRef? = null,

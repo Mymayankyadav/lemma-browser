@@ -41,9 +41,11 @@ import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.approval.B48StepSummary
 import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.lemma.browser.agent.payment.PaymentPrompt
+import org.lemma.browser.agent.visual.DriveScreenshot
 import org.lemma.browser.core.R
 import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
@@ -86,6 +88,9 @@ class DriveChrome(
     private var browserAccessibility: Int? = null
     private val toastLayer = FrameLayout(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
     private val highlight = Highlight(context)
+    private val pointRipple = PointRipple(context)
+    private var b48StepLabel: String? = null
+    private var b48LabelTimer: AutoCloseable? = null
     private var sheet: FrameLayout? = null
     private var positionSheet: (() -> Unit)? = null
     private var shownApprovalId: Long? = null
@@ -135,6 +140,7 @@ class DriveChrome(
     init {
         setBackgroundColor(palette.surfacePage.toInt())
         page.addView(highlight, LayoutParams(MATCH, MATCH))
+        page.addView(pointRipple, LayoutParams(MATCH, MATCH))
         page.addView(handOffOverlay, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         column.addView(page, LinearLayout.LayoutParams(MATCH, 0, 1f))
         column.addView(activityInput, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -154,6 +160,7 @@ class DriveChrome(
     }
 
     fun setBrowserView(view: View) {
+        clearB48Dispatch()
         clearOrderConfirmation()
         orderReceipt = null
         browserView?.let(page::removeView)
@@ -198,6 +205,7 @@ class DriveChrome(
 
     /** Mount the host's tab tray below its native session indicator. */
     fun setTabTray(view: View?) {
+        if (view != null) clearB48Dispatch()
         if (view != null && tabTray.visibility != VISIBLE) ownerInput(PauseReason.TOUCH)
         trayContent.removeAllViews()
         if (view != null) trayContent.addView(view, LayoutParams(MATCH, MATCH))
@@ -261,6 +269,7 @@ class DriveChrome(
 
     private fun updateSurfacePalette() {
         palette = if (usesV8Surfaces) surfaceOptions.palette(context) else legacyPalette
+        pointRipple.setPalette(palette)
         setBackgroundColor(palette.surfacePage.toInt())
         arrangeChrome()
         render()
@@ -320,6 +329,7 @@ class DriveChrome(
         require(approval == null || state.mode == DriveMode.WAITING_FOR_YOU && state.approval == null)
         val retired = passkey?.takeIf { it !== approval }
         this.state = state
+        if (state.mode != DriveMode.DRIVING || payment != null) clearB48Dispatch()
         this.passkey = approval
         if (payment == null || payment.site != paymentPrompt?.site) {
             paymentCheckoutVisible = false
@@ -372,6 +382,52 @@ class DriveChrome(
         }
     } else View(context).apply { visibility = GONE }
 
+    /** UI-only notification from the trusted native dispatch path, after its authorization and staleness checks.
+     * The source must be the actual active GeckoView; the screenshot must be its checked binding.
+     * This never delivers input or grants permission.
+     */
+    internal fun showDispatchedB48Step(step: DriveStep, source: DriveGeckoView, screenshot: DriveScreenshot? = null) {
+        if (state.mode != DriveMode.DRIVING || paymentPrompt != null || tabTray.visibility == VISIBLE ||
+            !isAttachedToWindow || !source.isShown || !isShown
+        ) return
+        val mounted = browserView ?: return
+        if (source !== mounted && source.parent !== mounted) return
+        val summary = B48StepSummary.from(step) ?: return
+        if (summary.point != null) {
+            val shot = screenshot ?: return
+            if (!summary.matchesScreenshot(shot) || source.width != shot.viewWidth || source.height != shot.viewHeight) return
+            val origin = IntArray(2).also(source::getLocationInWindow)
+            val overlay = IntArray(2).also(pointRipple::getLocationInWindow)
+            pointRipple.show(summary.point.x / shot.scale + origin[0] - overlay[0],
+                summary.point.y / shot.scale + origin[1] - overlay[1],
+                summary.end?.let { it.x / shot.scale + origin[0] - overlay[0] },
+                summary.end?.let { it.y / shot.scale + origin[1] - overlay[1] },
+                palette)
+        }
+        b48StepLabel = b48Label(summary.kind, summary.key)
+        b48LabelTimer?.close()
+        updateB48Band()
+        b48LabelTimer = scheduler.after(PointRipple.DURATION_MS) {
+            b48StepLabel = null
+            updateB48Band()
+        }
+    }
+
+    private fun updateB48Band() {
+        val now = scheduler.nowMillis()
+        v8BandPresentation(now)?.let { v8Band?.update(it); v8TrayBand?.update(it) }
+        val remaining = ((sessionEnd - now + 59_999) / 60_000).coerceAtLeast(0)
+        if (state.mode == DriveMode.DRIVING) bandDetail?.text =
+            listOfNotNull(b48StepLabel, task, "$remaining min left").filter(String::isNotBlank).joinToString(" · ")
+    }
+
+    private fun clearB48Dispatch() {
+        pointRipple.clear()
+        b48LabelTimer?.close()
+        b48LabelTimer = null
+        b48StepLabel = null
+    }
+
     fun showBlocked() {
         toastTimer?.close()
         toastLayer.removeAllViews()
@@ -398,6 +454,7 @@ class DriveChrome(
     }
 
     override fun onDetachedFromWindow() {
+        clearB48Dispatch()
         paymentLaunch.update(null)
         val retired = passkey
         passkey = null
@@ -496,7 +553,11 @@ class DriveChrome(
             if (paymentCheckoutVisible) "Tap the site's UPI option" else "$client is paused",
             amber = true,
         )
-        return driveBandPresentation(state.mode, client, task, sessionEnd - now, state.handOff?.prompt)
+        val presentation = driveBandPresentation(state.mode, client, task, sessionEnd - now, state.handOff?.prompt)
+        val action = b48StepLabel
+        return if (action != null && state.mode == DriveMode.DRIVING) presentation?.copy(
+            detail = listOf(action, presentation.detail).filter(String::isNotBlank).joinToString(" · "),
+        ) else presentation
     }
 
     private fun showV8Band() {
@@ -975,7 +1036,7 @@ class DriveChrome(
         }
         val remaining = ((sessionEnd - now + 59_999) / 60_000).coerceAtLeast(0)
         bandDetail?.text = if (state.mode == DriveMode.DRIVING) {
-            listOf(task, "$remaining min left").filter(String::isNotBlank).joinToString(" · ")
+            listOfNotNull(b48StepLabel, task, "$remaining min left").filter(String::isNotBlank).joinToString(" · ")
         } else listOf("$client is paused", task).filter(String::isNotBlank).joinToString(" · ")
         val approval = state.approval
         val enableAt = approval?.shownAt?.plus(StepRunner.APPROVAL_TAP_GUARD_MS)
