@@ -22,7 +22,7 @@ internal object BrowserRuntime {
 
     fun engine(context: Context, profile: BrowserProfile): GeckoRuntime {
         requireProfileHost(context, profile)
-        val privatePage = profile === BrowserProfile.Private
+        val privatePage = profile.isStrictPrivate
         val engine = runtime ?: create(context.applicationContext, privatePage).also { runtime = it }
         if (privatePage) {
             val settings = engine.settings
@@ -45,7 +45,7 @@ internal object BrowserRuntime {
                 .useTrackingProtection(profile.isPrivate)
                 .build(),
         ).apply {
-            if (profile === BrowserProfile.Private && isDebuggable(context)) {
+            if (profile.isStrictPrivate && isDebuggable(context)) {
                 // Gecko enables its content-blocking log module through this delegate.
                 contentBlockingDelegate = object : ContentBlocking.Delegate {}
             }
@@ -54,13 +54,19 @@ internal object BrowserRuntime {
 
     fun requireProfileHost(context: Context, profile: BrowserProfile) {
         requireUiThread()
-        when (profile) {
-            BrowserProfile.Private -> check(isPrivateProcess(context)) {
+        when {
+            profile.isStrictPrivate -> check(isPrivateProcess(context)) {
                 "Strict private browsing requires the dedicated host. Use StrictPrivateEntry.openPrivate to launch it."
             }
-            BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
+            profile === BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
             else -> error("Expected a foreground profile")
         }
+    }
+
+    fun clearPrivateRoot(context: Context, profile: BrowserProfile) {
+        requireProfileHost(context, profile)
+        check(profile.isStrictPrivate && profile !== BrowserProfile.Private)
+        runtime?.storageController?.clearDataForSessionContext(profile.id)
     }
 
     fun isPrivateProcess(context: Context): Boolean = processRole(context) == ForegroundProcessRole.STRICT_PRIVATE
