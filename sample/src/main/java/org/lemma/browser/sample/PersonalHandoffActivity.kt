@@ -13,10 +13,10 @@ import org.lemma.browser.shell.profiles.PersonalHandoff
 class PersonalHandoffActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(null)
-        val url = PersonalHandoff.receive(intent)
+        val request = PersonalHandoff.receiveRequest(intent)
         setIntent(Intent(this, PersonalHandoffActivity::class.java))
-        if (url != null) {
-            PendingPersonalOpen.offer(url)
+        if (request != null) {
+            PendingPersonalOpen.offer(request)
             try {
                 startActivity(Intent(this, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
@@ -31,24 +31,30 @@ class PersonalHandoffActivity : Activity() {
 /** In-process one-use mailbox; never place a private URL in a MainActivity intent. */
 internal object PendingPersonalOpen {
     private val main = Handler(Looper.getMainLooper())
-    private var pending: String? = null
+    private var pending: PersonalHandoff.ReceivedPersonalOpen? = null
     private var deadline = 0L
     private val expiry = Runnable { clear() }
 
-    fun offer(url: String) {
+    fun offer(request: PersonalHandoff.ReceivedPersonalOpen) {
         clear()
-        pending = url
+        pending = request
         deadline = SystemClock.elapsedRealtime() + 10_000L
         main.postDelayed(expiry, 10_000L)
     }
 
-    fun take(): String? {
-        val url = pending.takeIf { SystemClock.elapsedRealtime() < deadline }
-        clear()
-        return url
+    fun take(): PersonalHandoff.ReceivedPersonalOpen? {
+        if (SystemClock.elapsedRealtime() >= deadline) {
+            clear()
+            return null
+        }
+        val request = pending
+        pending = null
+        main.removeCallbacks(expiry)
+        return request
     }
 
     fun clear() {
+        pending?.complete(false)
         pending = null
         main.removeCallbacks(expiry)
     }
