@@ -53,8 +53,26 @@ object ScreenshotTaker {
             bitmap.width.toFloat() / viewWidth, bitmap.height.toFloat() / viewHeight,
         )
         var pixels: Bitmap? = null
+        var coveredSource: Bitmap? = null
+        val privateFrames = frames.filter { it.origin == null || isProvider(it.origin) || !providerInventoryReady }
+            .map { it.rect }
         var marks = emptyList<ScreenshotMark>()
         try {
+            // Black out frame footprints on a copy before any further scaling.
+            // Expand a source pixel on each edge for the resampling footprint.
+            val safeSource = if (privateFrames.isEmpty()) bitmap else {
+                val covered = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+                coveredSource = covered
+                val canvas = Canvas(covered)
+                val cover = Paint().apply { color = Color.BLACK }
+                val sx = bitmap.width.toDouble() / viewWidth
+                val sy = bitmap.height.toDouble() / viewHeight
+                for (box in privateFrames) canvas.drawRect(
+                    (floor(box.left * sx) - 1).toFloat(), (floor(box.top * sy) - 1).toFloat(),
+                    (ceil(box.right * sx) + 1).toFloat(), (ceil(box.bottom * sy) + 1).toFloat(), cover,
+                )
+                covered
+            }
             val encoded = ScreenshotScaling.encode(initialScale) { scale, quality ->
                 if (!current()) return@encode null
                 val width = ScreenshotScaling.dimension(viewWidth, scale)
@@ -70,20 +88,12 @@ object ScreenshotTaker {
                 val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 pixels = image
                 val canvas = Canvas(image)
-                canvas.drawBitmap(bitmap, null, RectF(0f, 0f, width.toFloat(), height.toFloat()),
+                canvas.drawBitmap(safeSource, null, RectF(0f, 0f, width.toFloat(), height.toFloat()),
                     Paint(Paint.FILTER_BITMAP_FLAG))
-                // Until Part B supplies authenticated origins, cover all frames,
-                // regardless of the stub result. Existing redactions stay intact.
-                val privateFrames = frames.filter { it.origin == null || isProvider(it.origin) || !providerInventoryReady }
-                    .map { project(it.rect) }
-                val cover = Paint().apply { color = Color.BLACK }
-                for (box in privateFrames) canvas.drawRect(
-                    box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat(), cover,
-                )
                 val textPixels = 11f * density * scale
                 marks = ScreenshotMarks.layout(
                     rects.map { ScreenshotMarks.Target(it.ref, project(it.rect)) },
-                    width, height, masked.map(::project) + privateFrames, textPixels,
+                    width, height, masked.map(::project) + privateFrames.map(::project), textPixels,
                 ).map { mark ->
                     val box = mark.rect
                     ScreenshotMark(mark.number, mark.ref, box.left, box.top, box.right, box.bottom)
@@ -109,6 +119,7 @@ object ScreenshotTaker {
             return null
         } finally {
             pixels?.recycle()
+            coveredSource?.recycle()
         }
     }
 
