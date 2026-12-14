@@ -60,6 +60,7 @@ import org.lemma.browser.shell.profiles.ProfileLinkTarget
 import org.lemma.browser.shell.profiles.ProfileOpenRequest
 import org.lemma.browser.shell.profiles.ProfileResolution
 import org.lemma.browser.shell.profiles.ProfileRules
+import org.lemma.browser.shell.profiles.ProfileSwitchHost
 import org.lemma.browser.shell.profiles.TabProfile
 import org.lemma.browser.shell.profiles.TabProfileKind
 import org.lemma.browser.shell.ask.AskChatTransport
@@ -2328,6 +2329,10 @@ class ManualTabView private constructor(
 
     private fun openPopup(opener: Page, location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? {
         if (closed || privateLocked || switcherOpen || !activity.hasWindowFocus()) return null
+        if (opener.released || opener.switchingProfile) {
+            showNotice(R.string.b49_popup_blocked)
+            return null
+        }
         val live = (pages.values.filter { it.tabId in tabs.snapshot.tabs.map(ManualTab::id) } + popups)
             .filterNot { it.released }.map { it.profile }
         val decision = ProfileRules.resolve(ProfileOpenRequest(OpenSource.POPUP, opener.profile.ref, opener.profile.version), live)
@@ -2557,8 +2562,13 @@ class ManualTabView private constructor(
         private var initialAddress: String? = null,
         initialTitle: String = "",
         private var checkInitialAttachment: Boolean = false,
-        val profile: TabProfile = tabId?.let { tabProfiles.getOrPut(it) { newProfile() } } ?: newProfile(),
-    ) : BrowserPage.Events {
+        profile: TabProfile = tabId?.let { tabProfiles.getOrPut(it) { newProfile() } } ?: newProfile(),
+    ) : BrowserPage.Events, ProfileSwitchHost {
+        var profile = profile
+            private set
+        var switchingProfile = false
+            private set
+        private var beforeUnloadPending = false
         init {
             if (tabId != null) tabProfiles[tabId] = profile
             if (privateMode) privateContexts.retain(profile.context)
@@ -2582,7 +2592,49 @@ class ManualTabView private constructor(
         private val media = TabMediaDelegate(features.media) { engine ->
             if (!privateMode) MediaPlaybackService.clear(engine)
         }
-        override val promptDelegate get() = features.prompts
+        override val promptDelegate: GeckoSession.PromptDelegate by lazy {
+            menuDelegate(GeckoSession.PromptDelegate::class.java, features.prompts,
+                object : GeckoSession.PromptDelegate {
+                    override fun onBeforeUnloadPrompt(session: GeckoSession,
+                        prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                        beforeUnloadPending = true
+                        return features.prompts.onBeforeUnloadPrompt(session, prompt)
+                    }
+                })
+        }
+
+        override fun currentProfile(): TabProfileKind = profile.kind
+
+        override fun hasPendingWork(): Boolean {
+            // Gecko only reports beforeunload when asked to leave. Its silence is not
+            // a clean-form signal for a live document; only a fresh native page is known clean.
+            val formPending = beforeUnloadPending || browser != null || !navigation.atNativeHome
+            val decisionPending = if (privateMode) false else tabId?.let { id ->
+                (parent as? CompanionBrowser)?.hasPendingDecision(id)
+            }
+            return formPending || decisionPending != false
+        }
+
+        override fun switchProfile() {
+            if (closed || released || switchingProfile || privateLocked || switcherOpen ||
+                attached !== this || activity.isFinishing || activity.isDestroyed) return
+            switchingProfile = true
+            val previous = profile
+            profile = profile.copy(version = profile.version + 1)
+            val launched = if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK) == true
+                else PrivateTabsActivity.open(activity, BLANK)
+            if (!launched) {
+                profile = previous
+                switchingProfile = false
+                showNotice(R.string.tab_open_failed)
+                return
+            }
+            if (tabId == null) {
+                dismissPopup(this)
+            } else if (change { tabs.removeForPrivate(listOf(tabId)) }) {
+                if (privateMode && tabs.snapshot.tabs.isEmpty()) activity.finish()
+            }
+        }
         override val permissionDelegate get() = features.permissions
         override val mediaSessionDelegate get() = media
         val navigation = NavigationState().apply {
@@ -3614,6 +3666,7 @@ class ManualTabView private constructor(
             documentGeneration++
             if (attached === this) downloadSettings?.cancelDownload()
             if (location == GeckoChromeSession.ERROR_DOCUMENT || failure != null) return
+            beforeUnloadPending = false
             media.inlineVideo?.resetDocument()
             browserSettings?.apply()
             navigationRevision++
