@@ -1710,8 +1710,23 @@ const lemmaPageMap = (() => {
     const { nodes, hiddenTextRemoved, limited } = scan(document.documentElement, [], MAX_INSPECTED, false, !companion);
     const subtree = anchor && scan(anchor.node, anchor.frames, MAX_INSPECTED, false, !companion);
     const runs = renderedRuns(nodes, secrets, false, limited);
-    const candidates = outerClickables(subtree?.nodes ?? nodes, secrets, runs);
     const view = viewport();
+    const candidates = outerClickables(subtree?.nodes ?? nodes, secrets, runs);
+    // A visible label that only forwards activation to its visible input is an alias,
+    // not a second identically named action. Preserve labels with their own name or
+    // handler, and labels that are the only reachable control in this view.
+    const mappedControls = new Map(candidates.filter(item => item.role && item.node.nodeType === Node.ELEMENT_NODE)
+      .map(item => [item.node, item]));
+    const distinctCandidates = semanticOnly || companion ? candidates : candidates.filter(item => {
+      const label = item.node;
+      if (item.role !== 'clickable' || label.localName !== 'label' || label.hasAttribute('onclick') ||
+          label.hasAttribute('tabindex') || nativeListener(label)) return true;
+      const control = mappedControls.get(label.control);
+      if (!control || !viewportRect(label, item.frames, view) ||
+          !viewportRect(control.node, control.frames, view)) return true;
+      const name = nameOf(label, item.role, item.sensitive, secrets, runs);
+      return !name || name !== nameOf(control.node, control.role, control.sensitive, secrets, runs);
+    });
     const targets = new Map();
     const map = {
       id: documentId + ':' + (++sequence), scope, element: anchor ? element : null,
@@ -1724,7 +1739,7 @@ const lemmaPageMap = (() => {
     let used = tokens(JSON.stringify(map)) + 2;
     const buckets = { in_view: [], below: [], above: [] };
     const reviewItems = [];
-    for (const item of semanticOnly ? candidates : mappedItems(candidates, secrets, runs, scope, view)) {
+    for (const item of semanticOnly ? candidates : mappedItems(distinctCandidates, secrets, runs, scope, view)) {
       if (semanticOnly && !item.role) continue;
       if (item.node.nodeType !== Node.TEXT_NODE && !item.role && item !== anchor && item.node !== anchor?.node) continue;
       const pageRect = item.node.nodeType === Node.TEXT_NODE ? item.pageRect : visiblePageRect(item.node, item.frames);
