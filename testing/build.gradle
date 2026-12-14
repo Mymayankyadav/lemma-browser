@@ -36,11 +36,14 @@ sourceSets {
         kotlin.srcDirs(rootProject.file('agent'), rootProject.file('guard-extension/guard/src/policy/kotlin'),
             rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('approvals-ui'), rootProject.file('lookups/src/main/kotlin'),
             rootProject.file('browser-shell/features/src/main/java'), rootProject.file('memory-signals/src/main/java'),
-            'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin', 'src/test/presentation/kotlin')
+            'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin', 'src/test/presentation/kotlin',
+            'src/test/visual/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
             'SecureFill.kt', 'SecureFillRun.kt', 'approval/**',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
-            'classify/ReviewReferences.kt',
+            'classify/ReviewReferences.kt', 'classify/ProviderOrigins.kt',
+            'visual/PointInput.kt', 'visual/RegionCheck.kt',
+            'org/lemma/browser/agent/visual/PointInputTest.kt', 'org/lemma/browser/agent/visual/RegionCheckTest.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
             'media/MediaSource.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
@@ -358,7 +361,21 @@ def b40Checks = [
     }
 }
 
+def b48PointChecks = [
+    b48PointInputTest: 'org.lemma.browser.agent.visual.PointInputTest',
+    b48RegionCheckTest: 'org.lemma.browser.agent.visual.RegionCheckTest',
+    b48ProviderOriginsTest: 'org.lemma.browser.agent.classify.ProviderOriginsTest',
+].collect { taskName, fixture ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        classpath = sourceSets.agentTest.runtimeClasspath
+        mainClass.set(fixture)
+        timeout.set(Duration.ofSeconds(20))
+    }
+}
+
 tasks.named('check') {
+    dependsOn(b48PointChecks)
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
