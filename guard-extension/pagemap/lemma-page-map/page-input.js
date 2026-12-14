@@ -670,7 +670,72 @@ const lemmaPageInput = (() => {
     }
   }
 
+  // Read-only focus evidence. This operation never installs a ticket or delivers input.
+  // In particular a declared iframe URL is not proof of its current origin after redirects.
+  function focused(options) {
+    try {
+      if (!document.hasFocus() || !pagePrivacy.canInspectShadows()) return { code: 'not_focused' };
+      const secrets = map.redactionSecrets('map');
+      if (!secrets) return null;
+      let root = document;
+      const frames = [];
+      const visited = new Set();
+      let node;
+      while (root) {
+        node = root.activeElement;
+        if (!node || visited.has(node) || !node.isConnected) return { code: 'not_focused' };
+        visited.add(node);
+        const shadow = pagePrivacy.shadowTree(node);
+        if (shadow?.activeElement) {
+          root = shadow;
+          continue;
+        }
+        if (node.matches('iframe,frame')) {
+          const child = node.contentDocument;
+          if (!child) {
+            const declared = endpoint(node.getAttribute('src'), node.baseURI);
+            const origin = declared && pagePrivacy.safeUrl(new URL(declared).origin, null, secrets);
+            return { code: 'unreadable_frame', declaredFrameOrigin: origin || null };
+          }
+          frames.push(node);
+          root = child;
+          continue;
+        }
+        break;
+      }
+      if (!node || node === node.ownerDocument.body || node === node.ownerDocument.documentElement ||
+          !hasComposedFocus(node) || !frames.every(hasComposedFocus)) return { code: 'not_focused' };
+      // The same privacy check used for ordinary ref typing also covers other
+      // sensitive fields in a form. Never publish a focused value.
+      const sensitive = pagePrivacy.sensitive(node) || Array.from(formControls(node)).some(pagePrivacy.sensitive);
+      if (sensitive) return { code: 'secure_field', sensitive: true };
+      const action = options.action === 'type' ? 'type' : 'click';
+      const result = inspect({ node, frames }, { action, text: options.text },
+        { screenTypeText: action === 'type', currentSecrets: secrets });
+      if (!result || result.description.sensitive) {
+        return result?.description.sensitive ? { code: 'secure_field', sensitive: true } : null;
+      }
+      const frameOrigin = frames.length ? pagePrivacy.safeUrl(pagePrivacy.ownerDocument(node).location.origin, null, secrets) : null;
+      if (frames.length && !frameOrigin) return null;
+      // A requested ref can be compared without creating or replacing a snapshot.
+      const item = options.ref && options.snapshot ? map.currentTarget(options.ref, options.snapshot) : null;
+      const matchingRef = item?.node === node && item.frames.length === frames.length &&
+        item.frames.every((frame, index) => frame === frames[index]);
+      return {
+        ...result.description,
+        editable: pagePrivacy.editable(node),
+        plainEditor: plainEditor(node),
+        frameOrigin,
+        ref: matchingRef ? options.ref : null,
+        snapshot: matchingRef ? item.snapshotId : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   function handle(operation, options, notify) {
+    if (operation === 'input-focused') return focused(options);
     if (operation === 'input-origins') {
       const secrets = map.redactionSecrets();
       if (!secrets) return null;
