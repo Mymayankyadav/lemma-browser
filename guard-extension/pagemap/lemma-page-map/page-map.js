@@ -1591,7 +1591,7 @@ const lemmaPageMap = (() => {
     });
   }
 
-  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false } = {}) {
+  function readMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false, screenshotMarks = false } = {}) {
     // Capture fresh glyph evidence even after an asynchronous visibility probe.
     glyphInk.clear();
     if (!['viewport', 'page', 'element'].includes(scope)) throw new Error('invalid-scope');
@@ -1625,6 +1625,10 @@ const lemmaPageMap = (() => {
         ? describe(item, secrets, runs)
         : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) };
       if (entry.role === 'text' && !entry.name) continue;
+      if (screenshotMarks && item.node.nodeType === Node.ELEMENT_NODE) {
+        const rect = viewportRect(item.node, item.frames, view);
+        if (rect) entry.rect = rect;
+      }
       const cost = tokens(JSON.stringify(entry)) + 1;
       if (used + cost > MAX_TOKENS) {
         map.truncated = true;

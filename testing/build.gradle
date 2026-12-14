@@ -53,6 +53,12 @@ sourceSets {
             'org/lemma/browser/shell/memory/B40MemoryUndoCheck.kt',
             'org/lemma/browser/lookups/ProvenancePageReview.kt'
     }
+    visualTest {
+        kotlin.srcDirs(rootProject.file('agent'), 'src/test/visual/kotlin')
+        kotlin.include 'visual/ScreenshotScaling.kt', 'visual/ScreenshotMarks.kt',
+            'org/lemma/browser/agent/visual/ScreenshotScalingTest.kt',
+            'org/lemma/browser/agent/visual/ScreenshotMarksTest.kt'
+    }
     paymentTest {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
         kotlin.include('DriveStep.kt', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
@@ -358,7 +364,20 @@ def b40Checks = [
     }
 }
 
+def b48ScreenshotChecks = [
+    screenshotScalingTest: 'org.lemma.browser.agent.visual.ScreenshotScalingTest',
+    screenshotMarksTest: 'org.lemma.browser.agent.visual.ScreenshotMarksTest',
+].collect { taskName, fixture ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        classpath = sourceSets.visualTest.runtimeClasspath
+        mainClass.set(fixture)
+        timeout.set(Duration.ofSeconds(20))
+    }
+}
+
 tasks.named('check') {
+    dependsOn(b48ScreenshotChecks)
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,
         classifierTrapsTest, classifierSafetyTest)
