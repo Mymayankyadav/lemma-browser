@@ -9,6 +9,7 @@ const lemmaPageCapture = (() => {
     if (!previous) return;
     active = null;
     retired = { id: previous.id, reason };
+    if (reason !== 'ended' && reason !== 'cleared') console.warn('B48: capture invalidated:', reason);
     previous.observer.disconnect();
     previous.listeners.abort();
     clearTimeout(previous.deadline);
@@ -58,6 +59,7 @@ const lemmaPageCapture = (() => {
     const styles = prepareCaptureStyles(crop);
     const plan = lemmaPageMap.screenshotMask(crop, readSnapshot);
     if (!plan || plan.rectangles.length > 1023) {
+      console.warn(plan ? 'B48: capture mask exceeds region limit' : 'B48: capture mask plan unavailable');
       styles.forEach(style => style.remove());
       return null;
     }
@@ -66,6 +68,7 @@ const lemmaPageCapture = (() => {
     // The witness moves with the page, so a compositor scroll also invalidates the frame.
     const { view } = plan;
     if (view.width < 24 || view.height < 24 || !Number.isFinite(view.scale) || view.scale <= 0) {
+      console.warn('B48: capture viewport dimensions or scale invalid');
       styles.forEach(style => style.remove());
       return null;
     }
@@ -115,6 +118,7 @@ const lemmaPageCapture = (() => {
     window.visualViewport.addEventListener('scroll', invalidate, options);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (!stable(token)) {
+      console.warn('B48: capture plan unstable after paint');
       if (active === token) clear('plan');
       return null;
     }
@@ -129,7 +133,10 @@ const lemmaPageCapture = (() => {
 
   function end(id) {
     const token = active;
-    if (token?.id !== id) return false;
+    if (token?.id !== id) {
+      console.warn('B48: capture end has no matching active witness');
+      return false;
+    }
     const matched = stable(token);
     clear(matched ? 'ended' : 'plan');
     return matched;
