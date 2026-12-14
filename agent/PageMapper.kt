@@ -142,12 +142,27 @@ class PageMapper(
 
     internal fun readReview(): CompletableFuture<MappedPage> = read(PageRead(PageScope.PAGE), null, true)
 
-    private fun read(request: PageRead, view: GeckoView?, reviewOnly: Boolean): CompletableFuture<MappedPage> {
+    /** Only the owned browser supplies a visual builder; the legacy masked thumbnail is unchanged. */
+    internal fun readVisual(
+        request: PageRead,
+        view: GeckoView,
+        canCapture: () -> Boolean,
+        visual: (Bitmap, ScreenshotMask, JSONObject) -> org.lemma.browser.agent.visual.DriveScreenshot?,
+    ): CompletableFuture<MappedPage> = read(request, view, false, canCapture, visual)
+
+    private fun read(
+        request: PageRead,
+        view: GeckoView?,
+        reviewOnly: Boolean,
+        canCapture: () -> Boolean = { true },
+        visual: ((Bitmap, ScreenshotMask, JSONObject) -> org.lemma.browser.agent.visual.DriveScreenshot?)? = null,
+    ): CompletableFuture<MappedPage> {
         val active = port ?: return failed("No active page map")
         val epoch = documentEpoch
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
             .put("secureFill", secureFillEnabled)
+        if (request.screenshot && request.marks && visual != null) options.put("screenshotMarks", true)
         val operation = when {
             reviewOnly -> "read-review"
             request.mediaInfo -> "media-info"
@@ -161,8 +176,23 @@ class PageMapper(
             val proof = SnapshotProof(data.getString("id"), document, epoch, mapperIdentity)
             updateOrigin(URI(document).screenedDriveOrigin(data.opt("originVisible") == true))
             fun mapped(bitmap: Bitmap?) = MappedPage(data, bitmap).also { it.snapshotProof = proof }
-            if (!request.screenshot || view == null) CompletableFuture.completedFuture(mapped(null))
-            else capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)).thenApply(::mapped)
+            if (!request.screenshot || view == null || !canCapture()) CompletableFuture.completedFuture(mapped(null))
+            else if (visual == null) capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)).thenApply(::mapped)
+            else {
+                var verifiedMask: ScreenshotMask? = null
+                capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)) { mask, source, _ ->
+                    if (!canCapture()) null else mask.blur(source)?.also { verifiedMask = mask }
+                }.thenApply { bitmap ->
+                    val mask = verifiedMask
+                    if (bitmap == null || mask == null || !canCapture() || epoch != documentEpoch) {
+                        bitmap?.recycle()
+                        mapped(null)
+                    } else {
+                        val screenshot = visual(bitmap, mask, data)
+                        MappedPage(data, bitmap, screenshot).also { it.snapshotProof = proof }
+                    }
+                }
+            }
         }
     }
 
