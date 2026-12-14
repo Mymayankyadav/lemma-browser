@@ -1057,3 +1057,51 @@ test('the held request sees fields added by the browser formdata event', { timeo
   await Promise.all([didLoad, released]);
   assert.deepEqual(browser.requests.filter(path => path.startsWith('/submitted')), ['/submitted?query=fiction&sort=price']);
 });
+
+test('point hit describes a shadow control and a same-origin frame without arming a ticket', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><div id="host" style="position:fixed;left:20px;top:20px"></div>
+      <iframe src="/point-frame" style="position:fixed;left:20px;top:120px;width:200px;height:80px;border:0"></iframe>
+      <label for="secret" style="position:fixed;left:250px;top:20px;width:120px;height:50px">Secret control</label>
+      <input id="secret" type="password" value="PointFixtureSecret" hidden>
+      <script>
+        const shadow = document.querySelector('#host').attachShadow({mode:'open'});
+        shadow.innerHTML = '<button style="width:160px;height:60px"><span>Shadow control</span></button>';
+      </script>`,
+    '/point-frame': '<!doctype html><style>body{margin:0}</style><button style="width:180px;height:60px">Frame control</button>',
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  assert.ok(page);
+  const hit = (x, y) => browser.evaluate(
+    `lemmaPageInput.handle('input-point-hit', ${JSON.stringify({x, y})})`, true,
+  );
+  const shadow = await hit(100, 50);
+  assert.equal(shadow.resolved, true);
+  assert.equal(shadow.role, 'button');
+  assert.equal(shadow.name, 'Shadow control');
+  assert.equal(shadow.eligible, false);
+  assert.equal(shadow.ticket, undefined);
+  const framed = await hit(100, 150);
+  assert.equal(framed.resolved, true);
+  assert.equal(framed.role, 'button');
+  assert.equal(framed.name, 'Frame control');
+  assert.equal(framed.frameOrigin, await browser.evaluate('location.origin'));
+  assert.equal(framed.eligible, false);
+  const secret = await hit(300, 40);
+  assert.equal(secret.sensitive, true);
+  assert.equal(secret.eligible, false);
+  assert.doesNotMatch(JSON.stringify(secret), /PointFixtureSecret/);
+  assert.equal(await hit(-1, 50), null);
+});
+
+test('point hit with nothing under the point returns no authorized target', () => {
+  const input = runInNewContext(scripts.at(-1) + '\nlemmaPageInput;', {
+    document: { elementFromPoint: () => null },
+    lemmaPageMap: { viewport: () => ({ left: 0, top: 0, width: 100, height: 100 }), redactionSecrets: () => [] },
+  });
+  const result = input.handle('input-point-hit', { x: 20, y: 20 });
+  assert.equal(result.resolved, false);
+  assert.equal(result.eligible, false);
+  assert.equal(result.ticket, undefined);
+});

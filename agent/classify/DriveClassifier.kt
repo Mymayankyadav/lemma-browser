@@ -15,13 +15,14 @@ enum class ClassifiedAction(val wireName: String) {
     READ("read"), NAVIGATE("navigate"), UI("ui"), EDIT("field.edit"), SUBMIT("form.submit"),
     CART("cart"), ORDER("order"), PAYMENT("payment"), CREDENTIALS("credentials"), SIGN_IN("account.sign_in"),
     EXTERNAL("external"), SEND("send"), ACCOUNT_CREATE("account.create"), ACCOUNT_CHANGE("account.change"),
-    DELETE("delete"), UPLOAD("upload"), DOWNLOAD("download"),
+    DELETE("delete"), UPLOAD("upload"), DOWNLOAD("download"), HUMAN_CHECK("human_check"),
     ;
 
     fun handoff(): StepPermission.YourTurn? = when (this) {
         ORDER -> StepPermission.YourTurn("Place the order yourself", "Drive is paused at checkout.")
         PAYMENT -> StepPermission.YourTurn("Complete the payment yourself", "Drive is paused at payment.")
         SIGN_IN -> StepPermission.YourTurn("Sign in yourself", "Drive is paused at sign-in.")
+        HUMAN_CHECK -> StepPermission.YourTurn("Complete the check yourself", "Drive is paused at a human check.")
         CREDENTIALS -> StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
         else -> null
     }
