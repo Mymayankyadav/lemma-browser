@@ -1006,7 +1006,7 @@ const lemmaPageInput = (() => {
       const privateName = pagePrivacy.containsCredential(field.name, secrets);
       const name = privateName ? pagePrivacy.MASK : pagePrivacy.clean(field.name, secrets, 160);
       if (!name) complete = false;
-      const isSensitive = privateName || pagePrivacy.sensitive(field);
+      const isSensitive = pagePrivacy.sensitive(field) || privateName;
       sensitive ||= isSensitive;
       const masked = isSensitive || field.type === 'hidden' && pagePrivacy.sensitiveMarker(field);
       const values = field.localName === 'select'

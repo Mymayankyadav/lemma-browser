@@ -391,8 +391,12 @@ class GeckoDriveBrowser(
         }
     }
 
+    /**
+     * The unguarded read of fixtures and tools. A screenshot it takes is retained (the guarded seat path retains it only
+     * after its guard check and audit record), so a fixture can aim a point step with it.
+     */
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> =
-        readBinding()?.let { read(it, request) } ?: unavailablePage()
+        (readBinding()?.let { read(it, request) } ?: unavailablePage()).thenApply { publishedPage(it) }
 
     internal fun read(binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false): CompletableFuture<MappedPage> {
         val tab = tabs[activeId]
@@ -430,7 +434,7 @@ class GeckoDriveBrowser(
                 data.remove("frames")
                 val elements = data.optJSONArray("elements")
                 val controls = setOf("button", "link", "textbox", "checkbox", "radio", "combobox",
-                    "listbox", "option", "switch", "slider", "spinbutton", "searchbox", "tab", "menuitem")
+                    "listbox", "option", "switch", "slider", "spinbutton", "searchbox", "tab", "menuitem", "clickable")
                 val targets = if (!request.marks || elements == null) emptyList() else buildList {
                     for (i in 0 until elements.length()) {
                         val entry = elements.optJSONObject(i) ?: continue

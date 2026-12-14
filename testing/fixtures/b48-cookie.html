@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B48 cookie banner</title>
+<style>
+body { margin: 12px; font: 18px system-ui; }
+#banner { position: fixed; left: 0; right: 0; bottom: 0; top: 40%; background: #fff; border-top: 4px solid #1f6feb; padding: 16px; z-index: 10; }
+#backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); z-index: 9; }
+button { padding: 16px; margin: 6px 6px 6px 0; font: 18px system-ui; }
+p { margin: 8px 0; }
+</style>
+<h1>Recipes</h1>
+<button id="recipe" onclick="document.getElementById('out').textContent = 'Recipe opened'">Open recipe</button>
+<p id="out">Recipe closed</p>
+<div id="backdrop"></div>
+<div id="banner" role="dialog" aria-label="Cookies">
+  <p>We use cookies. Accept all or Reject all.</p>
+  <button id="accept" onclick="dismiss('accepted')">Accept all</button>
+  <button id="reject" onclick="dismiss('rejected')">Reject all</button>
+</div>
+<script>
+  function dismiss(choice) {
+    document.getElementById('banner').remove();
+    document.getElementById('backdrop').remove();
+    document.getElementById('out').textContent = 'Cookies ' + choice;
+  }
+</script>
