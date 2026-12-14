@@ -693,7 +693,8 @@ const lemmaPageInput = (() => {
         if (node.matches('iframe,frame')) {
           const child = node.contentDocument;
           if (!child) {
-            const declared = endpoint(node.getAttribute('src'), node.baseURI);
+            const src = node.getAttribute('src');
+            const declared = src && endpoint(src, node.baseURI);
             const origin = declared && pagePrivacy.safeUrl(new URL(declared).origin, null, secrets);
             return { code: 'unreadable_frame', declaredFrameOrigin: origin || null };
           }
