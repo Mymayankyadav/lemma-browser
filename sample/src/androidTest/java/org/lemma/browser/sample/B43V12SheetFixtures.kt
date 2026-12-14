@@ -196,7 +196,24 @@ object B43V12SheetFixtures {
                 assertColor("The sheet is the v12 surface", tokens.surface, pixel(body, dp(activity, 200), dp(activity, 28)))
                 val icons = descendants(sheet).filterIsInstance<ImageButton>().filter(View::isShown).toList()
                 assertTrue("The icon row is missing", icons.size >= 4)
+                assertEquals("The R19 icon row, in order", listOf("Forward", "Reload", "Bookmark", "Download page"),
+                    icons.map { it.contentDescription.toString() })
                 icons.forEach { target(it, null) }
+                if (activity.resources.configuration.screenWidthDp > 700) {
+                    near("The tablet menu width", 280, body.width, activity)
+                    val anchor = activity.findViewById<View>(R.id.browser_menu)
+                    val anchorPosition = IntArray(2).also(anchor::getLocationOnScreen)
+                    val popupPosition = IntArray(2).also(body::getLocationOnScreen)
+                    val tolerance = dp(activity, 8)
+                    assertTrue("The tablet overflow is not horizontally anchored to the menu button",
+                        anchorPosition[0] + anchor.width >= popupPosition[0] - tolerance &&
+                            anchorPosition[0] <= popupPosition[0] + body.width + tolerance)
+                    assertTrue("The tablet overflow is not adjacent to the menu button",
+                        abs(popupPosition[1] - (anchorPosition[1] + anchor.height)) <= tolerance ||
+                            abs(popupPosition[1] + body.height - anchorPosition[1]) <= tolerance)
+                }
+                val forward = icons.single { it.contentDescription?.toString() == "Forward" }
+                assertFalse("Forward must be disabled on a page with no forward history", forward.isEnabled)
                 val rows = descendants(sheet).filter { it.isShown && it.isClickable && it !is ImageButton }.toList()
                 assertTrue("The menu has no rows", rows.isNotEmpty())
                 for (row in rows) {
@@ -210,6 +227,54 @@ object B43V12SheetFixtures {
                     .performClick()
             }
             await(instrumentation, "Close menu did not close the sheet") { panel(R.id.browser_menu_sheet) == null }
+
+            fun bookmarkButton(): ImageButton? = panel(R.id.browser_menu_sheet)?.let { menu ->
+                descendants(menu).filterIsInstance<ImageButton>().singleOrNull {
+                    it.isShown && it.contentDescription?.toString() == activity.getString(R.string.browser_bookmark_label)
+                }
+            }
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
+            val emptyStar = awaitValue(instrumentation, "The bookmark state did not load") {
+                bookmarkButton()?.takeIf { it.isEnabled }
+            }
+            instrumentation.onMain {
+                assertFalse("A fresh page should not be bookmarked", emptyStar.isSelected)
+                assertEquals("The unsaved star is an outline", 0, android.graphics.Color.alpha(bookmarkGlyphCenter(emptyStar)))
+                assertTrue("Bookmark did not accept activation", emptyStar.performClick())
+            }
+            await(instrumentation, "Saving the page did not complete") {
+                panel(R.id.browser_menu_sheet) == null &&
+                    descendants(activity.window.decorView).filterIsInstance<TextView>().any {
+                        it.isShown && it.text.toString() == activity.getString(R.string.browser_bookmark_saved)
+                    }
+            }
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
+            val savedStar = awaitValue(instrumentation, "The saved bookmark state did not load") {
+                bookmarkButton()?.takeIf { it.isEnabled && it.isSelected }
+            }
+            instrumentation.onMain {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    assertEquals(activity.getString(R.string.browser_bookmark_on), savedStar.stateDescription.toString())
+                }
+                assertColor("The saved star's centre is filled with the accent ink", tokens.accent, bookmarkGlyphCenter(savedStar))
+                assertTrue("The saved bookmark did not accept removal", savedStar.performClick())
+            }
+            await(instrumentation, "Removing the fixture bookmark did not complete") {
+                panel(R.id.browser_menu_sheet) == null &&
+                    descendants(activity.window.decorView).filterIsInstance<TextView>().any {
+                        it.isShown && it.text.toString() == activity.getString(R.string.browser_bookmark_removed)
+                    }
+            }
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
+            val restoredStar = awaitValue(instrumentation, "The unsaved bookmark state did not return") {
+                bookmarkButton()?.takeIf { it.isEnabled && !it.isSelected }
+            }
+            instrumentation.onMain {
+                assertEquals("The removed bookmark returns to the outline", 0, android.graphics.Color.alpha(bookmarkGlyphCenter(restoredStar)))
+                descendants(restoredStar.rootView).first { it.isShown &&
+                    it.contentDescription?.toString() == activity.getString(R.string.browser_menu_close) }.performClick()
+            }
+            await(instrumentation, "Close did not dismiss the restored menu") { panel(R.id.browser_menu_sheet) == null }
             // With v12 off the next menu is the platform sheet: Expand and Close are its text buttons again.
             instrumentation.onMain {
                 BrowserChromePreferences(activity).v12Look = false
@@ -356,6 +421,10 @@ object B43V12SheetFixtures {
             val sheet = awaitValue(instrumentation, "The browser menu did not open") { panel(R.id.browser_menu_sheet) }
             instrumentation.onMain {
                 val body = sheet.parent as ViewGroup
+                if (BrowserChromePreferences(activity).v12Look) {
+                    descendants(sheet).first { it.isShown && it.isClickable &&
+                        it.contentDescription?.toString() == activity.getString(R.string.b47b_more_tools) }.performClick()
+                }
                 fun row() = descendants(body).firstOrNull { it.isShown && it.contentDescription?.toString() == zoom }
                 if (row() == null) descendants(body).first { it.isShown &&
                     it.contentDescription?.toString() == activity.getString(R.string.browser_menu_expand) }.performClick()
@@ -677,6 +746,23 @@ object B43V12SheetFixtures {
                 @Suppress("DEPRECATION")
                 resources.updateConfiguration(saved, resources.displayMetrics)
             }
+        }
+    }
+
+    /** Sample the centre of the actual icon drawable, not its button background or text label. */
+    private fun bookmarkGlyphCenter(button: ImageButton): Int {
+        val drawable = checkNotNull(button.drawable)
+        val previous = android.graphics.Rect(drawable.bounds)
+        val width = drawable.intrinsicWidth
+        val height = drawable.intrinsicHeight
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            drawable.setBounds(0, 0, width, height)
+            drawable.draw(Canvas(bitmap))
+            return bitmap.getPixel(width / 2, dp(button.context as Activity, 11))
+        } finally {
+            drawable.bounds = previous
+            bitmap.recycle()
         }
     }
 

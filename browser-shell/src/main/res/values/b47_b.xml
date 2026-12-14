@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b47b_more_tools">More tools</string>
+    <string name="b47b_menu_back">Back</string>
+    <string name="b47b_download_page">Download page</string>
+</resources>
