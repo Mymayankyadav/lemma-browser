@@ -5,6 +5,8 @@ import android.app.ActivityManager
 import android.app.Instrumentation
 import android.os.Process
 import android.os.SystemClock
+import android.view.View
+import org.lemma.browser.shell.R
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -83,6 +85,46 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close every Private tab through Stop")
                     open("/read")
                     visible(test, "B49 cookie=no storage=no")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_overflow)
+                    click(test, "Close all tabs")
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close Private through the switcher")
+                    open("/read")
+                    visible(test, "B49 cookie=no storage=no")
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testPersonalPlusOpensPrivateAndInheritsLinkRoot() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+            RootPage().use { page ->
+                try {
+                    test.runOnMainSync { activity.tray.openTabSwitcher() }
+                    test.runOnMainSync {
+                        assertTrue(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
+                    }
+                    visible(test, "Private, switch to Personal")
+                    // Navigate the just-created standalone tab; do not open another root.
+                    B49DeviceControls.navigate(test, activity, page.address + "/seed")
+                    visible(test, "B49 seeded")
+                    B49DeviceControls.longPress(test, "Read this root")
+                    visible(test, "Open in new tab, Private")
+                    click(test, "Open in new tab, Private")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    // The newly opened background tab is not the seeded, selected opener.
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_tab) { !it.isSelected }
+                    visible(test, "B49 cookie=yes storage=yes")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_overflow)
+                    click(test, "Close all tabs")
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close the opener and child")
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                    visible(test, "B49 cookie=no storage=no")
                 } finally {
                     test.runOnMainSync { PrivateTabsActivity.stop(context) }
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
@@ -103,7 +145,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
         assertTrue(message, condition())
     }
 
-    private class RootPage : AutoCloseable {
+    internal class RootPage : AutoCloseable {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val address = "http://127.0.0.1:" + listener.localPort
         private val worker = thread(name = "B49 root fixture", isDaemon = true) {
