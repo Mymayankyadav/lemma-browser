@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.visual
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import org.lemma.browser.agent.ScreenshotRef
+import java.io.ByteArrayOutputStream
+import kotlin.math.ceil
+import kotlin.math.floor
+
+/** Consumes only a verified, already-masked bitmap. Never captures a raw view. */
+object ScreenshotTaker {
+    data class Binding(
+        val tabId: String,
+        val navigation: Long,
+        val documentEpoch: Long,
+        val scrollX: Int,
+        val scrollY: Int,
+        val viewWidth: Int,
+        val viewHeight: Int,
+    )
+
+    /**
+     * [rects], [masked] and [frames] are in view pixels, not CSS pixels.
+     * [masked] must include the full painted redaction footprint including
+     * its sampling margin. Unknown frame origins are treated as private.
+     */
+    data class Frame(val origin: String?, val rect: ScreenshotMarks.Box)
+
+    // TODO(B48B): replace with ProviderOrigins.isProvider when Part B merges.
+    // The stub must not authorize disclosure: all frames are covered until
+    // the provider inventory and origin proof are connected.
+    private fun isProvider(@Suppress("UNUSED_PARAMETER") origin: String): Boolean = false
+
+    fun take(
+        ref: ScreenshotRef,
+        bitmap: Bitmap,
+        binding: Binding,
+        density: Float,
+        rects: List<ScreenshotMarks.Target>,
+        masked: List<ScreenshotMarks.Box>,
+        frames: List<Frame>,
+        current: () -> Boolean,
+    ): DriveScreenshot? {
+        val (tabId, navigation, documentEpoch, scrollX, scrollY, viewWidth, viewHeight) = binding
+        if (bitmap.isRecycled || viewWidth <= 0 || viewHeight <= 0 ||
+            !density.isFinite() || density <= 0f || !current()) return null
+        val initialScale = minOf(
+            ScreenshotScaling.scaleFor(viewWidth, viewHeight),
+            bitmap.width.toFloat() / viewWidth, bitmap.height.toFloat() / viewHeight,
+        )
+        var pixels: Bitmap? = null
+        var marks = emptyList<ScreenshotMark>()
+        try {
+            val encoded = ScreenshotScaling.encode(initialScale) { scale, quality ->
+                if (!current()) return@encode null
+                val width = ScreenshotScaling.dimension(viewWidth, scale)
+                val height = ScreenshotScaling.dimension(viewHeight, scale)
+                fun project(rect: ScreenshotMarks.Box) = ScreenshotMarks.Box(
+                    floor(rect.left.toDouble() * scale).toInt().coerceIn(0, width),
+                    floor(rect.top.toDouble() * scale).toInt().coerceIn(0, height),
+                    ceil(rect.right.toDouble() * scale).toInt().coerceIn(0, width),
+                    ceil(rect.bottom.toDouble() * scale).toInt().coerceIn(0, height),
+                )
+                pixels?.recycle()
+                pixels = null
+                val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                pixels = image
+                val canvas = Canvas(image)
+                canvas.drawBitmap(bitmap, null, RectF(0f, 0f, width.toFloat(), height.toFloat()),
+                    Paint(Paint.FILTER_BITMAP_FLAG))
+                // Until Part B supplies authenticated origins, cover all frames,
+                // regardless of the stub result. Existing redactions stay intact.
+                val privateFrames = frames.filter { it.origin == null || isProvider(it.origin) || !providerInventoryReady }
+                    .map { project(it.rect) }
+                val cover = Paint().apply { color = Color.BLACK }
+                for (box in privateFrames) canvas.drawRect(
+                    box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat(), cover,
+                )
+                val textPixels = 11f * density * scale
+                marks = ScreenshotMarks.layout(
+                    rects.map { ScreenshotMarks.Target(it.ref, project(it.rect)) },
+                    width, height, masked.map(::project) + privateFrames, textPixels,
+                ).map { mark ->
+                    val box = mark.rect
+                    ScreenshotMark(mark.number, mark.ref, box.left, box.top, box.right, box.bottom)
+                }
+                val marked = if (marks.isEmpty()) image else image.copy(Bitmap.Config.ARGB_8888, true)
+                    ?: return@encode null
+                try {
+                    if (marked !== image) draw(Canvas(marked), marks, textPixels)
+                    ByteArrayOutputStream().use { output ->
+                        if (marked.compress(Bitmap.CompressFormat.JPEG, quality, output)) output.toByteArray() else null
+                    }
+                } finally {
+                    if (marked !== image) marked.recycle()
+                }
+            } ?: return null
+            val image = pixels ?: return null
+            if (!current()) return null
+            val screenshot = DriveScreenshot(ref, tabId, encoded.jpeg, image.width, image.height,
+                encoded.scale, navigation, documentEpoch, scrollX, scrollY, viewWidth, viewHeight, marks, image)
+            pixels = null // ownership passes to the seat
+            return screenshot
+        } catch (_: RuntimeException) {
+            return null
+        } finally {
+            pixels?.recycle()
+        }
+    }
+
+    // TODO(B48B): enable selective covering only after provider proof is wired.
+    private const val providerInventoryReady = false
+
+    private fun draw(canvas: Canvas, marks: List<ScreenshotMark>, textPixels: Float) {
+        val background = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(168, 71, 109) }
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = textPixels
+            textAlign = Paint.Align.CENTER
+        }
+        val metrics = text.fontMetrics
+        for (mark in marks) {
+            val rect = RectF(mark.left.toFloat(), mark.top.toFloat(), mark.right.toFloat(), mark.bottom.toFloat())
+            val radius = minOf(rect.width(), rect.height()) / 4f
+            canvas.save()
+            canvas.clipRect(rect)
+            canvas.drawRoundRect(rect, radius, radius, background)
+            canvas.drawText(mark.number.toString(), rect.centerX(),
+                rect.centerY() - (metrics.ascent + metrics.descent) / 2f, text)
+            canvas.restore()
+        }
+    }
+}
