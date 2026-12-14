@@ -39,28 +39,43 @@
       const answer = await Promise.resolve(send({
         type: 'lemma-frame-input', frameId: route.frameId, origin: route.origin, documentId: route.documentId, operation, options,
       })).catch(() => null);
-      if (answer?.ok !== true || typeof answer.origin !== 'string' || typeof answer.documentId !== 'string') return null;
+      if (answer?.ok !== true || typeof answer.origin !== 'string' || typeof answer.documentId !== 'string') {
+        console.warn('B48: frame input relay missing authenticated response');
+        return null;
+      }
       // Only the focused-element prepare learns the frame's origin and document, from the browser's own answer.
       if (learning) {
         if (operation !== 'input-key-prepare') return null;
         route.origin = answer.origin;
         route.documentId = answer.documentId;
       }
-      return answer.origin === route.origin && answer.documentId === route.documentId ? { data: answer.data } : null;
+      if (answer.origin !== route.origin || answer.documentId !== route.documentId) {
+        console.warn('B48: frame input reply origin or document changed');
+        return null;
+      }
+      return { data: answer.data };
     }
 
     // The iframe element must still be this frame, with the content box it had when the target was proved, and the
     // centre of the stitched rectangle must hit that iframe element and nothing above it.
     function stillThere(current, rect) {
       const { node, route } = current;
-      if (!node.isConnected || frameIdOf(node) !== route.frameId) return false;
+      if (!node.isConnected || frameIdOf(node) !== route.frameId) {
+        console.warn('B48: frame input embedding identity changed');
+        return false;
+      }
       const view = map.viewport();
       const box = map.frameContentBox(node, view);
-      if (!box || box.some((value, index) => Math.abs(value - current.box[index]) > 0.5)) return false;
+      if (!box || box.some((value, index) => Math.abs(value - current.box[index]) > 0.5)) {
+        console.warn('B48: frame input content box unavailable or changed');
+        return false;
+      }
       const x = (rect[0] + rect[2]) / 2 + view.left;
       const y = (rect[1] + rect[3]) / 2 + view.top;
       const scope = node.getRootNode();
-      return typeof scope.elementFromPoint === 'function' && scope.elementFromPoint(x, y) === node;
+      const hit = typeof scope.elementFromPoint === 'function' && scope.elementFromPoint(x, y) === node;
+      if (!hit) console.warn('B48: frame input embedding hit test failed');
+      return hit;
     }
 
     // A description from the frame, in the frame's own viewport, as the description of the stitched target.
@@ -70,7 +85,10 @@
       const placed = Array.isArray(data.rect) ? frameMaps.offsetRect(data.rect, current.box) : null;
       const rect = placed && [Math.max(0, placed[0]), Math.max(0, placed[1]),
         Math.min(view.width, placed[2]), Math.min(view.height, placed[3])];
-      if (!rect || !(rect[0] < rect[2] && rect[1] < rect[3]) || !stillThere(current, rect)) return null;
+      if (!rect || !(rect[0] < rect[2] && rect[1] < rect[3]) || !stillThere(current, rect)) {
+        console.warn('B48: frame input stitched target has no proved visible rectangle');
+        return null;
+      }
       const description = { ...data, ref: current.ref, snapshot: current.snapshot, rect, view,
         frameOrigin: current.route.origin, frameInput: true };
       const projected = widget?.(rect);
@@ -99,7 +117,10 @@
       }
       const answer = await relay(current, 'input-prepare', forward);
       const data = answer?.data;
-      if (!data || !Number.isSafeInteger(data.ticket) || data.ticket < 1) return null;
+      if (!data || !Number.isSafeInteger(data.ticket) || data.ticket < 1) {
+        console.warn('B48: frame input prepare has no valid ticket');
+        return null;
+      }
       current.ticket = data.ticket;
       gesture = current;
       current.timer = setTimeout(() => { if (gesture === current) release(); }, GESTURE_LIFETIME_MS);
@@ -145,7 +166,10 @@
 
     async function operate(operation, options) {
       const current = gesture;
-      if (!current || current.revoked || options?.ticket !== current.ticket) return refused(operation);
+      if (!current || current.revoked || options?.ticket !== current.ticket) {
+        console.warn('B48: frame input gesture absent, revoked or ticket mismatch');
+        return refused(operation);
+      }
       if (operation === 'input-clear') {
         const cleared = relay(current, 'input-clear', options);
         release();
@@ -168,7 +192,10 @@
         const locked = await Promise.resolve(send({ type: 'lemma-input-fence', token: current.token,
           frames: [current.route.frameId], own: true })).catch(() => false);
         if (locked !== true) current.token = null;
-        if (locked !== true || current.revoked || gesture !== current) return null;
+        if (locked !== true || current.revoked || gesture !== current) {
+          console.warn('B48: frame input boundary lease failed or gesture changed');
+          return null;
+        }
         clearTimeout(current.timer);
         current.timer = setTimeout(() => { if (gesture === current) release(); }, ARMED_LIFETIME_MS);
         const hit = await relay(current, 'input-hit', { ...options, leased: true });
