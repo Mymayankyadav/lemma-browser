@@ -3,16 +3,21 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import java.io.IOException
+import junit.framework.Assert.assertEquals
+import junit.framework.Assert.assertSame
+import junit.framework.Assert.assertTrue
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicReference
@@ -72,7 +77,10 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                     })
                     assertTrue(control(test, "Keep this draft", false))
                     // Close the keyboard, not the page, before tapping the mode button.
-                    test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        onMain(test) { root.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true }) {
+                        test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    }
                     val selected = onMain(test) { checkNotNull(activity.tray.selectedPersonalTab()) }
                     onMain(test) { assertTrue(activity.findViewById<View>(R.id.b49_profile_switch).performClick()) }
                     assertTrue(control(test, "Switch to Private?", false))
