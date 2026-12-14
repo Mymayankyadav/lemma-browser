@@ -240,10 +240,18 @@ enum class StepOutcome {
     val wireName: String get() = name.lowercase(Locale.ROOT)
 }
 
-data class StepResult(
+data class StepChanges(
+    val url: Boolean = false,
+    val title: Boolean = false,
+    val content: Boolean = false,
+)
+
+data class StepResult @JvmOverloads constructor(
     val kind: StepKind,
     val outcome: StepOutcome,
     val action: String = kind.name.lowercase(Locale.ROOT),
+    val changed: StepChanges = StepChanges(),
+    val settled: Boolean = false,
 )
 
 data class SecureFillEvidence(val stepSummaryDigest: String, val signature: String)
