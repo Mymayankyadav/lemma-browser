@@ -270,25 +270,6 @@ internal class BrowserMenuSheet(
         val label = activity.getString(R.string.b47b_more_tools)
         controls.addView(V12Row(activity, palette, v12MenuIcon(MenuIds.MoreTools), label).apply {
             contentDescription = label
-            if (destination != null) {
-                val badgePalette = if (destination == TabProfileKind.PRIVATE) V12Tokens.privatePalette(activity)
-                    else V12Tokens.palette(activity)
-                val ink = if (destination == TabProfileKind.PRIVATE) badgePalette.accentInk else badgePalette.success
-                val badge = TextView(activity).apply {
-                    text = if (destination == TabProfileKind.PRIVATE) "Private" else "Personal"
-                    v12Text(ink, 12f, 600)
-                    val dot = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(ink)
-                        setBounds(0, 0, activity.v12Px(8), activity.v12Px(8))
-                    }
-                    compoundDrawablePadding = activity.v12Px(5)
-                    setCompoundDrawablesRelative(dot, null, null, null)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                addTrailing(badge)
-                contentDescription = "$label, ${badge.text}"
-            }
             titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable = true
             addTrailing(android.widget.ImageView(activity).apply {
@@ -601,6 +582,25 @@ internal class BrowserMenuSheet(
     private fun addV12Row(label: String, icon: V12Icon?, claude: Boolean, destination: TabProfileKind? = null, click: () -> Unit) {
         controls.addView(V12Row(activity, palette, icon, label, iconColor = if (claude) palette.info else palette.text).apply {
             contentDescription = label
+            if (destination != null) {
+                val badgePalette = if (destination == TabProfileKind.PRIVATE) V12Tokens.privatePalette(activity)
+                    else V12Tokens.palette(activity)
+                val ink = if (destination == TabProfileKind.PRIVATE) badgePalette.accentInk else badgePalette.success
+                val badge = TextView(activity).apply {
+                    text = if (destination == TabProfileKind.PRIVATE) "Private" else "Personal"
+                    v12Text(ink, 12f, 600)
+                    val dot = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(ink)
+                        setBounds(0, 0, activity.v12Px(8), activity.v12Px(8))
+                    }
+                    compoundDrawablePadding = activity.v12Px(5)
+                    setCompoundDrawablesRelative(dot, null, null, null)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                addTrailing(badge)
+                contentDescription = "$label, ${badge.text}"
+            }
             titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable = true
             setOnClickListener { click() }
