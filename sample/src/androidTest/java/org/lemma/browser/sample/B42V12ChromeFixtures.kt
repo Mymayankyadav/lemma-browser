@@ -380,7 +380,7 @@ object B42V12ChromeFixtures {
         val row = activity.findViewById<View>(R.id.browser_v12_close).parent as ViewGroup
         assertTrue(row.isShown)
         near("Browser row height", 52, row.height, activity)
-        assertEquals(listOf(R.id.browser_v12_close, R.id.browser_omnibox_pill, R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu),
+        assertEquals(listOf(R.id.browser_v12_close, R.id.browser_omnibox_pill, R.id.b49_profile_switch, R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu),
             (0 until row.childCount).map { row.getChildAt(it).id })
         val pill = activity.findViewById<View>(R.id.browser_omnibox_pill)
         near("Omnibox height", 48, pill.height, activity)
@@ -389,7 +389,8 @@ object B42V12ChromeFixtures {
             assertTrue(control.parent === pill)
             target(control)
         }
-        listOf(R.id.browser_v12_close, R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu).forEach { target(activity.findViewById(it)) }
+        listOf(R.id.browser_v12_close, R.id.b49_profile_switch, R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu).forEach { target(activity.findViewById(it)) }
+        assertEquals("Personal, switch to Private", activity.findViewById<View>(R.id.b49_profile_switch).contentDescription.toString())
         return row
     }
 

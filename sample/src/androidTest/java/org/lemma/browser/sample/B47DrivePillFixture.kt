@@ -41,6 +41,8 @@ import org.lemma.browser.core.R as CoreR
 import org.lemma.browser.shell.R as ShellR
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.ToolbarShortcut
+import org.lemma.browser.shell.profiles.ProfileSwitchHost
+import org.lemma.browser.shell.profiles.TabProfileKind
 import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
 
@@ -117,7 +119,12 @@ internal object B47DrivePillFixture {
                 check(shown.height == dp(activity, 48) && shown.width >= dp(activity, 48))
                 check(shown.isShown && shown.isClickable)
                 check(shown.parent === chrome.findViewById<View>(ShellR.id.browser_v12_close).parent)
-                check((shown.parent as ViewGroup).indexOfChild(shown) == 2)
+                val row = shown.parent as ViewGroup
+                check(row.indexOfChild(shown) == 3)
+                val profile = checkNotNull(chrome.findViewById<View>(ShellR.id.b49_profile_switch))
+                check(profile.parent === row && row.indexOfChild(profile) == 2)
+                check(profile.isShown && profile.contentDescription == "Personal, switch to Private")
+                check(profile.width >= dp(activity, 48) && profile.height >= dp(activity, 48))
                 check(chrome.findViewById<View>(ShellR.id.browser_ask) == null)
                 check(chrome.findViewById<View>(CoreR.id.b40_drive_band)?.isShown != true)
                 assertEdge(page.parent as View, palette.actionBg.toInt(), palette.surfacePage.toInt(), dp(activity, 3))
@@ -128,6 +135,7 @@ internal object B47DrivePillFixture {
                 check(shown.contentDescription == "Claude is driving, 0 minutes left. Take over or stop.")
                 update(DriveMode.STOPPED)
                 noPill()
+                check(ask.parent === row && row.indexOfChild(ask) == row.indexOfChild(profile) + 1)
                 start()
                 val pauses = input.size
                 shown.performClick()
@@ -442,6 +450,14 @@ internal object B47DrivePillFixture {
             addView(type.getMethod("getBottom").invoke(toolbar) as View)
         }
         init {
+            val profile = object : ProfileSwitchHost {
+                override fun currentProfile() = TabProfileKind.PERSONAL
+                override fun hasPendingWork() = false
+                override fun switchProfile() = Unit
+            }
+            val tab: () -> String? = { "tab-1" }
+            type.getMethod("setProfileSwitch", ProfileSwitchHost::class.java, Function0::class.java)
+                .invoke(toolbar, profile, tab)
             place(true)
             val stateType = Class.forName("org.lemma.browser.shell.chrome.ToolbarState")
             val state = stateType.constructors.single { it.parameterCount == 16 }.newInstance(
