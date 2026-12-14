@@ -4,9 +4,12 @@ package org.lemma.browser.shell.siteinfo
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.text.format.DateFormat
@@ -18,11 +21,27 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12IconDrawable
+import org.lemma.browser.shell.chrome.V12Palette
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12SheetHead
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12SheetBody
+import org.lemma.browser.shell.chrome.v12SheetSize
+import org.lemma.browser.shell.chrome.v12SheetWindow
+import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.settings.BrowserOrigin
 import org.lemma.browser.shell.settings.PermissionState
 import org.lemma.browser.shell.settings.SitePermission
@@ -65,6 +84,10 @@ internal class SiteInformationSheet(
     private val claudeHost: ClaudeSiteAccessHost?,
 ) {
     val dialog = Dialog(activity)
+    /** B43: the v12 sheet of frame v9-b11 when the v12 look is on; the same controls, states and TalkBack names. */
+    private val v12 = BrowserChromePreferences(activity).v12Look
+    private val palette: V12Palette = V12Tokens.palette(activity)
+    private val wide = V12Sheet.wide(activity)
     private var child: AlertDialog? = null
     private val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val permissions = mutableMapOf<SitePermission, PermissionSwitch>()
@@ -77,6 +100,7 @@ internal class SiteInformationSheet(
 
     fun show(onDismiss: () -> Unit) {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        if (v12) return showV12(onDismiss)
         val backgroundValue = TypedValue().apply { activity.theme.resolveAttribute(android.R.attr.colorBackground, this, true) }
         val baseColor = if (backgroundValue.resourceId == 0) backgroundValue.data else activity.getColor(backgroundValue.resourceId)
         val panel = LinearLayout(activity).apply {
@@ -128,6 +152,10 @@ internal class SiteInformationSheet(
         }
         dialog.show()
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        showSections()
+    }
+
+    private fun showSections() {
         rows.addView(connection)
         refreshConnection()
         origin?.let {
@@ -138,9 +166,46 @@ internal class SiteInformationSheet(
         }
     }
 
+    /** B43: the v12 sheet: the 56 head (grabber on a phone, Close in a 44 slot) over the same sections. */
+    private fun showV12(onDismiss: () -> Unit) {
+        val panel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            v12SheetBody(palette, wide)
+        }
+        panel.addView(V12SheetHead(activity, palette, activity.getString(R.string.b32_siteinfo_title),
+            activity.getString(R.string.b32_siteinfo_close), grabber = !wide, onClose = { dialog.dismiss() }))
+        val maximumHeight = activity.resources.displayMetrics.heightPixels * 2 / 3
+        panel.addView(object : ScrollView(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val allowed = MeasureSpec.getSize(heightMeasureSpec)
+                val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maximumHeight
+                    else minOf(maximumHeight, allowed)
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+            }
+        }.apply {
+            isFillViewport = false
+            addView(rows, ViewGroup.LayoutParams(-1, -2))
+        }, LinearLayout.LayoutParams(-1, -2, 1f))
+        feedback.setPaddingRelative(0, dp(4), dp(8), dp(4))
+        feedback.addView(feedbackText, LinearLayout.LayoutParams(0, -2, 1f))
+        feedback.addView(undo)
+        panel.addView(feedback)
+        dialog.setContentView(panel)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.v12SheetWindow(activity, wide, backend.privateMode)
+        dialog.setOnDismissListener {
+            child?.dismiss()
+            child = null
+            onDismiss()
+        }
+        dialog.show()
+        dialog.v12SheetSize(activity, wide)
+        showSections()
+    }
+
     fun refreshConnection() {
         connection.removeAllViews()
-        connection.addView(heading(R.string.b32_siteinfo_connection))
+        if (!v12) connection.addView(heading(R.string.b32_siteinfo_connection))
         val info = backend.securityInfo(origin)
         val status = when {
             origin == null -> R.string.b32_siteinfo_connection_unavailable
@@ -151,7 +216,8 @@ internal class SiteInformationSheet(
             info?.isSecure == true -> R.string.b32_siteinfo_connection_secure
             else -> R.string.b32_siteinfo_connection_unverified
         }
-        connection.addView(text(status))
+        val site = if (v12) v12SiteRow(status) else null
+        if (!v12) connection.addView(text(status))
         if (info?.isSecure != true) return
         val certificate = info.certificate ?: return
         val details = LinearLayout(activity).apply {
@@ -171,17 +237,77 @@ internal class SiteInformationSheet(
             details.visibility = if (expanded) View.VISIBLE else View.GONE
             action.describeState(if (expanded) R.string.b32_siteinfo_expanded else R.string.b32_siteinfo_collapsed)
         }
-        connection.addView(action)
+        if (site != null) {
+            // B43: Details sits at the end of the site row, a quiet accent action with its chevron (frame v9-b11).
+            val chevron = V12IconDrawable(activity, V12Icon.CHEVRON_RIGHT, palette.accentInk, dp(16))
+            chevron.setBounds(0, 0, chevron.intrinsicWidth, chevron.intrinsicHeight)
+            action.setCompoundDrawablesRelative(null, null, chevron, null)
+            action.compoundDrawablePadding = dp(4)
+            action.setPaddingRelative(dp(12), 0, dp(8), 0)
+            (action.layoutParams as? ViewGroup.MarginLayoutParams)?.marginStart = 0
+            site.addView(action, LinearLayout.LayoutParams(-2, -2))
+            details.setPaddingRelative(dp(V12Sheet.INSET), 0, dp(V12Sheet.INSET), dp(8))
+        } else connection.addView(action)
         connection.addView(details)
     }
 
+    /** B43: the site row of frame v9-b11: the lock, the site, and the connection state in its status colour. */
+    private fun v12SiteRow(status: Int): LinearLayout {
+        val secure = status == R.string.b32_siteinfo_connection_secure
+        val warning = status == R.string.b32_siteinfo_connection_insecure || status == R.string.b32_siteinfo_mixed_content ||
+            status == R.string.b32_siteinfo_certificate_exception
+        val ink = when {
+            secure -> palette.success
+            warning -> palette.danger
+            else -> palette.muted
+        }
+        val row = horizontalRow().apply {
+            minimumHeight = dp(V12Sheet.LIST_ROW + 8)
+            setPaddingRelative(dp(V12Sheet.INSET), dp(8), dp(8), dp(8))
+        }
+        row.addView(ImageView(activity).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            scaleType = ImageView.ScaleType.CENTER
+            setImageDrawable(V12IconDrawable(activity, if (secure) V12Icon.LOCK else V12Icon.SITE, ink, dp(V12Sheet.ROW_ICON + 2)))
+        }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) })
+        row.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            origin?.let {
+                addView(TextView(activity).apply {
+                    text = it.value.removePrefix("https://")
+                    v12Text(palette.text, 16f, 600)
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    maxLines = 2
+                })
+            }
+            addView(TextView(activity).apply {
+                setText(status)
+                v12Text(ink, V12Sheet.ROW_DETAIL_SP + 1f)
+            })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        connection.addView(row)
+        connection.addView(v12Hairline(activity, palette))
+        return row
+    }
+
     private fun showPermissions(site: BrowserOrigin) {
-        rows.addView(heading(R.string.b32_siteinfo_permissions))
+        val reset = button(R.string.b32_siteinfo_reset).apply { isEnabled = false }
+        if (v12) {
+            // B43: the heading with Reset permissions at its end, then the rows with their values (frame v9-b11).
+            reset.v12Button(palette, V12ButtonKind.QUIET)
+            reset.setPaddingRelative(dp(12), 0, dp(12), 0)
+            rows.addView(horizontalRow().apply {
+                addView(heading(R.string.b32_siteinfo_permissions), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(reset, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
+            })
+        } else rows.addView(heading(R.string.b32_siteinfo_permissions))
         rows.addView(text(R.string.b32_siteinfo_capture_stop))
         siteInformationPermissions.forEach { permission ->
             if (permission == SitePermission.POP_UPS) {
-                rows.addView(heading(SitePermission.NOTIFICATIONS.label, 16f))
-                rows.addView(text(R.string.b32_siteinfo_notifications_unsupported))
+                if (v12) v12NotificationsRow() else {
+                    rows.addView(heading(SitePermission.NOTIFICATIONS.label, 16f))
+                    rows.addView(text(R.string.b32_siteinfo_notifications_unsupported))
+                }
             }
             val control = PermissionSwitch(activity).apply {
                 text = activity.getString(permission.label)
@@ -190,13 +316,13 @@ internal class SiteInformationSheet(
                 minHeight = dp(48)
                 switchPadding = dp(10)
                 isEnabled = false
+                if (v12) v12Permission(this)
                 describeState(R.string.b32_siteinfo_loading)
             }
             permissions[permission] = control
-            rows.addView(control, ViewGroup.LayoutParams(-1, -2))
+            if (v12) rows.addView(v12PermissionRow(control)) else rows.addView(control, ViewGroup.LayoutParams(-1, -2))
         }
-        val reset = button(R.string.b32_siteinfo_reset).apply { isEnabled = false }
-        rows.addView(reset)
+        if (!v12) rows.addView(reset)
         fun load() = backend.permissionStates(site) { states ->
             if (!dialog.isShowing) return@permissionStates
             if (states == null) {
@@ -251,6 +377,50 @@ internal class SiteInformationSheet(
             }
         }
         load()
+    }
+
+    /**
+     * B43: a permission reads as a row, the name on the left and its value with a chevron on the right ("Ask"); the
+     * switch keeps its name, checked state, state description and the chooser it opens, but draws no thumb or track.
+     */
+    private fun v12Permission(control: PermissionSwitch) {
+        control.showText = false
+        control.thumbDrawable = null
+        control.trackDrawable = null
+        control.switchPadding = dp(8)
+        // The press ink is a foreground: a Switch keeps its background's hotspot on the thumb, which v12 does not draw.
+        control.background = null
+        control.foreground = v12RowBackground(palette)
+        control.v12Text(palette.text, V12Sheet.ROW_TITLE_SP)
+        control.minHeight = dp(V12Sheet.LIST_ROW)
+        control.setPaddingRelative(dp(V12Sheet.INSET), 0, dp(V12Sheet.INSET), 0)
+        control.showValues(palette.muted, V12IconDrawable(activity, V12Icon.CHEVRON_DOWN, palette.muted, dp(16)), dp(4))
+    }
+
+    private fun v12PermissionRow(control: PermissionSwitch): View = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(control, LinearLayout.LayoutParams(-1, -2))
+        addView(v12Hairline(activity, palette))
+    }
+
+    private fun v12NotificationsRow() {
+        rows.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(horizontalRow().apply {
+                minimumHeight = dp(V12Sheet.ROW)
+                setPaddingRelative(dp(V12Sheet.INSET), dp(4), dp(V12Sheet.INSET), dp(4))
+                addView(TextView(activity).apply {
+                    setText(SitePermission.NOTIFICATIONS.label)
+                    v12Text(palette.muted, V12Sheet.ROW_TITLE_SP)
+                    if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(TextView(activity).apply {
+                    setText(R.string.b32_siteinfo_notifications_unsupported)
+                    v12Text(palette.muted, 12f)
+                })
+            })
+            addView(v12Hairline(activity, palette))
+        })
     }
 
     private fun showData(site: BrowserOrigin) {
@@ -456,9 +626,17 @@ internal class SiteInformationSheet(
     }
 
     private fun heading(label: Int, size: Float = 18f) = text(label).apply {
-        textSize = size
-        setTypeface(typeface, Typeface.BOLD)
-        setPadding(0, dp(12), 0, dp(4))
+        if (v12) {
+            // B43: a v12 group heading, 12/600 capitals in the muted ink at the 16 inset.
+            v12Text(palette.muted, V12Sheet.HEADING_SP, 600)
+            isAllCaps = true
+            letterSpacing = V12Sheet.HEADING_TRACKING
+            setPaddingRelative(dp(V12Sheet.INSET), dp(14), dp(V12Sheet.INSET), dp(6))
+        } else {
+            textSize = size
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(12), 0, dp(4))
+        }
         if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
     }
 
@@ -466,6 +644,10 @@ internal class SiteInformationSheet(
         textSize = 16f
         label?.let(::setText)
         setPadding(0, dp(4), 0, dp(4))
+        if (v12) {
+            v12Text(palette.muted, V12Sheet.ROW_DETAIL_SP + 1f)
+            setPaddingRelative(dp(V12Sheet.INSET), dp(4), dp(V12Sheet.INSET), dp(4))
+        }
     }
 
     private fun horizontalRow() = LinearLayout(activity).apply {
@@ -480,11 +662,24 @@ internal class SiteInformationSheet(
         minimumHeight = dp(48)
         minWidth = dp(48)
         action?.let { setOnClickListener { _ -> it() } }
+        if (v12) {
+            // B43: an outlined v12 button at the 16 inset; Details, Reset and Undo turn quiet where they are placed.
+            v12Button(palette, if (label == R.string.b32_siteinfo_undo || label == R.string.b32_siteinfo_details)
+                V12ButtonKind.QUIET else V12ButtonKind.OUTLINED)
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(V12Sheet.INSET)
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            }
+        }
     }
 
     private fun View.describeState(label: Int) {
         val value = activity.getString(label)
-        if (this is PermissionSwitch) visibleState = PermissionState.entries.firstOrNull { it.label == label }
+        if (this is PermissionSwitch) {
+            visibleState = PermissionState.entries.firstOrNull { it.label == label }
+            showValue(value)
+        }
         if (Build.VERSION.SDK_INT >= 30) stateDescription = value
         else if (this is TextView) contentDescription = activity.getString(R.string.b32_siteinfo_accessible_state, text, value)
     }
@@ -494,6 +689,51 @@ internal class SiteInformationSheet(
     /** The switch opens all three states. Its checked position reflects the selected state. */
     private class PermissionSwitch(activity: Activity) : Switch(activity) {
         var visibleState: PermissionState? = null
+        // B43: in the v12 look the switch draws its value and a chevron where its thumb was ("Ask ▾").
+        private var valuePaint: Paint? = null
+        private var chevron: Drawable? = null
+        private var gap = 0
+        private var shownValue: String? = null
+
+        fun showValues(color: Int, chevron: Drawable, gap: Int) {
+            valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                textSize = this@PermissionSwitch.textSize
+                typeface = this@PermissionSwitch.typeface
+            }
+            this.chevron = chevron.apply { setBounds(0, 0, intrinsicWidth, intrinsicHeight) }
+            this.gap = gap
+        }
+
+        fun showValue(value: String) {
+            val paint = valuePaint ?: return
+            shownValue = value
+            switchMinWidth = paint.measureText(value).toInt() + gap + (chevron?.intrinsicWidth ?: 0)
+            requestLayout()
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val paint = valuePaint ?: return
+            val value = shownValue ?: return
+            val icon = chevron ?: return
+            val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+            val textWidth = paint.measureText(value)
+            val middle = height / 2f
+            val baseline = middle - (paint.descent() + paint.ascent()) / 2f
+            val iconTop = (middle - icon.intrinsicHeight / 2f).toInt()
+            if (rtl) {
+                val start = paddingLeft
+                icon.setBounds(start, iconTop, start + icon.intrinsicWidth, iconTop + icon.intrinsicHeight)
+                canvas.drawText(value, start + icon.intrinsicWidth + gap.toFloat(), baseline, paint)
+            } else {
+                val end = width - paddingRight
+                icon.setBounds(end - icon.intrinsicWidth, iconTop, end, iconTop + icon.intrinsicHeight)
+                canvas.drawText(value, end - icon.intrinsicWidth - gap - textWidth, baseline, paint)
+            }
+            icon.draw(canvas)
+        }
         override fun toggle() {}
     }
 }

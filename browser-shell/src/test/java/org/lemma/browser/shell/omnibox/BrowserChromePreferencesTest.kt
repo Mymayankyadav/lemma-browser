@@ -80,6 +80,24 @@ class BrowserChromePreferencesTest {
         assertEquals(listOf(true, false), observed)
     }
 
+    @Test fun v12LookIsOffByDefaultPersistsAndRedrawsTheChrome() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        val preferences = BrowserChromePreferences(store)
+        assertFalse(preferences.v12Look)
+        assertEquals("v12_look", BrowserChromePreferences.KEY_V12_LOOK)
+        var redraws = 0
+        val observer = preferences.observeChromeChanges { redraws++ }
+        preferences.v12Look = true
+        assertEquals(mapOf("v12_look" to true), values)
+        assertTrue(BrowserChromePreferences(store).v12Look)
+        assertEquals(1, redraws)
+        observer.close()
+        preferences.v12Look = false
+        assertFalse(BrowserChromePreferences(store).v12Look)
+        assertEquals(1, redraws)
+    }
+
     private fun fakePreferences(values: MutableMap<String, Any?>): SharedPreferences {
         val listeners = mutableSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
         lateinit var store: SharedPreferences

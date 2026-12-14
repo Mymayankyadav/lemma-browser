@@ -9,6 +9,8 @@ import org.lemma.browser.shell.TabFaviconCache
 import org.lemma.browser.shell.TabIconConnection
 import org.lemma.browser.shell.TabInlineVideo
 import org.lemma.browser.shell.TabMediaDelegate
+import org.lemma.browser.shell.chrome.BrowserError
+import org.lemma.browser.shell.chrome.BrowserFailure
 import org.lemma.browser.shell.features.AppLinks
 import org.lemma.browser.shell.features.BrowserDownloadRetry
 import org.lemma.browser.shell.features.BrowserDownloads
@@ -29,6 +31,7 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.MediaSession
+import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 
 /** Keeps mini presentation metadata and installs interactive delegates only on its mini surface. */
@@ -54,6 +57,9 @@ internal class MiniTabBinding(
     private var closed = false
 
     var page = initial.copy(address = checkedAddress(initial.address))
+        private set
+    /** The last top-level load that failed, until the next web page starts (bug #78: the mini page stayed blank). */
+    var failure: BrowserFailure? = null
         private set
     private var media: MediaSession? = initialPlayback.media ?: fullMedia?.mediaSession
     private var enginePlayback = if (initialPlayback != MiniTabPlayback()) initialPlayback.state
@@ -150,6 +156,17 @@ internal class MiniTabBinding(
                 originalNavigation?.onCanGoForward(session, canGoForward)
             }
 
+            override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                // The full shell draws its error page as a native view in its own window, so the mini window keeps it.
+                val result = originalNavigation?.onLoadError(session, uri, error)
+                val address = checkedAddress(uri.orEmpty())
+                if (address.isNotEmpty() && address != page.address) {
+                    publishPage(page.copy(address = address, favicon = null))
+                }
+                setFailure(miniLoadFailure(uri, error))
+                return result
+            }
+
             override fun onLoadRequest(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest,
@@ -167,6 +184,7 @@ internal class MiniTabBinding(
             (originalProgress ?: object : GeckoSession.ProgressDelegate {}) {
             override fun onPageStart(session: GeckoSession, url: String) {
                 originalProgress?.onPageStart(session, url)
+                setFailure(miniFailureAfterPageStart(failure, url))
                 inlineVideo?.resetDocument()
                 enginePlayback = enginePlayback.copy(video = null)
                 publishPage(page.copy(loading = true, progress = 0))
@@ -305,6 +323,19 @@ internal class MiniTabBinding(
         requestFavicon()
     }
 
+    /** Loads the failed address again, or reloads the page when nothing failed. */
+    fun retry() {
+        val address = failure?.address
+        setFailure(null)
+        if (address.isNullOrBlank()) session.reload() else session.loadUri(address)
+    }
+
+    private fun setFailure(next: BrowserFailure?) {
+        if (next == failure) return
+        failure = next
+        onChanged()
+    }
+
     private fun publishPage(updated: MiniTabPresentation) {
         if (updated == page) return
         page = updated
@@ -403,3 +434,11 @@ internal class MiniTabBinding(
         fun hostOf(address: String): String = geckoWebAddress(address)?.host.orEmpty()
     }
 }
+
+/** Bug #78: the failure the mini window shows after Gecko reports a top-level load error. */
+internal fun miniLoadFailure(uri: String?, error: WebRequestError): BrowserFailure =
+    BrowserFailure(BrowserError.fromGecko(error, offline = false), uri, error.code)
+
+/** A retry or a new web address clears the failure; the full shell's blank error document keeps it. */
+internal fun miniFailureAfterPageStart(current: BrowserFailure?, url: String): BrowserFailure? =
+    if (geckoWebAddress(url) != null) null else current

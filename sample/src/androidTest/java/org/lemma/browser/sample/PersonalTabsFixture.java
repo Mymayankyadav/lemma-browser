@@ -34,19 +34,34 @@ final class PersonalTabsFixture {
 
     private PersonalTabsFixture() {}
 
+    static MainActivity openFreshTabs(Instrumentation instrumentation, Supplier<MainActivity> getActivity)
+            throws IOException {
+        reset(instrumentation.getTargetContext());
+        return getActivity.get();
+    }
+
     static void withFreshTabs(Instrumentation instrumentation, Supplier<MainActivity> getActivity, Check check)
             throws Exception {
         Context context = instrumentation.getTargetContext();
-        reset(context);
-        MainActivity activity = getActivity.get();
+        MainActivity activity = openFreshTabs(instrumentation, getActivity);
         try {
             awaitCatalogueTitle(instrumentation, activity);
             check.run(activity, context, snapshot(context));
         } finally {
-            instrumentation.runOnMainSync(getActivity.get()::finish);
-            instrumentation.waitForIdleSync();
-            reset(context);
+            finishAndReset(instrumentation, getActivity.get());
         }
+    }
+
+    static void finishAndReset(Instrumentation instrumentation, Activity activity) throws Exception {
+        finishAndAwaitDestruction(activity);
+        reset(instrumentation.getTargetContext());
+    }
+
+    static void finishAndAwaitDestruction(Activity activity) throws Exception {
+        activity.runOnUiThread(activity::finish);
+        // The main queue can go idle before Android delivers onDestroy. Until then Gecko
+        // can still commit a location and the tab store can recreate its compatibility file.
+        awaitWindow(activity, activity::isDestroyed, "destroy the previous tab host");
     }
 
     static File snapshot(Context context) {

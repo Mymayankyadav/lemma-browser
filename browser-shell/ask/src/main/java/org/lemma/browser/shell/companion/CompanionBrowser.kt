@@ -3,7 +3,7 @@ package org.lemma.browser.shell.companion
 
 import android.annotation.TargetApi
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.app.Application
 import android.app.KeyguardManager
 import android.content.ClipData
@@ -45,11 +45,14 @@ import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PersonalTabStore
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ask.AskProvider
 import org.lemma.browser.shell.ask.AskSayAnswer
 import org.lemma.browser.shell.ask.AskSource
 import org.lemma.browser.shell.ask.CompanionEntry
 import org.lemma.browser.shell.ask.PinnedAnswers
 import org.lemma.browser.shell.ask.companionEntry
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.personal
 import org.lemma.browser.agent.CompanionRect
@@ -95,7 +98,7 @@ class CompanionBrowser private constructor(
     private val marksRail = browser.findViewById<LinearLayout>(R.id.b35_marks_rail) ?: LinearLayout(activity)
     private var selection: Pair<CompanionTab, CaptureDraft>? = null
     private var overlay: View? = null
-    private var chooser: AlertDialog? = null
+    private var chooser: Dialog? = null
     private var backRegistration: AutoCloseable? = null
     private var picking = false
     private val expanded get() = localDrafts.open
@@ -134,6 +137,7 @@ class CompanionBrowser private constructor(
     }
     private val panel: CompanionPanel = CompanionPanel(activity, object : CompanionPanel.Actions {
         override fun resize(distance: Float) = drag(distance)
+        override fun hide() { this@CompanionBrowser.hide() }
         override fun menu(anchor: View) = menuFor(anchor)
         override fun stop() { tab?.group?.let(::stopGroup); refreshHeader() }
         override fun keep() = keepHere()
@@ -180,7 +184,7 @@ class CompanionBrowser private constructor(
             syncPage()
             enforceVisibility()
             refreshHeader()
-            postDelayed(this, 250)
+            handler.postDelayed(this, 250)
         }
     }
     private val menuHandler: (MenuAskRequest) -> Unit = ::askFromMenu
@@ -281,8 +285,45 @@ class CompanionBrowser private constructor(
 
     fun open(question: String = "") = openWith(question, defaultContext = true)
 
+    internal val handoff = if (host.transport == null) null else CompanionHandoff(
+        currentPage = {
+            if (closed || sending || alternate != null || !isAttachedToWindow || Looper.myLooper() != Looper.getMainLooper()) null
+            else {
+                syncPage(refreshGroups = true)
+                val selected = browser.selectedPersonalTab()
+                tab.takeIf { selected != null && browser.selectedPersonalSession(selected) === gecko?.session }
+            }
+        },
+        access = access,
+        preparePhoto = { page, jpeg -> CompanionFiles.preparePhoto(activity.applicationContext, page, jpeg, access) },
+        present = ::showHandoff,
+    )
+
+    private fun showHandoff(draft: CompanionHandoffDraft): Boolean {
+        if (closed || sending || draft.photo.page != tab) return false
+        val newlyOpened = !expanded
+        panel.applyLook()
+        generation++
+        preparing = false
+        pageMarks?.cancelDrawing()
+        finishPicking()
+        removeOverlay()
+        chooser?.dismiss()
+        selection = null
+        draft.install(thread(draft.photo.page), localDrafts)
+        sheetHeight = SheetHeight.HALF
+        if (newlyOpened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerBack()
+        dismissKeyboard()
+        requestFocus()
+        status(null)
+        layoutPanel()
+        refreshContent()
+        return true
+    }
+
     private fun openWith(question: String, defaultContext: Boolean) {
         if (closed) return
+        panel.applyLook()
         pageMarks?.cancelDrawing()
         syncPage(refreshGroups = true)
         val current = tab
@@ -538,7 +579,8 @@ class CompanionBrowser private constructor(
         if (access.captureRefusal(page) != null) return
         if (sheetHeight == SheetHeight.PEEK) changeHeight(SheetHeight.HALF)
         val choices = CompanionChip.entries.filter { it != CompanionChip.VISIBLE_TEXT }
-        choose(activity.getString(R.string.companion_attachment), choices.map { activity.getString(it.label()) }) { index ->
+        choose(activity.getString(R.string.companion_attachment), choices.map { activity.getString(it.label()) },
+            icons = choices.map { it.v12Icon() }) { index ->
             when (choices[index]) {
                 CompanionChip.SELECTION -> {
                     selection?.takeIf { it.first == page }?.second?.let { putChip(CompanionChip.SELECTION, listOf(it)) }
@@ -690,7 +732,7 @@ class CompanionBrowser private constructor(
             if (request != generation || !picking || closed) return@whenCompleteAsync
             if (failure != null || map.entries.isEmpty()) {
                 finishPicking()
-                status(failure, R.string.companion_pick_failed)
+                if (failure == null) emptyPick(chip) else prepareFailed(failure, chip, page) { chooseElement(chip, source, link) }
             } else if (source != null && map.entries.size == 1) {
                 finishPicking()
                 pick(map.entries.single())
@@ -737,7 +779,8 @@ class CompanionBrowser private constructor(
             preparing = false
             if (failure != null || access.captureRefusal(page) != null) {
                 if (quiet) panelDraft()
-                else status(failure, if (chip == CompanionChip.SELECTION) R.string.companion_no_selection else R.string.companion_pick_failed)
+                else if (failure == null) status(failure, R.string.companion_pick_failed)
+                else prepareFailed(failure, chip, page) { prepare(page, chip, request) }
                 return@whenCompleteAsync
             }
             if (chip == CompanionChip.SELECTION) {
@@ -745,6 +788,38 @@ class CompanionBrowser private constructor(
             }
             putChip(chip, listOf(draft))
         }, main)
+    }
+
+    /**
+     * B45: Add context could not prepare an attachment. Say why in plain words and offer the way on: Selection with
+     * nothing selected guides to selecting text or adding the whole page; the rest offer Try again.
+     */
+    private fun prepareFailed(failure: Throwable, chip: CompanionChip, page: CompanionTab, retry: () -> Unit) {
+        val reason = refusedOf(failure)?.refusal
+        if (reason == CaptureRefusal.NEVER_ASK || reason == CaptureRefusal.LIMIT || reason == CaptureRefusal.PRIVATE) {
+            return status(failure, R.string.companion_pick_failed)
+        }
+        val why = prepareFailure(failure, chip)
+        val words = activity.getString(why.message)
+        val choices = if (why == PrepareFailure.NO_SELECTION) arrayOf(
+            activity.getString(R.string.b45_use_page) to { prepare(page, CompanionChip.WHOLE_PAGE, CaptureRequest.Page()) },
+            activity.getString(R.string.b45_add_context) to { chooseChip() },
+        ) else arrayOf(activity.getString(R.string.b45_try_again) to retry)
+        hasStatus = true
+        panel.failure(words, activity.getString(why.title), words, *choices)
+        panelDraft()
+    }
+
+    /** The picker found nothing of the kind asked for (no image, no video) on this page. */
+    private fun emptyPick(chip: CompanionChip) {
+        val words = activity.getString(when (chip) {
+            CompanionChip.IMAGE -> R.string.b45_pick_none_image
+            CompanionChip.VIDEO_MOMENT -> R.string.b45_pick_video
+            else -> R.string.b45_pick_none_element
+        })
+        hasStatus = true
+        panel.failure(words, activity.getString(R.string.b45_pick_failed_title), words)
+        panelDraft()
     }
 
     private fun putChip(chip: CompanionChip, drafts: List<CaptureDraft>) {
@@ -771,14 +846,14 @@ class CompanionBrowser private constructor(
             changeHeight(SheetHeight.HALF)
             return
         }
-        if (host.transport == null) return status(R.string.ask_chat_unavailable)
         val thread = thread(page)
-        val question = thread.draft.trim()
+        val question = localDrafts.question(thread.draft)
         if (!validQuestion(question)) return
+        if (host.transport == null) return handOffToClaude(page, thread, question, chips.values.flatten(), chips.keys.toList())
         val draftRevision = thread.draftRevision
         val drafts = chips.values.flatten()
         val labels = chips.keys.toList()
-        val attached = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+        val attached = localDrafts.attachment(thread.presence.current(Instant.now()))
         val stamp = generation
         val topic = thread.topic
         val route = CompanionAnswerRoute(topic, page, emptyMap()).from(drafts)
@@ -831,14 +906,62 @@ class CompanionBrowser private constructor(
                 return@whenCompleteAsync
             }
             sending = false
-            if (failure != null) {
+            if (failure != null && persistenceFailure == null && handoffFallbackApplies(failure) && access.refusal(page) == null) {
+                // B45: Lemma could not carry the question. It still reaches Claude, through the hand-off link.
+                handOffToClaude(page, thread, question, drafts, labels)
+                return@whenCompleteAsync
+            } else if (failure != null) {
                 status(failure, if (persistenceFailure != null) R.string.companion_turn_save_failed else R.string.companion_send_failed)
             } else {
-                localDrafts.clear()
+                localDrafts.clear(discardQuestion = false)
                 panelChips()
                 refreshMessages()
                 status(null)
                 if (sent is SendResult.HandOff) reopenTurn()
+            }
+            panelDraft()
+        }, main)
+    }
+
+    /**
+     * B45: Send to Claude without Lemma's own transport: the question, the page title and address and the text of the
+     * attachments go to Claude through the host's hand-off link (the link of the Ask provider when the host has none).
+     */
+    private fun handOffToClaude(page: CompanionTab, thread: CompanionThread, question: String, drafts: List<CaptureDraft>,
+        labels: List<CompanionChip>) {
+        if (!canCompose() && !sending) return
+        val stamp = generation
+        val topic = thread.topic
+        val draftRevision = thread.draftRevision
+        sending = true
+        panelDraft()
+        status(R.string.companion_sending)
+        dismissKeyboard()
+        val label = bridge(page)?.label(page)?.exceptionally { PageLabel("", "") } ?: CompletableFuture.completedFuture(PageLabel("", ""))
+        label.whenCompleteAsync({ source, _ ->
+            if (closed || stamp != generation || topic != thread.topic) return@whenCompleteAsync
+            sending = false
+            val prompt = handoffPrompt(question, PageLabel(source?.url ?: page.address, source?.title ?: page.title), drafts)
+            val outcome = openHandoff(prompt, host.openChat, { link ->
+                activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(link))
+                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE))
+                true
+            }, AskProvider.CLAUDE::draft)
+            if (outcome == HandoffOutcome.FAILED) {
+                hasStatus = true
+                panel.failure(activity.getString(R.string.companion_send_failed), activity.getString(R.string.b45_send_failed_title),
+                    activity.getString(R.string.b45_send_failed_detail),
+                    activity.getString(R.string.b45_open_claude) to { handOffToClaude(page, thread, question, drafts, labels) })
+                panelDraft()
+                return@whenCompleteAsync
+            }
+            thread.messages.add(CompanionMessage(question = question, page = page, chips = labels))
+            if (thread.draftRevision == draftRevision) thread.draft = ""
+            if (tab == page && expanded) {
+                localDrafts.clear(discardQuestion = false)
+                panelChips()
+                refreshMessages()
+                status(R.string.b45_opened_claude)
             }
             panelDraft()
         }, main)
@@ -862,8 +985,9 @@ class CompanionBrowser private constructor(
     }
 
     private fun keepHere() {
+        if (localDrafts.handOff) return
         syncPage(refreshGroups = true)
-        val transport = host.transport ?: return status(R.string.ask_chat_unavailable)
+        val transport = host.transport ?: return keepFailed()
         val page = tab ?: return
         if (!canCompose() || !ownerCanListen()) return
         val stamp = generation
@@ -871,13 +995,13 @@ class CompanionBrowser private constructor(
         val existing = thread.attachOffer?.takeIf { it.expiresAt > Instant.now() }
         if (existing != null) return attachCode(existing)
         val request = runCatching { transport.offerAttachCode(page.group) }.getOrElse {
-            status(R.string.ask_chat_unavailable)
+            keepFailed()
             return
         }
         request.whenCompleteAsync({ offer, failure ->
             if (stamp != generation || !canCompose() || !ownerCanListen()) return@whenCompleteAsync
             if (failure != null || offer == null || offer.expiresAt <= Instant.now() || !CompanionWire.validCode(offer.code)) {
-                status(R.string.ask_chat_unavailable)
+                keepFailed()
             } else {
                 thread.attachOffer = offer
                 attachCode(offer)
@@ -887,7 +1011,15 @@ class CompanionBrowser private constructor(
 
     private fun attachCode(offer: CompanionAttachOffer) {
         hasStatus = true
-        panel.status(activity.getString(R.string.companion_attach_code, offer.code))
+        panel.attachCode(activity.getString(R.string.companion_attach_code, offer.code), offer.code)
+    }
+
+    /** B45: Keep Claude here could not start. The earlier look keeps its one line; v12 explains and offers the way on. */
+    private fun keepFailed() {
+        hasStatus = true
+        panel.failure(activity.getString(R.string.ask_chat_unavailable), activity.getString(R.string.b45_keep_failed_title),
+            activity.getString(R.string.b45_keep_failed_detail), activity.getString(R.string.b45_try_again) to { keepHere() })
+        panelDraft()
     }
 
     private fun enforceVisibility() {
@@ -1096,10 +1228,17 @@ class CompanionBrowser private constructor(
         }, main)
     }
 
-    private fun choose(title: String, labels: List<String>, onDismiss: () -> Unit = {}, onClick: (Int) -> Unit) {
+    private fun choose(
+        title: String, labels: List<String>, onDismiss: () -> Unit = {}, icons: List<V12Icon?> = emptyList(),
+        onClick: (Int) -> Unit,
+    ) {
         chooser?.dismiss()
-        val dialog = AlertDialog.Builder(activity).setTitle(title).setItems(labels.toTypedArray()) { _, index -> onClick(index) }
-            .setNegativeButton(android.R.string.cancel, null).create()
+        val dialog: Dialog = if (usesV12ChoiceSheet(BrowserChromePreferences(activity).v12Look)) {
+            v12ChoiceSheet(activity, title, labels, icons, onClick)
+        } else {
+            android.app.AlertDialog.Builder(activity).setTitle(title).setItems(labels.toTypedArray()) { _, index -> onClick(index) }
+                .setNegativeButton(android.R.string.cancel, null).create()
+        }
         dialog.setOnDismissListener {
             if (chooser === dialog) chooser = null
             onDismiss()
@@ -1137,29 +1276,47 @@ class CompanionBrowser private constructor(
         overlay = null
     }
 
+    private fun newTopic() {
+        tab?.let { page ->
+            if (!sending) {
+                finishAlternate()
+                thread(page).newTopic()
+                generation++
+                preparing = false
+                localDrafts.clear()
+                status(null)
+                refreshContent()
+            }
+        }
+    }
+
     private fun menuFor(anchor: View) {
-        val menu = PopupMenu(activity, anchor)
-        menu.menu.add(R.string.companion_topic).setOnMenuItemClickListener {
-            tab?.let { page ->
-                if (!sending) {
-                    finishAlternate()
-                    thread(page).newTopic()
-                    generation++
-                    preparing = false
-                    localDrafts.clear()
-                    status(null)
-                    refreshContent()
+        val marks = pageMarks
+        if (BrowserChromePreferences(activity).v12Look) {
+            // B45: the overflow as a v12 sheet, with the same rows in the same order as the earlier popup.
+            val entries = overflowActions(side).map { action ->
+                when (action) {
+                    OverflowAction.NEW_TOPIC -> activity.getString(R.string.companion_topic) to { newTopic() }
+                    OverflowAction.PEEK -> "Peek" to { changeHeight(SheetHeight.PEEK) }
+                    OverflowAction.HALF -> "Half" to { changeHeight(SheetHeight.HALF) }
+                    OverflowAction.FULL -> "Full" to { changeHeight(SheetHeight.FULL) }
+                    OverflowAction.HIDE -> activity.getString(R.string.companion_hide) to { hide(); Unit }
                 }
             }
-            true
+            marks?.showingCompanionMenu = true
+            choose(activity.getString(R.string.b45_menu_title), entries.map { it.first }, onDismiss = {
+                marks?.showingCompanionMenu = false
+            }, icons = entries.map { null }) { index -> entries[index].second() }
+            return
         }
+        val menu = PopupMenu(activity, anchor)
+        menu.menu.add(R.string.companion_topic).setOnMenuItemClickListener { newTopic(); true }
         if (!side) {
             for ((label, height) in listOf("Peek" to SheetHeight.PEEK, "Half" to SheetHeight.HALF, "Full" to SheetHeight.FULL)) {
                 menu.menu.add(label).setOnMenuItemClickListener { changeHeight(height); true }
             }
         }
         menu.menu.add(R.string.companion_hide).setOnMenuItemClickListener { hide(); true }
-        val marks = pageMarks
         marks?.showingCompanionMenu = true
         menu.setOnDismissListener { marks?.showingCompanionMenu = false }
         menu.show()
@@ -1194,18 +1351,21 @@ class CompanionBrowser private constructor(
         }
         val configuration = resources.configuration
         side = configuration.smallestScreenWidthDp >= 600 || configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        panel.setSide(side)
         panel.resize(!side && sheetHeight == SheetHeight.PEEK)
+        // B45: a page Ask cannot read gets a sheet that fits its message, not half the screen of empty grey.
+        val compact = !side && access.refusal(tab) != null
         val available = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val fullHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
         val availableHeight = (fullHeight - insetTop - insetBottom).coerceAtLeast(1)
         val dock = activity.dp(sideWidth).coerceAtMost((available - activity.dp(96)).coerceAtLeast(activity.dp(240)))
         val params = if (side) LayoutParams(dock, LayoutParams.MATCH_PARENT, Gravity.END) else {
-            val size = when (sheetHeight) {
+            val size = if (compact) LayoutParams.WRAP_CONTENT else when (sheetHeight) {
                 SheetHeight.PEEK -> activity.dp(88)
                 SheetHeight.HALF -> (availableHeight * 0.54f).toInt().coerceAtLeast(activity.dp(180))
                 SheetHeight.FULL -> availableHeight
             }
-            LayoutParams(LayoutParams.MATCH_PARENT, size.coerceAtMost(availableHeight), Gravity.BOTTOM)
+            LayoutParams(LayoutParams.MATCH_PARENT, if (compact) size else size.coerceAtMost(availableHeight), Gravity.BOTTOM)
         }
         params.topMargin = if (side) insetTop else 0
         params.bottomMargin = insetBottom
@@ -1232,7 +1392,7 @@ class CompanionBrowser private constructor(
         panelChips()
         panelDraft()
         val page = tab
-        if (page != null && thread(page).pendingLaunches[page]?.expiresAt?.let { it > Instant.now() } == true) {
+        if (!localDrafts.handOff && page != null && thread(page).pendingLaunches[page]?.expiresAt?.let { it > Instant.now() } == true) {
             hasStatus = true
             panel.status(activity.getString(R.string.companion_turn_pending))
         }
@@ -1243,8 +1403,10 @@ class CompanionBrowser private constructor(
         panel.messages(messages, host.makeCard != null || browser.menuHost.makeCard != null, host.saveToNotes != null)
     }
 
-    private fun panelChips() { panel.chips(chips) }
-    private fun panelDraft() { panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing) }
+    private fun panelChips() { panel.chips(chips, previewPhotos = localDrafts.handOff) }
+    private fun panelDraft() {
+        panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing, preserveWhitespace = localDrafts.handOff)
+    }
 
     private fun refreshHeader() {
         if (!expanded) return
@@ -1263,7 +1425,7 @@ class CompanionBrowser private constructor(
         }
         val label = when (refusal) {
             CaptureRefusal.NEVER_ASK -> activity.getString(R.string.companion_never)
-            null -> when (presence) {
+            null -> if (localDrafts.handOff) activity.getString(R.string.companion_shared_handoff) else when (presence) {
                 is CompanionPresence.HandOff -> activity.getString(R.string.companion_handoff)
                 is CompanionPresence.Listening -> activity.getString(R.string.companion_listening,
                     ((Duration.between(now, presence.attachment.expiresAt).seconds + 59) / 60).coerceAtLeast(1))
@@ -1275,9 +1437,11 @@ class CompanionBrowser private constructor(
             }
             else -> activity.getString(R.string.companion_unavailable)
         }
-        val canReopen = page?.let { thread?.pendingLaunches?.get(it)?.expiresAt }?.let { it > now } == true
-        panel.state(label, presence is CompanionPresence.Listening, refusal == null, host.transport != null,
-            access.captureRefusal(page) == null, canReopen)
+        val canReopen = !localDrafts.handOff && page?.let { thread?.pendingLaunches?.get(it)?.expiresAt }?.let { it > now } == true
+        panel.state(label, !localDrafts.handOff && presence is CompanionPresence.Listening, refusal == null, host.transport != null,
+            access.captureRefusal(page) == null, canReopen, canKeep = !localDrafts.handOff,
+            canStop = presence is CompanionPresence.Listening,
+            unavailable = askUnavailable(refusal))
     }
 
     private fun dismissKeyboard() {

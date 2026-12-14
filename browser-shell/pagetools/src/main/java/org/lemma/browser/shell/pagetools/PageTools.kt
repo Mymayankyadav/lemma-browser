@@ -11,13 +11,19 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.TextView
 import mozilla.components.concept.engine.manifest.WebAppManifest
 import org.json.JSONObject
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.features.BrowserDownloads
 import org.lemma.browser.shell.settings.BrowserSettingsHost
 import org.lemma.browser.shell.settings.BrowserSettingsLink
@@ -57,7 +63,14 @@ internal class PageTools(
     private var reader: ReaderWindow? = null
     private var dialog: Dialog? = null
 
-    private val translateButton = activity.toolButton(R.string.page_translate) { onTranslate() }
+    // The platform tool button (B43: built directly, so the v12 look can be put on and taken off again).
+    private val translateButton = Button(activity).apply {
+        setText(R.string.page_translate)
+        isAllCaps = false
+        minHeight = activity.dp(48)
+        minWidth = activity.dp(48)
+        setOnClickListener { onTranslate() }
+    }
     private val translateMessage = TextView(activity).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
@@ -68,16 +81,20 @@ internal class PageTools(
         minimumHeight = activity.dp(48)
         setOnClickListener { selected?.let(::showTranslationOptions) }
     }
+    private val translateRow = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(translateButton, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(translationOptions, WRAP_CONTENT, WRAP_CONTENT)
+    }
     val translateBar = activity.toolColumn().apply {
         id = R.id.page_translation_bar
         visibility = View.GONE
         addView(translateMessage)
-        addView(LinearLayout(activity).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(translateButton, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(translationOptions, WRAP_CONTENT, WRAP_CONTENT)
-        })
+        addView(translateRow)
     }
+    private val translateLook = V12TranslateLook(activity, translateBar, translateRow, translateMessage, translateButton,
+        translationOptions)
+    private var popover: PopupWindow? = null
     val readerIcon = ImageButton(activity).apply {
         id = R.id.page_reader_button
         setImageResource(R.drawable.page_tool_reader)
@@ -172,6 +189,7 @@ internal class PageTools(
         !activity.isDestroyed && chromeVisible && selected === document && document.session.isOpen
 
     private fun refresh() {
+        translateLook.apply(activity.toolV12())
         val page = available()
         applyZoom(selected)
         readerIcon.visibility = if (page?.source?.available == true && settings.suggestReader) View.VISIBLE else View.GONE
@@ -204,11 +222,14 @@ internal class PageTools(
 
     private fun showTranslationOptions(page: Document) {
         if (!isCurrent(page) || page.translation.pair == null) return
+        val v12 = activity.toolV12()
+        val palette = V12Tokens.palette(activity)
         val content = activity.toolColumn()
         val always = CheckBox(activity).apply {
             setText(R.string.page_translate_always)
             minHeight = activity.dp(48)
             isChecked = page.translation.always
+            if (v12) v12CheckRow(palette)
         }
         content.addView(always)
         always.setOnCheckedChangeListener { _, enabled -> if (isCurrent(page)) page.translation.setAlways(enabled) }
@@ -216,6 +237,7 @@ internal class PageTools(
             setText(R.string.page_translate_never_site)
             minHeight = activity.dp(48)
             isChecked = page.translation.never
+            if (v12) v12CheckRow(palette)
             setOnCheckedChangeListener { _, enabled ->
                 if (isCurrent(page)) {
                     if (enabled) explicitOffer = null
@@ -223,7 +245,14 @@ internal class PageTools(
                 }
             }
         })
-        show(activity.toolDialog(privateMode, R.string.page_translate_options, content))
+        if (!v12) return show(activity.toolDialog(privateMode, R.string.page_translate_options, content))
+        // B43: frame v9-b09: the choices as a popover under the bar's options button, with where translation runs.
+        content.addView(v12TranslationNote(activity, palette))
+        if (privateMode) return show(activity.toolDialog(privateMode, R.string.page_translate_options, content))
+        popover?.dismiss()
+        popover = v12Popover(activity, palette, content, translationOptions).also { next ->
+            next.setOnDismissListener { if (popover === next) popover = null }
+        }
     }
 
     private fun openReader(page: Document, listen: Boolean) {
@@ -254,13 +283,22 @@ internal class PageTools(
 
     private fun showZoom(page: Document) {
         val url = page.url ?: return
+        val v12 = activity.toolV12()
+        val palette = V12Tokens.palette(activity)
         val content = activity.toolColumn()
         val percent = TextView(activity).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            if (v12) {
+                v12Text(palette.text, V12Sheet.ROW_TITLE_SP, 600)
+                gravity = Gravity.CENTER
+            }
         }
         var current = settings.zoom.at(url)
-        val minus = activity.toolButton(R.string.page_zoom_out) {}
-        val plus = activity.toolButton(R.string.page_zoom_in) {}
+        // B43: with the v12 look, zoom out and in are the frames' 44 round sunken steppers around the percentage.
+        val minus = if (v12) v12Stepper(activity, palette, V12Icon.MINUS, R.string.page_zoom_out)
+            else activity.toolButton(R.string.page_zoom_out) {}
+        val plus = if (v12) v12Stepper(activity, palette, V12Icon.PLUS, R.string.page_zoom_in)
+            else activity.toolButton(R.string.page_zoom_in) {}
         fun render() {
             percent.text = activity.getString(R.string.page_zoom_percent, current)
             minus.isEnabled = current > SiteZoom.MIN
@@ -275,9 +313,19 @@ internal class PageTools(
         }
         minus.setOnClickListener { set(current - SiteZoom.STEP) }
         plus.setOnClickListener { set(current + SiteZoom.STEP) }
-        content.addView(percent)
-        content.addView(minus)
-        content.addView(plus)
+        if (v12) {
+            content.addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPaddingRelative(activity.dp(V12Sheet.INSET), activity.dp(4), activity.dp(V12Sheet.INSET), activity.dp(4))
+                addView(minus, LinearLayout.LayoutParams(activity.dp(V12Sheet.SLOT), activity.dp(V12Sheet.SLOT)))
+                addView(percent, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(plus, LinearLayout.LayoutParams(activity.dp(V12Sheet.SLOT), activity.dp(V12Sheet.SLOT)))
+            })
+        } else {
+            content.addView(percent)
+            content.addView(minus)
+            content.addView(plus)
+        }
         content.addView(activity.toolButton(R.string.page_zoom_reset) { set(100) })
         render()
         show(activity.toolDialog(privateMode, R.string.page_zoom, content))
@@ -393,8 +441,10 @@ internal class PageTools(
 
     private fun dismissDocumentTools() {
         dialog?.dismiss()
+        popover?.dismiss()
         reader?.close()
         dialog = null
+        popover = null
     }
 
     override fun close() {

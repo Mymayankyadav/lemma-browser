@@ -13,6 +13,7 @@ import org.lemma.browser.agent.CompanionOutline
 import org.lemma.browser.agent.CompanionPaintWitness
 import org.lemma.browser.agent.CompanionPixels
 import org.lemma.browser.agent.CompanionRect
+import org.lemma.browser.core.RetiredPageMapPorts
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -51,7 +52,9 @@ internal class CompanionGecko(
     init {
         require(!session.settings.usePrivateMode)
         extensionFor(session).accept({ installed ->
-            if (!closed && installed != null) {
+            if (installed != null && !session.isOpen) {
+                RetiredPageMapPorts.drain(session, installed)
+            } else if (!closed && installed != null) {
                 extension = installed
                 session.webExtensionController.setMessageDelegate(installed, this, NATIVE_APP)
             }
@@ -60,11 +63,18 @@ internal class CompanionGecko(
 
     override fun onConnect(port: WebExtension.Port) {
         val sender = port.sender
-        if (closed || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
+        if (closed || !session.isOpen || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || !sender.isTopLevel ||
             webUri(sender.url.orEmpty()) == null || session.settings.usePrivateMode
-        ) return
-        retire()
+        ) {
+            port.disconnect()
+            return
+        }
+        retire(closePeer = true)
+        if (closed || !session.isOpen) {
+            port.disconnect()
+            return
+        }
         this.port = port
         port.setDelegate(this)
     }
@@ -74,7 +84,17 @@ internal class CompanionGecko(
     }
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
-        if (this.port !== port || message !is String || message.length > 140_000) return
+        if (this.port !== port || message !is String) return
+        if (message.length > MAX_PORT_MESSAGE) {
+            // B45: a reply too large to read used to be dropped and then timed out ("Could not prepare this attachment").
+            // Fail its own request at once with the reason, so the owner is told this page is too large to share whole.
+            val requestKey = Regex("\"request\"\\s*:\\s*(\\d+)")
+            val id = (requestKey.find(message.take(512)) ?: requestKey.find(message.takeLast(512)))?.groupValues?.get(1)?.toIntOrNull()
+            val active = id?.let(pending::remove) ?: return
+            handler.removeCallbacks(active.timeout)
+            active.future.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE, STAGE_TOO_LARGE))
+            return
+        }
         val packet = runCatching { JSONObject(message) }.getOrNull() ?: return
         if (packet.optString("event") == "drawing-invalidated") {
             drawingPage.invalidate()
@@ -102,15 +122,15 @@ internal class CompanionGecko(
         access.refusal(tab, session.settings.usePrivateMode)?.let {
             return unavailable(it)
         }
-        val active = port ?: return unavailable()
+        val active = port ?: return unavailable(stage = STAGE_NOT_READY)
         val address = webUri(tab.address)?.toASCIIString() ?: return unavailable()
         val id = ++nextRequest
         val future = CompletableFuture<Any>()
         val timeout = Runnable {
-            pending.remove(id)?.future?.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE))
+            pending.remove(id)?.future?.completeExceptionally(CaptureRefused(CaptureRefusal.UNAVAILABLE, STAGE_TIMEOUT))
         }
         pending[id] = Pending(tab, operation, future, timeout)
-        handler.postDelayed(timeout, 3_200)
+        handler.postDelayed(timeout, requestTimeoutMs(operation))
         try {
             active.postMessage(JSONObject().put("request", id).put("operation", operation)
                 .put("options", options.put("address", address)))
@@ -163,7 +183,10 @@ internal class CompanionGecko(
     ): CompletableFuture<CaptureDraft> = when (request) {
         is CaptureRequest.Selection -> objectReply(tab, "selection", JSONObject()
             .put("text", request.raw?.limitCharacters(SELECTION_LIMIT + 1))).thenApply { reply ->
-            val text = selectionText(reply.getString("text"))
+            // B45: an empty selection is "nothing selected", not a chip with no text.
+            val picked = reply.getString("text").takeIf { it.isNotBlank() }
+                ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE, "selection")
+            val text = selectionText(picked)
             val heading = reply.optString("heading").takeIf(String::isNotBlank)?.let {
                 CompanionOutline.render(listOf(CompanionOutline.Node.Element("p", listOf(CompanionOutline.Node.Text(it)))))
             }
@@ -353,8 +376,10 @@ internal class CompanionGecko(
         return future
     }
 
-    private fun retire() {
+    private fun retire(closePeer: Boolean = false) {
+        val previous = port
         port = null
+        if (closePeer && previous != null) runCatching { previous.postMessage(JSONObject().put("type", "close-port")) }
         drawingPage.retireDocument()
         val retired = pending.values.toList()
         pending.clear()
@@ -365,9 +390,16 @@ internal class CompanionGecko(
     }
 
     override fun close() {
+        if (closed) return
         closed = true
-        retire()
-        extension?.let { session.webExtensionController.setMessageDelegate(it, null, NATIVE_APP) }
+        retire(closePeer = true)
+        extension?.let { installed ->
+            val controller = session.webExtensionController
+            if (controller.getMessageDelegate(installed, NATIVE_APP) === this) {
+                controller.setMessageDelegate(installed, null, NATIVE_APP)
+            }
+            RetiredPageMapPorts.drain(session, installed)
+        }
         extension = null
     }
 
@@ -424,7 +456,7 @@ internal class CompanionGecko(
             else -> null
         }
 
-        private fun <T> unavailable(reason: CaptureRefusal = CaptureRefusal.UNAVAILABLE): CompletableFuture<T> =
-            CompletableFuture<T>().apply { completeExceptionally(CaptureRefused(reason)) }
+        private fun <T> unavailable(reason: CaptureRefusal = CaptureRefusal.UNAVAILABLE, stage: String? = null): CompletableFuture<T> =
+            CompletableFuture<T>().apply { completeExceptionally(CaptureRefused(reason, stage)) }
     }
 }

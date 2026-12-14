@@ -13,6 +13,9 @@ internal class TabInlineVideo private constructor(
     private val extension: WebExtension,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     private val frames = mutableMapOf<WebExtension.Port, State>()
+
+    /** B44 (#86): the owning page waits on this before it closes the session. */
+    var drain: PortDrain<WebExtension.Port>? = null
     private var closed = false
 
     val playing get() = frames.containsValue(State.PLAYING)
@@ -30,6 +33,7 @@ internal class TabInlineVideo private constructor(
             return
         }
         frames[port] = State.NONE
+        drain?.track(port)
         port.setDelegate(this)
         send(port, "observe")
     }
@@ -45,6 +49,7 @@ internal class TabInlineVideo private constructor(
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
+        drain?.gone(port)
         frames.remove(port)
     }
 

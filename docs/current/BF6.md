@@ -6,7 +6,9 @@ B34 adds the Companion's Live and Hand-off modes. B35 connects drawing attachmen
 
 Agent: `chat-325337#82g0`.
 
-The source for this round is `eb1ef3276fbc06c3a7884fda0a569fd557403444`, which already contains BF5's main merge. Every existing test and fixture is preserved byte for byte. No deadline, assertion, filter implementation, workflow, dependency or protected path changed.
+Verification checkpoint: **all six selected device cases passed on the resource-cleanup head**. The full-run crash prompted a deeper BF6 lifetime audit and fixes for retained sessions, observers and polling. The final integration below brings in current main and requires an unfiltered run before Ready; the PR records that run's exact head and final outcome.
+
+The source for this round is `eb1ef3276fbc06c3a7884fda0a569fd557403444`, which already contains BF5's main merge. The corrective commits through `54e270f06bb8d945e28b23fd7dcaa06d044d4353` preserve every existing test and fixture byte for byte. The subsequent merge of current main imports BB48's existing fixture-isolation changes and Control's workflow unchanged; conflict resolution preserves both branches' test methods, assertions and deadlines. The three named B18/B35/B39 method bodies remain byte-identical to the source. Three additive regression methods join the ordinary suite without removing or reordering existing classes.
 
 The [attempt-2 instrumentation log](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48497275667/job/148985027429) and archived XML distinguish the three reported failures. The browser-core APK completed eight cases successfully. The sample expected 211 cases and recorded 110 before the emulator process segfaulted; its runner reported 109 completed cases plus the interrupted B39 case. B18 and B35 have assertion traces, while B39 has an empty failure element. The [APK budget job](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48497275667/job/148985028053) passed.
 
@@ -24,7 +26,64 @@ Two independent code reviews of the follow-up found no blocking issue. They chec
 
 Local checks passed: the wrapper checksum; 21 gate and merge-bot cases; seven mini boundary/download cases; 24 Watch transport/guard cases; seven SQLite Library cases; 12 Java Library cases; and the production fixture-server contract. The canonical unit-lint command was attempted but could not download the pinned Gradle 8.13 distribution. This environment has no Android SDK, KVM or usable Chromium binary, so Android builds, JVM Gradle suites and device verification depend on CI.
 
-Nothing left to implement for the three reported cases. The unfiltered full run remains the final verification gate. Its exact head and result are recorded under Current verification on [PR #50](https://github.com/Mymayankyadav/lemma-browser/pull/50). Ready requires that full run to finish green on the current head; no code or test change is bundled with this verification note.
+### Resource lifetime fixes after the full-run crash
+
+BF6 installs the shared page-map extension in ordinary Personal browsers, which exposes both native channels on more pages than the earlier agent-only installation. In pinned GeckoView 145, an unclaimed native message is kept in the runtime's pending map with a strong session key. Session close destroys its native window but does not remove that key or the Java delegates referencing the page, GeckoView and Activity. Consequently the process-wide runtime can keep retired view hierarchies reachable across otherwise correctly closed fixtures. This establishes object retention; the archived SIGSEGV has no native stack proving which retained resource caused the host fault.
+
+- `BrowserPage` still releases its session synchronously after all popup handoffs finish. It then lists already-installed extensions and holds only a weak reference to the retired session during that asynchronous read. `RetiredPageMapPorts` supplies a stateless rejector for missing `lemma.page_map` and `lemma.companion` recipients. It preserves real delegates, ignores private/open/reopened sessions, and leaves the rejector available for late events. It never installs an extension or dispatches page actions. A late Companion installation can settle the same retired session.
+- `CompanionGecko` now disconnects a fresh rejected port and closes previously accepted/replaced ports through the established peer-close protocol. It checks session liveness after callbacks, clears only a delegate it still owns, and preserves bounded reconnect for a later owner of a still-live document. Companion JavaScript initializes only for page-map clients that actually expose the Companion protocol; the existing PageMapper/SecureFill connection remains unconditional and unchanged.
+- Companion polling now starts, reschedules and cancels on one Handler. Detachment no longer leaves a second chain queued on the window Handler.
+- B35 retains the exact window observer that accepted its pre-draw listener and removes that registration when it closes. A detached viewport's new floating observer cannot remove a listener from the old window. Initially detached construction and late attachment retain the closed-owner checks.
+
+The new `Bf6WindowCleanupTest` has three deterministic device regressions. `testClosedPersonalPagesReleasePendingGeckoPorts` witnesses both actual Gecko queue keys for two independent Personal pages, requires synchronous native session close, then requires both retired key sets to disappear. `testCompanionDetachCancelsItsNextPoll` checks both real Handler queues across detach/reattach. `testRetiredMarksStopObservingTheOriginalWindow` dispatches a draw on the original live window after disposing the same production registration used by B35. The full sample suite now contains the original 211 cases plus these three additions; browser-core retains its eight cases. Arbitrary externally constructed raw GeckoSessions are outside the BrowserPage retirement hook; no fixture teardown was changed to hide that distinction.
+
+Two independent reviews found no remaining blocking finding. The unchanged SecureFill reconnect/native-autofill tests passed 19/19, and the unchanged Watch transport/guard tests passed 24/24. JavaScript syntax and whitespace checks passed. The existing Chromium-backed Companion suite cannot start locally because the Chromium executable is absent. Android compilation and the new real-runtime regressions remain CI gates.
+
+### Verified cleanup and current main integration
+
+The [six-case API 35 run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48530560100/job/149098262824) passed on `54e270f06bb8d945e28b23fd7dcaa06d044d4353`, attempt 1. Artifact `16399811728` confirms the exact source and **six tests, zero failures, zero errors and zero skipped cases**:
+
+| Device case | Result |
+| --- | --- |
+| Original B18 fullscreen-answer case | Passed, 10.434 seconds |
+| Original B35 drawn-capture/redaction case | Passed, 33.462 seconds |
+| Original B39 mini download/picker/Library case | Passed, 15.034 seconds |
+| Closed Personal sessions release both pending Gecko channels | Passed, 3.195 seconds |
+| Companion detachment cancels polling on both handlers | Passed, 1.552 seconds |
+| Retired marks stop receiving the original window's draw callbacks | Passed, 1.144 seconds |
+
+The fixture server, sample and instrumentation APK compiled successfully. The archived runtime log contains no leaked-window exception, closed-session delegate exception, app fatal or native crash during this check. The emulator received a normal shutdown request. Generic ColorBuffer/texture warnings still appeared, so their presence alone remains insufficient evidence of the earlier crash's cause.
+
+While this check ran, main advanced to `3630e115e5d99501afcb761ca4cd8a9dca8b91e9`, incorporating BB48 and Control's crash diagnostics. The final merge retains BB48's synchronous foreground-scan cache, destruction-before-reset fixture cleanup, seeded authentication-page regression and shared empty-window intent. It also preserves BF6's catalogue-readiness check and all Companion/drawing cases. The protected workflow and CI paths match main exactly; BF6 contributes no workflow change.
+
+Both branches had independently used page-map version 1.18 for different assets. The combined extension uses 1.19 so an installed profile receives the updated bridge and scan code. The new cleanup class now inherits the same `GuardedBrowserFixtureTest` deadline and diagnostic runner as the existing suite. Its three method bodies and ten-second condition waits are unchanged from the passing selected run. The full sample count is 214, with eight browser-core cases.
+
+Two independent reviewers checked the resolved merge, target-method byte identity, full method sets, registration order, protected paths and member ancestry. On the integrated tree, all 19 SecureFill reconnect/native-autofill cases and all 24 Watch transport/guard cases passed without skips. JavaScript syntax and whitespace checks passed. The existing production Watch manifest and its exact version test remain unchanged.
+
+### Completed full run and browser-root restoration
+
+The [first full run of the lifetime repair](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48534705310/job/149110973576) checked out `cd94e0c8dc7fe58b8f748bad574ae83054fd05c7` with an empty selector, attempt 1. It completed all **214 sample and eight core cases**. Artifact `16403510040` records core 8/8 and sample 213 passes, one failure, zero errors and zero skipped cases. B18, B35, B39's download, both earlier B39 interruption points and all three cleanup regressions passed. The emulator shut down normally after the suite; this run contains no native SIGSEGV or leaked-window exception. Its [arm64 APK](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48534705310/job/149110973676) passed at 220,239,150 bytes against a 238,261,788-byte limit.
+
+The only failure was `B32FixtureTest#testB32DetachedShellDoesNotApproveLocation`. Its first application stack frame is the restoration in `B32BrowserFixture.kt:269`. BF6 exposes the same browser tray through `MainActivity.tray` while mounting its owning Companion container. Replacing Activity content detaches that container from the window, but the tray still belongs to it. Restoring the tray directly therefore asks Android to add a child which already has a parent.
+
+The production repair normalizes both `setContentView(View)` overloads when given this Activity's exact tray still parented by its exact Companion. Android receives the existing wrapper, preserving the browser session, Companion state and caller-supplied layout parameters. Uninitialized fixture windows and unrelated views retain their ordinary handling. No test, assertion, deadline or permission policy changes. Two independent reviewers checked this narrow ownership condition and the unchanged detached-permission scenario.
+
+Because the failure arose in a `finally` block, the earlier permission assertions must also be confirmed by the unchanged B32 case on the corrected head. The next selected check includes it alongside the original three cases and the cleanup regression class, followed by an unfiltered run on the final head. No unchanged-head retry was requested, and Ready remains blocked until the full run is green.
+
+### First full run after the assertion fixes
+
+The [unfiltered full run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48518363817/job/149055277977) checked out `2a21bdc516323e3fbed4105320e6782973b60e9d` with an empty test filter and failed on attempt 1. Browser-core passed all eight cases. The sample completed 106 passing cases, including B18 in 4.548 seconds and B35 in 26.820 seconds, before the emulator disappeared. Its XML has 107 entries: 106 passes and an empty failure for `testB39MiniBrowserRequestsNoOverlayPermission`, with zero errors and skips. The runner reported 211 expected cases and 106 completed results. It did not reach B39's download case.
+
+At 15:40:06 IST on 10 December 2026 (10:10:06 UTC in the log), the shell reported `Segmentation fault (core dumped)` for host emulator PID 4063, followed by ADB device loss. The emulator was version 37.3.10.0, build 16970787, using gfxstream and SwiftShader. Artifact `16393286015` retains the device XML and emulator log. Neither that artifact nor the original interrupted run archives a native backtrace, guest logcat, OOM report or resource trend that identifies the underlying native fault.
+
+The repeated missing-ColorBuffer and invalid-texture messages do not establish the crash's cause. The [completed BF5 run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48466362394) and [completed earlier BF6 run](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48406828235) used the same emulator version and launch configuration, logged the same warnings and shut down normally. The completed runs logged 228 and 159 warning pairs; the interrupted runs logged 148 and 166. Those warnings alone cannot distinguish the underlying fault.
+
+The newly interrupted B39 case only queries installed manifest permissions. The initial audit confirmed that Activity/Companion shutdown, mini hand-back, native session close and bitmap recycling were called. The subsequent audit above found that normal teardown still left references in Gecko's runtime queue and a live window observer; the cleanup call sites alone had not established release of those roots.
+
+The [arm64 APK job](https://github.com/Mymayankyadav/lemma-browser/actions/runs/48518363817/job/149055278220) passed on the same head: 220,238,926 bytes against a 238,261,788-byte budget. The 71 local host checks and fixture-server contract also passed again on that exact head, using a fresh checkout after the local executor reset.
+
+**Final gate:** the original three cases and the three cleanup regressions passed together. Remove the selection line and run the complete device suite and APK budget on the integrated head. Ready requires that full run to finish green on that exact head. BF6 contributes no changes to `.github/**`, `ci/**` or `scripts/ci/**`; the merge inherits those paths exactly from main. No unchanged-head retry, skipped or reordered existing test, weakened assertion, longer deadline or emulator-setting workaround is part of this repair. [PR #50](https://github.com/Mymayankyadav/lemma-browser/pull/50) carries the final exact-head run and outcome.
+
 
 ## Integration with BF5
 

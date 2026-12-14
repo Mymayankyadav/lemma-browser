@@ -34,6 +34,8 @@ import org.lemma.browser.agent.watch.ViewStepResult
 import org.lemma.browser.agent.watch.ViewStepWire
 import org.lemma.browser.agent.watch.WatchSession
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.v12AlertSheet
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.companion.CompanionDrawingHost
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.PanZoomController
@@ -60,7 +62,7 @@ class B35PageTools(
     private val session = requireNotNull(gecko.session)
     private val main = Handler(Looper.getMainLooper())
     private var drawing: DrawOverlay? = null
-    private var details: AlertDialog? = null
+    private var details: android.app.Dialog? = null
     private var stoppedAttach: String? = null
     private var closed = false
     private var captureRevision = 0L
@@ -90,8 +92,11 @@ class B35PageTools(
         refresh()
         true
     }
+    private var drawRegistration: AutoCloseable? = null
     private val detach = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewAttachedToWindow(v: View) {
+            if (!closed && drawRegistration == null) drawRegistration = viewport.observePageDraws(preDraw)
+        }
         override fun onViewDetachedFromWindow(v: View) {
             main.post { close() }
         }
@@ -105,8 +110,8 @@ class B35PageTools(
         viewport.addView(marks, viewport.indexOfChild(gecko) + 1, pageOverlayLayout())
         chipRail.addView(clearChip)
         (chipRail as? MarksRail)?.bindChip?.invoke(clearChip, viewport.parent as? FrameLayout)
-        viewport.viewTreeObserver.addOnPreDrawListener(preDraw)
         gecko.addOnAttachStateChangeListener(detach)
+        if (gecko.isAttachedToWindow) detach.onViewAttachedToWindow(gecko)
     }
 
     fun beginDrawing(): ViewStepResult {
@@ -127,6 +132,9 @@ class B35PageTools(
             gestureEnded = { active -> queueCapture(active, captureRevision, attempts = 25) },
             cancel = ::cancelDrawing,
             ask = ::finishDrawing,
+            liveViewport = ::liveDrawingViewport,
+            awaitFrame = { drawing?.let { restartCapture(it) } },
+            retry = { drawing?.let { restartCapture(it) } },
         )
         drawing = overlay
         geckoAccessibility = gecko.importantForAccessibility
@@ -226,12 +234,27 @@ class B35PageTools(
         captureRetry = null
     }
 
+    /** B45: the viewport of the page the owner sees, once the page is read and laid out under the overlay. */
+    private fun liveDrawingViewport(): PageBox? {
+        if (closed || !usable()) return null
+        val page = companion.pageState().page?.viewport ?: return null
+        return page.takeIf { matchesSurface(it) }
+    }
+
+    /** B45: capture again (Ask tapped before the frame was there, or Try again after it failed). */
+    private fun restartCapture(overlay: DrawOverlay) {
+        if (drawing !== overlay || closed) return
+        retireCapture()
+        captureDrawing(overlay, captureRevision, attempts = 25)
+    }
+
     private fun queueCapture(overlay: DrawOverlay, revision: Long, attempts: Int) {
         if (drawing !== overlay || revision != captureRevision || closed) return
         captureRetry?.let(main::removeCallbacks)
         if (attempts == 0) {
+            // B45: the strokes stay and the toolbar says why; it no longer closes the drawing or waits without a word.
             notify(R.string.b35_capture_unavailable)
-            cancelDrawing()
+            overlay.captureFailed()
             return
         }
         val retry = Runnable {
@@ -254,7 +277,11 @@ class B35PageTools(
         if (page == null || !usable() ||
             surface != PageBox(0.0, 0.0, gecko.width.toDouble(), gecko.height.toDouble()) ||
             !matchesSurface(page.viewport)) {
-            if (attempts == 0) waitingForGeometry = true else queueCapture(overlay, revision, attempts)
+            overlay.waiting(drawWait(pageRead = page != null, surfaceMatches = page != null && usable() && matchesSurface(page.viewport)))
+            if (attempts == 0) {
+                waitingForGeometry = true
+                overlay.captureFailed()
+            } else queueCapture(overlay, revision, attempts)
             return
         }
         val documentId = page.documentId
@@ -378,13 +405,22 @@ class B35PageTools(
     private fun showDetails(mark: PageMark) {
         if (!usable() || details != null) return
         val text = mark.label ?: mark.number?.toString()
-        val dialog = AlertDialog.Builder(activity).setTitle(R.string.b35_mark_details)
-            .setMessage(text).setNegativeButton(android.R.string.ok, null)
-        if (text != null) dialog.setPositiveButton(R.string.b35_copy) { _, _ ->
-            val clipboard = activity.getSystemService(ClipboardManager::class.java)
-            clipboard?.setPrimaryClip(ClipData.newPlainText(activity.getString(R.string.b35_mark_details), text))
+        val copy: () -> Unit = {
+            activity.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText(activity.getString(R.string.b35_mark_details), text))
         }
-        details = dialog.create().apply {
+        // B45: the v12 look shows what Claude marked in a v12 sheet.
+        val shown: android.app.Dialog = if (BrowserChromePreferences(activity).v12Look) {
+            v12AlertSheet(activity, activity.getString(R.string.b35_mark_details), message = text,
+                positive = text?.let { activity.getString(R.string.b35_copy) to copy },
+                negative = activity.getString(android.R.string.ok))
+        } else {
+            val dialog = AlertDialog.Builder(activity).setTitle(R.string.b35_mark_details)
+                .setMessage(text).setNegativeButton(android.R.string.ok, null)
+            if (text != null) dialog.setPositiveButton(R.string.b35_copy) { _, _ -> copy() }
+            dialog.create()
+        }
+        details = shown.apply {
             setOnDismissListener {
                 details = null
                 refresh()
@@ -404,10 +440,17 @@ class B35PageTools(
         closed = true
         onNavigation()
         gecko.removeOnAttachStateChangeListener(detach)
-        val observer = viewport.viewTreeObserver
-        if (observer.isAlive) observer.removeOnPreDrawListener(preDraw)
+        drawRegistration?.close()
+        drawRegistration = null
         viewport.removeView(marks)
         (clearChip.parent as? ViewGroup)?.removeView(clearChip)
         (chipRail as? MarksRail)?.bindChip?.invoke(null, null)
     }
+}
+
+/** A detached viewport acquires a different observer while its old window can still draw. */
+internal fun View.observePageDraws(listener: ViewTreeObserver.OnPreDrawListener): AutoCloseable {
+    val window = viewTreeObserver
+    window.addOnPreDrawListener(listener)
+    return AutoCloseable { if (window.isAlive) window.removeOnPreDrawListener(listener) }
 }

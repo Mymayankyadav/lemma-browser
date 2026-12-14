@@ -34,9 +34,7 @@ public final class B28FixtureTest extends GuardedBrowserFixtureTest {
                 instrumentation.waitForIdleSync();
             });
         } finally {
-            instrumentation.runOnMainSync(activity::finish);
-            instrumentation.waitForIdleSync();
-            PersonalTabsFixture.reset(context);
+            PersonalTabsFixture.finishAndReset(instrumentation, activity);
         }
     }
 

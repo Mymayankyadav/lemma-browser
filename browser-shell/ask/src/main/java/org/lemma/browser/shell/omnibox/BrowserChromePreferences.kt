@@ -47,6 +47,15 @@ class BrowserChromePreferences internal constructor(private val store: SharedPre
             store.edit().putString(KEY_CUSTOM_SEARCH_URL, template).apply()
         }
 
+    /**
+     * B42 · draw the v12 browser chrome (lemma-control assets-v12 spec). The host sets it from the app's own look
+     * (Beta testing turns on the v12 look in the app); it defaults to off, and with it off the toolbar keeps its
+     * earlier look.
+     */
+    var v12Look: Boolean
+        get() = store.getBoolean(KEY_V12_LOOK, false)
+        set(enabled) { store.edit().putBoolean(KEY_V12_LOOK, enabled).apply() }
+
     fun searchTerms(address: String): String? = searchEngine.searchTerms(address, customSearchUrl)
 
     internal fun searchAddress(query: String): String? = searchEngine.searchAddress(query, customSearchUrl)
@@ -64,7 +73,7 @@ class BrowserChromePreferences internal constructor(private val store: SharedPre
     internal fun observeChromeChanges(onChanged: () -> Unit): AutoCloseable {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == KEY_ADDRESS_BAR_POSITION || key == KEY_TOOLBAR_SHORTCUT || key == KEY_SEARCH_ENGINE ||
-                key == KEY_CUSTOM_SEARCH_URL
+                key == KEY_CUSTOM_SEARCH_URL || key == KEY_V12_LOOK
             ) onChanged()
         }
         store.registerOnSharedPreferenceChangeListener(listener)
@@ -78,5 +87,6 @@ class BrowserChromePreferences internal constructor(private val store: SharedPre
         const val KEY_SEARCH_SUGGESTIONS = "search_suggestions"
         const val KEY_SEARCH_ENGINE = "search_engine"
         const val KEY_CUSTOM_SEARCH_URL = "custom_search_url"
+        const val KEY_V12_LOOK = "v12_look"
     }
 }

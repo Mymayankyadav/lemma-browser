@@ -6,6 +6,12 @@ import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.ripple
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12GroupHeading
+import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12Text
 
 internal class ClearBrowsingDataScreen(
     activity: Activity,
@@ -20,6 +26,7 @@ internal class ClearBrowsingDataScreen(
     private val delete = ui.libraryButton(ui.getString(R.string.library_delete_data), ::confirmDeletion)
 
     override fun shown() {
+        if (v12) return v12Shown()
         body.addView(ScrollView(ui).apply {
             addView(LinearLayout(ui).apply {
                 orientation = LinearLayout.VERTICAL
@@ -29,6 +36,41 @@ internal class ClearBrowsingDataScreen(
                 addView(ui.libraryDivider())
                 addView(checkboxes)
                 addView(delete)
+            })
+        })
+        render()
+    }
+
+    /**
+     * B43 VP04: frame v9-b12-delete-data's content in the v12 look (the kit keeps it a screen under History):
+     * the time range as an outlined control under its heading, the data kinds as accent check rows, and Delete as
+     * the accent button.
+     */
+    private fun v12Shown() {
+        rangeControl.v12Button(palette, V12ButtonKind.OUTLINED)
+        delete.v12Button(palette, V12ButtonKind.PRIMARY)
+        val inset = ui.dp(16)
+        body.addView(ScrollView(ui).apply {
+            addView(LinearLayout(ui).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, ui.dp(12), 0, ui.dp(16))
+                addView(v12GroupHeading(ui, palette, ui.getString(R.string.library_time_range)).apply {
+                    setPaddingRelative(inset, 0, inset, ui.dp(6))
+                })
+                addView(rangeControl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = inset
+                    marginEnd = inset
+                })
+                addView(v12Hairline(ui, palette), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    maxOf(1, ui.dp(1))).apply { topMargin = ui.dp(12) })
+                addView(checkboxes)
+                addView(delete, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = inset
+                    marginEnd = inset
+                    topMargin = ui.dp(12)
+                })
             })
         })
         render()
@@ -73,13 +115,30 @@ internal class ClearBrowsingDataScreen(
                 setPaddingRelative(ui.dp(4), ui.dp(6), ui.dp(4), ui.dp(6))
                 isEnabled = available && !waiting
                 isChecked = available && type in selected
+                if (v12) {
+                    // Frame `.li` with `.cb`: the box in accent at the start, the kind 15/500, "All time only" muted.
+                    v12Text(palette.text, 15f, 500)
+                    setTextColor(android.content.res.ColorStateList(
+                        arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(palette.tertiary, palette.text)))
+                    buttonTintList = android.content.res.ColorStateList.valueOf(palette.accent)
+                    minimumHeight = ui.dp(52)
+                    setPaddingRelative(ui.dp(12), ui.dp(8), ui.dp(16), ui.dp(8))
+                    background = android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf(palette.ripple), null,
+                        android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE))
+                }
                 setOnCheckedChangeListener { _, checked ->
                     if (checked) selected.add(type) else selected.remove(type)
                     delete.isEnabled = selected.isNotEmpty() && !waiting
                 }
             })
         }
-        if (types.isEmpty()) checkboxes.addView(ui.libraryText(16f, ui.getString(R.string.library_no_matches), secondary = true))
+        if (types.isEmpty()) checkboxes.addView(ui.libraryText(16f, ui.getString(R.string.library_no_matches), secondary = true).apply {
+            if (v12) {
+                v12Text(palette.muted, 15f)
+                setPaddingRelative(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+            }
+        })
         delete.isEnabled = selected.isNotEmpty() && !waiting
     }
 

@@ -58,6 +58,8 @@ import org.lemma.browser.shell.ask.AttachedAskPanel
 import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.lemma.browser.shell.ask.companionEntry
+import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.companion.CompanionHandoff
 import org.lemma.browser.shell.chrome.BrowserError
 import org.lemma.browser.shell.chrome.BrowserFailure
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
@@ -66,6 +68,7 @@ import org.lemma.browser.shell.chrome.ChromeScroll
 import org.lemma.browser.shell.chrome.GeckoChromeSession
 import org.lemma.browser.shell.chrome.NavigationState
 import org.lemma.browser.shell.chrome.ToolbarState
+import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.browserDisplayAddress
 import org.lemma.browser.shell.chrome.browserErrorPage
 import org.lemma.browser.shell.chrome.dp
@@ -266,7 +269,7 @@ class ManualTabView private constructor(
         orientation = VERTICAL
         if (privateLocked) visibility = INVISIBLE
     }
-    private val switcher = TabSwitcher(activity, privateMode, preferences, tabs, SwitcherHost())
+    private val switcher = TabSwitcher(activity, privateMode, preferences, tabs, SwitcherHost()).apply { onBack = { closeSwitcher() } }
     private val undoMessage = style.text("", color = style.snackInk).apply {
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         setPadding(style.dp(14), style.dp(8), style.dp(6), style.dp(8))
@@ -286,6 +289,27 @@ class ManualTabView private constructor(
         isHorizontalScrollBarEnabled = false
         addView(wideTabs)
     }
+    /**
+     * B43: where the rail's destinations go (today, study, calendar, life, progress). The host that can open a workspace
+     * route sets it; without one the rail leaves the browser for the workspace, as Back to workspace does.
+     */
+    var workspaceDestination: ((String) -> Unit)? = null
+
+    /** B44 (#89): the rail's + (Capture) button. The host that has a capture flow sets it; unset, the button does nothing. */
+    var captureRequested: (() -> Unit)? = null
+
+    private val sidebar = V12TabletSidebar(
+        activity,
+        destination = { route -> workspaceDestination?.invoke(route) ?: leaveBrowser() },
+        privateMode = privateMode,
+        privateAvailable = openPrivate != null,
+        switchSpace = { if (!privateLocked && !closed) { if (privateMode) leavePrivate() else openPrivate?.invoke() } },
+        capture = { captureRequested?.invoke() },
+        perform = { id ->
+            val context = attached?.menuContext(MenuTarget.PAGE)
+            if (context != null) menuRegistry.perform(id, context) else if (id == MenuIds.BackToWorkspace) leaveBrowser()
+        },
+    ).apply { visibility = GONE }
     private val findSlot = FrameLayout(activity)
     private var findBar: FindBar? = null
     private var attached: Page? = null
@@ -339,6 +363,7 @@ class ManualTabView private constructor(
             menu = { openMenu() },
             swipeTab = ::swipeTab,
             openTray = { openTabSwitcher() },
+            close = ::leaveBrowser,
         ),
     )
     private val omnibox = OmniboxOverlay(
@@ -359,6 +384,12 @@ class ManualTabView private constructor(
 
     internal fun selectedPersonalSession(tab: SelectedTab): GeckoSession? =
         attached?.session?.takeIf { selectedPersonalTab() == tab && it.isOpen && !it.settings.usePrivateMode }
+
+    /** Stage a new shared-text/photo Hand-off on the UI thread. Only the owner's Send transmits it. */
+    fun openCompanionHandoff(text: String, jpeg: ByteArray): Boolean = CompanionHandoff.open(
+        (parent as? CompanionBrowser)?.takeIf { it.browser === this && !closed }?.handoff,
+        privateMode, text, jpeg,
+    )
 
     /** Lends a rendered Personal tab to the mini host. The full shell retains ownership. */
     fun personalTabForMini(id: String): MiniPersonalTab<GeckoSession>? {
@@ -566,7 +597,11 @@ class ManualTabView private constructor(
             addView(switcher, FrameParams(MATCH_PARENT, MATCH_PARENT))
             addView(omnibox.view, FrameParams(MATCH_PARENT, MATCH_PARENT))
         }
-        addView(panes, LayoutParams(MATCH_PARENT, 0, 1f))
+        addView(LinearLayout(activity).apply {
+            orientation = HORIZONTAL
+            addView(sidebar, LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+            addView(panes, LayoutParams(0, MATCH_PARENT, 1f))
+        }, LayoutParams(MATCH_PARENT, 0, 1f))
         addView(notices, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(undoBar, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             marginStart = style.dp(12)
@@ -618,12 +653,23 @@ class ManualTabView private constructor(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (hasWindowFocus && !closed) pageTools.onHostFocus()
+        if (hasWindowFocus && !closed) {
+            pageTools.onHostFocus()
+            resumeAttachedPage()
+        }
+    }
+
+    /** B45: coming back to the browser re-activates its page and refreshes the tab thumbnails that were taken black. */
+    private fun resumeAttachedPage() {
+        val page = attached ?: return
+        page.reactivate()
+        if (switcherOpen) uiHandler.postDelayed({ if (!closed) capturePreview(attached) }, 500L)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE) attached?.invalidateMenuActions()
+        else if (!closed) resumeAttachedPage()
     }
 
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
@@ -661,7 +707,8 @@ class ManualTabView private constructor(
         wide = if (width > 0) width - paddingLeft - paddingRight > dp(WIDE_DP)
             else resources.configuration.screenWidthDp > WIDE_DP
         val position = effectiveAddressPosition()
-        toolbar.place(position, chromePreferences.toolbarShortcut, wide, tabStrip)
+        toolbar.place(position, chromePreferences.toolbarShortcut, wide, tabStrip, v12 = chromePreferences.v12Look)
+        placeFindSlot(browserChrome, findSlot, toolbar.top, answers?.view ?: toolbar.bottom, chromePreferences.v12Look)
         val slowParams = slowLoad.layoutParams as FrameParams
         val slowGravity = Gravity.CENTER_HORIZONTAL or
             (if (position == AddressBarPosition.TOP) Gravity.TOP else Gravity.BOTTOM)
@@ -670,8 +717,26 @@ class ManualTabView private constructor(
             slowLoad.layoutParams = slowParams
         }
         renderWideTabs(tabs.snapshot)
+        updateSidebar()
         if (fullscreenPage != null || pictureInPicture) updateChrome() else updateToolbar()
     }
+
+    /** B43: the tablet rail and library sidebar of the v12 frames; never with the earlier look, on a phone or in fullscreen. */
+    private fun updateSidebar() {
+        val show = wide && chromePreferences.v12Look && fullscreenPage == null && !pictureInPicture
+        sidebar.visibility = if (show) VISIBLE else GONE
+        if (!show) return
+        val actions = attached?.menuContext(MenuTarget.PAGE)?.let(menuRegistry::actions).orEmpty()
+        val all = if (actions.any { it.id == MenuIds.BackToWorkspace }) actions
+        else actions + MenuAction(MenuIds.BackToWorkspace, MenuGroup.WORKSPACE,
+            resources.getString(R.string.browser_back_to_workspace)) { leaveBrowser() }
+        val ids = all.map(MenuAction::id)
+        if (ids == sidebarIds) return
+        sidebarIds = ids
+        sidebar.setActions(all)
+    }
+
+    private var sidebarIds = emptyList<String>()
 
     private fun effectiveAddressPosition() = if (wide) AddressBarPosition.TOP else chromePreferences.addressBarPosition
 
@@ -872,6 +937,11 @@ class ManualTabView private constructor(
         val covered = switcherOpen || omnibox.isShowing
         browserChrome.importantForAccessibility = if (covered) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         else IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        // B43: the v12 focus bar and band are not under browserChrome; hide them from TalkBack while a layer covers them.
+        for (bar in listOf<View>(toolbar.top, toolbar.bottom)) {
+            bar.importantForAccessibility = if (covered) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            else IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
         browserChrome.importantForAutofill = if (covered || privateMode) IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         else IMPORTANT_FOR_AUTOFILL_AUTO
         if (switcherOpen) {
@@ -1085,6 +1155,7 @@ class ManualTabView private constructor(
                 lastForegroundTabId = page.tabId
             }
             renderPage(page)
+            page.reactivate()
         }
         updateToolbar()
         if (privateMode) onSystemOwnerReady()
@@ -1598,6 +1669,10 @@ class ManualTabView private constructor(
 
     private fun showActions(stamp: PageStamp, context: MenuContext, header: MenuHeader): BrowserMenuSheet? {
         val result = showSheet(header, stamp) ?: return null
+        // B44 (#88): the wide Menu's Copy link tile copies the page address, as the link menu's Copy link does.
+        if (context.target == MenuTarget.PAGE) {
+            result.copyLink = context.url?.takeIf { it.isNotBlank() }?.let { address -> { copyText(address) } }
+        }
         val actions = menuRegistry.actions(context)
         val switchStates = mapOf(
             MenuIds.DesktopSite to (stamp.page.browser?.desktopSite == true),
@@ -1657,17 +1732,17 @@ class ManualTabView private constructor(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(menuDp(activity, 4), menuDp(activity, 4), menuDp(activity, 4), menuDp(activity, 4))
         }
-        actions.forEach { action ->
-            controls.addView(menuButton(activity, action.label) {
-                if (activeSelection === selection && stamp.isCurrent()) {
-                    val performed = menuRegistry.perform(action.id, context)
-                    if (performed && action.id != MenuIds.SelectionSelectAll && activeSelection === selection) {
-                        removeSelectionToolbar(clear = true)
-                    }
+        val perform = { action: MenuAction ->
+            if (activeSelection === selection && stamp.isCurrent()) {
+                val performed = menuRegistry.perform(action.id, context)
+                if (performed && action.id != MenuIds.SelectionSelectAll && activeSelection === selection) {
+                    removeSelectionToolbar(clear = true)
                 }
-            })
+            }
         }
-        toolbar.addView(controls)
+        actions.forEach { action -> controls.addView(menuButton(activity, action.label) { perform(action) }) }
+        // B43: the v12 selection bar of frame v9-b08 when the v12 look is on; the same actions and order of work.
+        toolbar.addView(toolbar.v12SelectionBar(actions, viewport.width - menuDp(activity, 16), perform) ?: controls)
         selectionToolbar = toolbar
         val spacing = menuDp(activity, 8)
         val width = (viewport.width - spacing * 2).coerceAtLeast(1)
@@ -1762,6 +1837,13 @@ class ManualTabView private constructor(
                 addView(save)
                 addView(menuButton(activity, resources.getString(R.string.browser_media_close_controls), ::hideMediaControls))
             })
+            // B43: the v12 look draws these on the inverse card of the frames' snackbars, not on the lilac surface.
+            if (chromePreferences.v12Look) {
+                v12InverseCard()
+                (getChildAt(0) as LinearLayout).let { row ->
+                    for (i in 0 until row.childCount) (row.getChildAt(i) as? TextView)?.v12InverseCell(accent = i == 0)
+                }
+            }
         }
 
         fun refresh() {
@@ -1812,6 +1894,16 @@ class ManualTabView private constructor(
                 hideBookmarkSnackbar()
                 if (stamp.isCurrent()) editBookmark(stamp, saved)
             })
+            // B43: the frames' snackbar: the inverse card, its ink and the accent action.
+            if (chromePreferences.v12Look) {
+                v12InverseCard()
+                (getChildAt(0) as? TextView)?.let { message ->
+                    val colors = V12SelectionBar.colors(V12Sheet.night(activity))
+                    message.setTextColor(colors.text)
+                    message.textSize = V12SelectionBar.TEXT_SP
+                }
+                (getChildAt(1) as? TextView)?.v12InverseCell(accent = true)
+            }
         }
         val inset = menuDp(activity, 12)
         viewport.addView(snackbar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
@@ -2215,6 +2307,7 @@ class ManualTabView private constructor(
         val page = attached
         val address = page?.actionAddress
         val loading = page?.isLoading == true
+        updateSidebar()
         toolbar.render(
             ToolbarState(
                 address = page?.displayAddress,
@@ -2231,6 +2324,7 @@ class ManualTabView private constructor(
                 canReload = page?.canReload == true,
                 loading = loading,
                 progress = page?.loadProgress ?: 0,
+                title = org.lemma.browser.shell.chrome.v12FocusTitle(page?.failure?.let { resources.getString(it.type.title) }, page?.title), failed = page?.failure != null,
             ),
         )
         val showChrome = fullscreenPage == null && !pictureInPicture
@@ -2692,6 +2786,7 @@ class ManualTabView private constructor(
                             return
                         }
                         menuPorts += port
+                        portDrain.track(port)
                         port.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                 if (port !in menuPorts || closed) return
@@ -2708,6 +2803,7 @@ class ManualTabView private constructor(
                                 }
                             }
                             override fun onDisconnect(port: WebExtension.Port) {
+                                portDrain.gone(port)
                                 menuPorts -= port
                                 menuTargets.remove(port)
                                 menuClaims.forget(port)
@@ -2975,6 +3071,10 @@ class ManualTabView private constructor(
         var icon: Bitmap? = null
             private set
         private var iconConnection: TabIconConnection.Reader? = null
+        private var iconHost: TabIconConnection? = null
+
+        /** B44 (#86): every extension port this page holds; the session closes only after they disconnect. */
+        private val portDrain = PortDrain<WebExtension.Port>({ task, delay -> uiHandler.postDelayed(task, delay) })
         private var retainedForUndo = false
 
         fun setRetainedForUndo(retained: Boolean) {
@@ -2985,7 +3085,20 @@ class ManualTabView private constructor(
             if (retained) {
                 cancelOwnerInteraction()
                 (browser?.view as? GeckoView)?.session?.setActive(false)
+            } else {
+                // B45: Undo (or any other end of retention) brings the page back; an inactive session paints nothing.
+                reactivate()
             }
+        }
+
+        /**
+         * B45: the page the owner is looking at must be an active Gecko session. A session left inactive (retained for
+         * Undo) or one whose surface was lost while the app was in the background shows a black area until reload.
+         */
+        fun reactivate() {
+            if (closed || released || retainedForUndo) return
+            val session = (browser?.view as? GeckoView)?.session ?: return
+            if (session.isOpen) session.setActive(true)
         }
 
         fun cancelSiteInteraction() {
@@ -3044,7 +3157,11 @@ class ManualTabView private constructor(
             val session = (browser?.view as? GeckoView)?.session ?: return
             val extension = iconExtension ?: return
             media.bindInlineVideo(session, extension)
-            iconConnection = TabIconConnection.bind(session, extension).observe(faviconCache,
+            media.inlineVideo?.drain = portDrain
+            val host = TabIconConnection.bind(session, extension)
+            host.drain = portDrain
+            iconHost = host
+            iconConnection = host.observe(faviconCache,
                 allowed = { switcherOpen && !closed && !released && !privateLocked && !retainedForUndo },
                 canRead = { document ->
                     !closed && !released && !privateLocked &&
@@ -3280,12 +3397,16 @@ class ManualTabView private constructor(
             tools = null
             iconConnection?.close()
             iconConnection = null
+            iconHost?.retire()
+            iconHost = null
             icon = null
             painted = false
             gecko?.close()
             gecko = null
-            browser?.close()
+            // B44 (#86): the peers were asked to disconnect above; the session closes once they have.
+            val closing = browser
             browser = null
+            if (closing != null) portDrain.closeThen({}) { closing.close() }
         }
 
         override fun onTitle(title: String) {
@@ -3512,7 +3633,7 @@ class ManualTabView private constructor(
     private fun canRenderThumbnails(): Boolean =
         !closed && (!privateMode || (!privateLocked && canRenderPrivateThumbnails()))
 
-    private fun capturePreview(page: Page?) {
+    private fun capturePreview(page: Page?, retries: Int = 2) {
         val id = page?.tabId ?: return
         if (!canRenderThumbnails() || page.released || !page.painted) return
         if (page.navigation.atNativeHome || page.failure != null) return
@@ -3524,6 +3645,10 @@ class ManualTabView private constructor(
                 if (frame != null) {
                     if (!canRenderThumbnails() || page.released || generation != page.previewGeneration) {
                         frame.recycle()
+                    } else if (frame.isUncomposed()) {
+                        // B45: a frame taken before the compositor painted is black; it would stay as the thumbnail.
+                        frame.recycle()
+                        if (retries > 0) uiHandler.postDelayed({ if (!closed) capturePreview(page, retries - 1) }, 400L)
                     } else {
                         val scale = minOf(1f, PREVIEW_WIDTH.toFloat() / frame.width, PREVIEW_HEIGHT.toFloat() / frame.height)
                         val width = (frame.width * scale).toInt().coerceAtLeast(1)

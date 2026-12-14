@@ -30,6 +30,8 @@ internal class SampleCompanion : CompanionTransport {
     val prompt: String? get() = prompts.lastOrNull()
     var chatAvailable = true
     var uploadFailureAt: Int? = null
+    /** B45: the relay cannot sign a Send (no Core identity or enrolled device), as the Canary's host did on 13 Dec 2026. */
+    var sendAuthorityFails = false
     private var receiver: ((CompanionEvent) -> Unit)? = null
     private var attachment: CompanionAttachment? = null
     private var generation = 0L
@@ -72,6 +74,9 @@ internal class SampleCompanion : CompanionTransport {
 
     override fun sendAuthority(group: String, attachment: CompanionAttachment?): CompletableFuture<CompanionSendAuthority> {
         authorizations++
+        if (sendAuthorityFails) return CompletableFuture<CompanionSendAuthority>().apply {
+            completeExceptionally(IllegalStateException("fixture: no Core identity"))
+        }
         return CompletableFuture.completedFuture(CompanionSendAuthority(OWNER, SESSION, DEVICE, generation, attachment?.version))
     }
 

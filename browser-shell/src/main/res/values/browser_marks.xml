@@ -20,6 +20,16 @@
     <string name="b35_undo">Undo</string>
     <string name="b35_cancel">Cancel</string>
     <string name="b35_ask">Ask</string>
+    <item name="b45_draw_ask" type="id" />
+    <item name="b45_draw_cancel" type="id" />
+    <item name="b45_draw_status" type="id" />
+    <string name="b45_draw_reading">Lemma is reading this page. You can start drawing.</string>
+    <string name="b45_draw_settling">Waiting for the page to settle. You can start drawing.</string>
+    <string name="b45_draw_capturing">Capturing the page…</string>
+    <string name="b45_draw_asking">Ask sends your drawing once the page is captured.</string>
+    <string name="b45_draw_failed">Lemma could not capture this page. If a video is playing, pause it.</string>
+    <string name="b45_draw_retry">Try again</string>
+    <string name="b45_draw_moved">The page moved while it was captured. Draw again.</string>
     <string name="b35_add_label">Add label</string>
     <string name="b35_ask_off">Ask is off on this site</string>
     <string name="b35_capture_unavailable">Couldn’t capture this page</string>

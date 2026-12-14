@@ -12,6 +12,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.features.DownloadController
 import org.lemma.browser.shell.features.DownloadRecord
 import org.lemma.browser.shell.features.DownloadState
@@ -27,6 +28,8 @@ internal class ReadingListScreen(
     private val currentPage: () -> Pair<String, String>?,
     private val openPage: (String) -> Unit,
 ) : LibraryListScreen(activity, R.string.library_reading_list, R.string.library_reading_search) {
+    override val rowIcon: V12Icon get() = V12Icon.READING
+
     private data class OfflineCopy(val uri: Uri, val mimeType: String)
 
     private var read = false
@@ -49,6 +52,11 @@ internal class ReadingListScreen(
     }
 
     override fun shown() {
+        if (v12) {
+            unreadFilter.v12ChoiceChip(palette)
+            readFilter.v12ChoiceChip(palette)
+            (unreadFilter.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.marginEnd = ui.dp(8)
+        }
         controls.addView(filters)
         files = downloadableCopies(downloads.records())
         observer = downloads.observe { records ->

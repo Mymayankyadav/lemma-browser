@@ -7,6 +7,10 @@ import android.content.ClipboardManager
 import android.os.Build
 import android.widget.LinearLayout
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12ButtonKind
+import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.v12Button
+import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.history.HistoryEntry
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.groupHistoryByTopic
@@ -22,6 +26,8 @@ internal class HistoryScreen(
     private val openPrivate: (String) -> Unit,
     private val clearData: () -> Unit,
 ) : LibraryListScreen(activity, R.string.history_visits, R.string.history_search_visits) {
+    override val rowIcon: V12Icon get() = V12Icon.GLOBE
+
     private data class Section(val title: String, val rows: List<HistoryEntry>)
 
     private var request = 0
@@ -36,6 +42,12 @@ internal class HistoryScreen(
     private val older = ui.libraryButton(ui.getString(R.string.library_history_older)) { turnPage(1) }
 
     override fun shown() {
+        if (v12) {
+            pageLabel.v12Text(palette.muted, 13f)
+            pageLabel.setPaddingRelative(ui.dp(16), ui.dp(8), ui.dp(16), 0)
+            newer.v12Button(palette, V12ButtonKind.QUIET)
+            older.v12Button(palette, V12ButtonKind.QUIET)
+        }
         controls.addView(pageLabel)
         controls.addView(LinearLayout(ui).apply {
             addView(newer, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))

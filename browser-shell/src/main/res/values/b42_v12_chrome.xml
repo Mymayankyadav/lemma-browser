@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B42 · the v12 browser chrome (lemma-control assets-v12 spec, sections 6 and 8). -->
+<resources>
+    <item type="id" name="browser_v12_focus_bar" />
+    <item type="id" name="browser_v12_close" />
+    <item type="id" name="browser_v12_title" />
+    <item type="id" name="browser_v12_domain" />
+    <item type="id" name="browser_v12_band" />
+    <item type="id" name="browser_v12_site_status" />
+    <string name="b42_close_browser">Close the browser</string>
+    <string name="b42_new_tab_title">New tab</string>
+    <string name="b42_search_or_address">Search or type a web address</string>
+    <!-- The navigation band's item labels: short, under each icon. -->
+    <string name="b42_nav_back">Back</string>
+    <string name="b42_nav_forward">Forward</string>
+    <string name="b42_nav_new_tab">New tab</string>
+    <string name="b42_nav_share">Share</string>
+    <string name="b42_nav_bookmark">Bookmark</string>
+    <string name="b42_nav_draw">Draw</string>
+    <string name="b42_nav_tabs">Tabs</string>
+    <string name="b42_nav_close">Close</string>
+    <string name="b42_nav_ask">Ask</string>
+    <string name="b42_nav_menu">Menu</string>
+</resources>

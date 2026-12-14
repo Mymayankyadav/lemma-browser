@@ -10,6 +10,8 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -146,6 +148,15 @@ class MainActivity : ComponentActivity() {
         })
         if (savedInstanceState == null) openExternalLink(intent)
     }
+
+    // The tray stays inside its Companion when another screen temporarily replaces the browser.
+    private fun contentRoot(view: View?): View? =
+        if (::companion.isInitialized && view === tray && tray.parent === companion) companion else view
+
+    override fun setContentView(view: View?) = super.setContentView(contentRoot(view))
+
+    override fun setContentView(view: View?, params: ViewGroup.LayoutParams?) =
+        super.setContentView(contentRoot(view), params)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

@@ -15,6 +15,9 @@ import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.v12AlertSheet
+import org.lemma.browser.shell.companion.v12ChoiceSheet
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.webAddress
 import java.io.File
 import java.io.FileNotFoundException
@@ -29,6 +32,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
     private var pendingMessage: AskOwnerMessage? = null
     private var closed = false
     private var pinList: AlertDialog? = null
+    private var pinned: android.app.Dialog? = null
     var status: Int? = null
         private set
     var statusChanged: ((Int?) -> Unit)? = null
@@ -102,6 +106,22 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
             if (closed || activity.isFinishing) return@run
             val answers = result.getOrElse { pinError(); return@run }
             pinList?.dismiss()
+            pinned?.dismiss()
+            if (BrowserChromePreferences(activity).v12Look) {
+                // B45: Pinned answers as a v12 sheet.
+                val sheet = if (answers.isEmpty()) {
+                    v12AlertSheet(activity, activity.getString(R.string.ask_pinned_answers),
+                        message = activity.getString(R.string.ask_no_pinned_answers), negative = activity.getString(R.string.b45_close))
+                } else {
+                    v12ChoiceSheet(activity, activity.getString(R.string.ask_pinned_answers),
+                        answers.map { it.title?.takeIf(String::isNotBlank) ?: it.say.take(90) }, answers.map { null }) { which ->
+                        show(answers[which])
+                    }
+                }
+                sheet.show()
+                pinned = sheet
+                return@run
+            }
             pinList = AlertDialog.Builder(activity)
                 .setTitle(R.string.ask_pinned_answers)
                 .apply {
@@ -158,6 +178,8 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         closed = true
         pinList?.dismiss()
         pinList = null
+        pinned?.dismiss()
+        pinned = null
         panel.hide()
         statusChanged = null
     }

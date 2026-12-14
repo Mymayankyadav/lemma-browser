@@ -172,7 +172,10 @@ class BrowserPage private constructor(
     }
 
     private fun closeSessionIfUnused() {
-        if (closed && popupHandoffs == 0 && session.isOpen) session.close()
+        if (!closed || popupHandoffs != 0 || !session.isOpen) return
+        val personalRuntime = if (profile === BrowserProfile.Personal) BrowserRuntime.engine(context, profile) else null
+        session.close()
+        if (personalRuntime != null) RetiredPageMapPorts.drainInstalled(personalRuntime, session)
     }
 
     internal fun confirmPrivateFixtureBlock(context: Context, origin: String, onResult: (Boolean) -> Unit) =

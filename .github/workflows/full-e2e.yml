@@ -3,7 +3,8 @@ name: full-e2e
 # Once per PR (rules v4, lemma-control gate/SPEC.md): the merge bot dispatches this for head `sha` after the approvals
 # are in. It runs the synthetic fixture instrumentation on API 35 (former b5.yml) and the arm64 APK budget (former
 # b2.yml), unchanged, and posts the commit status `full-e2e` on `sha`; the bot merges only when it is success. One
-# automatic retry after an infrastructure failure (emulator boot timeout), never more. The two Gradle builds retry a
+# automatic retry after an infrastructure failure (emulator boot timeout, or the emulator process dying or adb losing
+# the device mid-run), never more. The two Gradle builds retry a
 # failed dependency fetch up to twice within the run (scripts/ci/gradle-retry.sh; B6's intermittent Kotlin plugin
 # resolution, 5 Dec 2026); a verification or build failure is never retried.
 # Early check (rules v4.1, Mayank, 6 Dec 2026): a builder's `e2e-check` label dispatches this before review
@@ -119,11 +120,26 @@ jobs:
             fi
             sleep 2
           done
+          # Guest warnings and errors up to a crash; a host emulator crash leaves no device to read them from afterwards.
+          adb logcat -v threadtime '*:W' >evidence/logcat.txt 2>&1 &
+          logcat=$!
+          trap 'kill "$logcat" "$emulator" "$server" 2>/dev/null || true' EXIT
+          # The emulator process died or adb lost the device during the tests (host segfaults on BF6's full runs,
+          # 10 Dec 2026): an infrastructure failure, retried once like a boot timeout. A test that fails with the
+          # emulator still up is not affected, and a crash on the retry fails the run.
+          emulator_lost() {
+            if ! kill -0 "$emulator" 2>/dev/null || [[ "$(timeout 5 adb get-state 2>/dev/null | tr -d '\r')" != device ]]; then
+              echo 'emulator crashed during the run' >"$RUNNER_TEMP/infra"
+              { free -m; sudo dmesg | tail -n 50; } >evidence/host.txt 2>&1 || true
+              tail -n 100 evidence/emulator.log
+            fi
+            return 1
+          }
           adb reverse tcp:8765 tcp:8765
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           if [[ -z $TESTS ]]; then
-            ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest
+            ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest || emulator_lost
           else
             # The class filter is a build-wide property, so each test APK gets only its own classes: the sample APK
             # holds org.lemma.browser.sample.*, browser-core's holds the rest (for example the guard device tests).
@@ -141,7 +157,7 @@ jobs:
               ./gradlew --dependency-verification strict :browser-core:connectedDebugAndroidTest \
                 "-Pandroid.testInstrumentationRunnerArguments.class=$(IFS=,; echo "${core[*]}")" || failed=1
             fi
-            (( failed == 0 ))
+            (( failed == 0 )) || emulator_lost
           fi
           python3 - <<'PYTEST'
           import os
@@ -172,6 +188,8 @@ jobs:
           path: |
             evidence/fixture.log
             evidence/emulator.log
+            evidence/logcat.txt
+            evidence/host.txt
             evidence/source.txt
             evidence/checksums.sha256
             browser-core/build/outputs/aar/*-debug.aar

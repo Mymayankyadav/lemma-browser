@@ -415,13 +415,19 @@ function connectCompanion(retries = 8) {
   if (!shown || companionPort) return;
   const port = browser.runtime.connectNative('lemma.companion');
   companionPort = port;
-  port.onDisconnect.addListener(() => {
+  const detached = () => {
     if (companionPort !== port) return;
     companionPort = null;
     stopCompanionCapture();
     if (retries > 0) setTimeout(() => connectCompanion(retries - 1), 350);
-  });
+  };
+  port.onDisconnect.addListener(detached);
   port.onMessage.addListener(async message => {
+    if (companionPort === port && message?.type === 'close-port') {
+      detached();
+      port.disconnect();
+      return;
+    }
     const { request, operation, options } = message ?? {};
     if (!shown || companionPort !== port || !Number.isSafeInteger(request) || request < 1 ||
         !options || options.address !== location.href) return;
@@ -467,18 +473,20 @@ function connectCompanion(retries = 8) {
   });
 }
 
-window.addEventListener('pagehide', event => {
-  if (!event.isTrusted) return;
-  stopCompanionCapture();
-  const port = companionPort;
-  companionPort = null;
-  port?.disconnect();
-});
-window.addEventListener('pageshow', event => {
-  if (event.isTrusted && event.persisted) connectCompanion();
-});
 connectLemmaPage();
-connectCompanion();
-document.addEventListener('selectionchange', event => {
-  if (event.isTrusted && shown) lemmaPageMap.rememberCompanionSelection();
-});
+if (typeof lemmaPageMap.companionMap === 'function') {
+  window.addEventListener('pagehide', event => {
+    if (!event.isTrusted) return;
+    stopCompanionCapture();
+    const port = companionPort;
+    companionPort = null;
+    port?.disconnect();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.isTrusted && event.persisted) connectCompanion();
+  });
+  connectCompanion();
+  document.addEventListener('selectionchange', event => {
+    if (event.isTrusted && shown) lemmaPageMap.rememberCompanionSelection();
+  });
+}
