@@ -38,6 +38,7 @@ import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.marks.MarksRail
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.ToolbarShortcut
+import org.lemma.browser.shell.profiles.ProfileSwitchHost
 import java.net.URI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -302,6 +303,7 @@ internal class BrowserToolbar(
             palette = nextPalette
             listOf(tabStrip, progress, pill, reload, back, forward, bookmark, ask, tabs, menu).forEach(View::detach)
             listOf(close, titles, site, siteStatus, focusBar, hairline, band).forEach(View::detach)
+            profileSwitch?.detach()
             top.removeAllViews()
             bottom.removeAllViews()
             actionRow.removeAllViews()
@@ -317,12 +319,14 @@ internal class BrowserToolbar(
                 top.addView(tabStrip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 listOf(back, forward, reload).forEach { wideRow.addView(it, it.buttonParams()) }
                 wideRow.addView(pill, LinearLayout.LayoutParams(0, pill.dp(48), 1f))
-                listOf(bookmark, ask, tabs, menu).forEach { wideRow.addView(it, it.buttonParams()) }
+                wideRow.addView(bookmark, bookmark.buttonParams())
+                profileSwitch?.let { wideRow.addView(it, it.buttonParams()) }
+                listOf(ask, tabs, menu).forEach { wideRow.addView(it, it.buttonParams()) }
                 top.addView(wideRow, LinearLayout.LayoutParams(MATCH_PARENT, wideRow.dp(56)))
                 top.addView(progress, progressParams())
             } else {
                 pill.addView(reload, reload.buttonParams())
-                listOf(back, forward, tabs, ask, menu).forEach {
+                (listOf(back, forward, tabs) + listOfNotNull(profileSwitch) + listOf(ask, menu)).forEach {
                     actionRow.addView(it, LinearLayout.LayoutParams(it.dp(64), MATCH_PARENT))
                 }
                 val addressRow = if (position == AddressBarPosition.TOP) top else bottom
@@ -360,6 +364,16 @@ internal class BrowserToolbar(
         if (layout.omniboxAtTop) host.addView(progress, progressParams())
     }
 
+    private var profileSwitch: ProfileSwitchButton? = null
+
+    /** The host binds the current, native tab identity, not a page-supplied profile. */
+    fun setProfileSwitch(host: ProfileSwitchHost?, currentTab: () -> String? = { null }) {
+        profileSwitch?.detach()
+        profileSwitch = host?.let { ProfileSwitchButton(context, it, currentTab) }
+        // The next placement rebuilds the row, including the new independent 48 dp slot.
+        layoutKey = null
+    }
+
     private var askOverride: View? = null
 
     /**
@@ -387,6 +401,7 @@ internal class BrowserToolbar(
         V12Slot.FORWARD -> forward
         V12Slot.RELOAD -> reload
         V12Slot.TABS -> tabs
+        V12Slot.PROFILE -> profileSwitch
         V12Slot.ASK -> if (privateMode) ask else askOverride ?: ask
         V12Slot.MENU -> menu
         V12Slot.CLOSE -> close
@@ -418,6 +433,7 @@ internal class BrowserToolbar(
     fun render(state: ToolbarState) {
         val previous = this.state
         this.state = state
+        profileSwitch?.refresh()
         val addressValue = state.address
         if (previous == null || previous.address != addressValue || previous.searchTerms != state.searchTerms) {
             updateAddress(addressValue, state.searchTerms)
