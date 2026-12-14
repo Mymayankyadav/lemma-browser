@@ -704,7 +704,8 @@ const lemmaPageInput = (() => {
         if (!child) {
           // src is a declaration, not proof of the live frame's origin after
           // redirects. Return a screened hint for handoff, never authorization.
-          const address = pagePrivacy.safeUrl(node.getAttribute('src'), node.baseURI, secrets);
+          const declared = node.getAttribute('src');
+          const address = declared ? pagePrivacy.safeUrl(declared, node.baseURI, secrets) : null;
           return unresolved(address ? new URL(address).origin : null, address);
         }
         const bounds = node.getBoundingClientRect();
@@ -727,7 +728,8 @@ const lemmaPageInput = (() => {
       }
       const role = map.roleOf(target) ?? 'region';
       const type = target.matches('input,button') ? target.type : target.localName;
-      const initial = pagePrivacy.sensitive(target);
+      const initial = pagePrivacy.sensitive(target) ||
+        Boolean(target.matches('label') && target.control && pagePrivacy.sensitive(target.control));
       const name = map.liveNames(secrets)(target, role, initial);
       if (name === null) return unresolved();
       const form = submission(target, secrets)?.preview ?? null;
