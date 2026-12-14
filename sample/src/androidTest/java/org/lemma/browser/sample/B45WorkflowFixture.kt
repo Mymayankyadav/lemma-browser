@@ -66,15 +66,17 @@ internal object B45WorkflowFixture {
     private fun status(activity: MainActivity) = activity.findViewById<TextView>(R.id.companion_status).text.toString()
 
     /** A row of a v12 sheet is a clickable view labelled with the row's words. */
-    private fun clickSheetRow(test: Instrumentation, label: String) {
+    private fun sheetRow(label: String): View? {
         fun find(view: View): View? {
             if (view.isShown && view.isClickable && view.contentDescription == label) return view
             if (view is ViewGroup) for (index in 0 until view.childCount) find(view.getChildAt(index))?.let { return it }
             return null
         }
-        await(test, "the sheet row '$label'") {
-            WindowInspector.getGlobalWindowViews().any { root -> find(root)?.performClick() == true }
-        }
+        return WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull(::find)
+    }
+
+    private fun clickSheetRow(test: Instrumentation, label: String) {
+        await(test, "the sheet row '$label'") { sheetRow(label)?.performClick() == true }
     }
 
     private fun addContext(activity: MainActivity, test: Instrumentation, kind: String) {
@@ -125,14 +127,18 @@ internal object B45WorkflowFixture {
             }
             onUi(test) { activity.findViewById<EditText>(R.id.companion_compose).setText("") }
 
-            // 3. Add context: Selection with nothing selected guides instead of dead-ending.
-            addContext(activity, test, "Selection")
-            await(test, "Selection with nothing selected guides", detail = { "status='${status(activity)}'" }) {
-                status(activity).contains("Nothing is selected") && status(activity).contains("Touch and hold")
+            // 3. Add context with nothing selected: the + menu leaves Selection out instead of offering a dead end
+            //    (B47: "+ › Show Claude lists Selection only when there is a selection").
+            await(test, "the Add context button") {
+                B34CompanionFixture.described(activity.companion, "Add context")?.performClick() == true
+            }
+            await(test, "the + menu offers Whole page and leaves Selection out",
+                detail = { "Whole page=${sheetRow("Whole page") != null} Selection=${sheetRow("Selection") != null}" }) {
+                sheetRow("Whole page") != null && sheetRow("Selection") == null
             }
 
             // 4. Add context: Whole page becomes a chip with the page text, and removing it works.
-            addContext(activity, test, "Whole page")
+            clickSheetRow(test, "Whole page")
             await(test, "the Whole page chip", detail = { "status='${status(activity)}'" }) {
                 B34CompanionFixture.described(activity.companion, "Remove Whole page") != null
             }

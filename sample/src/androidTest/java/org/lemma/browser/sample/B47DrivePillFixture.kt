@@ -94,7 +94,17 @@ internal object B47DrivePillFixture {
                 chrome.setBrowserView(page)
                 toolbar = ToolbarAccess(activity)
                 chrome.setToolbar(toolbar.host)
-                activity.setContentView(chrome)
+                // Android 15 draws edge to edge (targetSdk 35): a host keeps the browser chrome off the system bars, as
+                // the tab view does, so the pill at the foot of the chrome is not under the navigation bar and a real
+                // tap reaches this app's window.
+                activity.setContentView(FrameLayout(activity).apply {
+                    setOnApplyWindowInsetsListener { host, insets ->
+                        val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                        host.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                        insets
+                    }
+                    addView(chrome, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                })
                 ask = checkNotNull(chrome.findViewById(ShellR.id.browser_ask))
                 chrome.setSessionPillListener(toolbar::overrideAsk)
                 start(22 * 60_000L + 1)
