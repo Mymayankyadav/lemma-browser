@@ -128,6 +128,8 @@ test('stable item refs survive a collection longer than the B12 snapshot cache',
   assert.deepEqual(names.names, items.map((_, index) => 'Item ' + index));
 });
 
+// B48 Part D spends the budget on in-view entries first, so a truncated full map
+// now keeps the visible item instead of dropping it (stronger than before).
 test('a viewport item remains available when the full map reaches its token budget', { timeout: 15_000 }, async t => {
   const padding = '<p>A long synthetic listing with public catalogue description and fixture metadata.</p>'.repeat(500);
   const html = '<!doctype html>' + padding + '<article id="current"><h2>Selected item</h2></article>';
@@ -140,8 +142,8 @@ test('a viewport item remains available when the full map reaches its token budg
     const viewport = lemmaPageMap.read({ scope: 'viewport' });
     const entry = viewport.elements.find(item => item.role === 'article');
     const result = lemmaPageMap.read({ scope: 'element', element: entry.ref, snapshot: viewport.id });
-    return { truncated: full.truncated, missingFromFull: !full.elements.some(item => item.ref === entry.ref),
+    return { truncated: full.truncated, inFull: full.elements.some(item => item.ref === entry.ref),
       name: result.elements.find(item => item.role === 'heading').name };
   })()`, true);
-  assert.deepEqual(observed, { truncated: true, missingFromFull: true, name: 'Selected item' });
+  assert.deepEqual(observed, { truncated: true, inFull: true, name: 'Selected item' });
 });
