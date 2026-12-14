@@ -72,7 +72,11 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             val layout = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 if (!passwordOnly) addView(user)
-                addView(password)
+                if (v12DialogsOn(activity)) {
+                    setPaddingRelative(activity.v12Px(16), activity.v12Px(8), activity.v12Px(16), activity.v12Px(8))
+                    addView(password, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT).apply { if (!passwordOnly) topMargin = activity.v12Px(8) })
+                } else addView(password)
             }
             val dialog = V12AlertBuilder(activity)
                 .setTitle(R.string.browser_auth)
@@ -292,6 +296,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         }
         val stepError = TextView(activity).apply {
             setText(R.string.browser_date_off_step)
+            if (v12DialogsOn(activity)) v12Text(V12Tokens.palette(activity).danger, 14f)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
@@ -342,6 +347,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         val seconds = if (precision == PickerTimePrecision.MINUTES) null else timeField(R.string.browser_seconds, initial.second)
         val millis = if (precision == PickerTimePrecision.MILLIS) timeField(R.string.browser_milliseconds, initial.nano / 1_000_000) else null
         val rangeError = TextView(activity).apply {
+            if (v12DialogsOn(activity)) v12Text(V12Tokens.palette(activity).danger, 14f)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
@@ -393,7 +399,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         }
     }
 
-    private fun timeField(label: Int, value: Int) = EditText(activity).apply {
+    private fun timeField(label: Int, value: Int) = EditText(v12DialogContext(activity)).apply {
         id = View.generateViewId()
         setSingleLine(true)
         inputType = InputType.TYPE_CLASS_NUMBER
@@ -405,6 +411,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
     private fun fieldLabel(label: Int, field: View) = TextView(activity).apply {
         setText(label)
         labelFor = field.id
+        if (v12DialogsOn(activity)) v12Text(V12Tokens.palette(activity).muted, 13f)
     }
 
     private fun takePhoto(request: OwnerInteraction.Request, prompt: FilePrompt, result: GeckoResult<PromptResponse>) {
@@ -451,7 +458,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         return result
     }
 
-    private fun field(hint: Int, variation: Int) = EditText(activity).apply {
+    private fun field(hint: Int, variation: Int) = EditText(v12DialogContext(activity)).apply {
         setHint(hint)
         setSingleLine(true)
         inputType = InputType.TYPE_CLASS_TEXT or variation

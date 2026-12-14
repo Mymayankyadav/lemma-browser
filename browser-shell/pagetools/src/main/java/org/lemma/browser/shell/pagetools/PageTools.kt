@@ -228,6 +228,12 @@ internal class PageTools(
         val content = activity.toolColumn()
         val always = CheckBox(activity).apply {
             setText(R.string.page_translate_always)
+            if (v12) {
+                page.translation.pair?.let { pair ->
+                    contentDescription = text
+                    text = activity.getString(R.string.b47g_translate_always_language, languageName(pair.from))
+                }
+            }
             minHeight = activity.dp(48)
             isChecked = page.translation.always
             if (v12) v12CheckRow(palette)

@@ -39,6 +39,7 @@ import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Button
 import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.v12RowBackground
+import org.lemma.browser.shell.chrome.v12RoundedButton
 import org.lemma.browser.shell.chrome.v12SheetBody
 import org.lemma.browser.shell.chrome.v12SheetSize
 import org.lemma.browser.shell.chrome.v12SheetWindow
@@ -212,9 +213,17 @@ internal class SiteInformationSheet(
         rows.addView(details)
         sectionRows = details
         rows.addView(v12Hairline(activity, palette))
-        rows.addView(button(R.string.b46_site_info_done) { dialog.dismiss() }.apply {
-            v12Button(palette, V12ButtonKind.PRIMARY)
+        rows.addView(horizontalRow().apply {
+            setPaddingRelative(0, dp(8), dp(V12Sheet.INSET), dp(12))
+            addView(button(R.string.b46_site_info_done) { dialog.dismiss() }.apply {
+                v12RoundedButton(palette, V12ButtonKind.PRIMARY)
+                val check = V12IconDrawable(activity, V12Icon.CHECK, palette.onAccent, dp(18))
+                check.setBounds(0, 0, check.intrinsicWidth, check.intrinsicHeight)
+                setCompoundDrawablesRelative(check, null, null, null)
+                compoundDrawablePadding = dp(8)
+            })
         })
+        rows.addView(v12Hairline(activity, palette))
     }
 
     /** B43: the v12 sheet: the 56 head (grabber on a phone, Close in a 44 slot) over the same sections. */
@@ -224,7 +233,7 @@ internal class SiteInformationSheet(
             v12SheetBody(palette, wide)
         }
         panel.addView(V12SheetHead(activity, palette, activity.getString(R.string.b32_siteinfo_title),
-            activity.getString(R.string.b32_siteinfo_close), grabber = !wide, onClose = { dialog.dismiss() }))
+            activity.getString(R.string.b32_siteinfo_close), grabber = !wide, onClose = { dialog.dismiss() }, closeTarget = 48))
         val visible = android.graphics.Rect().also(activity.window.decorView::getWindowVisibleDisplayFrame)
         val available = listOf(visible.height(), dp(activity.resources.configuration.screenHeightDp))
             .filter { it > 0 }.minOrNull() ?: activity.resources.displayMetrics.heightPixels
@@ -319,13 +328,21 @@ internal class SiteInformationSheet(
         }
         val row = horizontalRow().apply {
             minimumHeight = dp(V12Sheet.LIST_ROW + 8)
-            setPaddingRelative(dp(V12Sheet.INSET), dp(8), dp(8), dp(8))
+            setPaddingRelative(dp(V12Sheet.INSET), dp(8), dp(if (wide) V12Sheet.INSET else 8), dp(8))
         }
+        val iconSize = if (wide) 36 else 24
         row.addView(ImageView(activity).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             scaleType = ImageView.ScaleType.CENTER
-            setImageDrawable(V12IconDrawable(activity, if (secure) V12Icon.LOCK else V12Icon.SITE, ink, dp(V12Sheet.ROW_ICON + 2)))
-        }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) })
+            if (wide) {
+                background = GradientDrawable().apply {
+                    setColor(palette.sunken)
+                    cornerRadius = dp(10).toFloat()
+                }
+            }
+            setImageDrawable(V12IconDrawable(activity, if (secure) V12Icon.LOCK else V12Icon.SITE,
+                if (wide && secure) palette.accentInk else ink, dp(if (wide) 18 else V12Sheet.ROW_ICON + 2)))
+        }, LinearLayout.LayoutParams(dp(iconSize), dp(iconSize)).apply { marginEnd = dp(12) })
         row.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             origin?.let {
@@ -338,11 +355,11 @@ internal class SiteInformationSheet(
             }
             addView(TextView(activity).apply {
                 setText(status)
-                v12Text(ink, V12Sheet.ROW_DETAIL_SP + 1f)
+                v12Text(if (wide && secure) palette.muted else ink, V12Sheet.ROW_DETAIL_SP + 1f)
             })
         }, LinearLayout.LayoutParams(0, -2, 1f))
         connection.addView(row)
-        connection.addView(v12Hairline(activity, palette))
+        if (!wide) connection.addView(v12Hairline(activity, palette))
         return row
     }
 
