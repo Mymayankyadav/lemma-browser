@@ -21,9 +21,9 @@ import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.ripple
-import org.lemma.browser.shell.chrome.v12Button
 import org.lemma.browser.shell.chrome.v12Chip
 import org.lemma.browser.shell.chrome.v12Hairline
+import org.lemma.browser.shell.chrome.v12RoundedButton
 import org.lemma.browser.shell.chrome.v12SlotBackground
 import org.lemma.browser.shell.chrome.v12Text
 import org.mozilla.geckoview.AllowOrDeny
@@ -112,7 +112,8 @@ internal class ReaderWindow(
         activity.toolButton(R.string.page_reader_send) { article?.let(handler) }.apply {
             isEnabled = false
             if (v12) {
-                v12SmallPill(palette, V12ButtonKind.OUTLINED)
+                v12RoundedButton(palette, V12ButtonKind.OUTLINED)
+                textSize = 14f
                 val book = V12IconDrawable(activity, V12Icon.READING, palette.text, activity.dp(18))
                 book.setBounds(0, 0, book.intrinsicWidth, book.intrinsicHeight)
                 setCompoundDrawablesRelative(book, null, null, null)
@@ -123,7 +124,7 @@ internal class ReaderWindow(
     }
     private val listenButton = activity.toolButton(R.string.page_listen, ::startListening).apply {
         isEnabled = false
-        if (v12) v12Button(palette, V12ButtonKind.OUTLINED)
+        if (v12) v12RoundedButton(palette, V12ButtonKind.OUTLINED)
     }
     private val play = icon(android.R.drawable.ic_media_play, R.string.browser_play) {
         narration?.let { if (it.playing) it.pause() else it.play() }
@@ -143,7 +144,11 @@ internal class ReaderWindow(
     private val forward = icon(android.R.drawable.ic_media_ff, R.string.page_listen_next) { narration?.move(15) }
         .apply { if (v12) v12Skip(V12Icon.ROTATE_CW, "+") }
     private val speed = activity.toolButton(R.string.page_listen_speed, ::pickSpeed).apply {
-        if (v12) v12Chip(palette, on = true)
+        if (v12) {
+            v12Chip(palette, on = true)
+            minHeight = activity.dp(48)
+            minimumHeight = activity.dp(48)
+        }
     }
     /** B43: the v12 player names what it reads and how (frame v9-b10); the platform player has neither line. */
     private val playerTitle = TextView(activity).apply {
@@ -385,9 +390,9 @@ internal class ReaderWindow(
         }
         content.addView(v12PanelLine(activity, palette, R.string.b43_reader_text_size, LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(smaller, LinearLayout.LayoutParams(activity.dp(44), activity.dp(44)))
+            addView(smaller, LinearLayout.LayoutParams(activity.dp(48), activity.dp(48)))
             addView(size, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(larger, LinearLayout.LayoutParams(activity.dp(44), activity.dp(44)))
+            addView(larger, LinearLayout.LayoutParams(activity.dp(48), activity.dp(48)))
         }))
         // The frame's words for the kit's three spacings (Compact, Regular and Wide), in the kit's order.
         val spacings = listOf(R.string.b43_reader_tight, R.string.b43_reader_normal, R.string.b43_reader_loose)
@@ -407,7 +412,7 @@ internal class ReaderWindow(
             return
         }
         popover?.dismiss()
-        popover = v12Popover(activity, palette, content, v12Bar ?: appearance, width = 316, endGap = 10)
+        popover = v12Popover(activity, palette, content, v12Bar ?: appearance, width = 316, endGap = 10, topGap = 8)
     }
 
     private fun addChoices(controls: LinearLayout, label: Int, choices: List<String>, selected: Int, changed: (Int) -> Unit) {

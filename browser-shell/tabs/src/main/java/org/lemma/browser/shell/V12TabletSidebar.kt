@@ -43,6 +43,7 @@ internal class V12TabletSidebar(
     /** The host's capture hook (the + button); unset by default, as the workspace destinations are. */
     private val capture: () -> Unit = {},
 ) : LinearLayout(context) {
+    private val spacePalette = if (privateMode) V12Tokens.privatePalette(context) else palette
     private val library = LinearLayout(context).apply { orientation = VERTICAL }
     private val footer = LinearLayout(context).apply { orientation = VERTICAL }
 
@@ -53,6 +54,7 @@ internal class V12TabletSidebar(
         addView(v12Divider(), LayoutParams(maxOf(1, context.v12Px(1)), MATCH_PARENT))
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
+            setBackgroundColor(spacePalette.page)
             addView(spaceSwitch(), LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 val margin = context.v12Px(12)
                 setMargins(margin, margin, margin, margin / 2)
@@ -128,8 +130,8 @@ internal class V12TabletSidebar(
     private fun spaceSwitch() = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
         background = GradientDrawable().apply {
-            setColor(palette.sunken)
-            setStroke(maxOf(1, context.v12Px(1)), palette.hairline)
+            setColor(spacePalette.sunken)
+            setStroke(maxOf(1, context.v12Px(1)), spacePalette.hairline)
             cornerRadius = context.v12Px(14).toFloat()
         }
         setPadding(context.v12Px(3), context.v12Px(3), context.v12Px(3), context.v12Px(3))
@@ -142,20 +144,20 @@ internal class V12TabletSidebar(
             }.apply {
                 text = label
                 contentDescription = context.getString(if (private) R.string.private_tabs else R.string.personal_tabs)
-                v12Text(if (active) palette.text else palette.muted, 13f, if (active) 600 else 500)
+                v12Text(if (active) spacePalette.text else spacePalette.muted, 13f, if (active) 600 else 500)
                 gravity = Gravity.CENTER
                 compoundDrawablePadding = context.v12Px(2)
                 setCompoundDrawablesWithIntrinsicBounds(null,
-                    V12IconDrawable(context, icon, if (active) palette.text else palette.muted, context.v12Px(16)), null, null)
+                    V12IconDrawable(context, icon, if (active) spacePalette.text else spacePalette.muted, context.v12Px(16)), null, null)
                 background = if (active) GradientDrawable().apply {
-                    setColor(palette.surface)
+                    setColor(spacePalette.surface)
                     cornerRadius = context.v12Px(11).toFloat()
                 } else null
                 isSelected = active
                 isEnabled = active || !private || privateAvailable
                 isFocusable = true
                 isClickable = true
-                minHeight = context.v12Px(V12Sheet.SLOT)
+                minHeight = context.v12Px(if (privateMode) 48 else V12Sheet.SLOT)
                 setOnClickListener { if (!active) switchSpace() }
             }, LayoutParams(0, WRAP_CONTENT, 1f))
         }
@@ -165,6 +167,19 @@ internal class V12TabletSidebar(
     fun setActions(actions: List<MenuAction>) {
         library.removeAllViews()
         footer.removeAllViews()
+        if (privateMode) {
+            library.addView(TextView(context).apply {
+                setText(R.string.b46_private_activity_note)
+                v12Text(spacePalette.muted, 14f)
+                setPadding(context.v12Px(12), context.v12Px(12), context.v12Px(12), context.v12Px(12))
+                background = GradientDrawable().apply {
+                    setColor(spacePalette.accentSoft)
+                    cornerRadius = context.v12Px(12).toFloat()
+                }
+            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                setMargins(context.v12Px(12), context.v12Px(6), context.v12Px(12), context.v12Px(6))
+            })
+        }
         val byId = actions.associateBy(MenuAction::id)
         val shape = layout(byId.keys)
         shape.sections.forEach { (title, rows) ->
@@ -172,13 +187,13 @@ internal class V12TabletSidebar(
             rows.forEach { (id, icon) -> library.addView(row(byId.getValue(id).label, icon) { perform(id) }) }
         }
         if (shape.footer) {
-            footer.addView(v12Hairline(context, palette))
+            footer.addView(v12Hairline(context, spacePalette))
             footer.addView(row(byId.getValue(MenuIds.BackToWorkspace).label, V12Icon.EXTERNAL) { perform(MenuIds.BackToWorkspace) })
         }
     }
 
     private fun row(label: String, icon: V12Icon, click: () -> Unit) =
-        V12Row(context, palette, icon, label, height = V12Sheet.SLOT).apply {
+        V12Row(context, spacePalette, icon, label, height = if (privateMode) 48 else V12Sheet.SLOT).apply {
             isClickable = true
             isFocusable = true
             setOnClickListener { click() }

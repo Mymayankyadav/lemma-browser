@@ -17,6 +17,7 @@ import android.view.inspector.WindowInspector
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.ListView
 import android.widget.Switch
 import android.widget.TextView
 import java.io.IOException
@@ -33,6 +34,8 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.library.LibraryPage
 import org.lemma.browser.shell.newtab.NewTabHooks
+import org.lemma.browser.shell.newtab.NewTabPreferences
+import org.lemma.browser.shell.newtab.NewTabShortcutMode
 import org.lemma.browser.shell.newtab.NewTabReadingList
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
@@ -57,9 +60,14 @@ object B43V12SheetFixtures {
     private val chipIds = listOf(R.id.omnibox_scope_all, R.id.omnibox_scope_tabs, R.id.omnibox_scope_bookmarks, R.id.omnibox_scope_history,
         R.id.omnibox_scope_lemma, R.id.omnibox_scope_money, R.id.omnibox_scope_ask)
 
-    @JvmStatic fun addressSheet(activity: MainActivity, instrumentation: Instrumentation) {
-        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight) { view, tokens ->
-            instrumentation.onMain { view.openOmnibox() }
+    @JvmStatic fun addressSheet(activity: MainActivity, instrumentation: Instrumentation) = PageServer().use { server ->
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight, server.page) { view, tokens ->
+            awaitTitle(activity, instrumentation)
+            instrumentation.onMain {
+                assertNull("The v12 address label must not draw inside the pill",
+                    activity.findViewById<View>(R.id.browser_omnibox).background)
+                view.openOmnibox()
+            }
             instrumentation.waitForIdleSync()
             instrumentation.onMain {
                 val overlay = activity.findViewById<View>(R.id.omnibox_overlay)
@@ -79,6 +87,8 @@ object B43V12SheetFixtures {
                     target(chip, null)
                     assertTrue("A chip's TalkBack name", chip.contentDescription.toString().endsWith(" suggestions"))
                 }
+                assertFalse("Ask must not be an address-sheet scope in R19",
+                    activity.findViewById<View>(R.id.omnibox_scope_ask).isShown)
                 val all = activity.findViewById<TextView>(R.id.omnibox_scope_all)
                 assertEquals(activity.getString(R.string.omnibox_v12_all_on), all.text.toString())
                 assertEquals("All suggestions", all.contentDescription.toString())
@@ -89,6 +99,16 @@ object B43V12SheetFixtures {
                     if (!action.isShown) continue
                     assertNull("An action keeps the grey platform button", action.stateListAnimator)
                     target(action, null)
+                }
+                val actions = activity.findViewById<ViewGroup>(R.id.omnibox_edit_actions)
+                assertTrue("The address action row must be visible on a loaded page", actions.isShown)
+                val visibleActions = descendants(actions).filterIsInstance<Button>().filter { it.isShown }.toList()
+                assertTrue("Copy, Share and Edit must be present", visibleActions.size >= 3)
+                for (action in visibleActions) {
+                    assertTrue("Action chip is clipped at the start", action.left >= actions.paddingLeft)
+                    assertTrue("Action chip is clipped at the end", action.right <= actions.width - actions.paddingRight)
+                    assertTrue("Action chip is clipped below the row", action.bottom <= actions.height)
+                    assertTrue("Action chip must have a 48dp target", action.width >= dp(activity, 48) && action.height >= dp(activity, 48))
                 }
                 val field = activity.findViewById<TextView>(R.id.browser_address)
                 assertNull("The v12 field has no underline", field.background)
@@ -114,6 +134,7 @@ object B43V12SheetFixtures {
                 assertEquals(activity.getString(R.string.omnibox_all), all.text.toString())
                 assertNull(all.contentDescription)
                 assertFalse("Clear is a v12 control", activity.findViewById<View>(R.id.omnibox_clear).isShown)
+                assertTrue("Legacy address press drawable was not restored", activity.findViewById<View>(R.id.browser_omnibox).background != null)
                 activity.findViewById<View>(R.id.omnibox_close).performClick()
                 assertFalse("Close did not close the sheet", activity.findViewById<View>(R.id.omnibox_overlay).isShown)
             }
@@ -135,9 +156,9 @@ object B43V12SheetFixtures {
             val failure = instrumentation.onMain { activity.findViewById<TextView>(R.id.browser_error_title).text.toString() }
             assertTrue("Not a Lemma error page: $failure", failure in listOf(R.string.browser_error_dns, R.string.browser_error_offline,
                 R.string.browser_error_network).map(activity::getString))
-            // #82: the focus bar names the failure, not the "Loading page" title the tab kept.
-            await(instrumentation, "The focus bar title stayed on the loading title") {
-                activity.findViewById<TextView>(R.id.browser_v12_title)?.text?.toString() == failure
+            // R19 removes the focus bar; the activity title must still name the actual failure.
+            await(instrumentation, "The browser title stayed on the loading title") {
+                activity.title.toString() == failure
             }
             instrumentation.onMain {
                 assertColor("The error page is the v12 page", tokens.page,
@@ -175,20 +196,85 @@ object B43V12SheetFixtures {
                 assertColor("The sheet is the v12 surface", tokens.surface, pixel(body, dp(activity, 200), dp(activity, 28)))
                 val icons = descendants(sheet).filterIsInstance<ImageButton>().filter(View::isShown).toList()
                 assertTrue("The icon row is missing", icons.size >= 4)
+                assertEquals("The R19 icon row, in order", listOf("Forward", "Reload", "Bookmark", "Download page"),
+                    icons.map { it.contentDescription.toString() })
                 icons.forEach { target(it, null) }
+                if (activity.resources.configuration.screenWidthDp > 700) {
+                    near("The tablet menu width", 280, body.width, activity)
+                    val anchor = activity.findViewById<View>(R.id.browser_menu)
+                    val anchorPosition = IntArray(2).also(anchor::getLocationOnScreen)
+                    val popupPosition = IntArray(2).also(body::getLocationOnScreen)
+                    val tolerance = dp(activity, 8)
+                    assertTrue("The tablet overflow is not horizontally anchored to the menu button",
+                        anchorPosition[0] + anchor.width >= popupPosition[0] - tolerance &&
+                            anchorPosition[0] <= popupPosition[0] + body.width + tolerance)
+                    assertTrue("The tablet overflow is not adjacent to the menu button",
+                        abs(popupPosition[1] - (anchorPosition[1] + anchor.height)) <= tolerance ||
+                            abs(popupPosition[1] + body.height - anchorPosition[1]) <= tolerance)
+                }
+                val forward = icons.single { it.contentDescription?.toString() == "Forward" }
+                assertFalse("Forward must be disabled on a page with no forward history", forward.isEnabled)
                 val rows = descendants(sheet).filter { it.isShown && it.isClickable && it !is ImageButton }.toList()
                 assertTrue("The menu has no rows", rows.isNotEmpty())
                 for (row in rows) {
                     target(row, null)
                     assertTrue("A v12 row is under 48dp", row.height >= dp(activity, 48))
                 }
-                assertTrue("No v12 group heading", descendants(sheet).filterIsInstance<TextView>().any {
+                assertFalse("The old grouped menu is gone in R19", descendants(sheet).filterIsInstance<TextView>().any {
                     it.isShown && it.isAllCaps && abs(it.textSize - 12 * activity.resources.displayMetrics.scaledDensity) < 1f
                 })
                 descendants(body).first { it.contentDescription?.toString() == activity.getString(R.string.browser_menu_close) }
                     .performClick()
             }
             await(instrumentation, "Close menu did not close the sheet") { panel(R.id.browser_menu_sheet) == null }
+
+            fun bookmarkButton(): ImageButton? = panel(R.id.browser_menu_sheet)?.let { menu ->
+                descendants(menu).filterIsInstance<ImageButton>().singleOrNull {
+                    it.isShown && it.contentDescription?.toString() == activity.getString(R.string.browser_bookmark_label)
+                }
+            }
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
+            val emptyStar = awaitValue(instrumentation, "The bookmark state did not load") {
+                bookmarkButton()?.takeIf { it.isEnabled }
+            }
+            instrumentation.onMain {
+                assertFalse("A fresh page should not be bookmarked", emptyStar.isSelected)
+                assertEquals("The unsaved star is an outline", 0, android.graphics.Color.alpha(bookmarkGlyphCenter(emptyStar)))
+                assertTrue("Bookmark did not accept activation", emptyStar.performClick())
+            }
+            await(instrumentation, "Saving the page did not complete") {
+                panel(R.id.browser_menu_sheet) == null &&
+                    descendants(activity.window.decorView).filterIsInstance<TextView>().any {
+                        it.isShown && it.text.toString() == activity.getString(R.string.browser_bookmark_saved)
+                    }
+            }
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
+            val savedStar = awaitValue(instrumentation, "The saved bookmark state did not load") {
+                bookmarkButton()?.takeIf { it.isEnabled && it.isSelected }
+            }
+            instrumentation.onMain {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    assertEquals(activity.getString(R.string.browser_bookmark_on), savedStar.stateDescription.toString())
+                }
+                assertColor("The saved star's centre is filled with the accent ink", tokens.accent, bookmarkGlyphCenter(savedStar))
+                assertTrue("The saved bookmark did not accept removal", savedStar.performClick())
+            }
+            await(instrumentation, "Removing the fixture bookmark did not complete") {
+                panel(R.id.browser_menu_sheet) == null &&
+                    descendants(activity.window.decorView).filterIsInstance<TextView>().any {
+                        it.isShown && it.text.toString() == activity.getString(R.string.browser_bookmark_removed)
+                    }
+            }
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_menu).performClick() }
+            val restoredStar = awaitValue(instrumentation, "The unsaved bookmark state did not return") {
+                bookmarkButton()?.takeIf { it.isEnabled && !it.isSelected }
+            }
+            instrumentation.onMain {
+                assertEquals("The removed bookmark returns to the outline", 0, android.graphics.Color.alpha(bookmarkGlyphCenter(restoredStar)))
+                descendants(restoredStar.rootView).first { it.isShown &&
+                    it.contentDescription?.toString() == activity.getString(R.string.browser_menu_close) }.performClick()
+            }
+            await(instrumentation, "Close did not dismiss the restored menu") { panel(R.id.browser_menu_sheet) == null }
             // With v12 off the next menu is the platform sheet: Expand and Close are its text buttons again.
             instrumentation.onMain {
                 BrowserChromePreferences(activity).v12Look = false
@@ -265,6 +351,15 @@ object B43V12SheetFixtures {
             awaitTitle(activity, instrumentation)
             instrumentation.onMain { activity.findViewById<View>(R.id.browser_site_chip).performClick() }
             val head = awaitValue(instrumentation, "Site information did not open") { dialogText(activity, title) }
+            if (activity.resources.configuration.screenWidthDp > 700) instrumentation.onMain {
+                assertTrue("Tablet site information starts collapsed", permissionSwitches(head).isEmpty())
+                val disclosure = descendants(head.rootView).first {
+                    it.isShown && it.isClickable && it.contentDescription?.toString()
+                        ?.startsWith(activity.getString(R.string.b32_siteinfo_permissions)) == true
+                }
+                target(disclosure, null)
+                assertTrue("Tablet permission disclosure opens", disclosure.performClick())
+            }
             await(instrumentation, "The site's permissions did not load") {
                 permissionSwitches(head).any { it.text.toString() == camera && it.isEnabled }
             }
@@ -326,6 +421,10 @@ object B43V12SheetFixtures {
             val sheet = awaitValue(instrumentation, "The browser menu did not open") { panel(R.id.browser_menu_sheet) }
             instrumentation.onMain {
                 val body = sheet.parent as ViewGroup
+                if (BrowserChromePreferences(activity).v12Look) {
+                    descendants(sheet).first { it.isShown && it.isClickable &&
+                        it.contentDescription?.toString() == activity.getString(R.string.b47b_more_tools) }.performClick()
+                }
                 fun row() = descendants(body).firstOrNull { it.isShown && it.contentDescription?.toString() == zoom }
                 if (row() == null) descendants(body).first { it.isShown &&
                     it.contentDescription?.toString() == activity.getString(R.string.browser_menu_expand) }.performClick()
@@ -417,6 +516,81 @@ object B43V12SheetFixtures {
         }
     }
 
+    /** B46A: segment controls retain their names and 48dp hit areas, and search opens a compact list. */
+    @JvmStatic fun tabSwitcher(activity: MainActivity, instrumentation: Instrumentation) {
+        for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight) { view, _ ->
+            instrumentation.onMain { activity.findViewById<View>(R.id.browser_tabs).performClick() }
+            await(instrumentation, "The tab switcher did not open") {
+                activity.findViewById<View>(R.id.tab_switcher_personal)?.isShown == true
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.onMain {
+                for ((id, label) in listOf(R.id.tab_switcher_personal to R.string.personal_tabs,
+                    R.id.tab_switcher_private to R.string.private_tabs)) {
+                    val button = activity.findViewById<View>(id)
+                    target(button, activity.getString(label))
+                    assertTrue("A profile target is below 48dp", button.height >= dp(activity, 48))
+                }
+                assertTrue(activity.findViewById<View>(R.id.tab_switcher_personal).isSelected)
+                val tile = activity.findViewById<View>(R.id.tab_switcher_tab)
+                val close = activity.findViewById<View>(R.id.tab_switcher_close_tab)
+                target(close, null)
+                assertTrue("Tile close is not at the bottom", screenY(close) >= screenY(tile) + tile.height - close.height - 1)
+                activity.findViewById<View>(R.id.tab_switcher_search).performClick()
+            }
+            await(instrumentation, "Search tabs did not open") {
+                activity.findViewById<View>(R.id.tab_switcher_search_input)?.isShown == true
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.onMain {
+                val tile = activity.findViewById<View>(R.id.tab_switcher_tab)
+                assertTrue("Search still shows a preview tile", tile.height < dp(activity, 112))
+                view.handleBack()
+            }
+        }
+    }
+
+    /** B46A: the shortcut mode footer changes the existing preference, including restoring a hidden grid. */
+    @JvmStatic fun shortcutMode(activity: MainActivity, instrumentation: Instrumentation) {
+        val original = NewTabPreferences.shortcutMode(activity)
+        try {
+            for (isNight in listOf(false, true)) withV12(activity, instrumentation, isNight) { view, _ ->
+                instrumentation.onMain {
+                    NewTabPreferences.setShortcutMode(activity, NewTabShortcutMode.MOST_VISITED)
+                    view.openTabSwitcher()
+                    check(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
+                }
+                instrumentation.waitForIdleSync()
+                instrumentation.onMain { view.handleBack() }
+                await(instrumentation, "New tab page missing shortcut mode footer") {
+                    activity.findViewById<View>(R.id.b46_new_tab_shortcut_mode)?.isShown == true
+                }
+                for (mode in listOf(NewTabShortcutMode.HIDE, NewTabShortcutMode.MY_SHORTCUTS)) {
+                    instrumentation.onMain {
+                        val footer = activity.findViewById<View>(R.id.b46_new_tab_shortcut_mode)
+                        target(footer, null)
+                        check(footer.performClick())
+                    }
+                    val title = awaitValue(instrumentation, "Shortcut mode dialog missing") {
+                        dialogText(activity, activity.getString(R.string.b32_settings_new_tab_shortcuts))
+                    }
+                    instrumentation.onMain {
+                        val list = descendants(title.rootView).filterIsInstance<ListView>().first { it.isShown }
+                        val index = NewTabShortcutMode.entries.indexOf(mode)
+                        val child = checkNotNull(list.getChildAt(index - list.firstVisiblePosition))
+                        check(list.performItemClick(child, index, list.adapter.getItemId(index)))
+                    }
+                    await(instrumentation, "Shortcut preference/grid did not change to $mode") {
+                        NewTabPreferences.shortcutMode(activity) == mode &&
+                            activity.findViewById<View>(R.id.new_tab_shortcuts).isShown == (mode != NewTabShortcutMode.HIDE)
+                    }
+                }
+            }
+        } finally {
+            instrumentation.onMain { NewTabPreferences.setShortcutMode(activity, original) }
+        }
+    }
+
     /** A shown label with this text in a dialog window above the activity. */
     /**
      * B43 VP04: with v12 on, the library screens (frames v9-b13-downloads and v9-b12-delete-data) open under the
@@ -448,6 +622,38 @@ object B43V12SheetFixtures {
                 }
                 await(instrumentation, "Back did not close the library page $page") { panel(R.id.library_root)?.isShown != true }
             }
+            for (page in listOf(LibraryPage.HISTORY, LibraryPage.BOOKMARKS, LibraryPage.READING_LIST)) {
+                instrumentation.onMain { view.openLibrary(page) }
+                await(instrumentation, "The inline library page $page did not open") { panel(R.id.library_root)?.isShown == true }
+                instrumentation.onMain {
+                    val root = checkNotNull(panel(R.id.library_root))
+                    assertTrue("$page must have inline search", descendants(root).filterIsInstance<EditText>().any { it.isShown })
+                    descendants(root.findViewById<ViewGroup>(R.id.library_bar)).filterIsInstance<ImageButton>()
+                        .single { it.contentDescription == activity.getString(R.string.library_back) }.performClick()
+                }
+                await(instrumentation, "Inline search swallowed Back on $page") { panel(R.id.library_root)?.isShown != true }
+            }
+            instrumentation.onMain { view.openLibrary(LibraryPage.READING_LIST) }
+            await(instrumentation, "Reading list header did not open") {
+                dialogText(activity, activity.getString(R.string.library_all_bookmarks)) != null
+            }
+            instrumentation.onMain {
+                val all = checkNotNull(dialogText(activity, activity.getString(R.string.library_all_bookmarks)))
+                target(all, all.text.toString())
+                assertTrue("All bookmarks must be enabled", all.isEnabled)
+                all.performClick()
+            }
+            await(instrumentation, "All bookmarks did not navigate to Bookmarks") {
+                dialogText(activity, activity.getString(R.string.library_save_current_page)) != null
+            }
+            instrumentation.onMain {
+                val root = checkNotNull(panel(R.id.library_root))
+                val save = checkNotNull(dialogText(activity, activity.getString(R.string.library_save_current_page)))
+                target(save, save.text.toString())
+                descendants(root.findViewById<ViewGroup>(R.id.library_bar)).filterIsInstance<ImageButton>()
+                    .single { it.contentDescription == activity.getString(R.string.library_back) }.performClick()
+            }
+            await(instrumentation, "Back did not close Bookmarks after navigation") { panel(R.id.library_root)?.isShown != true }
         }
     }
 
@@ -461,7 +667,7 @@ object B43V12SheetFixtures {
 
     private fun awaitTitle(activity: MainActivity, instrumentation: Instrumentation) =
         await(instrumentation, "The B43 fixture page did not load") {
-            activity.findViewById<TextView>(R.id.browser_v12_title)?.text?.toString() == PageServer.TITLE
+            activity.title.toString() == PageServer.TITLE
         }
 
     private fun panel(id: Int): View? = WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull { root ->
@@ -540,6 +746,23 @@ object B43V12SheetFixtures {
                 @Suppress("DEPRECATION")
                 resources.updateConfiguration(saved, resources.displayMetrics)
             }
+        }
+    }
+
+    /** Sample the centre of the actual icon drawable, not its button background or text label. */
+    private fun bookmarkGlyphCenter(button: ImageButton): Int {
+        val drawable = checkNotNull(button.drawable)
+        val previous = android.graphics.Rect(drawable.bounds)
+        val width = drawable.intrinsicWidth
+        val height = drawable.intrinsicHeight
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            drawable.setBounds(0, 0, width, height)
+            drawable.draw(Canvas(bitmap))
+            return bitmap.getPixel(width / 2, dp(button.context as Activity, 11))
+        } finally {
+            drawable.bounds = previous
+            bitmap.recycle()
         }
     }
 

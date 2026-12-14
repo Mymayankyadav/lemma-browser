@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.mini
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.widget.Toast
@@ -47,7 +48,7 @@ internal class MiniDownloads(
             return
         }
         val request = owner.begin {} ?: return
-        request.show(AlertDialog.Builder(activity)
+        request.show(V12AlertBuilder(activity)
             .setTitle(R.string.library_risky_file)
             .setMessage(warning)
             .setNegativeButton(android.R.string.cancel, null)

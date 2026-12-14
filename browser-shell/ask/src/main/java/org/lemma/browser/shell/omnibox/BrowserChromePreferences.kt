@@ -25,7 +25,8 @@ class BrowserChromePreferences internal constructor(private val store: SharedPre
     constructor(context: Context) : this(context.applicationContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE))
 
     var addressBarPosition: AddressBarPosition
-        get() = AddressBarPosition.fromValue(store.getString(KEY_ADDRESS_BAR_POSITION, null))
+        get() = AddressBarPosition.fromValue(store.getString(KEY_ADDRESS_BAR_POSITION,
+            if (v12Look) AddressBarPosition.TOP.value else AddressBarPosition.BOTTOM.value))
         set(position) { store.edit().putString(KEY_ADDRESS_BAR_POSITION, position.value).apply() }
 
     var toolbarShortcut: ToolbarShortcut

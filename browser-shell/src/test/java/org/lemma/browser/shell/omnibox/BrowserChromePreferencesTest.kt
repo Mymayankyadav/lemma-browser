@@ -49,6 +49,21 @@ class BrowserChromePreferencesTest {
         assertEquals(ToolbarShortcut.DRAW_TO_ASK, restored.toolbarShortcut)
     }
 
+    @Test fun v12DefaultsToTopButExplicitPositionsAndTheOldDefaultArePreserved() {
+        val store = fakePreferences(mutableMapOf())
+        val preferences = BrowserChromePreferences(store)
+        assertEquals(AddressBarPosition.BOTTOM, preferences.addressBarPosition)
+        preferences.v12Look = true
+        assertEquals(AddressBarPosition.TOP, preferences.addressBarPosition)
+        preferences.v12Look = false
+        assertEquals(AddressBarPosition.BOTTOM, preferences.addressBarPosition)
+        preferences.v12Look = true
+        preferences.addressBarPosition = AddressBarPosition.BOTTOM
+        assertEquals(AddressBarPosition.BOTTOM, BrowserChromePreferences(store).addressBarPosition)
+        preferences.addressBarPosition = AddressBarPosition.TOP
+        assertEquals(AddressBarPosition.TOP, BrowserChromePreferences(store).addressBarPosition)
+    }
+
     @Test fun searchTermsAreShownOnlyForTheSelectedEngineResults() {
         val google = BrowserSearchEngine.GOOGLE
         assertEquals("https://www.google.com/search?q=orchid%20%26%20lotus", google.searchAddress("orchid & lotus", null))

@@ -65,23 +65,36 @@ internal object B45WorkflowFixture {
 
     private fun status(activity: MainActivity) = activity.findViewById<TextView>(R.id.companion_status).text.toString()
 
-    /** A row of a v12 sheet is a clickable view labelled with the row's words. */
-    private fun clickSheetRow(test: Instrumentation, label: String) {
-        fun find(view: View): View? {
-            if (view.isShown && view.isClickable && view.contentDescription == label) return view
-            if (view is ViewGroup) for (index in 0 until view.childCount) find(view.getChildAt(index))?.let { return it }
-            return null
-        }
-        await(test, "the sheet row '$label'") {
-            WindowInspector.getGlobalWindowViews().any { root -> find(root)?.performClick() == true }
-        }
+    /** The v12 + menu: the window that carries its message, so a row is never confused with a panel chip. */
+    private fun addMenu(activity: MainActivity): View? = WindowInspector.getGlobalWindowViews().firstOrNull {
+        B34CompanionFixture.textPresent(it, activity.getString(R.string.b47d_add_message))
+    }
+
+    private fun menuRow(root: View, label: String): View? {
+        if (root.isShown && root.isClickable && root.contentDescription == label) return root
+        if (root is ViewGroup) for (index in 0 until root.childCount) menuRow(root.getChildAt(index), label)?.let { return it }
+        return null
     }
 
     private fun addContext(activity: MainActivity, test: Instrumentation, kind: String) {
         await(test, "the Add context button") {
             B34CompanionFixture.described(activity.companion, "Add context")?.performClick() == true
         }
-        clickSheetRow(test, kind)
+        await(test, "the + menu row '$kind'") {
+            addMenu(activity)?.let { menuRow(it, kind) }?.performClick() == true
+        }
+    }
+
+    /** The composer's context chips, by their TalkBack names ("Remove <what it holds>"). */
+    private fun removeChips(view: View): List<String> {
+        val found = mutableListOf<String>()
+        fun walk(v: View) {
+            val description = v.contentDescription?.toString()
+            if (v.isShown && description != null && description.startsWith("Remove ")) found.add(description)
+            if (v is ViewGroup) for (index in 0 until v.childCount) walk(v.getChildAt(index))
+        }
+        walk(view)
+        return found
     }
 
     private fun touch(view: View, action: Int, x: Float, y: Float) = B34CompanionFixture.motion(view, action, x, y)
@@ -125,35 +138,58 @@ internal object B45WorkflowFixture {
             }
             onUi(test) { activity.findViewById<EditText>(R.id.companion_compose).setText("") }
 
-            // 3. Add context: Selection with nothing selected guides instead of dead-ending.
-            addContext(activity, test, "Selection")
-            await(test, "Selection with nothing selected guides", detail = { "status='${status(activity)}'" }) {
-                status(activity).contains("Nothing is selected") && status(activity).contains("Touch and hold")
+            // 3. Add context with nothing selected: the + menu leaves Selection out instead of offering a dead end
+            //    (B47: "+ › Show Claude lists Selection only when there is a selection").
+            await(test, "the Add context button") {
+                B34CompanionFixture.described(activity.companion, "Add context")?.performClick() == true
+            }
+            await(test, "the + menu offers Whole page and leaves Selection out", detail = {
+                "menu=${addMenu(activity) != null} Whole page=${addMenu(activity)?.let { menuRow(it, "Whole page") } != null} " +
+                    "Selection=${addMenu(activity)?.let { menuRow(it, "Selection") } != null}"
+            }) {
+                val menu = addMenu(activity)
+                menu != null && menuRow(menu, "Whole page") != null && menuRow(menu, "Selection") == null
             }
 
             // 4. Add context: Whole page becomes a chip with the page text, and removing it works.
-            addContext(activity, test, "Whole page")
+            //    (B47: under v12 the chip names what it holds, "This page".)
+            onUi(test) { check(checkNotNull(menuRow(checkNotNull(addMenu(activity)), "Whole page")).performClick()) }
             await(test, "the Whole page chip", detail = { "status='${status(activity)}'" }) {
-                B34CompanionFixture.described(activity.companion, "Remove Whole page") != null
+                B34CompanionFixture.described(activity.companion, "Remove This page") != null
             }
 
-            // 5. Add context: Area, drawn over the page.
-            addContext(activity, test, "Area")
-            await(test, "the area overlay") {
-                B34CompanionFixture.described(activity.companion, "Draw over the area to share")?.width?.let { it > 0 } == true
+            // 5. Add context: Part of page, picked on the page. (B47: the v12 + menu has no Area row; "Part of page"
+            //    picks an element, and drawing over the page is "Draw on screen", step 6.)
+            await(test, "the Add context button") {
+                B34CompanionFixture.described(activity.companion, "Add context")?.performClick() == true
+            }
+            await(test, "the + menu offers Part of page and has no Area row", detail = {
+                "menu=${addMenu(activity) != null} Part of page=${addMenu(activity)?.let { menuRow(it, "Part of page") } != null} " +
+                    "Area=${addMenu(activity)?.let { menuRow(it, "Area") } != null}"
+            }) {
+                val menu = addMenu(activity)
+                menu != null && menuRow(menu, "Part of page") != null && menuRow(menu, "Area") == null
+            }
+            val chipsBefore = onUi(test) { removeChips(activity.companion) }
+            onUi(test) { check(checkNotNull(menuRow(checkNotNull(addMenu(activity)), "Part of page")).performClick()) }
+            val picker = activity.getString(R.string.companion_pick_element)
+            await(test, "the element picker over the page") {
+                B34CompanionFixture.described(activity.companion, picker)?.width?.let { it > 0 } == true
             }
             onUi(test) {
-                val overlay = checkNotNull(B34CompanionFixture.described(activity.companion, "Draw over the area to share"))
-                touch(overlay, MotionEvent.ACTION_DOWN, overlay.width * .03f, overlay.height * .01f)
-                touch(overlay, MotionEvent.ACTION_MOVE, overlay.width * .9f, overlay.height * .6f)
-                touch(overlay, MotionEvent.ACTION_UP, overlay.width * .9f, overlay.height * .6f)
+                // The fixture's heading "Compare plans" spans 10-34 CSS px from the top of the page (body margin 10 px,
+                // 20 px type); the picker takes the smallest element under the tap.
+                val overlay = checkNotNull(B34CompanionFixture.described(activity.companion, picker))
+                val y = 22f * activity.resources.displayMetrics.density
+                touch(overlay, MotionEvent.ACTION_DOWN, overlay.width * .3f, y)
+                touch(overlay, MotionEvent.ACTION_UP, overlay.width * .3f, y)
             }
-            await(test, "the Area chip", detail = { "status='${status(activity)}'" }) {
-                B34CompanionFixture.described(activity.companion, "Remove Area") != null
-            }
+            await(test, "the Part of page chip", detail = {
+                "chips=${removeChips(activity.companion)} status='${status(activity)}'"
+            }) { removeChips(activity.companion).size > chipsBefore.size }
 
             // 6. Draw to Ask: the Lemma toolbar is there, Ask enables once strokes exist, and the drawing becomes a chip.
-            addContext(activity, test, "Drawing")
+            addContext(activity, test, "Draw on screen")
             await(test, "the Draw to Ask toolbar") { activity.findViewById<View>(R.id.b35_drawing_overlay)?.isShown == true }
             val ask = { activity.findViewById<Button>(R.id.b45_draw_ask) }
             check(onUi(test) { ask().text.toString() == "Ask" && activity.findViewById<View>(R.id.b45_draw_cancel).isShown })
@@ -186,7 +222,7 @@ internal object B45WorkflowFixture {
             onUi(test) {
                 val turn = fake.captureRequests.map(::JSONObject).last { it.getString("kind") == "handoff_turn" }.getJSONObject("turn")
                 check(turn.getString("question") == question)
-                check(turn.getJSONArray("capture_ids").length() >= 3) { "Whole page, Area and Drawing must all travel" }
+                check(turn.getJSONArray("capture_ids").length() >= 3) { "Whole page, Part of page and Drawing must all travel" }
                 fake.say("Annual plan costs less [1].", turnCode = SampleCompanion.HANDOFF)
             }
             await(test, "the answer is on screen") { B34CompanionFixture.textPresent(activity.companion, "Annual plan costs less [1].") }
@@ -196,7 +232,7 @@ internal object B45WorkflowFixture {
             val fallback = "Why does the annual plan cost less?"
             onUi(test) { fake.sendAuthorityFails = true }
             addContext(activity, test, "Whole page")
-            await(test, "the Whole page chip for the fallback") { B34CompanionFixture.described(activity.companion, "Remove Whole page") != null }
+            await(test, "the Whole page chip for the fallback") { B34CompanionFixture.described(activity.companion, "Remove This page") != null }
             onUi(test) {
                 activity.findViewById<EditText>(R.id.companion_compose).setText(fallback)
                 check(activity.findViewById<View>(R.id.companion_send).performClick())
@@ -236,6 +272,7 @@ internal object B45WorkflowFixture {
 
     @JvmStatic
     fun drive(activity: MainActivity, test: Instrumentation) {
+        B47DrivePillFixture.run(activity, test)
         val page = URI("$ROOT/bf2-input.html")
         val installed = CompletableFuture<WebExtension>()
         val runtime = test.onUi { DriveRuntimeFixture.runtime(activity) }

@@ -4,16 +4,23 @@ package org.lemma.browser.sample
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.inspector.WindowInspector
+import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.ListView
@@ -27,6 +34,10 @@ import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.companion.CompanionHost
+import org.lemma.browser.shell.companion.CompanionTab
+import org.lemma.browser.shell.companion.CompanionTask
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.settings.AskSharing
 import org.lemma.browser.shell.settings.BrowserPreferences
 import org.lemma.browser.lookups.ImageExifReader
@@ -545,7 +556,372 @@ object B34CompanionFixture {
         assertLocal()
     }
 
-    internal fun withHttpsPage(activity: MainActivity, test: Instrumentation, run: (Bf4PasskeyTlsFixture, String) -> Unit) {
+
+    /** R20: exercise an actual visible IME, both ways of hiding it, the subsequent Back and a reopened group draft. */
+    @android.annotation.TargetApi(30)
+    @JvmStatic fun exerciseComposerKeyboard(activity: MainActivity, test: Instrumentation) {
+        val prefs = BrowserChromePreferences(activity)
+        val previous = onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+        val question = "Keep my unsent question"
+        fun panel() = activity.findViewById<View>(R.id.companion_panel)
+        fun field() = activity.findViewById<EditText>(R.id.companion_compose)
+        fun imeVisible() = field().rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+        fun showKeyboard() {
+            onUi(test) {
+                check(field().requestFocus())
+                activity.getSystemService(InputMethodManager::class.java).showSoftInput(field(), InputMethodManager.SHOW_IMPLICIT)
+            }
+            await(test) { imeVisible() }
+        }
+        try {
+            onUi(test) { activity.companion.open() }
+            await(test) { panel().isShown && field().isShown && panel().height > 0 }
+            val initialHeight = onUi(test) {
+                val input = field()
+                val composer = input.parent as ViewGroup
+                check(composer.getChildAt(1) === input)
+                check(composer.getChildAt(2).id == R.id.b35_composer_pen)
+                check(composer.getChildAt(composer.childCount - 1).id == R.id.companion_send)
+                check(!activity.findViewById<View>(R.id.companion_send).isEnabled)
+                input.setText(question)
+                check(activity.findViewById<View>(R.id.companion_send).isEnabled)
+                panel().height
+            }
+            showKeyboard()
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await(test) { !imeVisible() && panel().isShown && field().text.toString() == question && panel().height == initialHeight }
+
+            showKeyboard()
+            val target = onUi(test) {
+                val label = activity.findViewById<View>(R.id.companion_state)
+                val rect = Rect()
+                check(label.getGlobalVisibleRect(rect)) { "Companion header is not visible above the keyboard" }
+                rect
+            }
+            val start = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, target.exactCenterX(), target.exactCenterY(), 0)
+                try { test.sendPointerSync(event) } finally { event.recycle() }
+            }
+            await(test) { !imeVisible() && panel().isShown && field().text.toString() == question && panel().height == initialHeight }
+
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            val docked = activity.resources.configuration.let {
+                it.smallestScreenWidthDp >= 600 || it.orientation == Configuration.ORIENTATION_LANDSCAPE
+            }
+            await(test) {
+                if (docked) !panel().isShown else panel().isShown && panel().height < initialHeight && field().text.toString() == question
+            }
+            onUi(test) {
+                if (panel().isShown) check(activity.companion.hide())
+                activity.companion.open()
+                check(field().text.toString() == question)
+            }
+            onUi(test) {
+                activity.companion.hide()
+                activity.tray.openTabSwitcher()
+                check(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
+            }
+            await(test) { activity.tray.selectedPersonalTab() == null }
+            onUi(test) { activity.companion.open() }
+            await(test) {
+                panel().isShown && !field().isShown &&
+                    textPresent(activity.companion, activity.getString(R.string.b45_unavailable_title)) &&
+                    textPresent(activity.companion, activity.getString(R.string.b45_unavailable_page))
+            }
+        } finally {
+            onUi(test) {
+                activity.companion.hide()
+                prefs.v12Look = previous
+            }
+        }
+    }
+
+    /** R20: a fake native host supplies real task rows; opening the menu does not execute them. */
+    @JvmStatic fun exerciseGroupedComposerMenu(activity: MainActivity, test: Instrumentation) {
+        val prefs = BrowserChromePreferences(activity)
+        val previous = onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+        var offerTasks = true
+        var other: CompanionTab? = null
+        val invoked = mutableListOf<String>()
+        val tasks = listOf("drive" to "Drive", "watch" to "Watch", "research" to "Research",
+            "saveOptions" to "Save options", "imageSources" to "Image sources").map { (id, label) ->
+            CompanionTask(id, label) { invoked.add(id) }
+        }
+        val wrapper = onUi(test) {
+            activity.companion.close()
+            CompanionBrowser.personal(activity, CATALOGUE, CompanionHost(
+                groupForTab = { "fixture-group" },
+                personalTabs = { listOfNotNull(other) },
+                pickFile = { _, _ -> error("File chooser must not run until tapped") },
+                askClaudeTo = { if (offerTasks) tasks else emptyList() },
+            )).also { activity.setContentView(it) }
+        }
+        try {
+            withHttpsPageFor(activity, test, wrapper) { _, address ->
+                onUi(test) {
+                    other = CompanionTab("fixture-other", "fixture-group", address)
+                    wrapper.open()
+                }
+                fun menuRoot(): View? = WindowInspector.getGlobalWindowViews().firstOrNull {
+                    textPresent(it, activity.getString(R.string.b47d_add_message))
+                }
+                fun openMenu() {
+                    onUi(test) { check(checkNotNull(described(wrapper, "Add context")).performClick()) }
+                    await(test) { menuRoot() != null }
+                }
+                fun contains(root: View, label: String): Boolean {
+                    if (root is TextView && root.text.toString() == label) return true
+                    return root is ViewGroup && (0 until root.childCount).any { contains(root.getChildAt(it), label) }
+                }
+                fun row(root: View, label: String): View? {
+                    if (root.isClickable && root.contentDescription == label) return root
+                    if (root is ViewGroup) for (i in 0 until root.childCount) row(root.getChildAt(i), label)?.let { return it }
+                    return null
+                }
+                openMenu()
+                onUi(test) {
+                    val root = checkNotNull(menuRoot())
+                    check(contains(root, "Show Claude") && contains(root, "Ask Claude to"))
+                    for (label in listOf("Part of page", "Image", "Draw on screen", "Whole page", "Another tab", "File or photo")) {
+                        check(row(root, label) != null) { "Missing offered context: $label" }
+                    }
+                    for (label in listOf("Selection", "Video moment")) {
+                        check(row(root, label) == null) { "Unavailable context offered: $label" }
+                    }
+                    for (task in tasks) check(row(root, task.label) != null) { "Missing host task: ${task.label}" }
+                    check(invoked.isEmpty())
+                    check(checkNotNull(row(root, "Drive")).performClick())
+                    check(invoked == listOf("drive"))
+                    offerTasks = false
+                }
+                await(test) { menuRoot() == null }
+                openMenu()
+                onUi(test) {
+                    val root = checkNotNull(menuRoot())
+                    check(contains(root, "Show Claude") && !contains(root, "Ask Claude to"))
+                    for (task in tasks) check(row(root, task.label) == null)
+                    check(checkNotNull(row(root, "Whole page")).performClick())
+                }
+                await(test) { described(wrapper, "Remove This page") != null }
+                onUi(test) {
+                    check(checkNotNull(described(wrapper, "Remove This page")).performClick())
+                    check(described(wrapper, "Remove This page") == null)
+                    check(invoked == listOf("drive"))
+                }
+            }
+        } finally {
+            onUi(test) { wrapper.close(); prefs.v12Look = previous }
+        }
+    }
+
+
+    /** Walk 18 and v9-b08: use Gecko's actual selection and the rendered action, not fabricated selected text. */
+    @JvmStatic fun exerciseWalkSelection(activity: MainActivity, test: Instrumentation) = withHttpsPage(activity, test) { _, _ ->
+        val prefs = BrowserChromePreferences(activity)
+        val old = onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+        val restore = onUi(test) { BrowserPreferences.from(activity).set(BrowserPreferences.AskShares, AskSharing.NOTHING) }
+        try {
+            for ((action, question) in listOf("Ask" to R.string.b47d_selection_question,
+                "Explain" to R.string.companion_explain, "Define" to R.string.companion_define)) {
+                val bounds = accessibleBounds(test, "Compare plans")
+                val x = bounds.left + bounds.width() * .2f
+                val y = bounds.exactCenterY()
+                val down = SystemClock.uptimeMillis()
+                pointer(test, down, MotionEvent.ACTION_DOWN, x, y)
+                try { SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 350) }
+                finally { pointer(test, down, MotionEvent.ACTION_UP, x, y) }
+                await(test) {
+                    activity.findViewById<View>(R.id.browser_selection_toolbar)?.let { textPresent(it, action) } == true
+                }
+                onUi(test) {
+                    val toolbar = activity.findViewById<View>(R.id.browser_selection_toolbar)
+                    check(checkNotNull(clickableText(toolbar, action)).performClick())
+                }
+                await(test) {
+                    described(activity.companion, "Remove Selection") != null &&
+                        activity.findViewById<EditText>(R.id.companion_compose).text.toString() == activity.getString(question)
+                }
+                onUi(test) {
+                    check(activity.companionFixture?.captureRequests?.isEmpty() == true)
+                    check(activity.companion.hide())
+                }
+            }
+        } finally {
+            onUi(test) { activity.companion.hide(); restore?.undo(); prefs.v12Look = old }
+        }
+    }
+
+    /** Walk 19–22 and 25: choose actual picker targets, inspect the chips, then send through the existing fake relay. */
+    @JvmStatic fun exerciseWalkPickerChipsAndSend(activity: MainActivity, test: Instrumentation) = withHttpsPage(activity, test) { tls, address ->
+        val prefs = BrowserChromePreferences(activity)
+        val old = onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+        val restore = onUi(test) { BrowserPreferences.from(activity).set(BrowserPreferences.AskShares, AskSharing.NOTHING) }
+        val fake = checkNotNull(activity.companionFixture)
+        val other = tls.registerPage(URI(CATALOGUE + "book.html")).toASCIIString()
+        try {
+            onUi(test) {
+                check(activity.tray.menuRegistry.perform(MenuIds.OpenLinkNewTab,
+                    MenuContext(MenuTarget.LINK, false, url = address, linkUrl = other)))
+                check(activity.tray.selectedPersonalTab()?.address == address)
+                activity.companion.open()
+            }
+            await(test) { activity.findViewById<View>(R.id.companion_panel).isShown && described(activity.companion, "Add context")?.isShown == true }
+
+            clickComposerRow(activity, test, "Part of page")
+            pickVisibleTarget(activity, test, "Compare plans")
+            await(test) { described(activity.companion, "Remove Compare plans") != null }
+            onUi(test) {
+                check(fake.captureRequests.isEmpty())
+                check(checkNotNull(described(activity.companion, "Remove Compare plans")).performClick())
+            }
+
+            clickComposerRow(activity, test, "Image")
+            pickVisibleTarget(activity, test, "Orange cover")
+            await(test) {
+                val thumbnail = described(activity.companion, activity.getString(R.string.b47d_image_preview)) as? ImageView
+                thumbnail?.drawable != null && described(activity.companion, "Remove Image") != null
+            }
+            onUi(test) { check(fake.captureRequests.isEmpty()) }
+
+            clickComposerRow(activity, test, "Whole page")
+            await(test) { described(activity.companion, "Remove This page") != null }
+
+            clickComposerRow(activity, test, "Another tab")
+            // A freshly opened, background tab may still display its address until it is loaded.
+            await(test) {
+                WindowInspector.getGlobalWindowViews().any { root ->
+                    (described(root, other) ?: described(root, "Sample book record"))?.performClick() == true
+                }
+            }
+            await(test, 16_000) {
+                described(activity.companion, "Remove Sample book record") != null &&
+                    activity.tray.selectedPersonalTab()?.address == address
+            }
+            val question = "Compare this page, image and book."
+            onUi(test) {
+                check(fake.authorizations == 0 && fake.captureRequests.isEmpty() && fake.uploads.isEmpty())
+                activity.findViewById<EditText>(R.id.companion_compose).setText(question)
+                check(activity.findViewById<View>(R.id.companion_send).performClick())
+            }
+            await(test, 16_000) {
+                fake.captureRequests.map(::JSONObject).any { request ->
+                    request.optString("kind") == "handoff_turn" &&
+                        request.getJSONObject("turn").getString("question") == question &&
+                        request.getJSONObject("turn").getJSONArray("capture_ids").length() == 3
+                }
+            }
+            await(test) {
+                textPresent(activity.companion, question) &&
+                    activity.findViewById<EditText>(R.id.companion_compose).text.isEmpty() &&
+                    described(activity.companion, "Remove This page") == null
+            }
+        } finally {
+            onUi(test) { activity.companion.hide(); restore?.undo(); prefs.v12Look = old }
+        }
+    }
+
+    /** Walk 23: both draw entry points work; committing ink displays a real drawing thumbnail. */
+    @JvmStatic fun exerciseWalkDrawingChip(activity: MainActivity, test: Instrumentation) = withHttpsPage(activity, test) { _, _ ->
+        val prefs = BrowserChromePreferences(activity)
+        val old = onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+        val restore = onUi(test) { BrowserPreferences.from(activity).set(BrowserPreferences.AskShares, AskSharing.NOTHING) }
+        try {
+            onUi(test) { activity.companion.open() }
+            await(test) { activity.findViewById<View>(R.id.b35_composer_pen).isShown }
+            onUi(test) { check(activity.findViewById<View>(R.id.b35_composer_pen).performClick()) }
+            await(test) { activity.findViewById<View>(R.id.b35_drawing_overlay)?.isShown == true }
+            onUi(test) { check(activity.findViewById<View>(R.id.b45_draw_cancel).performClick()) }
+            await(test) { activity.findViewById<View>(R.id.companion_panel).isShown }
+            clickComposerRow(activity, test, "Draw on screen")
+            await(test) {
+                activity.findViewById<ViewGroup>(R.id.b35_drawing_overlay)?.let {
+                    it.isShown && it.getChildAt(0).width > 0 && it.getChildAt(0).height > 0
+                } == true
+            }
+            onUi(test) {
+                val pad = activity.findViewById<ViewGroup>(R.id.b35_drawing_overlay).getChildAt(0)
+                val ask = activity.findViewById<Button>(R.id.b45_draw_ask)
+                check(!ask.isEnabled)
+                motion(pad, MotionEvent.ACTION_DOWN, pad.width * .2f, pad.height * .5f)
+                motion(pad, MotionEvent.ACTION_MOVE, pad.width * .5f, pad.height * .55f)
+                motion(pad, MotionEvent.ACTION_UP, pad.width * .8f, pad.height * .5f)
+            }
+            await(test, 30_000) { activity.findViewById<Button>(R.id.b45_draw_ask)?.isEnabled == true }
+            onUi(test) { check(activity.findViewById<Button>(R.id.b45_draw_ask).performClick()) }
+            await(test, 30_000) {
+                val chip = activity.findViewById<View>(R.id.b35_drawing_chip)
+                val preview = chip?.let { described(it, activity.getString(R.string.b35_drawing_thumbnail)) } as? ImageView
+                chip?.isShown == true && preview?.drawable != null
+            }
+            onUi(test) {
+                check(activity.companionFixture?.captureRequests?.isEmpty() == true)
+                val remove = described(activity.companion, activity.getString(R.string.b35_remove_drawing))
+                check(checkNotNull(remove).performClick())
+                check(activity.findViewById<View>(R.id.b35_drawing_chip) == null)
+            }
+        } finally {
+            onUi(test) { activity.companion.hide(); restore?.undo(); prefs.v12Look = old }
+        }
+    }
+
+    private fun clickComposerRow(activity: MainActivity, test: Instrumentation, label: String) {
+        onUi(test) { check(checkNotNull(described(activity.companion, "Add context")).performClick()) }
+        await(test) { WindowInspector.getGlobalWindowViews().any { root ->
+            textPresent(root, activity.getString(R.string.b47d_add_message)) && described(root, label) != null
+        } }
+        onUi(test) {
+            val root = WindowInspector.getGlobalWindowViews().first { textPresent(it, activity.getString(R.string.b47d_add_message)) }
+            check(checkNotNull(described(root, label)).performClick())
+        }
+    }
+
+    private fun clickableText(view: View, label: String): View? {
+        if (view is TextView && view.isShown && view.isClickable && view.text.toString() == label) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) clickableText(view.getChildAt(index), label)?.let { return it }
+        return null
+    }
+
+    private fun accessibleBounds(test: Instrumentation, label: String): Rect {
+        fun locate(node: android.view.accessibility.AccessibilityNodeInfo): Rect? {
+            if (node.isVisibleToUser && (node.text?.toString() == label || node.contentDescription?.toString() == label)) {
+                return Rect().also(node::getBoundsInScreen).takeUnless { it.isEmpty }
+            }
+            for (index in 0 until node.childCount) node.getChild(index)?.let(::locate)?.let { return it }
+            return null
+        }
+        val deadline = SystemClock.elapsedRealtime() + 8_000
+        do {
+            test.uiAutomation.rootInActiveWindow?.let(::locate)?.let { return it }
+            SystemClock.sleep(35)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("No accessible page target: $label")
+    }
+
+    private fun pickVisibleTarget(activity: MainActivity, test: Instrumentation, label: String) {
+        await(test) { described(activity.companion, activity.getString(R.string.companion_pick_element))?.isLaidOut == true }
+        val bounds = accessibleBounds(test, label)
+        onUi(test) {
+            val overlay = checkNotNull(described(activity.companion, activity.getString(R.string.companion_pick_element)))
+            val origin = IntArray(2).also(overlay::getLocationOnScreen)
+            bounds.offset(-origin[0], -origin[1])
+            check(bounds.intersect(0, 0, overlay.width, overlay.height)) { "$label is outside the native picker" }
+            motion(overlay, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY())
+            motion(overlay, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY())
+        }
+    }
+
+    private fun pointer(test: Instrumentation, down: Long, action: Int, x: Float, y: Float) {
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        try { test.sendPointerSync(event) } finally { event.recycle() }
+    }
+
+    internal fun withHttpsPage(activity: MainActivity, test: Instrumentation, run: (Bf4PasskeyTlsFixture, String) -> Unit) =
+        withHttpsPageFor(activity, test, activity.companion, run)
+
+    private fun withHttpsPageFor(activity: MainActivity, test: Instrumentation, wrapper: CompanionBrowser,
+                                 run: (Bf4PasskeyTlsFixture, String) -> Unit) {
         Bf4PasskeyTlsFixture().use { tls ->
             tls.verifyHandshake()
             val page = tls.registerPage(URI(CATALOGUE + "b34-companion.html"))
@@ -555,11 +931,29 @@ object B34CompanionFixture {
                 if (view is ViewGroup) for (index in 0 until view.childCount) gecko(view.getChildAt(index))?.let { return it }
                 return null
             }
-            val session = onUi(test) { checkNotNull(gecko(activity.tray)?.session) }
+            if (wrapper !== activity.companion) {
+                await(test, 15_000) { gecko(wrapper.browser)?.session != null && wrapper.browser.selectedPersonalTab() != null }
+            }
+            val session = onUi(test) { checkNotNull(gecko(wrapper.browser)?.session) }
             val delegates = onUi(test) { Triple(session.navigationDelegate, session.progressDelegate, session.contentDelegate) }
             try {
                 onUi(test) { tls.attachCertificate(session, page, "B34 Companion fixture", ready) }
-                navigate(activity, test, page.toASCIIString(), diagnostics = tls::diagnostics)
+                if (wrapper === activity.companion) {
+                    navigate(activity, test, page.toASCIIString(), diagnostics = tls::diagnostics)
+                } else {
+                    onUi(test) {
+                        wrapper.browser.openOmnibox()
+                        activity.findViewById<EditText>(R.id.browser_address).apply {
+                            check(requestFocus())
+                            setText(page.toASCIIString())
+                            onEditorAction(EditorInfo.IME_ACTION_GO)
+                        }
+                    }
+                    await(test, 15_000, failureDetail = tls::diagnostics) {
+                        wrapper.browser.selectedPersonalTab()?.address == page.toASCIIString() &&
+                            activity.title.toString() == "B34 Companion fixture"
+                    }
+                }
                 try {
                     ready.get(12, TimeUnit.SECONDS)
                 } catch (timeout: TimeoutException) {
@@ -572,7 +966,7 @@ object B34CompanionFixture {
                     session.contentDelegate = delegates.third
                 }
             }
-            B34GeckoFixture.awaitLabel(activity.companion, test, page.toASCIIString())
+            B34GeckoFixture.awaitLabel(wrapper, test, page.toASCIIString())
             run(tls, page.toASCIIString())
         }
     }
@@ -688,6 +1082,44 @@ object B34CompanionFixture {
             return result.get(3, TimeUnit.SECONDS)
         } catch (failure: ExecutionException) {
             throw failure.cause ?: failure
+        }
+    }
+}
+
+/** Discovered by the existing device runner; no new runner or dependency. */
+class B47ComposerFixtureTest : GuardedBrowserFixtureTest() {
+    fun testB47DKeyboardDraftAndUnavailablePage() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshTabs(test, { activity }) { owner, _, _ ->
+            B34CompanionFixture.exerciseComposerKeyboard(owner, test)
+        }
+    }
+
+    fun testB47DSelectionActions() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshTabs(test, { activity }) { owner, _, _ ->
+            B34CompanionFixture.exerciseWalkSelection(owner, test)
+        }
+    }
+
+    fun testB47DPickerChipsAndSend() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshTabs(test, { activity }) { owner, _, _ ->
+            B34CompanionFixture.exerciseWalkPickerChipsAndSend(owner, test)
+        }
+    }
+
+    fun testB47DDrawingChip() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshTabs(test, { activity }) { owner, _, _ ->
+            B34CompanionFixture.exerciseWalkDrawingChip(owner, test)
+        }
+    }
+
+    fun testB47DGroupedAddMenu() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshTabs(test, { activity }) { owner, _, _ ->
+            B34CompanionFixture.exerciseGroupedComposerMenu(owner, test)
         }
     }
 }

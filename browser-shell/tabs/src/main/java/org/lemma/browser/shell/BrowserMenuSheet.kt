@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -34,6 +35,7 @@ import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12SheetHead
 import org.lemma.browser.shell.chrome.V12Size
 import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12Chip
 import org.lemma.browser.shell.chrome.v12GroupHeading
 import org.lemma.browser.shell.chrome.v12Hairline
 import org.lemma.browser.shell.chrome.v12IconButton
@@ -46,6 +48,7 @@ import org.lemma.browser.shell.chrome.v12SlotBackground
 import org.lemma.browser.shell.chrome.v12Switch
 import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.profiles.TabProfileKind
 
 internal data class MenuHeader(val title: Int, val detail: String? = null, val url: String? = null)
 
@@ -60,14 +63,24 @@ internal class BrowserMenuSheet(
 
     /** B44 (#88): copies the page address for the wide Menu's Copy link tile; null when the page has none. */
     var copyLink: (() -> Unit)? = null
+    // The owner supplies the same page-stamped search action used by the provider chooser.
+    var imageSearch: Pair<MenuImageSearchProvider, (MenuImageSearchProvider) -> Unit>? = null
     val bookmarkState = MenuBookmarkState()
     private var expanded = false
     private var bookmark: ImageButton? = null
+    private var morePage = false
+    private var renderOverflow: ((Boolean) -> Unit)? = null
+    private var moreHead: View? = null
+    private var unregisterMoreBack: (() -> Unit)? = null
     private val dialog = Dialog(activity)
-    private val palette: V12Palette = V12Tokens.palette(activity)
+    // B46A: only the private browser menu takes the private surface; its actions and layout stay as before.
+    private val palette: V12Palette = if (v12 && secure && header.title == R.string.browser_menu_title)
+        V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
     private val wide = V12Sheet.wide(activity)
+    private val contextOptions = v12 && header.title in setOf(R.string.browser_link_menu, R.string.browser_image_menu)
     /** B44 (#88): the wide page Menu of the frame native-browser-menu-ipad; set before [setActions]. */
-    private val tablet = v12 && wide && header.title == R.string.browser_menu_title
+    private val pageOverflow = v12 && header.title == R.string.browser_menu_title
+    private val tablet = pageOverflow && wide
     private val controls = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         if (v12) setPadding(0, 0, 0, menuDp(activity, 12))
@@ -100,6 +113,14 @@ internal class BrowserMenuSheet(
         addView(V12SheetHead(activity, palette, activity.getString(v12MenuTitle(header.title, secure)),
             activity.getString(R.string.browser_menu_close), grabber = !wide, onClose = { dismiss() }).apply {
             v12Expand?.let(::addAction)
+            if (pageOverflow || contextOptions) {
+                for (control in listOfNotNull(close, v12Expand)) {
+                    control.layoutParams = control.layoutParams.apply {
+                        width = activity.v12Px(48)
+                        height = activity.v12Px(48)
+                    }
+                }
+            }
         })
         addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     } else LinearLayout(activity).apply {
@@ -124,7 +145,18 @@ internal class BrowserMenuSheet(
     init {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setContentView(body)
-        dialog.setOnDismissListener { onDismiss?.invoke() }
+        dialog.setOnDismissListener {
+            unregisterMoreBack?.invoke()
+            unregisterMoreBack = null
+            onDismiss?.invoke()
+        }
+        if (pageOverflow) dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode != KeyEvent.KEYCODE_BACK || !morePage) false
+            else {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) returnToOverflow()
+                true
+            }
+        }
         dialog.setCanceledOnTouchOutside(true)
         if (v12) dialog.v12SheetWindow(activity, wide, secure) else dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -135,6 +167,7 @@ internal class BrowserMenuSheet(
         }
         val title = activity.getString(header.title)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) body.accessibilityPaneTitle = title
+        if (tablet) dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         if (v12) addV12Subject(header) else addHeading(title, size = 22)
         if (!v12) header.detail?.takeIf(String::isNotBlank)?.let { addInformation(menuDisplayText(it)) }
         if (!v12) header.url?.let { address ->
@@ -159,9 +192,9 @@ internal class BrowserMenuSheet(
             isEnabled = true
             alpha = 1f
             isSelected = saved
-            if (tablet) setImageDrawable(v12IconTile(V12Icon.BOOKMARK, activity.getString(if (saved) R.string.b43_menu_saved else R.string.b44_menu_save_page),
-                palette.accent, if (saved) palette.accent else palette.text))
-            else if (v12) setImageDrawable(v12IconTile(V12Icon.STAR, activity.getString(if (saved) R.string.b43_menu_saved else R.string.b43_menu_bookmark),
+            if (v12) setImageDrawable(if (pageOverflow && saved) {
+                SavedMenuStar(activity, palette.accent, activity.getString(R.string.b43_menu_saved))
+            } else v12IconTile(V12Icon.STAR, activity.getString(if (saved) R.string.b43_menu_saved else R.string.b43_menu_bookmark),
                 if (saved) palette.accent else palette.text, if (saved) palette.accent else palette.muted))
             else setImageResource(if (saved) R.drawable.browser_menu_bookmarked else R.drawable.browser_menu_bookmark)
             val state = resources.getString(if (saved) R.string.browser_bookmark_on else R.string.browser_bookmark_off)
@@ -179,9 +212,103 @@ internal class BrowserMenuSheet(
         canGoForward: Boolean,
         clicked: (MenuAction) -> Unit,
     ) {
+        if (pageOverflow) {
+            val offered = V12BrowserOverflow.actions(actions)
+            val more = V12BrowserOverflow.moreActions(actions)
+            val byId = offered.associateBy(MenuAction::id)
+            val firstIds = V12BrowserOverflow.pageOneIds(actions)
+            fun addAction(action: MenuAction) {
+                val checked = switchStates[action.id]
+                if (checked != null) addSwitch(action, checked, clicked)
+                else addV12Row(action.label, v12MenuIcon(action.id), claude = false, destination = action.destination) { clicked(action) }
+            }
+            renderOverflow = { secondPage ->
+                morePage = secondPage
+                bookmark = null
+                controls.removeAllViews()
+                body.getChildAt(0).visibility = if (secondPage) View.GONE else View.VISIBLE
+                moreHead?.let(body::removeView)
+                moreHead = null
+                if (secondPage) {
+                    moreHead = makeMoreHead().also { body.addView(it, 1) }
+                    more.forEach(::addAction)
+                    registerMoreBack()
+                } else {
+                    unregisterMoreBack?.invoke()
+                    unregisterMoreBack = null
+                    val icons = V12BrowserOverflow.icons.mapNotNull { id ->
+                        byId[id] ?: if (id == MenuIds.DownloadPage)
+                            MenuAction(id, MenuGroup.ICONS, activity.getString(R.string.b47b_download_page)) { }
+                        else null
+                    }
+                    if (icons.isNotEmpty()) addV12IconRow(icons, canGoForward, clicked,
+                        unavailable = icons.map(MenuAction::id).filterNot(byId::containsKey).toSet())
+                    firstIds.filterNot { it in V12BrowserOverflow.icons }.forEach { id ->
+                        if (id == MenuIds.MoreTools) addMoreToolsRow()
+                        else byId[id]?.let(::addAction)
+                    }
+                    if (offered.isEmpty() && more.isEmpty()) addInformation(activity.getString(R.string.browser_menu_empty))
+                    bookmarkState.saved?.let(::setBookmarked)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    body.accessibilityPaneTitle = if (secondPage) activity.getString(R.string.b47b_more_tools)
+                    else (body.getChildAt(0) as V12SheetHead).titleView.text
+                }
+                scroll.scrollTo(0, 0)
+                if (dialog.isShowing) sizeToWindow()
+            }
+            renderOverflow?.invoke(false)
+            return
+        }
         if (actions.isEmpty()) addInformation(activity.getString(R.string.browser_menu_empty))
-        if (tablet) return addTabletActions(actions, switchStates, clicked)
         addGroupedActions(actions, switchStates, canGoForward, clicked)
+        // Context sheets are shown before their actions arrive; measure again with the rows present.
+        if (contextOptions && dialog.isShowing) sizeToWindow()
+    }
+
+    private fun addMoreToolsRow() {
+        val label = activity.getString(R.string.b47b_more_tools)
+        controls.addView(V12Row(activity, palette, v12MenuIcon(MenuIds.MoreTools), label).apply {
+            contentDescription = label
+            titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isFocusable = true
+            addTrailing(android.widget.ImageView(activity).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                setImageDrawable(V12IconDrawable(activity, V12Icon.CHEVRON_RIGHT, palette.muted, activity.v12Px(V12Sheet.ROW_ICON)))
+            })
+            setOnClickListener { renderOverflow?.invoke(true) }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    private fun makeMoreHead(): View = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(activity.v12Px(8), 0, activity.v12Px(V12Sheet.INSET), 0)
+            addView(v12IconButton(activity, palette, V12Icon.ARROW_LEFT, activity.getString(R.string.b47b_menu_back)) {
+                returnToOverflow()
+            }, LinearLayout.LayoutParams(activity.v12Px(48), activity.v12Px(48)))
+            addView(TextView(activity).apply {
+                text = activity.getString(R.string.b47b_more_tools)
+                v12Text(palette.text, V12Sheet.TITLE_SP, 600)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, activity.v12Px(V12Sheet.HEAD)))
+        addView(v12Hairline(activity, palette))
+    }
+
+    private fun returnToOverflow() {
+        if (morePage) renderOverflow?.invoke(false)
+    }
+
+    /** Only intercept predictive Back on page two; the dialog's normal Back closes page one. */
+    private fun registerMoreBack() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && dialog.isShowing && unregisterMoreBack == null) {
+            val dispatcher = dialog.onBackInvokedDispatcher
+            val callback = android.window.OnBackInvokedCallback { returnToOverflow() }
+            dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            unregisterMoreBack = { dispatcher.unregisterOnBackInvokedCallback(callback) }
+        }
     }
 
     private fun addGroupedActions(
@@ -200,14 +327,17 @@ internal class BrowserMenuSheet(
                 rows.forEach { action ->
                     val checked = switchStates[action.id]
                     if (checked != null) addSwitch(action, checked, clicked)
-                    else addV12Row(action.label, v12MenuIcon(action.id), claude = group == MenuGroup.WITH_CLAUDE ||
-                        action.id in v12ClaudeMenuIds) { clicked(action) }
+                    else if (contextOptions && action.id == MenuIds.SearchImage && imageSearch != null) {
+                        addImageProviders(imageSearch!!)
+                    } else addV12Row(action.label, v12MenuIcon(action.id), claude = group == MenuGroup.WITH_CLAUDE ||
+                        action.id in v12ClaudeMenuIds, destination = action.destination) { clicked(action) }
                 }
             } else {
                 groupTitle(group)?.let { addHeading(activity.getString(it), size = 14) }
                 rows.forEach { action ->
                     val checked = switchStates[action.id]
                     if (checked != null) addSwitch(action, checked, clicked)
+                    else if (action.destination != null) addV12Row(action.label, v12MenuIcon(action.id), claude = false, destination = action.destination) { clicked(action) }
                     else addButton(action.label) { clicked(action) }
                 }
             }
@@ -280,7 +410,7 @@ internal class BrowserMenuSheet(
     }
 
     fun addButton(label: String, click: () -> Unit) {
-        if (v12) return addV12Row(label, null, claude = false, click)
+        if (v12) return addV12Row(label, null, claude = false, click = click)
         controls.addView(menuButton(activity, label, click),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
@@ -418,10 +548,59 @@ internal class BrowserMenuSheet(
         sizeToWindow()
     }
 
+    private fun addImageProviders(search: Pair<MenuImageSearchProvider, (MenuImageSearchProvider) -> Unit>) {
+        val (preferred, select) = search
+        val providers = MenuImageSearchProvider.ordered(preferred)
+        val primary = activity.getString(R.string.b46_image_search_with, preferred.label)
+        controls.addView(V12Row(activity, palette, V12Icon.CAMERA, primary).apply {
+            contentDescription = primary
+            titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isFocusable = true
+            setOnClickListener { select(preferred) }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        controls.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(LinearLayout(activity).apply {
+                setPaddingRelative(activity.v12Px(V12Sheet.INSET + V12Sheet.ROW_ICON + V12Sheet.ROW_ICON_GAP), 0,
+                    activity.v12Px(V12Sheet.INSET), 0)
+                providers.drop(1).forEach { provider ->
+                    addView(Button(activity).apply {
+                        text = provider.label
+                        v12Chip(palette, on = false)
+                        minimumHeight = activity.v12Px(48)
+                        minHeight = activity.v12Px(48)
+                        minimumWidth = activity.v12Px(48)
+                        minWidth = activity.v12Px(48)
+                        setOnClickListener { select(provider) }
+                    }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = activity.v12Px(8) })
+                }
+            }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
     /** B43: a v12 row (22 icon, 15 text); the Claude rows draw their icon in the info ink as in the frames. */
-    private fun addV12Row(label: String, icon: V12Icon?, claude: Boolean, click: () -> Unit) {
+    private fun addV12Row(label: String, icon: V12Icon?, claude: Boolean, destination: TabProfileKind? = null, click: () -> Unit) {
         controls.addView(V12Row(activity, palette, icon, label, iconColor = if (claude) palette.info else palette.text).apply {
             contentDescription = label
+            if (destination != null) {
+                val badgePalette = if (destination == TabProfileKind.PRIVATE) V12Tokens.privatePalette(activity)
+                    else V12Tokens.palette(activity)
+                val ink = if (destination == TabProfileKind.PRIVATE) badgePalette.accentInk else badgePalette.success
+                val badge = TextView(activity).apply {
+                    text = if (destination == TabProfileKind.PRIVATE) "Private" else "Personal"
+                    v12Text(ink, 12f, 600)
+                    val dot = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(ink)
+                        setBounds(0, 0, activity.v12Px(8), activity.v12Px(8))
+                    }
+                    compoundDrawablePadding = activity.v12Px(5)
+                    setCompoundDrawablesRelative(dot, null, null, null)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                addTrailing(badge)
+                contentDescription = "$label, ${badge.text}"
+            }
             titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable = true
             setOnClickListener { click() }
@@ -476,13 +655,16 @@ internal class BrowserMenuSheet(
     }
 
     /** B43: the frame's icon row: 22 icons with their 12 labels under them, five across. */
-    private fun addV12IconRow(rows: List<MenuAction>, canGoForward: Boolean, clicked: (MenuAction) -> Unit) {
+    private fun addV12IconRow(
+        rows: List<MenuAction>, canGoForward: Boolean, clicked: (MenuAction) -> Unit,
+        unavailable: Set<String> = emptySet(),
+    ) {
         val icons = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(activity.v12Px(8), activity.v12Px(4), activity.v12Px(8), activity.v12Px(4))
         }
         for (action in rows) {
-            val enabled = action.id != MenuIds.Forward || canGoForward
+            val enabled = action.id !in unavailable && (action.id != MenuIds.Forward || canGoForward)
             val button = ImageButton(activity).apply {
                 contentDescription = action.label
                 background = v12SlotBackground(palette)
@@ -493,7 +675,7 @@ internal class BrowserMenuSheet(
                 minimumHeight = activity.v12Px(64)
                 isFocusable = true
                 isEnabled = enabled
-                setOnClickListener { clicked(action) }
+                setOnClickListener { if (!pageOverflow || isEnabled) clicked(action) }
             }
             if (action.id == MenuIds.Bookmark) {
                 bookmark = button
@@ -529,24 +711,79 @@ internal class BrowserMenuSheet(
         // A floating dialog must fit the visible window, not the activity's edge-to-edge decor.
         // Otherwise its ScrollView measures behind system insets and its last rows cannot be reached.
         val available = listOf(bounds, screen, visible.height()).filter { it > 0 }.minOrNull() ?: screen
+        if (contextOptions) {
+            // Link/image sheets open at their content height rather than hiding actions behind a half-height scroll.
+            // Measure the actual rows (including large text, wrapped labels and optional actions) at the panel width.
+            val width = v12SheetWidth(activity, wide, V12Sheet.MENU_WIDTH)
+            val measureWidth = if (wide) width else visible.width().takeIf { it > 0 }
+                ?: activity.resources.displayMetrics.widthPixels
+            controls.measure(View.MeasureSpec.makeMeasureSpec(measureWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            val maximum = if (wide) available - 2 * activity.v12Px(V12Sheet.PANEL_MARGIN)
+                else available - activity.v12Px(16)
+            val desired = controls.measuredHeight + activity.v12Px(V12Sheet.HEAD + 1)
+            dialog.window?.setLayout(width, v12ContextMenuHeight(desired, maximum, expanded))
+            return
+        }
+        if (tablet) {
+            sizeTabletOverflow(visible, available)
+            return
+        }
+        if (pageOverflow) {
+            val width = visible.width().takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels
+            controls.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            val desired = controls.measuredHeight + activity.v12Px(V12Sheet.HEAD + 1)
+            dialog.window?.setLayout(MATCH_PARENT, v12ContextMenuHeight(desired, available - activity.v12Px(16), expanded))
+            return
+        }
         if (v12 && wide) {
             // The frames' dialog: 388 wide, 16 above the bottom edge, never taller than the window inside its margins.
             val inside = (available - 2 * activity.v12Px(V12Sheet.PANEL_MARGIN)).coerceAtLeast(1)
-            if (tablet) {
-                dialog.window?.setLayout(v12SheetWidth(activity, wide = true, panel = V12Sheet.MENU_WIDTH),
-                    activity.v12Px(TABLET_MENU_HEIGHT).coerceIn(1, inside))
-                return
-            }
             dialog.window?.setLayout(v12SheetWidth(activity, wide = true, panel = V12Sheet.MENU_WIDTH),
                 (if (expanded) inside else available / 2).coerceIn(1, inside))
             return
         }
         dialog.window?.setLayout(MATCH_PARENT, (if (expanded) available else available / 2).coerceAtLeast(1))
     }
+
+    /** R19: the same scrollable list, anchored at the actual overflow button on a wide window. */
+    private fun sizeTabletOverflow(visible: android.graphics.Rect, available: Int) {
+        val width = v12SheetWidth(activity, wide = true, panel = 280)
+        controls.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val desired = controls.measuredHeight + activity.v12Px(V12Sheet.HEAD + 1)
+        val anchor = activity.findViewById<View>(R.id.browser_menu)
+        val margin = activity.v12Px(8)
+        val position = IntArray(2)
+        anchor?.getLocationOnScreen(position)
+        val anchorTop = if (anchor == null) visible.top else position[1]
+        val anchorBottom = anchorTop + (anchor?.height ?: 0)
+        val below = (visible.bottom - anchorBottom - margin).coerceAtLeast(0)
+        val above = (anchorTop - visible.top - margin).coerceAtLeast(0)
+        val openBelow = below >= desired || below >= above
+        val maxHeight = (if (openBelow) below else above).coerceIn(1, available.coerceAtLeast(1))
+        val height = v12ContextMenuHeight(desired, maxHeight, expanded)
+        val right = if (anchor == null) visible.right else position[0] + anchor.width
+        val left = (right - width).coerceIn(visible.left, (visible.right - width).coerceAtLeast(visible.left))
+        val top = if (openBelow) anchorBottom else anchorTop - height
+        dialog.window?.apply {
+            setGravity(Gravity.TOP or Gravity.START)
+            attributes = attributes.apply {
+                x = if (activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                    visible.right - left - width else left - visible.left
+                y = (top - visible.top).coerceAtLeast(0)
+            }
+            setLayout(width, height)
+        }
+    }
 }
 
-/** B44: the frame's Menu card on a tablet is 544 dp tall (native-browser-menu-ipad), or the window inside its margins. */
-private const val TABLET_MENU_HEIGHT = 544
+/** B46: keep all available context actions visible, with scrolling when the content exceeds the window. */
+internal fun v12ContextMenuHeight(content: Int, maximum: Int, expanded: Boolean): Int {
+    val limit = maximum.coerceAtLeast(1)
+    return if (expanded) limit else content.coerceIn(1, limit)
+}
 
 /**
  * B43: the v12 sheet titles of the frames ("Link options", "Image options", "Private browser menu"); the page menu of
@@ -595,7 +832,8 @@ internal fun v12MenuIcon(id: String): V12Icon? = when (id) {
     MenuIds.SiteInformation -> V12Icon.SITE
     MenuIds.Reload, MenuIds.MediaLoop -> V12Icon.RELOAD
     MenuIds.NewTab, MenuIds.OpenLinkNewTab, MenuIds.OpenImageNewTab, MenuIds.AddToHomeScreen, MenuIds.MakeCard -> V12Icon.PLUS
-    MenuIds.NewPrivateTab, MenuIds.OpenLinkPrivateTab -> V12Icon.PRIVATE
+    MenuIds.OpenLinkPrivateTab -> V12Icon.PRIVATE
+    MenuIds.NewPrivateTab, MenuIds.OpenLinkPersonalTab -> V12Icon.PLUS
     MenuIds.OpenPageInMiniBrowser, MenuIds.OpenLinkInMiniBrowser, MenuIds.PagePictureInPicture, MenuIds.MediaPictureInPicture -> V12Icon.MINI
     MenuIds.History -> V12Icon.HISTORY
     MenuIds.ReadingList, MenuIds.AddToReadingList -> V12Icon.READING
@@ -616,6 +854,7 @@ internal fun v12MenuIcon(id: String): V12Icon? = when (id) {
     MenuIds.BrowsingMemories, MenuIds.SelectionExplain -> V12Icon.HINT
     MenuIds.DriveTasks, MenuIds.Settings, MenuIds.SelectionSelectAll -> V12Icon.LIST
     MenuIds.QuickDelete -> V12Icon.TRASH
+    MenuIds.MoreTools -> V12Icon.MORE
     MenuIds.OpenLinkInGroup -> V12Icon.GROUP
     MenuIds.CopyLink, MenuIds.CopyLinkText, MenuIds.CopyImage, MenuIds.MediaCopyAddress, MenuIds.SelectionCopy -> V12Icon.COPY
     MenuIds.SearchImage -> V12Icon.CAMERA
@@ -623,6 +862,45 @@ internal fun v12MenuIcon(id: String): V12Icon? = when (id) {
     MenuIds.SaveToLemma -> V12Icon.INBOX
     MenuIds.MediaShowControls -> V12Icon.SETTINGS
     else -> null
+}
+
+/** The saved tile uses the existing filled bookmark vector, with the v12 tile's label and metrics. */
+private class SavedMenuStar(context: Context, ink: Int, private val label: String) : android.graphics.drawable.Drawable() {
+    private val icon = checkNotNull(context.getDrawable(R.drawable.browser_menu_bookmarked)).mutate().apply { setTint(ink) }
+    private val iconPixels = context.v12Px(V12Size.ICON)
+    private val gap = 2 * context.resources.displayMetrics.density
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = ink
+        textAlign = android.graphics.Paint.Align.CENTER
+        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+            V12Size.LABEL_SP, context.resources.displayMetrics)
+    }
+    private val labelHeight = (paint.fontMetrics.descent - paint.fontMetrics.ascent + gap).toInt()
+
+    override fun getIntrinsicWidth() = maxOf(iconPixels, paint.measureText(label).toInt())
+    override fun getIntrinsicHeight() = iconPixels + labelHeight
+
+    override fun draw(canvas: android.graphics.Canvas) {
+        val left = bounds.centerX() - iconPixels / 2
+        val top = bounds.centerY() - getIntrinsicHeight() / 2
+        icon.setBounds(left, top, left + iconPixels, top + iconPixels)
+        icon.draw(canvas)
+        canvas.drawText(label, bounds.centerX().toFloat(), top + iconPixels + gap - paint.fontMetrics.ascent, paint)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        icon.alpha = alpha
+        paint.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+        icon.colorFilter = colorFilter
+        paint.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
 }
 
 internal fun menuButton(context: Context, label: String, click: () -> Unit): Button = Button(context).apply {

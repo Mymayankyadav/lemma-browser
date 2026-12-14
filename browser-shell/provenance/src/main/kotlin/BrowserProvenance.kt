@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.provenance
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
@@ -113,7 +114,7 @@ class BrowserProvenance(
                 null, ProvenanceStart.Unavailable -> unavailable()
                 is ProvenanceStart.Searching -> searching(start.result, generation, tab)
                 is ProvenanceStart.AwaitingUpload -> {
-                    val sheet = show(AlertDialog.Builder(activity).setMessage(R.string.provenance_upload_message)
+                    val sheet = show(V12AlertBuilder(activity).setMessage(R.string.provenance_upload_message)
                         .setPositiveButton(R.string.provenance_upload) { _, _ ->
                             if (current(generation, tab)) lookup.approveUpload(start)?.let { searching(it, generation, tab) }
                         }
@@ -138,7 +139,7 @@ class BrowserProvenance(
         search.whenComplete { result, _ -> activity.runOnUiThread {
             if (!current(generation, tab)) return@runOnUiThread
             if (result == null) unavailable()
-            else show(AlertDialog.Builder(activity).setTitle(R.string.provenance_title)
+            else show(V12AlertBuilder(activity).setTitle(R.string.provenance_title)
                 .setView(ProvenanceCard(activity, result, actions).view())
                 .setNegativeButton(R.string.provenance_close, null))
         } }
@@ -148,10 +149,10 @@ class BrowserProvenance(
         !closed && this.generation == generation && browser.selectedPersonalTab() == tab &&
             !activity.isFinishing && !activity.isDestroyed
 
-    private fun progress(message: Int) = show(AlertDialog.Builder(activity).setTitle(R.string.provenance_title)
+    private fun progress(message: Int) = show(V12AlertBuilder(activity).setTitle(R.string.provenance_title)
         .setMessage(message).setNegativeButton(android.R.string.cancel) { _, _ -> stop() })
 
-    private fun unavailable() = show(AlertDialog.Builder(activity).setTitle(R.string.provenance_title)
+    private fun unavailable() = show(V12AlertBuilder(activity).setTitle(R.string.provenance_title)
         .setMessage(R.string.provenance_unavailable).setNegativeButton(R.string.provenance_close, null))
 
     private fun show(builder: AlertDialog.Builder): AlertDialog {

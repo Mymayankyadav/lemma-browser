@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.newtab
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
@@ -55,9 +56,12 @@ internal class NewTabPage(
     private val history: HistoryStore?,
     private val onSearch: () -> Unit,
     private val onOpen: (address: String, destination: NewTabDestination) -> Unit,
+    private val onPrivateTabs: (() -> Unit)? = null,
+    private val onPersonalTabs: (() -> Unit)? = null,
 ) : ScrollView(activity) {
     /** B43 VP03: frames v9-b15 and native-private-home while the v12 look is on (read when the page is made). */
     private val v12 = BrowserChromePreferences(activity).v12Look
+    private val wideV12 = v12 && resources.configuration.screenWidthDp >= 600
     private val palette = if (privateMode) V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
     private val settings = if (privateMode) null else activity.getSharedPreferences(
         NewTabPreferences.FILE_NAME, Context.MODE_PRIVATE,
@@ -67,6 +71,7 @@ internal class NewTabPage(
     )
     private var hooks = NewTabHooks()
     private var request = 0L
+    private var recentRequest = 0L
     private var ranked = emptyList<NewTabShortcut>()
     private var dialog: AlertDialog? = null
     private val settingsChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -74,6 +79,17 @@ internal class NewTabPage(
     }
     private val shortcutSection = stack().apply { id = R.id.new_tab_shortcuts }
     private val continueSection = stack().apply { id = R.id.new_tab_continue }
+    private val recentSection = if (wideV12 && !privateMode) stack().apply {
+        id = R.id.b47f_recent_pages
+        visibility = GONE
+    } else null
+    private val shortcutModeButton = if (!privateMode && v12) actionButton(R.string.b32_settings_new_tab_shortcuts) {
+        chooseShortcutMode()
+    }.apply {
+        id = R.id.b46_new_tab_shortcut_mode
+        v12Text(palette.muted, 12f)
+        background = v12RowBackground(palette)
+    } else null
     private val lockSlot = stack()
     private val voice = ImageButton(activity).apply {
         setBackgroundResource(selectableBackground())
@@ -95,15 +111,15 @@ internal class NewTabPage(
         setBackgroundColor(color(if (privateMode) R.color.new_tab_private_page else R.color.new_tab_page))
         val content = object : LinearLayout(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val width = minOf(MeasureSpec.getSize(widthMeasureSpec), dp(560))
+                val width = minOf(MeasureSpec.getSize(widthMeasureSpec), dp(if (v12 && privateMode) 656 else if (wideV12) 864 else 560))
                 super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
             }
         }.apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(40), dp(16), dp(20))
+            setPadding(dp(16), dp(if (v12 && !privateMode) 68 else 40), dp(16), dp(20))
             if (privateMode && v12) {
                 // Frame native-private-home: the card with the search launch, the session note and a hairline.
-                setPadding(dp(16), dp(16), dp(16), dp(20))
+                setPadding(dp(16), dp(if (wideV12) 32 else 16), dp(16), dp(20))
                 addView(v12PrivateHome())
                 addView(lockSlot, sectionSpace(6))
             } else if (privateMode) {
@@ -111,10 +127,17 @@ internal class NewTabPage(
                 addView(searchField())
                 addView(lockSlot, sectionSpace(18))
             } else {
-                addView(wordmark())
-                addView(searchField(), sectionSpace(20))
+                if (wideV12) {
+                    setPadding(dp(32), dp(32), dp(32), dp(20))
+                    addView(v12WideHome())
+                } else {
+                    addView(wordmark())
+                    addView(searchField(), sectionSpace(20))
+                }
                 addView(shortcutSection, sectionSpace(18))
                 addView(continueSection, sectionSpace(16))
+                shortcutModeButton?.let { addView(it, sectionSpace(4)) }
+                recentSection?.let { addView(it, sectionSpace(24)) }
             }
         }
         addView(FrameLayout(activity).apply {
@@ -130,6 +153,7 @@ internal class NewTabPage(
     fun refresh() {
         showHostControls()
         refreshShortcuts()
+        refreshRecentPages()
     }
 
     override fun onAttachedToWindow() {
@@ -141,6 +165,7 @@ internal class NewTabPage(
     override fun onDetachedFromWindow() {
         settings?.unregisterOnSharedPreferenceChangeListener(settingsChanged)
         request++
+        recentRequest++
         ranked = emptyList()
         dialog?.dismiss()
         super.onDetachedFromWindow()
@@ -158,12 +183,46 @@ internal class NewTabPage(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
-    private fun searchField() = LinearLayout(activity).apply {
+    private fun v12WideHome() = stack().apply {
+        background = surface(R.color.new_tab_card, 16, bordered = true)
+        setPadding(dp(32), dp(32), dp(32), dp(32))
+        addView(TextView(activity).apply {
+            setText(R.string.new_tab)
+            textSize = 38f
+            typeface = Typeface.SERIF
+            setTextColor(palette.text)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+        })
+        addView(TextView(activity).apply {
+            setText(R.string.b47f_personal_space)
+            v12Text(palette.muted, 14f)
+        }, sectionSpace(8))
+        addView(searchField(), sectionSpace(24))
+    }
+
+    private fun searchField() = object : LinearLayout(activity) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val cap = when {
+                !v12 || privateMode || resources.configuration.fontScale > 1.3f -> null
+                wideV12 -> 536
+                else -> 300
+            }
+            val width = if (cap == null) widthMeasureSpec else MeasureSpec.makeMeasureSpec(
+                minOf(MeasureSpec.getSize(widthMeasureSpec), dp(cap)), MeasureSpec.EXACTLY,
+            )
+            super.onMeasure(width, heightMeasureSpec)
+        }
+    }.apply {
         gravity = Gravity.CENTER_VERTICAL
-        background = surface(if (privateMode) R.color.new_tab_private_surface else R.color.new_tab_sunk, 24)
+        background = if (wideV12 && !privateMode) surface(R.color.new_tab_card, 8, bordered = true)
+        else surface(if (privateMode) R.color.new_tab_private_surface else R.color.new_tab_sunk, 24)
         addView(actionButton(R.string.new_tab_search_hint, onSearch).apply {
             id = R.id.new_tab_search
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            if (wideV12 && !privateMode) {
+                setText(R.string.b47f_wide_search)
+                contentDescription = resources.getString(R.string.new_tab_search_hint)
+            }
             if (v12) {
                 // Frame `.field`: 48 high on the sunken pill, the search icon and the hint in the muted ink.
                 val glass = V12IconDrawable(activity, V12Icon.SEARCH, palette.muted, dp(20))
@@ -209,15 +268,13 @@ internal class NewTabPage(
         id = R.id.new_tab_private_explanation
         addView(stack().apply {
             background = surface(R.color.new_tab_card, 16, bordered = true)
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            listOf(R.string.new_tab_private_history, R.string.new_tab_private_cookies, R.string.new_tab_private_downloads)
-                .forEachIndexed { index, line ->
-                    addView(TextView(activity).apply {
-                        setText(line)
-                        v12Text(palette.muted, 15f)
-                        setLineSpacing(0f, 1.15f)
-                    }, sectionSpace(if (index == 0) 0 else 6))
-                }
+            val padding = dp(if (wideV12) 24 else 18)
+            setPadding(padding, padding, padding, padding)
+            addView(TextView(activity).apply {
+                setText(R.string.b46_private_home_history)
+                v12Text(palette.muted, 15f)
+                setLineSpacing(0f, 1.15f)
+            })
             addView(actionButton(R.string.b43_private_search, onSearch).apply {
                 id = R.id.new_tab_search
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
@@ -230,7 +287,8 @@ internal class NewTabPage(
                 minHeight = dp(52)
                 minimumHeight = dp(52)
                 background = RippleDrawable(ColorStateList.valueOf(palette.ripple), GradientDrawable().apply {
-                    setColor(palette.sunken)
+                    setColor(palette.accentSoft)
+                    setStroke(dp(1), palette.hairline)
                     cornerRadius = dp(12).toFloat()
                 }, null)
             }, sectionSpace(16))
@@ -248,6 +306,33 @@ internal class NewTabPage(
         addView(v12Hairline(activity, palette), LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1))).apply {
             topMargin = dp(14)
         })
+        if (onPrivateTabs != null && onPersonalTabs != null) {
+            addView(LinearLayout(activity).apply {
+                orientation = if (resources.configuration.fontScale > 1.3f) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                listOf(Triple(R.string.private_tabs, V12Icon.TABS, onPrivateTabs),
+                    Triple(R.string.personal_tabs, V12Icon.GLOBE, onPersonalTabs)).forEach { (label, icon, open) ->
+                    addView(actionButton(label, open).apply {
+                        id = if (label == R.string.private_tabs) R.id.b46_home_private_tabs else R.id.b46_home_personal_tabs
+                        v12Text(palette.text, 14f, 600)
+                        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                        background = v12RowBackground(palette)
+                        val glyph = V12IconDrawable(activity, icon, palette.accent, dp(18))
+                        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, null, null, null)
+                        compoundDrawablePadding = dp(10)
+                        setPaddingRelative(dp(6), 0, dp(6), 0)
+                        stateListAnimator = null
+                    }, if (orientation == LinearLayout.HORIZONTAL) LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+                    else LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                }
+            }, sectionSpace(6))
+        }
+        // Keep the existing lifecycle/download disclosures without crowding the search card.
+        addView(TextView(activity).apply {
+            text = listOf(R.string.new_tab_private_cookies, R.string.new_tab_private_downloads)
+                .joinToString(" ") { resources.getString(it) }
+            v12Text(palette.muted, 13f)
+            setLineSpacing(0f, 1.15f)
+        }, sectionSpace(10))
     }
 
     private fun showHostControls() {
@@ -307,6 +392,35 @@ internal class NewTabPage(
                     row.title == resources.getString(R.string.new_tab_reading_list)) V12Icon.READING else V12Icon.ASK))
             }
         }, sectionSpace(6))
+    }
+
+    /** The wide Personal home uses real history rows, never a sample page or a Private history query. */
+    private fun refreshRecentPages() {
+        val section = recentSection ?: return
+        val store = history ?: return
+        val generation = ++recentRequest
+        store.recent(0L, 20) { result ->
+            if (generation != recentRequest || !isAttachedToWindow) return@recent
+            val entries = result.getOrDefault(emptyList()).distinctBy { it.address }.take(3)
+            section.removeAllViews()
+            section.visibility = if (entries.isEmpty()) GONE else VISIBLE
+            if (entries.isEmpty()) return@recent
+            section.addView(TextView(activity).apply {
+                setText(R.string.b47f_recent_pages)
+                v12Text(palette.text, 18f, 600)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
+            })
+            section.addView(stack().apply {
+                background = surface(R.color.new_tab_card, 16, bordered = true)
+                entries.forEachIndexed { index, entry ->
+                    if (index > 0) addView(v12Hairline(activity, palette))
+                    val host = android.net.Uri.parse(entry.address).host ?: entry.address
+                    addView(continueButton(NewTabRow(entry.title.ifBlank { host }, host) {
+                        onOpen(entry.address, NewTabDestination.CURRENT_TAB)
+                    }, V12Icon.GLOBE))
+                }
+            }, sectionSpace(16))
+        }
     }
 
     private fun readingListRow(): NewTabRow? {
@@ -394,9 +508,26 @@ internal class NewTabPage(
         }
     }
 
+    private fun shortcutModeLabel(mode: NewTabShortcutMode): Int = when (mode) {
+        NewTabShortcutMode.MOST_VISITED -> R.string.b32_settings_most_visited
+        NewTabShortcutMode.MY_SHORTCUTS -> R.string.b32_settings_my_shortcuts
+        NewTabShortcutMode.HIDE -> R.string.b32_settings_hide_shortcuts
+    }
+
+    private fun chooseShortcutMode() {
+        val modes = NewTabShortcutMode.entries
+        val labels = modes.map { resources.getString(shortcutModeLabel(it)) }.toTypedArray()
+        showDialog(V12AlertBuilder(activity).setTitle(R.string.b32_settings_new_tab_shortcuts)
+            .setSingleChoiceItems(labels, modes.indexOf(NewTabPreferences.shortcutMode(activity))) { picker, index ->
+                NewTabPreferences.setShortcutMode(activity, modes[index])
+                picker.dismiss()
+            }.setNegativeButton(android.R.string.cancel, null).create())
+    }
+
     private fun renderShortcuts() {
         val store = store ?: return
         val mode = NewTabPreferences.shortcutMode(activity)
+        shortcutModeButton?.text = resources.getString(R.string.b46_new_tab_shortcut_mode, resources.getString(shortcutModeLabel(mode)))
         shortcutSection.removeAllViews()
         shortcutSection.visibility = GONE
         if (mode == NewTabShortcutMode.HIDE) return
@@ -410,7 +541,7 @@ internal class NewTabPage(
         val addSlot = if (canAdd) tiles.indexOfFirst { it == null } else -1
         val slots = maxOf(addSlot, tiles.indexOfLast { it != null }) + 1
         val configuration = resources.configuration
-        val columns = minOf(if (configuration.fontScale > 1.5f) 2 else 4,
+        val columns = minOf(if (configuration.fontScale > 1.5f) 2 else if (wideV12) 5 else 4,
             ((configuration.screenWidthDp - 32) / 48).coerceAtLeast(1))
 
         shortcutSection.visibility = VISIBLE
@@ -423,7 +554,13 @@ internal class NewTabPage(
                         index == addSlot -> shortcutCell(null, index).apply { id = R.id.new_tab_shortcut_add }
                         else -> View(activity).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
                     }
-                    addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                        if (wideV12) {
+                            marginStart = dp(4)
+                            marginEnd = dp(4)
+                            bottomMargin = dp(8)
+                        }
+                    })
                 }
             })
         }
@@ -452,6 +589,7 @@ internal class NewTabPage(
         setBackgroundResource(selectableBackground())
         if (v12 && shortcut == null) {
             // Frame v9-b15: Add shortcut is a dashed tile with the plus over its name.
+            if (wideV12) minimumHeight = dp(80)
             gravity = Gravity.CENTER
             background = RippleDrawable(ColorStateList.valueOf(palette.ripple), android.graphics.drawable.InsetDrawable(
                 GradientDrawable().apply {
@@ -471,8 +609,14 @@ internal class NewTabPage(
             setOnClickListener { editShortcut(null) }
             return@apply
         }
-        if (v12) background = v12RowBackground(palette)
-        addView(shortcutIcon(shortcut, pinned), LinearLayout.LayoutParams(dp(52), dp(52)))
+        if (wideV12) {
+            minimumHeight = dp(80)
+            gravity = Gravity.CENTER
+            background = RippleDrawable(ColorStateList.valueOf(palette.ripple),
+                surface(R.color.new_tab_card, 12, bordered = true), null)
+        } else if (v12) background = v12RowBackground(palette)
+        val iconSize = dp(if (wideV12) 32 else 52)
+        addView(shortcutIcon(shortcut, pinned), LinearLayout.LayoutParams(iconSize, iconSize))
         addView(TextView(activity).apply {
             text = label
             textSize = 13f
@@ -552,7 +696,7 @@ internal class NewTabPage(
             )
             hooks.openMiniBrowser?.let { open -> add(R.string.new_tab_shortcut_open_mini to { open(shortcut.address) }) }
         }
-        showDialog(AlertDialog.Builder(activity).setTitle(shortcut.name)
+        showDialog(V12AlertBuilder(activity).setTitle(shortcut.name)
             .setItems(actions.map { resources.getString(it.first) }.toTypedArray()) { _, index -> actions[index].second() }
             .create())
     }
@@ -565,7 +709,7 @@ internal class NewTabPage(
             addView(name)
             addView(address, sectionSpace(8))
         }
-        val editor = AlertDialog.Builder(activity)
+        val editor = V12AlertBuilder(activity)
             .setTitle(if (existing == null) R.string.new_tab_add_shortcut else R.string.new_tab_edit_shortcut)
             .setView(ScrollView(activity).apply { addView(fields) })
             .setNegativeButton(android.R.string.cancel, null)
@@ -631,6 +775,10 @@ internal class NewTabPage(
         setText(label)
         isAllCaps = false
         minHeight = dp(48)
+        if (v12) {
+            stateListAnimator = null
+            minimumHeight = dp(48)
+        }
         textSize = 16f
         setTextColor(color(R.color.new_tab_ink))
         setBackgroundResource(selectableBackground())

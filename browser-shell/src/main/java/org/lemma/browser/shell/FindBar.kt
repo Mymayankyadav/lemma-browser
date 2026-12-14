@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.chrome.v12PopupContext
 import android.app.Activity
 import android.content.res.ColorStateList
 import android.graphics.Typeface
@@ -29,6 +30,7 @@ import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Px
 import org.lemma.browser.shell.chrome.v12SlotBackground
 import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.pagetools.dp
 import org.mozilla.geckoview.GeckoSession
@@ -136,7 +138,7 @@ internal class FindBar(
         })
     }
 
-    /** The status line: the platform look writes each message in full; v12 writes a count as "1 of 5". */
+    /** The status line: the platform look writes each message in full; v12 writes a count as "1/5". */
     private fun show(value: FindStatus) {
         shown = value
         val full = when (value) {
@@ -147,7 +149,7 @@ internal class FindBar(
             is FindStatus.Count -> resources.getString(R.string.find_count, value.current, value.total)
         }
         if (v12 == true && value is FindStatus.Count) {
-            status.text = resources.getString(R.string.b43_find_count_short, value.current, value.total)
+            status.text = resources.getString(R.string.b47g_find_count_short, value.current, value.total)
             // TalkBack still hears "1 of 5 matches".
             status.contentDescription = full
         } else {
@@ -158,7 +160,7 @@ internal class FindBar(
 
     private fun showOptions(anchor: View) {
         options?.dismiss()
-        val popup = PopupMenu(context, anchor)
+        val popup = PopupMenu(v12PopupContext(context), anchor)
         options = popup
         val case = popup.menu.add(R.string.page_find_match_case).apply {
             isCheckable = true
@@ -199,7 +201,7 @@ internal class FindBar(
     /**
      * B43: arranges the same field, status and buttons in the platform look (the field, then the buttons, then the
      * status) or as the v12 row of frame native-find: the accent search icon, the field without an underline, the
-     * count, Previous and Next as chevrons, Find options and Close in 44 slots, and a hairline under the row.
+     * count, Previous and Next as chevrons, Find options and Close in 48 dp slots, and a hairline under the row.
      */
     private fun applyLook(on: Boolean) {
         if (v12 == on) return
@@ -211,24 +213,24 @@ internal class FindBar(
         }
         if (on) {
             val palette = V12Tokens.palette(context)
-            setBackgroundColor(palette.page)
-            searchIcon.setImageDrawable(V12IconDrawable(context, V12Icon.SEARCH, palette.accent, context.v12Px(V12Size.OMNIBOX_ICON)))
+            setBackgroundColor(if (V12Sheet.night(context)) palette.surface else palette.page)
+            searchIcon.setImageDrawable(V12IconDrawable(context, V12Icon.SEARCH, palette.accent, context.v12Px(16)))
             search.background = null
             search.v12Text(palette.text, 16f)
             search.setHintTextColor(palette.tertiary)
-            search.minHeight = context.v12Px(V12Sheet.SLOT)
+            search.minHeight = context.v12Px(V12Sheet.FIELD)
             search.setPaddingRelative(0, 0, context.v12Px(8), 0)
             status.v12Text(palette.muted, 12f)
             status.maxLines = 1
             status.ellipsize = TextUtils.TruncateAt.END
-            status.maxWidth = context.v12Px(120)
+            status.maxWidth = context.v12Px(72)
             listOf(previous to V12Icon.CHEVRON_DOWN, next to V12Icon.CHEVRON_DOWN, more to V12Icon.MORE, closeButton to V12Icon.CLOSE)
                 .forEach { (button, icon) ->
-                    button.setImageDrawable(V12IconDrawable(context, icon, palette.text, context.v12Px(V12Size.ICON)))
+                    button.setImageDrawable(V12IconDrawable(context, icon, palette.muted, context.v12Px(V12Size.ICON)))
                     button.background = v12SlotBackground(palette)
                     button.scaleType = ImageView.ScaleType.CENTER
-                    button.minimumWidth = context.v12Px(V12Sheet.SLOT)
-                    button.minimumHeight = context.v12Px(V12Sheet.SLOT)
+                    button.minimumWidth = context.v12Px(V12Sheet.ROW)
+                    button.minimumHeight = context.v12Px(V12Sheet.ROW)
                 }
             previous.rotation = 180f
             hairline.setBackgroundColor(palette.hairline)
@@ -241,7 +243,7 @@ internal class FindBar(
                 marginEnd = context.v12Px(4)
             })
             listOf(previous, next, more, closeButton).forEach { button ->
-                v12Row.addView(button, LayoutParams(context.v12Px(V12Sheet.SLOT), context.v12Px(V12Sheet.SLOT)))
+                v12Row.addView(button, LayoutParams(context.v12Px(V12Sheet.ROW), context.v12Px(V12Sheet.ROW)))
             }
             addView(v12Row, LayoutParams(LayoutParams.MATCH_PARENT, context.v12Px(V12Sheet.HEAD)))
             addView(hairline, LayoutParams(LayoutParams.MATCH_PARENT, maxOf(1, context.v12Px(1))))
@@ -315,16 +317,17 @@ internal sealed class FindStatus {
 }
 
 /**
- * B43: in the v12 look find in page sits under the focus bar (frame native-find); the platform look keeps it where it
- * was, just above [before]. Moves [slot] only when it is not already in place.
+ * With the v12 row at the top, find sits beneath it; with the row at the bottom it sits above [before],
+ * like the platform look. Moves [slot] only when it is not already in place.
  */
 internal fun placeFindSlot(chrome: ViewGroup, slot: View, top: View, before: View, v12: Boolean) {
     if (slot.parent !== chrome || top.parent !== chrome || before.parent !== chrome) return
     val index = chrome.indexOfChild(slot)
-    val placed = if (v12) index == chrome.indexOfChild(top) + 1 else index == chrome.indexOfChild(before) - 1
+    val abovePage = v12 && BrowserChromePreferences(chrome.context).addressBarPosition == AddressBarPosition.TOP
+    val placed = if (abovePage) index == chrome.indexOfChild(top) + 1 else index == chrome.indexOfChild(before) - 1
     if (placed) return
     val params = slot.layoutParams
     chrome.removeView(slot)
-    val target = if (v12) chrome.indexOfChild(top) + 1 else chrome.indexOfChild(before)
+    val target = if (abovePage) chrome.indexOfChild(top) + 1 else chrome.indexOfChild(before)
     if (params != null) chrome.addView(slot, target, params) else chrome.addView(slot, target)
 }

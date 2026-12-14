@@ -26,13 +26,14 @@ internal class MemoryInboxControls(private val activity: Activity) {
     fun open() {
         if (closed || activity.isFinishing) return
         val options = BrowserSurfaceOptions.from(activity)
-        if (options.enabled) {
+        val v12 = BrowserChromePreferences(activity).v12Look
+        if (options.enabled || v12) {
             dialog?.dismiss()
             dialog = null
             val pages = memoryPages ?: MemoryPages(activity, inbox) { keptSink }.also { memoryPages = it }
             // B43 VP05: the v12 tokens while v12 is on (read when Browsing memories opens).
             val colors = options.palette(activity)
-            pages.open(if (BrowserChromePreferences(activity).v12Look) V12Tokens.palette(activity).lemmaColors(colors) else colors)
+            pages.open(if (v12) V12Tokens.palette(activity).lemmaColors(colors) else colors)
         } else {
             memoryPages?.dismiss()
             openLegacy()

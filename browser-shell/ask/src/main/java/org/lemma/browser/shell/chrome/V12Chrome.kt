@@ -108,34 +108,23 @@ internal enum class V12Icon(val resource: Int) {
     ROTATE_CW(R.drawable.v12_icon_rotate_cw), SHIELD(R.drawable.v12_icon_shield),
 }
 
-/** Where each control sits in the v12 chrome (spec sections 6 to 8). A pure model, so the JVM tests can read it. */
-internal enum class V12Slot { CLOSE, TITLE, SITE, BACK, FORWARD, RELOAD, OMNIBOX, TABS, ASK, MENU }
+/** B46D: one row at the selected edge, for both phone and tablet. */
+internal enum class V12Slot { CLOSE, TITLE, SITE, BACK, FORWARD, RELOAD, OMNIBOX, TABS, PROFILE, ASK, MENU }
 
 internal data class V12ChromeLayout(
-    /** The focus bar: Close, the page title over its domain, Site information. */
     val focusBar: List<V12Slot>,
-    /** Tablet and desktop: the browser row under the focus bar. Empty on a phone. */
     val browserRow: List<V12Slot>,
-    /** Phone: the omnibox row, above the navigation band (or under the focus bar when the address bar is at the top). */
     val omniboxAtTop: Boolean,
-    /** Phone: the browser toolbar in the navigation band. Empty on tablet and desktop. */
     val band: List<V12Slot>,
 ) {
     companion object {
-        fun of(wide: Boolean, addressAtTop: Boolean): V12ChromeLayout {
-            val focus = listOf(V12Slot.CLOSE, V12Slot.TITLE, V12Slot.SITE)
-            return if (wide) V12ChromeLayout(
-                focus,
-                listOf(V12Slot.BACK, V12Slot.FORWARD, V12Slot.RELOAD, V12Slot.OMNIBOX, V12Slot.TABS, V12Slot.ASK, V12Slot.MENU),
-                omniboxAtTop = true,
-                band = emptyList(),
-            ) else V12ChromeLayout(
-                focus,
-                emptyList(),
-                omniboxAtTop = addressAtTop,
-                band = listOf(V12Slot.BACK, V12Slot.FORWARD, V12Slot.TABS, V12Slot.ASK, V12Slot.MENU),
-            )
-        }
+        @Suppress("UNUSED_PARAMETER")
+        fun of(wide: Boolean, addressAtTop: Boolean, profileSwitch: Boolean = false): V12ChromeLayout = V12ChromeLayout(
+            focusBar = emptyList(),
+            browserRow = listOf(V12Slot.CLOSE, V12Slot.OMNIBOX) + (if (profileSwitch) listOf(V12Slot.PROFILE) else emptyList()) + listOf(V12Slot.ASK, V12Slot.TABS, V12Slot.MENU),
+            omniboxAtTop = addressAtTop,
+            band = emptyList(),
+        )
     }
 }
 

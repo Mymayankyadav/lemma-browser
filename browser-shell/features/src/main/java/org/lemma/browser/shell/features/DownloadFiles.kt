@@ -17,6 +17,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -306,6 +307,11 @@ internal fun DownloadRecord.openWarning(context: Context): String? {
 
 internal fun openDownload(activity: Activity, record: DownloadRecord, uri: Uri, action: DownloadFileAction): Boolean {
     if (activity.isFinishing || activity.isDestroyed) return false
+    if (action == DownloadFileAction.OPEN && activity !is BrowserSystemActivity &&
+        BrowserChromePreferences(activity).v12Look && record.isPdf && record.risk == null &&
+        showV12DownloadPreview(activity, record, uri) { openDownload(activity, record, uri, DownloadFileAction.OPEN_WITH) }) {
+        return true
+    }
     if (action == DownloadFileAction.SHOW_IN_FOLDER) {
         return launchDownloadIntent(activity, Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) ||
             launchDownloadIntent(activity, Intent(Intent.ACTION_VIEW, DocumentsContract.buildRootUri(

@@ -38,6 +38,7 @@ import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.marks.MarksRail
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.ToolbarShortcut
+import org.lemma.browser.shell.profiles.ProfileSwitchHost
 import java.net.URI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -128,6 +129,7 @@ internal class BrowserToolbar(
         setBackgroundColor(colors.surface)
     }
     private var collapsed = false
+    private var v12CollapseAnimator: ValueAnimator? = null
     private var pageChrome: FrameLayout? = null
     private var clearChip: Button? = null
     private var shortcut = ToolbarShortcut.FORWARD
@@ -136,7 +138,7 @@ internal class BrowserToolbar(
     /** B42: true while the v12 chrome is drawn ([org.lemma.browser.shell.omnibox.BrowserChromePreferences.v12Look]). */
     private var v12 = false
     private var v12Wide = false
-    private val palette = V12Tokens.palette(context)
+    private var palette = if (privateMode) V12Tokens.privatePalette(context) else V12Tokens.palette(context)
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
 
     private val site = Button(context).apply {
@@ -184,8 +186,12 @@ internal class BrowserToolbar(
     }
     private val bookmark = iconButton(R.id.browser_bookmark) { actions.bookmark() }
     private val ask = iconButton(R.id.browser_ask) { button ->
-        val entry = button.companionEntry?.takeIf { !privateMode && it.canSend }
-        if (entry == null) actions.ask() else entry.open("")
+        if (v12) {
+            if (!privateMode) button.companionEntry?.open?.invoke("")
+        } else {
+            val entry = button.companionEntry?.takeIf { !privateMode && it.canSend }
+            if (entry != null) entry.open("") else actions.ask()
+        }
     }.also { button ->
         if (!privateMode && context is Activity) CompanionBrowser.mountDefaultOnAttach(button, context)
     }
@@ -290,10 +296,14 @@ internal class BrowserToolbar(
     fun place(position: AddressBarPosition, shortcut: ToolbarShortcut, wide: Boolean, tabStrip: View, v12: Boolean = false) {
         val layout = Triple(position, wide, v12)
         this.shortcut = shortcut
-        if (layout != layoutKey) {
+        val nextPalette = if (privateMode) V12Tokens.privatePalette(context) else V12Tokens.palette(context)
+        if (layout != layoutKey || (v12 && palette != nextPalette)) {
+            if (this.v12 || v12) resetV12Collapse()
             layoutKey = layout
+            palette = nextPalette
             listOf(tabStrip, progress, pill, reload, back, forward, bookmark, ask, tabs, menu).forEach(View::detach)
             listOf(close, titles, site, siteStatus, focusBar, hairline, band).forEach(View::detach)
+            profileSwitch?.detach()
             top.removeAllViews()
             bottom.removeAllViews()
             actionRow.removeAllViews()
@@ -304,17 +314,19 @@ internal class BrowserToolbar(
             v12Wide = v12 && wide
             applyLook()
             if (v12) {
-                placeV12(V12ChromeLayout.of(wide, position == AddressBarPosition.TOP))
+                placeV12(V12ChromeLayout.of(wide, position == AddressBarPosition.TOP, profileSwitch != null))
             } else if (wide) {
                 top.addView(tabStrip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 listOf(back, forward, reload).forEach { wideRow.addView(it, it.buttonParams()) }
                 wideRow.addView(pill, LinearLayout.LayoutParams(0, pill.dp(48), 1f))
-                listOf(bookmark, ask, tabs, menu).forEach { wideRow.addView(it, it.buttonParams()) }
+                wideRow.addView(bookmark, bookmark.buttonParams())
+                profileSwitch?.let { wideRow.addView(it, it.buttonParams()) }
+                listOf(ask, tabs, menu).forEach { wideRow.addView(it, it.buttonParams()) }
                 top.addView(wideRow, LinearLayout.LayoutParams(MATCH_PARENT, wideRow.dp(56)))
                 top.addView(progress, progressParams())
             } else {
                 pill.addView(reload, reload.buttonParams())
-                listOf(back, forward, tabs, ask, menu).forEach {
+                (listOf(back, forward, tabs) + listOfNotNull(profileSwitch) + listOf(ask, menu)).forEach {
                     actionRow.addView(it, LinearLayout.LayoutParams(it.dp(64), MATCH_PARENT))
                 }
                 val addressRow = if (position == AddressBarPosition.TOP) top else bottom
@@ -333,62 +345,67 @@ internal class BrowserToolbar(
         state?.let(::render)
     }
 
-    /** B42: build the v12 rows from [V12ChromeLayout]; every control keeps its id, label and action. */
+    /** B46D: the same single row on either edge, independent of screen width. */
     private fun placeV12(layout: V12ChromeLayout) {
-        val wide = layout.browserRow.isNotEmpty()
-        // Equal side slots keep the titles centred on the bar (spec section 6: a 1fr, auto, 1fr grid).
-        focusBar.setPadding(dp(if (wide) 16 else 4), 0, dp(if (wide) 16 else 4), 0)
-        focusBar.addView(close, close.buttonParams())
-        focusBar.addView(titles, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-        focusBar.addView(site, site.buttonParams())
-        top.addView(focusBar, LinearLayout.LayoutParams(MATCH_PARENT, dp(if (wide) V12Size.FOCUS_BAR_WIDE else V12Size.FOCUS_BAR_PHONE)))
-        val omniboxHeight = if (wide) V12Size.OMNIBOX_WIDE else V12Size.OMNIBOX_PHONE
-        if (wide) {
-            wideRow.setPadding(dp(16), 0, dp(16), 0)
-            for (item in layout.browserRow) when (item) {
-                V12Slot.OMNIBOX -> wideRow.addView(pill, LinearLayout.LayoutParams(0, dp(omniboxHeight), 1f).apply {
-                    marginStart = dp(8)
-                    marginEnd = dp(8)
-                })
-                else -> controlFor(item)?.let { wideRow.addView(it, it.buttonParams()) }
+        wideRow.setPadding(dp(4), 0, dp(4), 0)
+        for (slot in layout.browserRow) {
+            if (slot == V12Slot.OMNIBOX) {
+                wideRow.addView(pill, LinearLayout.LayoutParams(0, dp(48), 1f))
+            } else {
+                controlFor(slot)?.let { control ->
+                    control.detach()
+                    wideRow.addView(control, if (control === askOverride) overrideParams() else control.buttonParams())
+                }
             }
-            top.addView(wideRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(V12Size.BROWSER_ROW)))
-            top.addView(hairline, LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1) / 2)))
-            top.addView(progress, progressParams())
-            return
         }
-        top.addView(hairline, LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1) / 2)))
-        pill.addView(reload, reload.buttonParams())
-        val pillParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(omniboxHeight)).apply {
-            marginStart = dp(V12Size.BAND_INSET)
-            marginEnd = dp(V12Size.BAND_INSET)
-            topMargin = dp(V12Size.OMNIBOX_GAP)
-            bottomMargin = dp(V12Size.OMNIBOX_GAP)
-        }
-        if (layout.omniboxAtTop) {
-            top.addView(pill, pillParams)
-            top.addView(progress, progressParams())
-        } else {
-            bottom.addView(progress, progressParams())
-            bottom.addView(pill, pillParams)
-        }
-        layout.band.mapNotNull(::controlFor).forEach { band.addView(it, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)) }
-        bottom.addView(band, LinearLayout.LayoutParams(MATCH_PARENT, dp(V12Size.BAND)).apply {
-            marginStart = dp(V12Size.BAND_INSET)
-            marginEnd = dp(V12Size.BAND_INSET)
-            topMargin = if (layout.omniboxAtTop) dp(V12Size.OMNIBOX_GAP) else 0
-            bottomMargin = dp(V12Size.OMNIBOX_GAP)
-        })
+        val host = if (layout.omniboxAtTop) top else bottom
+        if (!layout.omniboxAtTop) host.addView(progress, progressParams())
+        host.addView(wideRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(V12Size.BROWSER_ROW)))
+        if (layout.omniboxAtTop) host.addView(progress, progressParams())
     }
+
+    private var profileSwitch: ProfileSwitchButton? = null
+
+    /** The host binds the current, native tab identity, not a page-supplied profile. */
+    fun setProfileSwitch(host: ProfileSwitchHost?, currentTab: () -> String? = { null }) {
+        profileSwitch?.detach()
+        profileSwitch = host?.let { ProfileSwitchButton(context, it, currentTab) }
+        // The next placement rebuilds the row, including the new independent 48 dp slot.
+        layoutKey = null
+    }
+
+    private var askOverride: View? = null
+
+    /**
+     * B47: during a Drive or Watch session the host shows the session's pill in ✦'s place
+     * (the pill comes from DriveChrome; the host connects the two). Null puts ✦ back.
+     * Only the v12 row has the slot; the earlier look ignores the override.
+     */
+    fun setAskSlotOverride(view: View?) {
+        if (privateMode || askOverride === view) return
+        val shown = askOverride ?: ask
+        askOverride = view
+        if (!v12) return
+        val row = shown.parent as? ViewGroup ?: return
+        val index = row.indexOfChild(shown)
+        row.removeView(shown)
+        val next = view ?: ask
+        next.detach()
+        row.addView(next, index, if (view == null) ask.buttonParams() else overrideParams())
+    }
+
+    private fun overrideParams() = LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)).apply { gravity = Gravity.CENTER_VERTICAL }
 
     private fun controlFor(slot: V12Slot): View? = when (slot) {
         V12Slot.BACK -> back
         V12Slot.FORWARD -> forward
         V12Slot.RELOAD -> reload
         V12Slot.TABS -> tabs
-        V12Slot.ASK -> ask
+        V12Slot.PROFILE -> profileSwitch
+        V12Slot.ASK -> if (privateMode) ask else askOverride ?: ask
         V12Slot.MENU -> menu
-        V12Slot.CLOSE, V12Slot.TITLE, V12Slot.SITE, V12Slot.OMNIBOX -> null
+        V12Slot.CLOSE -> close
+        V12Slot.TITLE, V12Slot.SITE, V12Slot.OMNIBOX -> null
     }
 
     /** B42: switch the colours, the site control and the omnibox between the earlier look and v12. */
@@ -397,18 +414,18 @@ internal class BrowserToolbar(
         top.setBackgroundColor(background)
         bottom.setBackgroundColor(background)
         wideRow.setBackgroundColor(if (v12) palette.page else Color.TRANSPARENT)
+        wideRow.setPadding(0, 0, 0, 0)
+        ask.visibility = if (v12 && privateMode) View.GONE else View.VISIBLE
         (pill.background as GradientDrawable).setColor(if (v12) palette.sunken else colors.pill)
+        // B46C: the pill owns the fill; a focused inner ripple otherwise paints a rectangle.
+        address.background = if (v12) null else ripple(colors.secondary)
         address.setTextColor(if (v12) palette.text else colors.ink)
         address.textSize = if (v12) V12Size.ADDRESS_SP else 16f
         address.typeface = if (v12) android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL) else null
         progressPaint.color = if (v12) palette.accent else colors.accent
         title.textSize = if (v12Wide) V12Size.TITLE_WIDE_SP else V12Size.TITLE_SP
-        if (v12) {
-            pill.addView(siteStatus, 0, LinearLayout.LayoutParams(dp(40), dp(40)))
-        } else {
-            site.background = ripple(colors.secondary)
-            pill.addView(site, 0, LinearLayout.LayoutParams(dp(48), dp(48)))
-        }
+        site.background = ripple(if (v12) palette.muted else colors.secondary)
+        pill.addView(site, 0, LinearLayout.LayoutParams(dp(48), dp(48)))
         listOf(site, siteStatus, close, reload, back, forward, bookmark, ask, tabs, menu).forEach { it.tag = null }
         state?.let { updateAddress(it.address, it.searchTerms) }
     }
@@ -416,6 +433,7 @@ internal class BrowserToolbar(
     fun render(state: ToolbarState) {
         val previous = this.state
         this.state = state
+        profileSwitch?.refresh()
         val addressValue = state.address
         if (previous == null || previous.address != addressValue || previous.searchTerms != state.searchTerms) {
             updateAddress(addressValue, state.searchTerms)
@@ -474,7 +492,7 @@ internal class BrowserToolbar(
     /** B42: the v12 icons and labels; the same controls, actions and TalkBack names as the earlier look. */
     private fun renderV12(state: ToolbarState) {
         val siteLabel = if (privateMode) R.string.browser_site_private else state.siteStatus
-        val host = state.address?.let(::browserDisplayAddress)?.first
+        val host = state.address?.let(::browserDisplayAddress)?.first?.removePrefix("www.")
         title.text = v12FocusBarTitle(state.title, state.searchTerms, host, state.failed,
             context.getString(if (privateMode) R.string.b43_private_results_title else R.string.b43_search_results_title),
             context.getString(if (privateMode) R.string.b43_private_new_tab_title else R.string.b42_new_tab_title),
@@ -488,35 +506,23 @@ internal class BrowserToolbar(
             R.string.browser_site_info_status, context.getString(R.string.browser_site_info), context.getString(siteLabel),
         )
         site.tooltipText = site.contentDescription
-        val siteAppearance = V12Icon.SITE to site.isEnabled
-        if (site.tag != siteAppearance) {
-            site.tag = siteAppearance
-            site.text = ""
-            site.background = ripple(palette.muted)
-            site.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                V12IconDrawable(context, V12Icon.SITE, if (site.isEnabled) palette.text else palette.tertiary, dp(V12Size.ICON)),
-                null, null, null,
-            )
-            site.setPadding((dp(48) - dp(V12Size.ICON)) / 2, 0, 0, 0)
-        }
         val statusKey = siteLabel to (state.address == null)
-        if (siteStatus.tag != statusKey) {
-            siteStatus.tag = statusKey
+        if (site.tag != statusKey) {
+            site.tag = statusKey
             val pixels = dp(V12Size.OMNIBOX_ICON)
-            // A connection that is not secure, a file or an unknown status keeps its own warning or information glyph:
-            // the v12 set has none for them, and the omnibox must never show a lock that is not true.
-            siteStatus.setImageDrawable(
-                when {
-                    state.address == null -> V12IconDrawable(context, if (privateMode) V12Icon.EYE_OFF else V12Icon.SEARCH, palette.muted, pixels)
-                    siteLabel == R.string.browser_connection_secure -> V12IconDrawable(context, V12Icon.LOCK, palette.muted, pixels)
-                    siteLabel == R.string.browser_site_private -> V12IconDrawable(context, V12Icon.EYE_OFF, palette.muted, pixels)
-                    siteLabel == R.string.browser_connection_insecure -> ToolbarIcon(Glyph.WARNING, palette.muted, pixels, 0)
-                    siteLabel == R.string.browser_site_file -> ToolbarIcon(Glyph.FILE, palette.muted, pixels, 0)
-                    else -> ToolbarIcon(Glyph.INFO, palette.muted, pixels, 0)
-                },
-            )
+            val icon = when {
+                state.address == null -> V12IconDrawable(context, if (privateMode) V12Icon.EYE_OFF else V12Icon.SEARCH, palette.muted, pixels)
+                siteLabel == R.string.browser_connection_secure -> V12IconDrawable(context, V12Icon.LOCK, palette.muted, pixels)
+                siteLabel == R.string.browser_site_private -> V12IconDrawable(context, V12Icon.EYE_OFF, palette.muted, pixels)
+                siteLabel == R.string.browser_connection_insecure -> ToolbarIcon(Glyph.WARNING, palette.muted, pixels, 0)
+                siteLabel == R.string.browser_site_file -> ToolbarIcon(Glyph.FILE, palette.muted, pixels, 0)
+                else -> ToolbarIcon(Glyph.INFO, palette.muted, pixels, 0)
+            }
+            site.text = ""
+            site.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
+            site.setPadding((dp(48) - pixels) / 2, 0, (dp(48) - pixels) / 2, 0)
         }
-        val label = !v12Wide
+        val label = false // B46D: compact icon-only row; TalkBack labels remain.
         back.showV12(V12Icon.ARROW_LEFT, R.string.browser_back, nav = R.string.b42_nav_back.takeIf { label })
         back.isLongClickable = state.backHistory
         when (availableShortcut()) {
@@ -575,8 +581,8 @@ internal class BrowserToolbar(
             ToolbarShortcut.FORWARD else shortcut
 
     private fun updateAddress(value: String?, searchTerms: String?) {
-        val display = (searchTerms?.let { it to "" } ?: value?.let(::browserDisplayAddress))
-            ?.let { (host, path) -> if (v12) host to "" else host to path }
+        val display = if (v12) value?.let(::browserDisplayAddress)?.let { it.first.removePrefix("www.") to "" }
+            else searchTerms?.let { it to "" } ?: value?.let(::browserDisplayAddress)
         if (v12) address.setTextColor(if (display == null) palette.muted else palette.text)
         val fullText = display?.let { (host, path) ->
             SpannableString(host + path).apply {
@@ -625,6 +631,10 @@ internal class BrowserToolbar(
     fun updateCollapse(hide: Boolean, animate: Boolean) {
         collapsed = hide
         placeClearChip()
+        if (v12) {
+            updateV12Collapse(hide, animate)
+            return
+        }
         val reduceMotion = !ValueAnimator.areAnimatorsEnabled()
         listOf(top, bottom).forEach { row ->
             row.animate().cancel()
@@ -650,6 +660,81 @@ internal class BrowserToolbar(
                 .setDuration(170)
                 .withEndAction { if (collapsed) row.visibility = View.GONE }
                 .start()
+        }
+    }
+
+    /**
+     * R19: the one row and the weighted page are siblings in a vertical LinearLayout.
+     * Animate the actual occupied height, not just the pixels, so the page claims the
+     * space on every frame. At the top the children slide upwards; at the bottom the
+     * shrinking row is pushed down by the growing page.
+     */
+    private fun updateV12Collapse(hide: Boolean, animate: Boolean) {
+        val row = if (layoutKey?.first == AddressBarPosition.TOP) top else bottom
+        val other = if (row === top) bottom else top
+        other.visibility = View.GONE
+        val running = v12CollapseAnimator
+        val start = if (running != null) running.animatedValue as Int
+            else if (row.visibility == View.VISIBLE) row.height else 0
+        running?.cancel()
+        v12CollapseAnimator = null
+        row.animate().cancel()
+        row.alpha = 1f
+        row.translationY = 0f
+        val fullHeight = dp(V12Size.BROWSER_ROW) + progress.dp(2)
+        val end = if (hide) 0 else fullHeight
+
+        fun height(visible: Int) {
+            row.layoutParams?.let { params ->
+                params.height = visible
+                row.layoutParams = params
+            }
+            val offset = if (row === top) (visible - fullHeight).toFloat() else 0f
+            for (index in 0 until row.childCount) row.getChildAt(index).translationY = offset
+        }
+        fun finish(restoreVisibility: Boolean = true) {
+            // A fullscreen or PiP transition may have hidden the host during a reveal.
+            // Only a synchronous placement/reveal is allowed to force it visible again.
+            if (hide || restoreVisibility) row.visibility = if (hide) View.GONE else View.VISIBLE
+            row.layoutParams?.let { params ->
+                params.height = WRAP_CONTENT
+                row.layoutParams = params
+            }
+            for (index in 0 until row.childCount) row.getChildAt(index).translationY = 0f
+        }
+
+        if (!animate || !ValueAnimator.areAnimatorsEnabled() || start == end || row.layoutParams == null) {
+            finish()
+            return
+        }
+        row.visibility = View.VISIBLE
+        height(start)
+        val animator = ValueAnimator.ofInt(start, end).apply { duration = 170L }
+        v12CollapseAnimator = animator
+        animator.addUpdateListener { animation ->
+            if (v12CollapseAnimator === animation) {
+                height(animation.animatedValue as Int)
+                if (animation.animatedFraction >= 1f) {
+                    v12CollapseAnimator = null
+                    finish(restoreVisibility = false)
+                }
+            }
+        }
+        animator.start()
+    }
+
+    private fun resetV12Collapse() {
+        v12CollapseAnimator?.cancel()
+        v12CollapseAnimator = null
+        for (row in listOf(top, bottom)) {
+            row.animate().cancel()
+            row.alpha = 1f
+            row.translationY = 0f
+            row.layoutParams?.let { params ->
+                params.height = WRAP_CONTENT
+                row.layoutParams = params
+            }
+            for (index in 0 until row.childCount) row.getChildAt(index).translationY = 0f
         }
     }
 

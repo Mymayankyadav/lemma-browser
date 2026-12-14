@@ -11,6 +11,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.v12Text
 import org.mozilla.geckoview.GeckoSession
 
 internal class MiniFindPanel(
@@ -28,10 +29,16 @@ internal class MiniFindPanel(
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
         setTextColor(colors.ink)
         setHintTextColor(colors.secondary)
+        colors.palette?.let { palette ->
+            background = context.miniBackground(palette.sunken, 12, palette.border)
+            v12Text(palette.text, 15f)
+            setPaddingRelative(context.miniPx(12), 0, context.miniPx(12), 0)
+        }
     }
     private val result = TextView(context).apply {
         setTextColor(colors.secondary)
         setPadding(context.miniPx(12), 0, context.miniPx(12), 0)
+        colors.palette?.let { v12Text(it.muted, 12f) }
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         visibility = GONE
     }
@@ -39,6 +46,7 @@ internal class MiniFindPanel(
 
     init {
         orientation = VERTICAL
+        colors.palette?.let { setBackgroundColor(it.surface) }
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(query, LayoutParams(0, context.miniPx(48), 1f).apply { marginStart = context.miniPx(8) })

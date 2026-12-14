@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertTrue
@@ -17,6 +18,39 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 object B33ClosedTabFixture {
+    @JvmStatic fun restoreFromV12Search(activity: MainActivity, instrumentation: Instrumentation) {
+        val browser = activity.tray
+        lateinit var original: String
+        instrumentation.runOnMainSync {
+            browser.openTabSwitcher()
+            val card = browser.findViewById<View>(R.id.tab_switcher_tab)
+            original = card.tag as String
+            assertTrue(browser.findViewById<View>(R.id.tab_switcher_add).performClick())
+            assertTrue(browser.onBackPressed())
+            browser.openTabSwitcher()
+            val closed = browser.findViewById<ViewGroup>(R.id.tab_switcher).findViewWithTag<View>(original)
+            assertTrue(closed.findViewById<View>(R.id.tab_switcher_close_tab).performClick())
+            assertTrue(browser.findViewById<View>(R.id.tab_switcher_search).performClick())
+            val field = browser.findViewById<EditText>(R.id.tab_switcher_search_input)
+            field.setText("Lemma browser fixture")
+            val tray = browser.findViewById<View>(R.id.tab_switcher)
+            PersonalTabsFixture.assertVisibleText(tray, activity.getString(R.string.switcher_recent))
+            val recent = browser.findViewById<ViewGroup>(R.id.b47f_recently_closed)
+            assertTrue(recent.isShown)
+            assertTrue(recent.findViewById<View>(R.id.b47f_restore_tab).performClick())
+        }
+        instrumentation.waitForIdleSync()
+        instrumentation.runOnMainSync {
+            val tray = browser.findViewById<ViewGroup>(R.id.tab_switcher)
+            assertTrue("Restored entry must leave Recently closed",
+                browser.findViewById<View>(R.id.b47f_recently_closed) == null)
+            val restored = tray.findViewWithTag<View>(original)
+            assertTrue("The original tab ID must be restored", restored.isShown)
+            assertTrue(restored.findViewById<View>(R.id.tab_switcher_tab).performClick())
+        }
+        PersonalTabsFixture.awaitCatalogueTitle(instrumentation, activity)
+    }
+
     @JvmStatic fun run(activity: MainActivity, instrumentation: Instrumentation, snapshot: File) {
         val first = snapshot.readLines()[1].substringBefore('\t')
         lateinit var browser: ManualTabView

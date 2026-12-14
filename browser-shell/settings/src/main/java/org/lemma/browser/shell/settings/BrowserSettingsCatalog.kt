@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.settings
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.role.RoleManager
@@ -12,6 +13,7 @@ import android.os.Build
 import android.provider.Settings
 import android.view.autofill.AutofillManager
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.BuildConfig as GeckoBuild
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -51,11 +53,17 @@ internal class BrowserSettingsCatalog(
         add(engine())
         add(toggle(R.string.b32_settings_search_suggestions, BrowserPreferences.SearchSuggestions,
             additional = R.string.b32_settings_suggestions_private))
-        add(choice(R.string.b32_settings_address_bar, BrowserPreferences.AddressBar, options(
-            AddressBarPosition.BOTTOM to R.string.b32_settings_bottom, AddressBarPosition.TOP to R.string.b32_settings_top,
-        ), keywords = listOf("omnibox", "toolbar position")))
-        add(choice(R.string.b32_settings_toolbar_shortcut, BrowserPreferences.ToolbarShortcut, toolbarOptions(),
-            fallback = ToolbarShortcut.FORWARD))
+        if (BrowserChromePreferences(activity).v12Look) {
+            add(choice(R.string.b46_address_row, BrowserPreferences.AddressBar, options(
+                AddressBarPosition.TOP to R.string.b32_settings_top, AddressBarPosition.BOTTOM to R.string.b32_settings_bottom,
+            ), keywords = listOf("omnibox", "toolbar position")))
+        } else {
+            add(choice(R.string.b32_settings_address_bar, BrowserPreferences.AddressBar, options(
+                AddressBarPosition.BOTTOM to R.string.b32_settings_bottom, AddressBarPosition.TOP to R.string.b32_settings_top,
+            ), keywords = listOf("omnibox", "toolbar position")))
+            add(choice(R.string.b32_settings_toolbar_shortcut, BrowserPreferences.ToolbarShortcut, toolbarOptions(),
+                fallback = ToolbarShortcut.FORWARD))
+        }
         add(homepage())
         if (host.newTabShortcutsAvailable) add(choice(R.string.b32_settings_new_tab_shortcuts, BrowserPreferences.NewTabShortcuts,
             options(NewTabShortcuts.MOST_VISITED to R.string.b32_settings_most_visited,
@@ -396,7 +404,7 @@ internal class BrowserSettingsCatalog(
     }
 
     private fun openAutofill() {
-        AlertDialog.Builder(activity).setTitle(R.string.b32_settings_password_manager)
+        V12AlertBuilder(activity).setTitle(R.string.b32_settings_password_manager)
             .setMessage(R.string.b32_settings_autofill_how).setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.b32_settings_open_android_settings) { _, _ -> openAndroidSettings(Settings.ACTION_SETTINGS) }
             .show()
