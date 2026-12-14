@@ -37,14 +37,15 @@ sourceSets {
             rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('approvals-ui'), rootProject.file('lookups/src/main/kotlin'),
             rootProject.file('browser-shell/features/src/main/java'), rootProject.file('memory-signals/src/main/java'),
             'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin', 'src/test/presentation/kotlin',
-            'src/test/visual/kotlin')
+            'src/test/visual/kotlin', 'src/test/frames/kotlin')
         kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
             'SecureFill.kt', 'SecureFillRun.kt', 'approval/**',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
             'classify/ReviewReferences.kt', 'classify/ProviderOrigins.kt',
             'visual/PointInput.kt', 'visual/RegionCheck.kt',
             'org/lemma/browser/agent/visual/PointInputTest.kt', 'org/lemma/browser/agent/visual/RegionCheckTest.kt',
-            'keys/KeyInput.kt', 'settle/PageSettle.kt',
+            'keys/KeyInput.kt', 'settle/PageSettle.kt', 'frames/FrameMaps.kt',
+            'org/lemma/browser/agent/frames/FrameMapsTest.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
             'media/MediaSource.kt',
             'org/lemma/browser/agent/classify/**', 'org/lemma/browser/agent/collect/**',
@@ -402,6 +403,7 @@ def b48PointChecks = [
 def b48KeyChecks = [
     b48KeyInputTest: 'org.lemma.browser.agent.classify.KeyInputTest',
     b48PageSettleTest: 'org.lemma.browser.agent.classify.PageSettleTest',
+    b48FrameMapsTest: 'org.lemma.browser.agent.frames.FrameMapsTest',
 ].collect { taskName, fixture ->
     tasks.register(taskName, JavaExec) {
         group = 'verification'
@@ -504,7 +506,9 @@ def registerB40ScreenshotFixture = {
     def selector = providers.gradleProperty('android.testInstrumentationRunnerArguments.class')
     def classes = [sample.defaultConfig.testInstrumentationRunnerArguments.get('class'),
         'org.lemma.browser.sample.B40SurfaceScreenshotTest',
-        'org.lemma.browser.sample.B48PointSurfaceScreenshotTest'].findAll().join(',')
+        'org.lemma.browser.sample.B48PointSurfaceScreenshotTest',
+        'org.lemma.browser.sample.B48ScreenshotCoverTest',
+        'org.lemma.browser.sample.B48HardSitesTest'].findAll().join(',')
     def connected = sampleProject.tasks.named('connectedDebugAndroidTest')
     if (!selector.isPresent()) {
         connected.configure { task -> task.testData.get().instrumentationRunnerArguments.put('class', classes) }
@@ -522,6 +526,8 @@ def registerB40ScreenshotFixture = {
                     'org.lemma.browser.sample.SecureFillDeviceTest',
                     'org.lemma.browser.sample.B40SurfaceScreenshotTest',
                     'org.lemma.browser.sample.B48PointSurfaceScreenshotTest',
+                    'org.lemma.browser.sample.B48ScreenshotCoverTest',
+                    'org.lemma.browser.sample.B48HardSitesTest',
                 ]): 'The default device run is missing a required fixture class'
             }
         }

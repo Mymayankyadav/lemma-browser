@@ -1815,7 +1815,9 @@ const lemmaPageMap = (() => {
       // Every iframe in view, so a screenshot and the fresh capture compared with it black out the same frames.
       if (screenshotMarks) map.frames = frameBoxes(frameReports);
     }
-    const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify(entry)]));
+    // Where a control sits (`where`, `rect`) changes with every scroll and reflow. It is not content: a delta
+    // lists what was added, removed or changed in what a control is or says, not where it now is.
+    const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify({ ...entry, where: undefined, rect: undefined })]));
     const baseline = snapshots.get(sinceLast);
     snapshots.set(map.id, { scope, semanticOnly, element: map.element, serialized, targets, frameRoutes,
       root: document.documentElement, url: location.href, historyRevision, liveRevision });

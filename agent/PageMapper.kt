@@ -162,7 +162,8 @@ class PageMapper(
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
             .put("secureFill", secureFillEnabled)
-        if (request.screenshot && request.marks && visual != null) options.put("screenshotMarks", true)
+        // A screenshot always needs the in-view frames (for the black-out) and rects (for marks); marks are drawn on request.
+        if (request.screenshot && visual != null) options.put("screenshotMarks", true)
         val operation = when {
             reviewOnly -> "read-review"
             request.mediaInfo -> "media-info"

@@ -449,6 +449,10 @@ class GeckoDriveBrowser(
                 val visual = ScreenshotTaker.take(ref, bitmap, captureBinding,
                     view.resources.displayMetrics.density, targets, masked, frames, ::currentCapture)
                     ?: return@readVisual null
+                if (!request.marks && elements != null) {
+                    // The rects only served the marks Claude did not ask for; they are not part of its map.
+                    for (i in 0 until elements.length()) elements.optJSONObject(i)?.remove("rect")
+                }
                 if (screenshotStore.stage(visual)) visual else {
                     visual.pixels.recycle()
                     null
@@ -456,8 +460,12 @@ class GeckoDriveBrowser(
             }
         }
         return read.thenApply {
-            // The frame list only serves the screenshot; it is not part of the map Claude receives.
+            // The frame list only serves the screenshot; it is not part of the map Claude receives, and rects
+            // are shown only with the marks they were asked for.
             it.data.remove("frames")
+            if (!request.marks) it.data.optJSONArray("elements")?.let { all ->
+                for (i in 0 until all.length()) all.optJSONObject(i)?.remove("rect")
+            }
             if (readBinding() != binding) {
                 it.screenshot?.recycle()
                 if (it.visual != null) screenshotStore.discardStaged()

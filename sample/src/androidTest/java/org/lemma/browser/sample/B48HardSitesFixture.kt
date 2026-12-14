@@ -54,7 +54,7 @@ internal object B48HardSitesFixture {
     // ------------------------------------------------------------------------------------------------- the seat
 
     /** A Drive seat on one page, and the scripted Claude's hands and eyes on it. */
-    private class Seat(
+    internal class Seat(
         val activity: MainActivity, val test: Instrumentation, page: URI, private val allowedPorts: Set<Int>,
     ) : AutoCloseable {
         private val scheduler = AndroidDriveScheduler()
@@ -213,7 +213,7 @@ internal object B48HardSitesFixture {
         }
     }
 
-    private fun seat(activity: MainActivity, test: Instrumentation, path: String, ports: Set<Int> = setOf(8765), body: (Seat) -> Unit) {
+    internal fun seat(activity: MainActivity, test: Instrumentation, path: String, ports: Set<Int> = setOf(8765), body: (Seat) -> Unit) {
         Seat(activity, test, URI(ROOT + path), ports).use { seat ->
             seat.start()
             body(seat)
