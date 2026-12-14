@@ -156,6 +156,27 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
             }
         }, finished)
 
+    /** The v12 form saves the chosen folder and the bookmark together, or neither on failure. */
+    internal fun saveBookmarkInFolder(address: String, title: String, folderId: String, finished: (Result<Unit>) -> Unit) =
+        transaction({
+            requireFolder(folderId)
+            val safeAddress = requireWebAddress(address)
+            val existing = bookmarkByAddress(safeAddress)
+            if (existing == null) {
+                bookmark(newBookmark(safeAddress, title, System.currentTimeMillis(), folderId))
+            } else {
+                bookmark(existing.savedAgain(title.take(512), safeAddress, System.currentTimeMillis()))
+                moveSelectedBookmarks(listOf(existing.id), folderId)
+            }
+        }, finished)
+
+    internal fun editBookmarkInFolder(id: String, title: String, address: String, folderId: String, finished: (Result<Unit>) -> Unit) =
+        transaction({
+            requireFolder(folderId)
+            editBookmark(id, title.take(512), requireWebAddress(address))
+            moveSelectedBookmarks(listOf(id), folderId)
+        }, finished)
+
     fun importBookmarks(input: () -> InputStream?, finished: (Result<Int>) -> Unit) =
         transaction({
             val now = System.currentTimeMillis()

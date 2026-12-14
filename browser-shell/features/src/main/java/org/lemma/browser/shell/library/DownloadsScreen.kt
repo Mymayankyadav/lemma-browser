@@ -9,6 +9,7 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.v12Button
 import org.lemma.browser.shell.chrome.v12Chip
 import org.lemma.browser.shell.features.DownloadCategory
@@ -30,7 +31,8 @@ internal class DownloadsScreen(
     private val navigationRules: BrowserNavigationRules,
 ) : LibraryListScreen(activity, R.string.library_downloads, R.string.library_downloads_search) {
     override val rowIcon: V12Icon get() = V12Icon.DOWNLOAD
-    override val flatRows: Boolean get() = true
+    override val flatRows: Boolean get() = !v12 || !V12Sheet.wide(ui)
+    override val inlineActions: Boolean get() = true
 
     private var allRecords = emptyList<DownloadRecord>()
     private var category = DownloadCategory.ALL

@@ -1,0 +1,33 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b47h_history_empty_title">No visits here yet</string>
+    <string name="b47h_history_empty_detail">Personal history is empty. Private visits never appear in this list.</string>
+    <item type="id" name="b47h_empty_artwork" />
+    <item type="id" name="b47h_empty_card" />
+    <string name="b47h_bookmark_save_title">Save bookmark</string>
+    <string name="b47h_bookmark_save_instruction">Choose where to keep this page.</string>
+    <string name="b47h_bookmark_edit_instruction">Update the saved name, address or folder.</string>
+    <string name="b47h_bookmark_name">Name</string>
+    <string name="b47h_bookmark_address">Address</string>
+    <string name="b47h_bookmark_folder">Folder</string>
+    <string name="b47h_bookmark_save_changes">Save changes</string>
+    <string name="b47h_recent_visits">Recent visits in Personal</string>
+    <string name="b47h_clear_history">Clear history</string>
+    <string name="b47h_clear_history_title">Clear browsing history</string>
+    <string name="b47h_clear_history_detail">Clear your Personal visits on this device. Open tabs, bookmarks and downloaded files stay available.</string>
+    <string name="b47h_clear_personal_history">Clear Personal history</string>
+    <string name="b47h_all_visits">All visits</string>
+    <string name="b47h_open_new_tab">Open new tab</string>
+    <string name="b47h_pdf_preview">Saved PDF preview</string>
+    <string name="b47h_pdf_page">Page %1$d of %2$d</string>
+    <string name="b47h_pdf_previous">Previous page</string>
+    <string name="b47h_pdf_next">Next page</string>
+    <string name="b47h_pdf_unavailable">Preview unavailable. Open with a PDF viewer.</string>
+    <string name="b47h_pdf_image">PDF page %1$d of %2$d</string>
+    <string name="b47h_timeout_title">The page took too long to load</string>
+    <string name="b47h_timeout_detail">Check your connection and try loading the page again.</string>
+    <item type="id" name="b47h_pdf_preview_root" />
+    <item type="id" name="b47h_pdf_page_image" />
+    <string name="b47h_crashed_title">This tab crashed</string>
+    <string name="b47h_crashed_detail">Try opening the page again.</string>
+</resources>
