@@ -62,7 +62,7 @@ object ProviderOrigins {
     fun handoff(origin: String): StepPermission.YourTurn? = when (kind(origin)) {
         Kind.PAYMENT -> ClassifiedAction.PAYMENT.handoff()
         Kind.SIGN_IN -> ClassifiedAction.SIGN_IN.handoff()
-        Kind.HUMAN_CHECK -> StepPermission.YourTurn("Complete the check yourself", "Drive is paused at a human check.")
+        Kind.HUMAN_CHECK -> ClassifiedAction.HUMAN_CHECK.handoff()
         null -> null
     }
 }
