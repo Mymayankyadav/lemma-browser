@@ -670,7 +670,87 @@ const lemmaPageInput = (() => {
     }
   }
 
+  // B48 point hit is descriptive only. It neither arms nor replaces the existing
+  // input-hit ticket check. A caller must establish a separate native release fence.
+  function pointHit(options) {
+    const view = map.viewport();
+    if (!Number.isFinite(options.x) || !Number.isFinite(options.y) ||
+        options.x < 0 || options.y < 0 || options.x >= view.width || options.y >= view.height) return null;
+    const secrets = map.redactionSecrets('map');
+    if (!secrets) return null;
+    let x = options.x + view.left;
+    let y = options.y + view.top;
+    let root = document;
+    const frames = [];
+    const unresolved = (frameOrigin = null, frameAddress = null) =>
+      ({ resolved: false, eligible: false, frameOrigin, frameAddress });
+    for (let depth = 0; depth < 64; depth++) {
+      let node = root.elementFromPoint(x, y);
+      if (!node) return unresolved();
+      // Use the privileged privacy helper rather than Element.shadowRoot alone.
+      for (let shadowDepth = 0; shadowDepth < 64; shadowDepth++) {
+        const shadow = pagePrivacy.shadowTree(node);
+        if (!shadow) break;
+        if (typeof shadow.elementFromPoint !== 'function') return unresolved();
+        const next = shadow.elementFromPoint(x, y);
+        if (!next || next === node) break;
+        node = next;
+        if (shadowDepth === 63) return unresolved();
+      }
+      if (node.matches(EMBEDDED_SURFACE)) {
+        if (!node.matches('iframe,frame')) return unresolved();
+        let child = null;
+        try { child = node.contentDocument; } catch { /* Cross-origin. */ }
+        if (!child) {
+          // src is a declaration, not proof of the live frame's origin after
+          // redirects. Return a screened hint for handoff, never authorization.
+          const address = pagePrivacy.safeUrl(node.getAttribute('src'), node.baseURI, secrets);
+          return unresolved(address ? new URL(address).origin : null, address);
+        }
+        const bounds = node.getBoundingClientRect();
+        if (bounds.width <= 0 || bounds.height <= 0) return unresolved();
+        x = (x - bounds.left) * node.offsetWidth / bounds.width - node.clientLeft;
+        y = (y - bounds.top) * node.offsetHeight / bounds.height - node.clientTop;
+        frames.push(node);
+        root = child;
+        continue;
+      }
+      // Match a nested span/icon to the actual control which would get the click.
+      let target = node;
+      for (let ancestor = node; ancestor; ancestor = map.parentOf(ancestor)) {
+        const role = map.roleOf(ancestor);
+        if (['button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab', 'menuitem'].includes(role) ||
+            pagePrivacy.editable(ancestor) || ancestor.matches('label,input,select,textarea,button,a[href]')) {
+          target = ancestor;
+          break;
+        }
+      }
+      const role = map.roleOf(target) ?? 'region';
+      const type = target.matches('input,button') ? target.type : target.localName;
+      const initial = pagePrivacy.sensitive(target);
+      const name = map.liveNames(secrets)(target, role, initial);
+      if (name === null) return unresolved();
+      const form = submission(target, secrets)?.preview ?? null;
+      const destination = target.matches('a[href]') ? endpoint(target.href, target.baseURI) : null;
+      const rect = map.viewportRect(target, frames, view);
+      if (!rect) return unresolved();
+      const sensitive = initial || Boolean(form?.sensitive);
+      const frameAddress = frames.length ? pagePrivacy.safeUrl(root.location.href, null, secrets) : null;
+      if (frames.length && !frameAddress) return unresolved();
+      return {
+        resolved: true, eligible: false, role, name, type, sensitive,
+        editable: pagePrivacy.editable(target), form, destination, rect, view,
+        frameOrigin: frameAddress ? new URL(frameAddress).origin : null, frameAddress,
+        displayAddress: pagePrivacy.safeUrl(destination ?? form?.uri ?? root.location.href, target.baseURI, secrets),
+        displaySource: pagePrivacy.safeUrl(root.location.origin, null, secrets),
+        downloadTarget: target.matches('a[href][download]'),
+      };
+    }
+    return unresolved();
+  }
+
   function handle(operation, options, notify) {
+    if (operation === 'input-point-hit') return pointHit(options);
     if (operation === 'input-origins') {
       const secrets = map.redactionSecrets();
       if (!secrets) return null;
