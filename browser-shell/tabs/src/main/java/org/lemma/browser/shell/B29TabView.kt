@@ -460,6 +460,11 @@ class ManualTabView private constructor(
             regeneratePdf = ::generateCurrentPdf,
             downloadContext = ::downloadContext,
             navigationRules = navigationRules,
+            // B47H: History's empty state opens a real new tab (never a blank address through validation).
+            openNewTab = {
+                if (switcherOpen) closeSwitcher()
+                openNewTab()
+            },
         ).also { library = it }
         current.show(page)
     }
@@ -590,6 +595,7 @@ class ManualTabView private constructor(
         menuHost.backToWorkspace = { leaveBrowser() }
         registerMenuActions()
         answers?.statusChanged = omnibox::showAskStatus
+        answers?.askFromPins = { showOmnibox(forAsk = true) }
         orientation = VERTICAL
         isSaveFromParentEnabled = false
         isFocusableInTouchMode = true
@@ -1743,7 +1749,7 @@ class ManualTabView private constructor(
         removeSelectionToolbar()
         activeSelection = selection
         val context = page.menuContext(MenuTarget.SELECTION).copy(quote = selection.text)
-        val actions = menuRegistry.actions(context)
+        val actions = menuRegistry.actions(context, v12Look = chromePreferences.v12Look)
         if (actions.isEmpty()) {
             activeSelection = null
             return

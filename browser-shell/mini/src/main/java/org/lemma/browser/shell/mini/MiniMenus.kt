@@ -40,6 +40,24 @@ internal data class MiniMenuItem(
     var accessibilityLabel: CharSequence? = null
 }
 
+/** A35 · the host's rows as menu items, in the host's order; a disabled row stays visible and greyed. */
+internal fun miniHostItems(rows: List<MiniHostRow>): List<MiniMenuItem> = rows.map { row ->
+    MiniMenuItem(row.label, action = row.run).apply { enabled = row.enabled }
+}
+
+/** A35 · reports the kit menu opening once and closing once, however it closes. */
+internal class MiniMenuShownReport(private val onShown: (Boolean) -> Unit) {
+    private var open = false
+    fun opened() { if (!open) { open = true; onShown(true) } }
+    fun closed() { if (open) { open = false; onShown(false) } }
+}
+
+/** A35 · a tap on a host row: the menu is reported closed first, then the row runs (only when usable and enabled). */
+internal fun chooseHostItem(item: MiniMenuItem, report: MiniMenuShownReport, canUse: () -> Boolean) {
+    report.closed()
+    if (canUse() && item.enabled) item.action()
+}
+
 internal data class MiniAccessibilityAction(val id: Int, val label: Int, val run: () -> Unit)
 
 internal fun View.miniAccessibilityActions(actions: () -> List<MiniAccessibilityAction>) {
@@ -67,7 +85,7 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
     private var sheet: Dialog? = null
 
     fun show(anchor: View, width: Int, items: List<MiniMenuItem>, reducedMotion: Boolean, canUse: () -> Boolean,
-        mainMenu: Boolean = false) {
+        mainMenu: Boolean = false, hostItems: List<MiniMenuItem> = emptyList(), onShown: (Boolean) -> Unit = {}) {
         dismiss()
         if (items.isEmpty() || !anchor.isAttachedToWindow || !canUse()) return
         val activity = context as? Activity
@@ -123,12 +141,34 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
                     }
                 })
             }
+            val report = MiniMenuShownReport(onShown)
+            if (hostItems.isNotEmpty()) {
+                // A35: the host's rows follow the kit's own, under a divider.
+                content.addView(View(activity).apply {
+                    setBackgroundColor(palette.border)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.coerceAtLeast(context.miniPx(1) / 2)).apply {
+                    topMargin = context.miniPx(4)
+                    bottomMargin = context.miniPx(4)
+                })
+                for (item in hostItems) {
+                    content.addView(row(item) {
+                        dialog.dismiss()
+                        chooseHostItem(item, report, canUse)
+                    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT))
+                }
+            }
             dialog.v12SheetWindow(activity, V12Sheet.wide(activity), secure)
             dialog.setCanceledOnTouchOutside(true)
             if (reducedMotion) dialog.window?.setWindowAnimations(0)
             sheet = dialog
-            dialog.setOnDismissListener { if (sheet === dialog) sheet = null }
+            dialog.setOnDismissListener {
+                if (sheet === dialog) sheet = null
+                report.closed()
+            }
             dialog.show()
+            report.opened()
             dialog.window?.apply {
                 val wide = V12Sheet.wide(activity)
                 val available = activity.window.decorView.width.takeIf { it > 0 }

@@ -110,7 +110,7 @@ class B47AnswersFixture : GuardedBrowserFixtureTest() {
                 click(activity, test, R.string.memory_categories)
                 awaitText(activity, test, R.string.memory_categories_intro)
                 test.onMain {
-                    val switches = views().filterIsInstance<Switch>().filter { it.isShown }
+                    val switches = views().filterIsInstance<Switch>().filter { it.isShown }.toList()
                     check(switches.size == 6)
                     check(switches.count { it.isChecked } == 2)
                     check(switches.all { it.height >= dp(activity, 48) && !it.contentDescription.isNullOrBlank() })

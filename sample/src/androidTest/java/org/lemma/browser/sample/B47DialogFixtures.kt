@@ -65,7 +65,7 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
             junit.framework.Assert.assertNull(status.contentDescription)
             junit.framework.Assert.assertTrue(named(field.parent as View, activity.getString(R.string.close_find)).performClick())
         }
-        awaitValue("Find closed") { true.takeIf { activity.findViewById<View>(R.id.find_query) == null } }
+        check(awaitValue("Find closed") { true.takeIf { activity.findViewById<View>(R.id.find_query) == null } })
     }
 
     fun testSiteInformationRealOriginAndDisclosure() = withPages { activity, _, server, _ ->

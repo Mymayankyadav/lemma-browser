@@ -1057,7 +1057,9 @@ class MiniBrowserView(
             }
             add(item(R.string.mini_close) { perform(MiniAction.CLOSE) })
         }
-        showItems(menu, actions, mainMenu = true)
+        // A35: the host's rows, read just before the menu shows (the page still has its selection), v12 only.
+        val hostItems = if (v12) controller.selectedTab?.let(host::miniMenuRows).orEmpty() else emptyList()
+        showItems(menu, actions, mainMenu = true, hostItems = miniHostItems(hostItems))
     }
 
     private fun inlineSizes(): List<MiniMenuItem> {
@@ -1112,10 +1114,12 @@ class MiniBrowserView(
         return resources.getQuantityString(R.plurals.tab_count, count, count)
     }
 
-    private fun showItems(anchor: View, items: List<MiniMenuItem>, mainMenu: Boolean = false) {
+    private fun showItems(anchor: View, items: List<MiniMenuItem>, mainMenu: Boolean = false,
+        hostItems: List<MiniMenuItem> = emptyList()) {
         controller.onOwnerInput()
         val menuWidth = minOf(width, maxOf(context.miniPx(208), minOf(card.width, context.miniPx(280))))
-        if (menuWidth > 0) menus.show(anchor, menuWidth, items, prefersReducedMotion(), ::isInteractive, mainMenu)
+        if (menuWidth > 0) menus.show(anchor, menuWidth, items, prefersReducedMotion(), ::isInteractive, mainMenu,
+            hostItems, host::onMiniMenuShown)
     }
 
     private fun windowActions(): List<MiniAccessibilityAction> {
