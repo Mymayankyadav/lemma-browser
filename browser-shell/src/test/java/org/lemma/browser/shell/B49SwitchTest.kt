@@ -47,4 +47,14 @@ class B49SwitchTest {
         assertEquals(1, host.switches)
         assertEquals(TabProfileKind.PRIVATE, host.kind)
     }
+    @Test fun stayingNeverInvokesSwitchInEitherDirection() {
+        for (kind in TabProfileKind.values()) {
+            val host = Host(kind, true)
+            var asked = false
+            requestProfileSwitch(host) { asked = true }
+            assertEquals(true, asked)
+            assertEquals(0, host.switches)
+            assertEquals(kind, host.kind)
+        }
+    }
 }
