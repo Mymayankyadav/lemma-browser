@@ -55,6 +55,7 @@ import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.profiles.OpenSource
 import org.lemma.browser.shell.profiles.PrivateContexts
+import org.lemma.browser.shell.profiles.ProfileLinkTarget
 import org.lemma.browser.shell.profiles.ProfileOpenRequest
 import org.lemma.browser.shell.profiles.ProfileResolution
 import org.lemma.browser.shell.profiles.ProfileRules
@@ -167,7 +168,7 @@ class ManualTabView private constructor(
     showSwitcherInitially: Boolean = false,
     private val onSystemOwnerInvalidated: (ManualPageFeatures) -> Unit = {},
     private val onSystemOwnerReady: () -> Unit = {},
-) : LinearLayout(activity), AutoCloseable, BrowserActivityActions {
+) : LinearLayout(activity), AutoCloseable, BrowserActivityActions, ProfileLinkTarget {
     private val profiles = ProfileManager(activity)
     private val privateContexts = PrivateContexts { profiles.clearPrivateRoot(activity, it) }
     private val tabProfiles = mutableMapOf<String, TabProfile>()
@@ -278,6 +279,13 @@ class ManualTabView private constructor(
         addView(viewport, FrameParams(MATCH_PARENT, MATCH_PARENT))
         addView(revealToolbar, FrameParams(MATCH_PARENT, dp(48), Gravity.BOTTOM))
         addView(slowLoad, FrameParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
+    }
+    private val popupOrigin = TextView(activity).apply {
+        visibility = GONE
+        gravity = Gravity.CENTER_VERTICAL
+        minHeight = dp(48)
+        setPadding(dp(12), 0, dp(12), 0)
+        isFocusable = true
     }
     private val notices = TextView(activity).apply {
         visibility = GONE
@@ -557,13 +565,20 @@ class ManualTabView private constructor(
         browserSettingsDialog = dialog
     }
 
-    /** An Android VIEW intent opens its validated address in a new Personal tab. */
+    /** External VIEW intents are standalone, never an implicit Personal override. */
     override fun openExternalAddress(location: String) {
-        if (closed || privateMode) return
+        if (closed || privateMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val target = webAddress(location)?.toASCIIString() ?: return
+        PrivateTabsActivity.open(activity, target)
+    }
+
+    /** Native owner hand-off only; the receiving activity must authenticate its capability first. */
+    fun openPersonalAddress(location: String): Boolean {
+        if (closed || privateMode) return false
+        val target = if (location == BLANK) NATIVE_NEW_TAB_ADDRESS else webAddress(location)?.toASCIIString() ?: return false
         if (tabs.snapshot.tabs.size >= MAX_TABS) {
             showNotice(R.string.popup_capacity)
-            return
+            return false
         }
         browserSettingsDialog?.dismiss()
         siteInformationDialog?.dismiss()
@@ -571,7 +586,9 @@ class ManualTabView private constructor(
         dismissMenuSurfaces()
         omnibox.dismiss()
         popups.firstOrNull()?.let(::dismissPopup)
-        if (change { tabs.openAddresses(listOf(target)) }) closeSwitcher()
+        val accepted = change { tabs.openAddresses(listOf(target)) }
+        if (accepted) closeSwitcher()
+        return accepted
     }
 
     /** Presents an already-denied native navigation together with its technical rule reason. */
@@ -644,6 +661,7 @@ class ManualTabView private constructor(
         browserChrome.apply {
             addView(toolbar.top, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(pageTools.translateBar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(popupOrigin, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(viewportArea, LayoutParams(MATCH_PARENT, 0, 1f))
             addView(fullscreenControls)
             extraControls.forEach(::addView)
@@ -1624,6 +1642,31 @@ class ManualTabView private constructor(
 
     private fun canOpenTab() = tabs.snapshot.tabs.size + popups.size < MAX_TABS
 
+    override fun openLink(url: String, inGroup: Boolean, kind: TabProfileKind, source: OpenSource) {
+        val opener = attached ?: return
+        val stamp = PageStamp(opener)
+        if (!stamp.isCurrent() || source !in setOf(OpenSource.LINK, OpenSource.OWNER_OVERRIDE)) return
+        val target = webAddress(url)?.toASCIIString() ?: return
+        val decision = ProfileRules.resolve(ProfileOpenRequest(source, opener.profile.ref, opener.profile.version,
+            kind.takeIf { source == OpenSource.OWNER_OVERRIDE }), listOf(opener.profile))
+        if (decision !is ProfileResolution.Open || decision.kind != kind) return
+        if (kind == opener.profile.kind) {
+            if (!canOpenTab()) return
+            if (inGroup) {
+                if (!preferences.tabGroupsEnabled) return
+                switcher.chooseLinkGroup({ stamp.isCurrent() && canOpenTab() }) { group ->
+                    if (stamp.isCurrent()) openBackgroundTab(target, group)
+                }
+            } else openBackgroundTab(target)
+        } else if (!inGroup && source == OpenSource.OWNER_OVERRIDE) {
+            if (kind == TabProfileKind.PRIVATE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                PrivateTabsActivity.open(activity, target)
+            } else if (kind == TabProfileKind.PERSONAL && privateMode) {
+                (activity as? PrivateTabsActivity)?.openPersonal(target)
+            }
+        }
+    }
+
     private fun openBackgroundTab(url: String, group: MenuTabGroup? = null) {
         if (!canOpenTab()) return
         change {
@@ -2376,6 +2419,22 @@ class ManualTabView private constructor(
 
     private fun updateToolbar() {
         val page = attached
+        val opener = page?.profile?.openerRef?.takeIf { page.tabId == null && page.showPopupOrigin }
+        popupOrigin.visibility = if (opener != null && fullscreenPage == null && !pictureInPicture) VISIBLE else GONE
+        if (opener != null && page != null) {
+            val number = opener.removePrefix("tab-")
+            val palette = if (privateMode) org.lemma.browser.shell.chrome.V12Tokens.privatePalette(activity)
+                else org.lemma.browser.shell.chrome.V12Tokens.palette(activity)
+            popupOrigin.setTextColor(if (privateMode) palette.accentInk else palette.success)
+            popupOrigin.text = resources.getString(R.string.b49_popup_origin, number, number)
+            popupOrigin.setOnClickListener {
+                if (attached === page && page.showPopupOrigin) {
+                    val owner = pages.values.firstOrNull { it.profile.ref == opener && !it.released }
+                    dismissPopup(page)
+                    owner?.tabId?.let(::selectFullTab)
+                }
+            }
+        }
         val address = page?.actionAddress
         val loading = page?.isLoading == true
         updateSidebar()
@@ -2509,6 +2568,7 @@ class ManualTabView private constructor(
             if (tabId != null) tabProfiles[tabId] = profile
             if (privateMode) privateContexts.retain(profile.context)
         }
+        var showPopupOrigin = tabId == null && profile.openerRef != null
         private var rootReleased = false
         private var closingSessions = 0
         private fun releaseRootIfClosed() {
@@ -3342,6 +3402,7 @@ class ManualTabView private constructor(
         }
 
         fun navigate(address: String, checkInitialAttachment: Boolean) {
+            showPopupOrigin = false
             this.checkInitialAttachment = checkInitialAttachment
             val wasHome = navigation.atNativeHome
             val hadFailure = failure != null
@@ -3627,6 +3688,10 @@ class ManualTabView private constructor(
             if (browser == null && request.isDirectNavigation) {
                 loadAfterBind = true
                 return GeckoResult.deny()
+            }
+            if (request.hasUserGesture && !request.isRedirect && showPopupOrigin) {
+                showPopupOrigin = false
+                if (attached === this) updateToolbar()
             }
             val target = geckoWebAddress(request.uri)?.toASCIIString()
             val denial = target?.let(navigationRules::denialReason)
