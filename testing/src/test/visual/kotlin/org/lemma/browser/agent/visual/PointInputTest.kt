@@ -25,5 +25,11 @@ object PointInputTest {
         check(clipped.size == 12 && clipped.last() == end)
         check(clipped.zipWithNext().all { (a, b) -> b.x > a.x && b.y > a.y })
         check(end.x - clipped[10].x > end.x - path[10].x)
+        val origin = PointInput.ViewPoint(480f, 900f)
+        val full = PointInput.scrollEnd(origin, -80, 1800, 0.75f)
+        check(abs(full.x - (480f + 80f / 0.75f)) < 0.001f)
+        check(full.y == -1500f)
+        check(PointInput.scrollPath(origin, full, -80f / 0.75f, 2400f).last() == full)
+        check(runCatching { PointInput.scrollEnd(origin, 0, 4097, 1f) }.isFailure)
     }
 }

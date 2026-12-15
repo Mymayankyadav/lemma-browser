@@ -15,6 +15,26 @@ const scripts = [
 ];
 const fixture = name => readFile(new URL('../../testing/fixtures/b48-' + name + '.html', import.meta.url), 'utf8');
 
+test('Enter rechecks the exact implicit form destination and fields for each press', async t => {
+  const browser = await fixtureBrowser(t, { '/': await fixture('search') }, scripts);
+  await browser.load('/');
+  const result = await browser.evaluate(`(() => {
+    const query = document.querySelector('#q');
+    query.focus();
+    query.value = 'Pune';
+    const prepared = lemmaPageInput.handle('input-key-prepare', {key: 'Enter'});
+    const verify = first => lemmaPageInput.handle('input-key-verify', {ticket: prepared.ticket, first});
+    const unchanged = verify(true);
+    const action = query.form.action;
+    query.form.action = '/other';
+    const wrongSite = verify(true);
+    query.form.action = action;
+    query.value = 'Mumbai';
+    return [prepared.form.method, unchanged, wrongSite, verify(true), verify(false)];
+  })()`, true);
+  assert.deepEqual(result, ['get', true, false, false, false]);
+});
+
 test('a full map history retains the latest private point target beside the visible map', async t => {
   const browser = await fixtureBrowser(t, { '/': await fixture('screenshot') }, scripts);
   await browser.load('/');
