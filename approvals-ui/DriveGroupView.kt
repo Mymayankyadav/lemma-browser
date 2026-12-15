@@ -12,7 +12,8 @@ import org.lemma.browser.core.R
 /** All callbacks are native owner controls. The host must pause and rebind before changing selection. */
 class DriveGroupView(context: Context, model: DriveGroupPresentation,
                      select: (String) -> Unit, openPrivate: () -> Unit, close: (String) -> Unit,
-                     resume: (String) -> Unit, takeOver: () -> Unit, end: () -> Unit) : ScrollView(context) {
+                     resume: (String) -> Unit, takeOver: () -> Unit, end: () -> Unit,
+                     switchMode: ((String) -> Unit)? = null) : ScrollView(context) {
     private val body = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
@@ -29,6 +30,16 @@ class DriveGroupView(context: Context, model: DriveGroupPresentation,
                 isAllCaps = false
                 minHeight = dp(56)
                 setOnClickListener { select(row.ref) }
+                if (switchMode != null && row.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) {
+                    setOnLongClickListener { switchMode(row.ref); true }
+                    contentDescription = "$text · Long press to open in Personal"
+                }
+            })
+            if (row.selected && switchMode != null) body.addView(Button(context).apply {
+                text = "Switch to " + if (row.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE)
+                    "Personal" else "Private"
+                isAllCaps = false
+                setOnClickListener { switchMode(row.ref) }
             })
             if (row.opener != null) {
                 val parent = model.rows.firstOrNull { it.ref == row.opener }
