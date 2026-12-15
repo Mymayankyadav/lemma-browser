@@ -122,13 +122,12 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     test.runOnMainSync {
                         assertTrue(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
                     }
-                    // The fresh '+' launches the address editor, which covers the mode button.
-                    // Dismiss only that editor, not the new standalone Private tab.
-                    test.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-                    visible(test, "Private, switch to Personal")
-                    // Navigate the just-created standalone tab; do not open another root.
+                    // Drive the just-opened address editor if present, then assert the
+                    // mode button once page navigation has exposed the toolbar.
+                    // Do not create another Private root by reopening the '+' action.
                     B49DeviceControls.navigate(test, activity, page.address + "/seed")
                     visible(test, "B49 seeded")
+                    visible(test, "Private, switch to Personal")
                     B49DeviceControls.longPress(test, "Read this root")
                     visible(test, "Open in new tab, Private")
                     click(test, "Open in new tab, Private")

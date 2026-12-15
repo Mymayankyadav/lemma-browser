@@ -144,7 +144,7 @@ internal object B49DeviceControls {
         finally { touch(MotionEvent.ACTION_UP) }
     }
 
-    private fun byId(test: Instrumentation, activity: Activity, id: Int,
+    private fun byId(test: Instrumentation, activity: Activity, id: Int, timeoutMs: Long = 15_000,
         accept: (AccessibilityNodeInfo) -> Boolean): Boolean {
         val automation = test.uiAutomation
         val flags = automation.serviceInfo.flags
@@ -152,7 +152,7 @@ internal object B49DeviceControls {
             automation.serviceInfo = automation.serviceInfo.apply {
                 this.flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             }
-            val deadline = SystemClock.elapsedRealtime() + 15_000
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
             do {
                 val nodes = automation.rootInActiveWindow
                     ?.findAccessibilityNodeInfosByViewId(activity.resources.getResourceName(id)).orEmpty()
@@ -170,8 +170,14 @@ internal object B49DeviceControls {
         assertTrue("Missing clickable control " + activity.resources.getResourceName(id),
             byId(test, activity, id) { matches(it) && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) })
 
+    fun visibleId(test: Instrumentation, activity: Activity, id: Int): Boolean =
+        byId(test, activity, id, 250L) { true }
+
     fun navigate(test: Instrumentation, activity: Activity, url: String) {
-        clickId(test, activity, R.id.browser_omnibox)
+        // A fresh Private '+' can already have its address editor open. Drive it directly;
+        // clicking the obscured toolbar would otherwise select the wrong window.
+        if (!visibleId(test, activity, R.id.browser_address))
+            clickId(test, activity, R.id.browser_omnibox)
         assertTrue("Could not enter the address", byId(test, activity, R.id.browser_address) {
             it.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, url)
