@@ -86,10 +86,16 @@ const lemmaPageCapture = (() => {
     const root = overlay.attachShadow({ mode: 'closed' });
     for (const [left, top, right, bottom] of [...plan.rectangles, witness]) {
       const box = document.createElement('div');
-      const x = Math.floor(left) - pad;
-      const y = Math.floor(top) - pad;
+      // Padding an edge-to-edge frame past the viewport creates new
+      // scrollable overflow and can resize Gecko's visual viewport. Limit
+      // only the off-screen padding. The original rectangles are still
+      // independently checked in the composited pixels and covered natively.
+      const x = Math.max(0, Math.floor(left) - pad);
+      const y = Math.max(0, Math.floor(top) - pad);
+      const x2 = Math.min(view.width, Math.ceil(right) + pad);
+      const y2 = Math.min(view.height, Math.ceil(bottom) + pad);
       box.style.cssText = `position:absolute;left:${view.pageLeft + x}px;top:${view.pageTop + y}px;` +
-        `width:${Math.ceil(right) + pad - x}px;height:${Math.ceil(bottom) + pad - y}px;` +
+        `width:${x2 - x}px;height:${y2 - y}px;` +
         `background:rgb(${color.join(',')});pointer-events:none`;
       root.append(box);
     }
@@ -121,7 +127,7 @@ const lemmaPageCapture = (() => {
     window.visualViewport.addEventListener('scroll', invalidate, options);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (!stable(token)) {
-      beginFailure = 'unstable-after-paint';
+      beginFailure = retired?.id === id ? retired.reason : 'unstable-after-paint';
       console.warn('B48: capture plan unstable after paint');
       if (active === token) clear('plan');
       return null;

@@ -20,5 +20,10 @@ object PointInputTest {
             check(abs(point.y - (20f + (index + 1) * 5f)) < 0.001f)
         }
         check(PointInput.dragPath(end, start).last() == start)
+        check(PointInput.scrollPath(start, end, 120f, 60f) == path)
+        val clipped = PointInput.scrollPath(start, end, 360f, 180f)
+        check(clipped.size == 12 && clipped.last() == end)
+        check(clipped.zipWithNext().all { (a, b) -> b.x > a.x && b.y > a.y })
+        check(end.x - clipped[10].x > end.x - path[10].x)
     }
 }

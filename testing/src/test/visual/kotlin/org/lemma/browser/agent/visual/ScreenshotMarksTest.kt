@@ -23,6 +23,10 @@ object ScreenshotMarksTest {
             check(!mark.rect.overlaps(secret))
             check(marks.take(index).none { it.rect.overlaps(mark.rect) })
         }
+        val padded = ScreenshotMarks.Box(27, 27, 63, 63)
+        val range = ScreenshotMarks.layout(listOf(targets[2]), 100, 100, listOf(padded), externallyPlaced = setOf("e15"))
+            .single { it.ref == "e15" }
+        check(range.rect.bottom == padded.top && !range.rect.overlaps(padded))
         val narrow = ScreenshotMarks.layout(targets.take(2), 35, 80, emptyList())
         check(narrow.size == 2 && narrow[1].rect.top > narrow[0].rect.top)
     }
