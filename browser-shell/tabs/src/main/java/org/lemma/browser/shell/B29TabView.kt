@@ -72,6 +72,14 @@ import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.companion.CompanionHandoff
+import org.lemma.browser.shell.companion.CompanionAccess
+import org.lemma.browser.shell.companion.CompanionGecko
+import org.lemma.browser.shell.companion.CompanionTab
+import org.lemma.browser.shell.companion.CaptureRequest
+import org.lemma.browser.shell.companion.PrivateCompanionPanel
+import org.lemma.browser.shell.companion.webUri
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.shell.chrome.BrowserError
 import org.lemma.browser.shell.chrome.BrowserFailure
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
@@ -356,6 +364,27 @@ class ManualTabView private constructor(
     private var closed = false
     private var privateCompanionVisible = false
     private val privateCompanionBinding = PrivateCompanionBinding<PrivateCompanionBridge>()
+    private var privateCompanionPanel: PrivateCompanionPanel? = null
+    private var privateCapture: CompanionGecko? = null
+    private var privateStoppedTab: PrivateCompanionTab? = null
+    private var privateOpenOnReady = false
+    private val privateAccess by lazy { CompanionAccess(RuleEngine(RuleDefaults.bundled())::requestable) }
+    private val privateRefresh = object : Runnable {
+        override fun run() {
+            val panel = privateCompanionPanel ?: return
+            val tab = currentPrivateCompanionTab()
+            val bridge = privateCompanionBinding.current
+            val events = tab?.let { bridge?.snapshot(it) }
+            if (events == null) {
+                retirePrivateCompanion()
+                toolbar.setPrivateCompanionAvailable(false)
+                return
+            }
+            panel.render(events)
+            panel.setReadAvailable(privateCapture?.isReady == true)
+            uiHandler.postDelayed(this, 400)
+        }
+    }
     private val pageTools = PageTools(
         activity, privateMode, MediaPlaybackService.narrationNotification(activity, privateMode),
         savePdf = { attached?.let { downloadPage(PageStamp(it)) } },
@@ -403,7 +432,8 @@ class ManualTabView private constructor(
             share = { attached?.actionAddress?.let(::share) },
             bookmark = ::bookmarkPage,
             ask = {
-                if (!chromePreferences.v12Look) {
+                if (privateMode && privateCompanionAvailable()) showPrivateCompanion()
+                else if (!chromePreferences.v12Look) {
                     if (privateMode) openNewTab() else showOmnibox(forAsk = true)
                 }
             },
@@ -730,7 +760,7 @@ class ManualTabView private constructor(
     }
 
     override fun onDetachedFromWindow() {
-        if (privateMode) privateCompanionBinding.clear()
+        if (privateMode) retirePrivateCompanion()
         attached?.invalidateMenuActions()
         attached?.dismissEditorSelection()
         backRegistration?.close()
@@ -764,7 +794,7 @@ class ManualTabView private constructor(
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE) {
             attached?.invalidateMenuActions()
-            if (privateMode) privateCompanionBinding.clear()
+            if (privateMode) retirePrivateCompanion()
         } else if (!closed) {
             resumeAttachedPage()
             syncPrivateCompanion()
@@ -977,6 +1007,10 @@ class ManualTabView private constructor(
     /** Handles the focused UI first, then the current tab's navigation history. */
     fun handleBack(): Boolean {
         if (closed || privateLocked) return false
+        if (privateCompanionPanel != null) {
+            hidePrivateCompanion()
+            return true
+        }
         if (activeSelection != null) {
             removeSelectionToolbar(clear = true)
             return true
@@ -1087,7 +1121,7 @@ class ManualTabView private constructor(
     }
 
     private fun detachPage(retainOwner: ManualPageFeatures? = null) {
-        if (privateMode) privateCompanionBinding.clear()
+        if (privateMode) retirePrivateCompanion()
         val page = attached ?: return
         if (page.features === retainOwner) {
             page.cancelSiteInteraction()
@@ -1168,11 +1202,155 @@ class ManualTabView private constructor(
         return PrivateCompanionTab(page.profile.ref, page.profile.version)
     }
 
+    private fun privateCompanionAvailable(): Boolean {
+        val tab = currentPrivateCompanionTab() ?: return false
+        return privateStoppedTab == tab || (privateCompanionBinding.tab == tab && privateCompanionBinding.current?.ready == true)
+    }
+
+    private fun hidePrivateCompanion() {
+        uiHandler.removeCallbacks(privateRefresh)
+        val panel = privateCompanionPanel ?: return
+        privateCompanionPanel = null
+        panel.erase()
+        (activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+            ?.hideSoftInputFromWindow(panel.windowToken, 0)
+        viewportArea.removeView(panel)
+        viewport.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    }
+
+    private fun retirePrivateCompanion() {
+        hidePrivateCompanion()
+        privateCapture?.close()
+        privateCapture = null
+        privateCompanionBinding.clear()
+        privateOpenOnReady = false
+        privateStoppedTab = null
+        toolbar.setPrivateCompanionAvailable(false)
+    }
+
+    private fun syncPrivateCapture() {
+        val tab = currentPrivateCompanionTab()
+        val bridge = privateCompanionBinding.current
+        val session = attached?.session?.takeIf { attached?.hasWebDocument == true && it.isOpen }
+        if (tab == null || bridge?.ready != true || bridge.tab != tab || session == null) {
+            privateCapture?.close()
+            privateCapture = null
+            return
+        }
+        if (privateCapture?.session === session) return
+        privateCapture?.close()
+        privateCapture = CompanionGecko(session, uiHandler, privateAccess, java.util.concurrent.Executor { it.run() }) {
+            currentPrivateCompanionTab() == tab && privateCompanionBinding.current === bridge &&
+                bridge.ready && attached?.session === session
+        }
+    }
+
     private fun syncPrivateCompanion() {
         if (!privateMode) return
         val next = currentPrivateCompanionTab()
-        privateCompanionBinding.select(next) { tab ->
-            PrivateCompanionBridge(activity, tab, onLost = {}, onReady = {}).also { it.bind() }
+        if (privateStoppedTab != null && privateStoppedTab != next) privateStoppedTab = null
+        if (next != null && privateStoppedTab == next) return
+        if (privateCompanionBinding.tab != next) {
+            retirePrivateCompanion()
+            privateCompanionBinding.select(next) { tab ->
+                PrivateCompanionBridge(activity, tab, onLost = {
+                    if (privateCompanionBinding.tab == tab) {
+                        hidePrivateCompanion()
+                        privateCapture?.close()
+                        privateCapture = null
+                        toolbar.setPrivateCompanionAvailable(false)
+                    }
+                }, onReady = {
+                    if (currentPrivateCompanionTab() == tab && privateCompanionBinding.tab == tab) {
+                        toolbar.setPrivateCompanionAvailable(true)
+                        syncPrivateCapture()
+                        updateSidebar()
+                        if (privateOpenOnReady) {
+                            privateOpenOnReady = false
+                            showPrivateCompanion()
+                        }
+                    }
+                }).also { it.bind() }
+            }
+        }
+        syncPrivateCapture()
+        toolbar.setPrivateCompanionAvailable(privateCompanionAvailable())
+    }
+
+    private fun showPrivateCompanion(): PrivateCompanionPanel? {
+        val tab = currentPrivateCompanionTab() ?: return null
+        if (privateStoppedTab == tab) {
+            privateStoppedTab = null
+            syncPrivateCompanion()
+            privateOpenOnReady = true
+            return null
+        }
+        privateCompanionPanel?.let { return it }
+        val bridge = privateCompanionBinding.current?.takeIf { it.ready && it.tab == tab } ?: return null
+        val events = bridge.snapshot(tab) ?: return null
+        val page = attached ?: return null
+        val number = tab.ref.removePrefix("tab-").toIntOrNull()
+            ?: (tabs.snapshot.tabs.indexOfFirst { it.id == page.tabId } + 1).coerceAtLeast(1)
+        val panel = PrivateCompanionPanel(activity, number, privateCapture?.isReady == true,
+            page.navigation.atNativeHome && bridge.canStartTask,
+            send = { kind, value, context, origin ->
+                currentPrivateCompanionTab() == tab && privateCompanionBinding.current === bridge &&
+                    bridge.send(tab, kind, value, context, origin)
+            },
+            askPage = { stagePrivateContext(PrivateCompanionEventKind.ASK_PAGE, null) },
+            hide = ::hidePrivateCompanion,
+            stop = {
+                retirePrivateCompanion()
+                privateStoppedTab = tab
+                toolbar.setPrivateCompanionAvailable(true)
+            })
+        privateCompanionPanel = panel
+        viewport.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        viewportArea.addView(panel, FrameParams(MATCH_PARENT, MATCH_PARENT))
+        panel.render(events)
+        uiHandler.post(privateRefresh)
+        return panel
+    }
+
+    private fun canAskPrivateContext(context: MenuContext): Boolean {
+        val page = attached ?: return false
+        val tab = currentPrivateCompanionTab() ?: return false
+        return context.isPrivate && page.hasWebDocument && context.url == page.actionAddress &&
+            privateCompanionBinding.current?.let { it.ready && it.tab == tab } == true &&
+            privateCapture?.isReady == true
+    }
+
+    private fun stagePrivateContext(kind: PrivateCompanionEventKind, quote: String?) {
+        val page = attached ?: return
+        val stamp = PageStamp(page)
+        val tab = currentPrivateCompanionTab() ?: return
+        val bridge = privateCompanionBinding.current?.takeIf { it.ready && it.tab == tab } ?: return
+        val capture = privateCapture ?: return
+        val address = page.actionAddress ?: return
+        val uri = webUri(address) ?: return
+        val origin = java.net.URI(uri.scheme, null, uri.host, uri.port, null, null, null).toASCIIString()
+        val panel = showPrivateCompanion() ?: return
+        if (!bridge.authorizePage(tab, origin) || !stamp.isCurrent()) {
+            panel.unavailable()
+            return
+        }
+        panel.preparing()
+        val request = if (kind == PrivateCompanionEventKind.SELECTION) CaptureRequest.Selection(quote)
+            else CaptureRequest.Page(visibleOnly = true)
+        val current = {
+            stamp.isCurrent() && currentPrivateCompanionTab() == tab &&
+                privateCompanionBinding.current === bridge && privateCapture === capture
+        }
+        capture.preparePrivateText(CompanionTab(tab.ref, tab.ref, address), request).whenComplete { draft, failure ->
+            uiHandler.post {
+                if (privateCompanionPanel !== panel || !current()) return@post
+                val text = draft?.text?.takeIf { it.isNotBlank() }
+                if (failure != null || text == null) panel.unavailable()
+                else {
+                    val context = listOf(draft.safeTitle, draft.safeUrl, text).filter { it.isNotBlank() }.joinToString("\n").take(6000)
+                    panel.stage(kind, context, origin, current)
+                }
+            }
         }
     }
 
@@ -1294,7 +1472,7 @@ class ManualTabView private constructor(
 
     private fun showPage(page: Page) {
         if (attached !== page) {
-            if (privateMode) privateCompanionBinding.clear()
+            if (privateMode) retirePrivateCompanion()
             capturePreview(attached)
             attached?.cancelOwnerInteraction()
             leaveFullscreen()
@@ -1585,6 +1763,16 @@ class ManualTabView private constructor(
     }
 
     private fun registerMenuActions() {
+        if (privateMode) {
+            menuHost.privateCompanionCanAsk = ::canAskPrivateContext
+            menuHost.privateCompanionAsk = { request ->
+                if (canAskPrivateContext(request.context)) {
+                    val selection = request.context.target == MenuTarget.SELECTION
+                    stagePrivateContext(if (selection) PrivateCompanionEventKind.SELECTION else PrivateCompanionEventKind.ASK_PAGE,
+                        if (selection) request.context.quote else null)
+                }
+            }
+        }
         registerMenuAction(MenuIds.Forward) { page, _ ->
             page.move(back = false)
         }
@@ -2619,7 +2807,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
-        if (privateMode) privateCompanionBinding.clear()
+        if (privateMode) retirePrivateCompanion()
         pageTools.close()
         navigationRules.close()
         privateMenuImages.forEach(::deleteMenuImage)
@@ -3254,6 +3442,7 @@ class ManualTabView private constructor(
 
         fun invalidateMenuActions() {
             documentRevision++
+            if (attached === this) privateCompanionPanel?.clearStage()
             releaseMenuTargets()
             if (attached === this) {
                 dismissMenuSurfaces()
