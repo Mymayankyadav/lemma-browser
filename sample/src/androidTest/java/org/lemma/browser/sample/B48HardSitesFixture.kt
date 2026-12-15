@@ -80,7 +80,7 @@ internal object B48HardSitesFixture {
                 val view = DriveGeckoView(activity)
                 lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
                 browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, ::allows,
-                    { false }, false, onTabSession, personalHandoff)
+                    { false }, taskTabs, onTabSession, personalHandoff)
                 if (taskTabs) browser.enableTaskTabs()
                 runner = StepRunner(browser, { context ->
                     // The seat's own site rules are not under test here. What is: a payment, sign-in or

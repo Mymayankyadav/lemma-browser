@@ -133,7 +133,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
     private val paymentAudit = PaymentStepAudit()
     private var ready = false
     private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable,
-        allowsUri, receiveDownload, allowOwnedPopups = false, onTabSession = { id, session ->
+        allowsUri, receiveDownload, allowOwnedPopups = taskTabsEnabled, onTabSession = { id, session ->
             onTabSession(id, session)
             payment?.bind(session)
         }, handoffPersonal = personalHandoff)
