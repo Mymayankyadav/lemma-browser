@@ -33,7 +33,7 @@ internal class DriveTabs(private val newContext: () -> String = { "lemma-drive-$
             ?: return null
         val context = resolved.context
         if (source == DriveOpenSource.STANDALONE && context in physical.values) return null
-        return DriveTabIdentity(DriveTabBinding(ref, 1L, DriveTabProfile.PRIVATE), context, opener, version).also {
+        return DriveTabIdentity(DriveTabBinding(ref, 1L, resolved.profile), context, opener, version).also {
             live[ref] = it
             physical[ref] = context
         }
