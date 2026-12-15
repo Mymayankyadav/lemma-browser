@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.core.DriveRuntimeFixture
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+/** Real Gecko sessions on one runtime: the Owner's Personal cookie is not a Drive capability. */
+class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
+    fun testPersonalCookieIsSharedButPrivateIsolatedAndEndHandsOff() {
+        val test = instrumentation
+        val activity = getActivity()
+        B49ProfilesFixture.RootPage().use { root ->
+            val runtime = test.onUi { DriveRuntimeFixture.runtime(activity) }
+            val seeded = CompletableFuture<Boolean>()
+            val ordinary = test.onUi {
+                GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(false).build()).also { session ->
+                    session.progressDelegate = object : GeckoSession.ProgressDelegate {
+                        override fun onPageStop(session: GeckoSession, success: Boolean) {
+                            seeded.complete(success)
+                        }
+                    }
+                    session.open(runtime)
+                    session.loadUri(root.address + "/seed")
+                }
+            }
+            try {
+                check(seeded.get(30, TimeUnit.SECONDS)) { "The ordinary Personal session did not seed its cookie" }
+                val adopted = CompletableFuture<GeckoSession>()
+                val sessions = mutableMapOf<String, GeckoSession>()
+                val address = URI(root.address + "/read")
+                B48HardSitesFixture.Seat(activity, test, address, setOf(address.port), taskTabs = true,
+                    personalHandoff = { _, session, _ -> adopted.complete(session) },
+                    onTabSession = { ref, session -> sessions[ref] = session },
+                ).use { seat ->
+                    seat.start()
+                    seat.awaitText("B49 cookie=no storage=no") // Drive starts Private
+                    test.onUi {
+                        seat.runner.pause(PauseReason.TAKE_OVER)
+                        val before = checkNotNull(seat.browser.currentTabBinding())
+                        check(before.profile == DriveTabProfile.PRIVATE)
+                        check(seat.browser.switchOwnerProfile(before.tabRef, DriveTabProfile.PERSONAL))
+                        val personal = checkNotNull(seat.browser.currentTabBinding())
+                        check(personal.profile == DriveTabProfile.PERSONAL && personal.tabVersion > before.tabVersion)
+                        sessions.getValue(before.tabRef).loadUri(address.toASCIIString())
+                    }
+                    seat.awaitText("B49 cookie=yes storage=yes")
+                    test.onUi {
+                        check(seat.browser.openOwnerPrivateTab(address))
+                        check(seat.browser.currentTabBinding()?.profile == DriveTabProfile.PRIVATE)
+                    }
+                    seat.awaitText("B49 cookie=no storage=no")
+                    test.onUi { check(seat.browser.selectOwnerTab("t1")) }
+                    seat.awaitText("B49 cookie=yes storage=yes")
+                    test.onUi { seat.runner.stop() }
+                    val returned = adopted.get(30, TimeUnit.SECONDS)
+                    check(test.onUi { returned.isOpen && seat.browser.tabs().isEmpty() })
+                    check(test.onUi { seat.runner.state.mode == org.lemma.browser.agent.DriveMode.STOPPED })
+                    // Ordinary Personal now owns the open session; retiring the Drive did not delete its data.
+                    test.onUi { returned.close() }
+                }
+            } finally {
+                test.onUi { ordinary.close() }
+            }
+        }
+    }
+}
