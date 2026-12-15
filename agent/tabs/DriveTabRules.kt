@@ -3,6 +3,7 @@ package org.lemma.browser.agent.tabs
 
 /** The same opener/version rules as B49. Native override is intentionally not a DriveStep field. */
 object DriveTabRules {
+    const val PERSONAL_CONTEXT = "personal"
     sealed interface Resolution {
         data class Open(val profile: DriveTabProfile, val context: String, val opener: String?) : Resolution
         data class Reject(val code: String) : Resolution
@@ -22,7 +23,7 @@ object DriveTabRules {
         val kind = if (source == null) nativeOverride ?: return Resolution.Reject("invalid_override")
             else opener.binding.profile
         val context = when {
-            kind == DriveTabProfile.PERSONAL -> "personal"
+            kind == DriveTabProfile.PERSONAL -> PERSONAL_CONTEXT
             opener.binding.profile == DriveTabProfile.PRIVATE -> opener.contextId
             else -> freshContext
         }

@@ -7,6 +7,8 @@ enum class DriveTabProfile(val wireName: String) { PERSONAL("personal"), PRIVATE
 enum class DriveOpenSource(val wireName: String) { STANDALONE("standalone"), LINK("link"), POPUP("popup") }
 
 data class DriveTabBinding(val tabRef: String, val tabVersion: Long, val profile: DriveTabProfile)
+data class DriveTabSwitch(val before: DriveTabIdentity, val after: DriveTabIdentity, val retiredContext: String?)
+
 data class DriveTabIdentity(
     val binding: DriveTabBinding,
     val contextId: String,
@@ -22,20 +24,38 @@ internal class DriveTabs(private val newContext: () -> String = { "lemma-drive-$
         private set
 
     fun identity(ref: String): DriveTabIdentity? = live[ref]
-    fun contexts(): Set<String> = physical.values.toSet()
+    fun contexts(): Set<String> = physical.values.filterTo(mutableSetOf()) { it != DriveTabRules.PERSONAL_CONTEXT }
     fun binding(): DriveTabBinding? = selected?.let(live::get)?.binding
     fun open(ref: String, source: DriveOpenSource, opener: String?, version: Long?): DriveTabIdentity? {
         if (ref in live || ref in physical) return null
         val fresh = if (source == DriveOpenSource.STANDALONE) newContext() else ""
         val resolved = DriveTabRules.resolve(source, opener, version, live.values, fresh) as? DriveTabRules.Resolution.Open
             ?: return null
-        if (resolved.profile != DriveTabProfile.PRIVATE) return null
         val context = resolved.context
         if (source == DriveOpenSource.STANDALONE && context in physical.values) return null
         return DriveTabIdentity(DriveTabBinding(ref, 1L, DriveTabProfile.PRIVATE), context, opener, version).also {
             live[ref] = it
             physical[ref] = context
         }
+    }
+
+    /**
+     * Native Owner action only. Never represented as a DriveStep. The caller must pause and
+     * cancel in-flight requests before replacing the GeckoSession with a blank document.
+     */
+    fun switchOwner(ref: String, target: DriveTabProfile): DriveTabSwitch? {
+        val old = live[ref] ?: return null
+        if (old.binding.profile == target) return null
+        val context = if (target == DriveTabProfile.PERSONAL) DriveTabRules.PERSONAL_CONTEXT else newContext()
+        if (context != DriveTabRules.PERSONAL_CONTEXT && context in physical.values) return null
+        val updated = old.copy(
+            binding = old.binding.copy(tabVersion = Math.addExact(old.binding.tabVersion, 1L), profile = target),
+            contextId = context, openerRef = null, openerVersion = null,
+        )
+        live[ref] = updated
+        physical[ref] = context
+        val retired = old.contextId.takeIf { it != DriveTabRules.PERSONAL_CONTEXT && it !in physical.values }
+        return DriveTabSwitch(old, updated, retired)
     }
 
     fun replace(ref: String) {
@@ -61,7 +81,7 @@ internal class DriveTabs(private val newContext: () -> String = { "lemma-drive-$
     /** Call after native session closure, including deferred popup handoff. */
     fun closed(ref: String): String? {
         val context = physical.remove(ref) ?: return null
-        return context.takeUnless { it in physical.values }
+        return context.takeUnless { it == DriveTabRules.PERSONAL_CONTEXT || it in physical.values }
     }
 
     fun permits(binding: DriveTabBinding?): Boolean = binding != null && binding == binding()
