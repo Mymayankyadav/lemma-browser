@@ -30,7 +30,9 @@ import java.util.concurrent.TimeUnit
 
 /** B47H: empty History in both palettes, with the existing error-page day/night fixture retained. */
 class B47LibraryFixture : GuardedBrowserFixtureTest() {
-    fun testEmptyHistoryDayNightAndLegacy() {
+    fun testEmptyHistoryDayNightAndLegacy() = verifyEmptyHistoryDayNightAndLegacy()
+
+    private fun verifyEmptyHistoryDayNightAndLegacy() {
         val activity = getActivity()
         val instrumentation = getInstrumentation()
         val preferences = BrowserChromePreferences(activity)
@@ -100,7 +102,9 @@ class B47LibraryFixture : GuardedBrowserFixtureTest() {
         }
     }
 
-    fun testAllErrorPresentationsDayNightAndLegacy() {
+    fun testAllErrorPresentationsDayNightAndLegacy() = verifyAllErrorPresentationsDayNightAndLegacy()
+
+    private fun verifyAllErrorPresentationsDayNightAndLegacy() {
         val activity = getActivity()
         val instrumentation = getInstrumentation()
         val saved = Configuration(activity.resources.configuration)
@@ -144,7 +148,9 @@ class B47LibraryFixture : GuardedBrowserFixtureTest() {
         }
     }
 
-    fun testClearPersonalHistoryKeepsBookmarksAndShowsEmptyState() = withLibraryDatabase { activity, instrumentation, database, store ->
+    fun testClearPersonalHistoryKeepsBookmarksAndShowsEmptyState() = verifyClearPersonalHistoryKeepsBookmarksAndShowsEmptyState()
+
+    private fun verifyClearPersonalHistoryKeepsBookmarksAndShowsEmptyState() = withLibraryDatabase { activity, instrumentation, database, store ->
         val address = "https://history-b47.invalid/"
         database.history().visit(HistoryEntry("b47-visit", address, "B47 History", 1L))
         database.history().bookmark(Bookmark(address, "B47 bookmark", 1L))

@@ -442,6 +442,9 @@ class ManualTabView private constructor(
         return SelectedTab(page.tabId ?: return null, page.actionAddress ?: return null)
     }
 
+    /** A paused video can have metadata before Gecko creates an active MediaSession. */
+    internal var pausedVideoSeek: ((GeckoSession, String, Double, Boolean) -> Boolean)? = null
+
     /** Real, currently seekable media in this exact Personal page, including a live background tab. */
     fun canSeekPersonalTab(id: String, address: String, seconds: Double): Boolean =
         !closed && !privateMode && chromePreferences.v12Look && tabs.snapshot.tabs.any { it.id == id } &&
@@ -3268,10 +3271,17 @@ class ManualTabView private constructor(
             companionMediaSeekPosition(seconds, mediaDuration, hasWebDocument && !released &&
                 activeMedia?.isActive == true && mediaFeatures and MediaSession.Feature.SEEK_TO != 0L)
 
-        fun canSeekAbsolute(seconds: Double): Boolean = absoluteSeekPosition(seconds) != null
+        private fun pausedVideo(seconds: Double, apply: Boolean): Boolean {
+            if (privateMode || !hasWebDocument || released || !chromePreferences.v12Look) return false
+            val owner = session ?: return false
+            val page = actionAddress ?: return false
+            return pausedVideoSeek?.invoke(owner, page, seconds, apply) == true
+        }
+
+        fun canSeekAbsolute(seconds: Double): Boolean = absoluteSeekPosition(seconds) != null || pausedVideo(seconds, false)
 
         fun seekAbsolute(seconds: Double): Boolean {
-            val position = absoluteSeekPosition(seconds) ?: return false
+            val position = absoluteSeekPosition(seconds) ?: return pausedVideo(seconds, true)
             val engine = activeMedia ?: return false
             engine.seekTo(position, false)
             return true
