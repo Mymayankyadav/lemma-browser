@@ -529,9 +529,16 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                             <p><button type="button" onclick="openBlankPopup()">Open blank B49 popup</button></p>
                             <script>
                               function openBlankPopup() {
-                                const child = window.open('', '', 'popup,width=420,height=560');
-                                child.document.body.innerHTML = '<h1>B49 blank popup</h1>' +
-                                  '<a href="' + location.origin + '/from-blank">Follow the blank link</a>';
+                                // The native link policy admits about:blank explicitly. Gecko replaces
+                                // the provisional document when the real blank page loads.
+                                const child = window.open('about:blank', '', 'popup,width=420,height=560');
+                                function populate() {
+                                  if (child.location.href !== 'about:blank') return;
+                                  child.document.body.innerHTML = '<h1>B49 blank popup</h1>' +
+                                    '<a href="' + location.origin + '/from-blank">Follow the blank link</a>';
+                                }
+                                if (child.document.readyState === 'complete') populate();
+                                else child.addEventListener('load', populate, { once: true });
                               }
                               const label = document.getElementById('label');
                               $script
