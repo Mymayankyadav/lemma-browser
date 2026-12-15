@@ -163,8 +163,73 @@ object B48PolicyCheck {
         check(policy.evaluate(StepContext(DriveStep.Type(ref, "x"), "t1", page, null, target("textbox", "City", frameOrigin = "not an origin"))) ==
             StepPermission.Block) { "a malformed frame origin is refused" }
 
+        humanChecks(classifier, policy)
         runnerChecks()
         println("B48 point, key, wait and typed-text policy and runner checks passed")
+    }
+
+    private fun humanChecks(classifier: DriveClassifier, policy: ClassifiedDrivePolicy) {
+        val tap = DriveStep.PointTap(shot, at)
+        val controls = listOf(
+            target("button", "Complete the CAPTCHA"),
+            target("checkbox", "I’m not a robot", "checkbox"),
+            target("clickable", "Verify you are human"),
+            target("textbox", "CAPTCHA code", "text"),
+            target("slider", "Human verification", "range"),
+            target("frame", "reCAPTCHA"),
+            target("switch", "I am human"),
+            target("button", "Please verify that you’re a human"),
+        )
+        for (control in controls) {
+            val element = ReviewElement(control.role, control.name, control.type)
+            check(classifier.review(page, listOf(element)) == ClassifiedAction.HUMAN_CHECK) {
+                "the mapped ${control.role} needs an Owner handoff"
+            }
+            val steps = listOf(DriveStep.Click(ref), tap, DriveStep.PointDrag(shot, at, ScreenPoint(90, 60)),
+                DriveStep.PointScroll(shot, at, 0, 100), DriveStep.Key(DriveKey.SPACE),
+                DriveStep.Check(ref, true), DriveStep.Type(ref, "x"), DriveStep.TypeFocused("x"))
+            for (step in steps) {
+                val decision = policy.evaluate(StepContext(step, "t1", page, null, control))
+                check(decision is StepPermission.YourTurn && decision.prompt == "Complete the check yourself") {
+                    "${step.kind} on a ${control.role} must pause before dispatch"
+                }
+            }
+        }
+        val normal = listOf(ReviewElement("text", "I am not a robot"), ReviewElement("heading", "CAPTCHA"),
+            ReviewElement("link", "About CAPTCHA"), ReviewElement("button", "Verify email"),
+            ReviewElement("textbox", "Verification code"), ReviewElement("checkbox", "Human resources"))
+        check(classifier.review(page, normal) == null) { "unrelated labels must not pause the page" }
+        check(classifier.classify(StepContext(tap, "t1", page, null, target("button", "Verify email"))) == ClassifiedAction.UI)
+        check(classifier.classify(StepContext(tap, "t1", page, null,
+            target("checkbox", "Human resources", "checkbox"))) == ClassifiedAction.EDIT)
+        check(classifier.classify(StepContext(tap, "t1", page, null,
+            target("button", "Complete the CAPTCHA", frameOrigin = "https://js.stripe.com"))) == ClassifiedAction.PAYMENT)
+        check(classifier.classify(StepContext(tap, "t1", page, null,
+            target("textbox", "CAPTCHA", "password", sensitive = true))) == ClassifiedAction.CREDENTIALS)
+
+        // A pre-input review has no inner step result. It must still return the handoff code.
+        // If the challenge appeared after a delivered step, keep the applied result and end the batch.
+        for (before in listOf(true, false)) {
+            val browser = Browser()
+            var reviews = 0
+            val runner = ClassifiedStepRunner(browser, { StepPermission.Allow }, {
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                })
+            }, {}, scheduler, {
+                val action = classifier.review(page, listOf(ReviewElement("checkbox", "I am not a robot")))
+                CompletableFuture.completedFuture(if (++reviews == 1 && !before) null else ReviewPage(page, checkNotNull(action)))
+            }, {}, {})
+            check(runner.giveBack())
+            val result = runner.run(listOf(tap, DriveStep.Wait(100))).get().single()
+            check(runner.state.mode == DriveMode.YOUR_TURN && runner.state.handOff?.prompt == "Complete the check yourself")
+            if (before) {
+                check(result.outcome == StepOutcome.YOUR_TURN && result.code == "human_check" && browser.performed.isEmpty())
+            } else {
+                check(result.outcome == StepOutcome.APPLIED && result.code == null && browser.performed == listOf(tap.kind))
+            }
+        }
     }
 
     private val scheduler = object : DriveScheduler {
