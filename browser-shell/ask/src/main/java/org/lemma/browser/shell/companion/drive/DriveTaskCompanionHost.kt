@@ -12,6 +12,10 @@ data class DriveTaskSnapshot(
     val state: DriveTaskHeaderState,
     val files: List<StagedFile> = emptyList(),
     val reports: List<ResearchReport> = emptyList(),
+    val sessionRef: String? = null,
+    val liveTabs: List<DriveLiveTab> = emptyList(),
+    val participants: List<DriveParticipant> = emptyList(),
+    val events: List<DriveTaskEvent> = emptyList(),
 )
 
 /** The public, opt-in boundary between the existing Companion and the task host.
@@ -25,4 +29,9 @@ class DriveTaskCompanionHost(
     val pickFile: ((DriveTaskFile?) -> Unit) -> Unit,
     val viewSettings: () -> Unit,
     val enabled: Boolean = false,
+    val replaceSecurity: ((ParticipantRef) -> Unit)? = null,
+    val takeOver: ((DriveTaskRef) -> Unit)? = null,
+    val compareVersions: ((DecisionRequest) -> Unit)? = null,
+    val viewReceipt: ((DriveTaskEvent.Receipt) -> Unit)? = null,
+    val useHere: ((DecisionRequest) -> Unit)? = null,
 )

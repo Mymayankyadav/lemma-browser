@@ -779,7 +779,7 @@ class CompanionBrowser private constructor(
             layoutPanel()
         }
         val activeBinding = checkNotNull(binding)
-        val pane = drivePane ?: DriveTaskPane(activity) { task ->
+        val pane = drivePane ?: DriveTaskPane(activity, activeBinding, { !closed && expanded && ownerCanListen() && driveHost === activeBinding }) { task ->
             // Stop the authenticated task/session at the host boundary, never just the UI.
             if (driveHost === activeBinding && stoppedTask != task) {
                 stoppedTask = task
