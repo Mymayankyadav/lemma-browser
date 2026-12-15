@@ -19,6 +19,7 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.features.B40BrowserFixtureActivity
 import org.lemma.browser.shell.features.B40MediaSurfaceFixture
 import org.lemma.browser.shell.features.BrowserHandoffDevice
+import org.lemma.browser.shell.features.BrowserReceivedTab
 import org.lemma.browser.shell.features.SendToDevices
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.GeckoView
@@ -127,6 +128,61 @@ class B47MediaFixture : InstrumentationTestCase() {
                 onMain(handoff::close)
             }
         }
+    }
+
+    fun testReceivedTabAndWaitingRequestHaveLiveActions() {
+        for (night in listOf(false, true)) withBrowser(night) { activity, tabs ->
+            val received = BrowserReceivedTab("https://fixture.invalid/received", "Received orchid tab",
+                "Fixture tablet", waitingDriveRequest = true)
+            val opened = mutableListOf<String>()
+            var reviews = 0
+            val handoff = onMain {
+                SendToDevices(activity, tabs, sendToPhone = { _, _ -> error("Incoming tab must not send") },
+                    reviewWaitingRequest = { reviews++ })
+            }
+            try {
+                onMain {
+                    check(!handoff.showReceivedTab(received.copy(address = "javascript:alert(1)"), opened::add))
+                    check(handoff.showReceivedTab(received, opened::add) { reviews++ })
+                }
+                await("received tab native page") { text(tabs, "Received orchid tab")?.isShown == true }
+                onMain {
+                    check(text(tabs, "Fixture tablet") != null)
+                    val review = checkNotNull(tabs.findViewById<Button>(R.id.b47j_review_request))
+                    check(review.isEnabled && review.performClick())
+                    check(reviews == 1 && opened.isEmpty())
+                    check(tabs.findViewById<View>(R.id.b47j_review_request) == null)
+                    check(handoff.showReceivedTab(received, opened::add) { reviews++ })
+                    val open = checkNotNull(tabs.findViewById<Button>(R.id.b47j_open_browser))
+                    check(open.isEnabled && open.performClick())
+                    check(opened.single() == received.address && reviews == 1)
+                    check(tabs.findViewById<View>(R.id.b47j_open_browser) == null)
+                }
+                onMain {
+                    val waiting = BrowserHandoffDevice("fixture-wait", "Fixture phone", hasWaitingDriveRequest = true)
+                    check(handoff.show(listOf(waiting)))
+                }
+                await("outgoing waiting request action") { tabs.findViewById<View>(R.id.b47j_review_request)?.isShown == true }
+                onMain {
+                    val action = checkNotNull(tabs.findViewById<Button>(R.id.b47j_review_request))
+                    check(action.isEnabled && action.performClick())
+                    check(reviews == 2)
+                }
+            } finally { onMain(handoff::close) }
+        }
+    }
+
+    fun testLiveGeckoCrashHasNativeRecovery() = withBrowser(night = false) { activity, tabs ->
+        val session = onMain { descendants(tabs).filterIsInstance<GeckoView>().single { it.isShown }.session!! }
+        onMain { checkNotNull(session.contentDelegate).onCrash(session) }
+        await("live crash callback mounted v12 error") {
+            tabs.findViewById<TextView>(R.id.browser_error_title)?.text == activity.getText(R.string.b47h_crashed_title)
+        }
+        onMain {
+            val recover = checkNotNull(tabs.findViewById<Button>(R.id.browser_error_action))
+            check(recover.isShown && recover.performClick())
+        }
+        await("crash recovery removes failed page") { tabs.findViewById<View>(R.id.browser_error_page) == null }
     }
 
     fun testFlagOffKeepsLegacyFullscreen() {
