@@ -53,7 +53,7 @@ function startBridge(script = bridge, { media = false, frame = false, privateMod
   const run = source => vm.runInContext(source, sandbox);
   run(script);
   return { ports, commands, bindings, sandbox, run, mutate: () => notifyMutation?.(), setMedia: present => { media = present; },
-    fire: name => events.get(name)?.forEach(handler => handler()), post: value => sandbox.lemmaOwnerMenuPost(value) };
+    fire: (name, event) => events.get(name)?.forEach(handler => handler(event)), post: value => sandbox.lemmaOwnerMenuPost(value) };
 }
 
 async function runPhase(doc, phase, read = name => readFileSync(new URL(name, menuAssets), 'utf8')) {
@@ -112,6 +112,28 @@ test('a dynamically inserted paused player can advertise presence without a meta
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(doc.ports.length, 1);
   assert.equal(JSON.parse(doc.ports[0].messages[0]).present, true);
+});
+
+test('a trusted form edit sends only the dirty signal to the active profile', () => {
+  for (const privateMode of [false, true]) {
+    const doc = startBridge(bridge, { privateMode });
+    class Input {}
+    Object.assign(doc.sandbox, {
+      HTMLInputElement: Input, HTMLTextAreaElement: class {}, HTMLSelectElement: class {},
+    });
+    const target = Object.assign(new Input(), { name: 'draft', value: 'Keep this draft' });
+    doc.fire('input', { target, isTrusted: false });
+    doc.fire('input', { target: {}, isTrusted: true });
+    assert.equal(doc.ports.length, 0);
+    doc.fire('input', { target, isTrusted: true });
+    assert.equal(doc.ports.length, 1);
+    assert.equal(doc.ports[0].name, 'lemma.owner_menu');
+    assert.deepEqual(doc.ports[0].messages.map(value => JSON.parse(value)), [{ type: 'dirty' }]);
+    doc.fire('pagehide');
+    doc.fire('input', { target, isTrusted: true });
+    assert.equal(doc.ports.length, 1);
+    assert.equal(doc.ports[0].messages.length, 1);
+  }
 });
 
 test('ordinary documents and their frames need no native menu connection', () => {
