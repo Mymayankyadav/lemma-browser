@@ -2,10 +2,53 @@
 package org.lemma.browser.sample
 
 import android.widget.Button
+import android.widget.TextView
+import org.lemma.browser.shell.companion.DriveTaskHeaderState
 import org.lemma.browser.shell.companion.drive.*
 import java.time.Instant
 
 class B50SecurityFixture : GuardedBrowserFixtureTest() {
+    fun testMountedSecurityStatusCountsDownAndExpiresWithOneSnapshot() {
+        val test = instrumentation
+        val owner = activity
+        val host = B50FixtureHost()
+        // Start the deadline when the pane first reads the host. All later reads
+        // return the same participants, events and tab bindings.
+        val snapshot by lazy {
+            val endsAt = Instant.now().plusSeconds(8)
+            val participant = DriveParticipant(ParticipantRef("security"), "Security", ParticipantRole.SECURITY,
+                listOf("Assessment only"), endsAt)
+            val status = DriveTaskEvent.SecurityStatus(DriveEventScope(host.task, 1), participant = participant,
+                appointment = SecurityAppointment(NominationRef("appointment"), "Provider", "Verified connection",
+                    "Review scope", listOf("Redacted case"), listOf("Enumerated facts"), endsAt, false))
+            DriveTaskSnapshot(host.task, "Application", DriveTaskHeaderState.Planning,
+                participants = listOf(participant), events = listOf(status))
+        }
+        b50WithTask(test, owner, host, { snapshot }) { wrapper ->
+            fun seconds(text: String, prefix: String) =
+                text.removePrefix(prefix).removeSuffix(" seconds left").toIntOrNull()
+            b50Await(test, "live Security countdown") {
+                b50Labels(wrapper).any { it.startsWith("Active · ") && seconds(it, "Active · ") != null }
+            }
+            val (mounted, initial) = B34CompanionFixture.onUi(test) {
+                val label = b50Views(wrapper).filterIsInstance<TextView>().single { it.text.startsWith("Active · ") }
+                label to checkNotNull(seconds(label.text.toString(), "Active · "))
+            }
+            b50Await(test, "less time on the same attached status") {
+                val left = seconds(mounted.text.toString(), "Active · ")
+                mounted.isAttachedToWindow && left != null && left in 1 until initial &&
+                    b50Labels(wrapper).any { it.startsWith("Ends · ") && seconds(it, "Ends · ") == left }
+            }
+            b50Await(test, "inactive Security after expiry") {
+                val labels = b50Labels(wrapper)
+                "Not active" in labels && "Ends · Expired" in labels && labels.none { it.startsWith("Active · ") }
+            }
+            B34CompanionFixture.onUi(test) {
+                check(host.appointments.isEmpty() && host.cases.isEmpty() && host.decisions.isEmpty())
+            }
+        }
+    }
+
     fun testRedactedPreviewAndScreenLockAppointmentAtLargeText() {
         instrumentation.runOnMainSync {
             val now = Instant.parse("2026-12-14T00:00:00Z")
