@@ -2188,9 +2188,8 @@ class GeckoDriveBrowser(
                 taskTabs?.retire(tab.id)
                 taskTabs?.closed(tab.id)
                 tab.mapper.closeAfterSecureDelivery {
-                    tab.session.navigationDelegate = null
-                    tab.session.progressDelegate = null
-                    tab.session.contentDelegate = null
+                    // The runtime replaces the three live document observers directly.
+                    // Toggling progress off and on would synthesize a blank page start.
                     tab.session.historyDelegate = null
                     tab.session.scrollDelegate = null
                     tab.session.promptDelegate = null

@@ -109,6 +109,9 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                     check(seat.browser.selectOwnerTab("t1"))
                     check(adopt(sessions.getValue("t2")) == null) // Detached view, still owned by Drive
                     val driveInput = sessions.getValue("t1").textInput.delegate
+                    check(site.firstLoads.get() == 1 && site.secondLoads.get() == 1) {
+                        "Before Stop: first=${site.firstLoads.get()} second=${site.secondLoads.get()}"
+                    }
                     seat.runner.stop()
                     check(seat.browser.tabs().isEmpty())
                     check(sessions.getValue("t1").textInput.delegate !== driveInput)
@@ -116,6 +119,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
             }
             val page = adopted.get(30, TimeUnit.SECONDS)
             val session = sessions.getValue("t1")
+            lateinit var navigation: BoundNavigation
             try {
                 val unused = spare.get(30, TimeUnit.SECONDS)
                 check(runCatching { adopt(unused) }.exceptionOrNull() is IllegalStateException) // off UI thread
@@ -131,7 +135,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                         session.permissionDelegate === events.permissionDelegate)
                     check(session.textInput.view === page.view)
                     activity.setContentView(page.view)
-                    val navigation = BoundNavigation(session)
+                    navigation = BoundNavigation(session)
                     session.navigationDelegate = navigation
                     val ordinaryInput = session.textInput.delegate
                     check(page.syncCurrentState())
@@ -148,9 +152,13 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                 test.sendStringSync("owner")
                 b50Await(test, "trusted input in the adopted document") { events.title == "Ordinary input received" }
                 test.onUi {
-                    check(events.starts.isEmpty() && site.firstLoads.get() == 1 && site.secondLoads.get() == 1) {
-                        "Adoption replayed a navigation"
-                    }
+                    val evidence = "After typing: starts=${events.starts} " +
+                        "first=${site.firstLoads.get()} second=${site.secondLoads.get()}"
+                    check(events.starts.isEmpty()) { "Unexpected page start. $evidence" }
+                    check(site.firstLoads.get() == 1) { "Unexpected first page count. $evidence" }
+                    check(site.secondLoads.get() == 1) { "Unexpected second page count. $evidence" }
+                    check(events.address == site.second.toASCIIString() && events.title == "Ordinary input received")
+                    check(navigation.back == true && navigation.forward == false)
                     session.goBack()
                 }
                 B49DeviceControls.visible(test, "Continue to second page")

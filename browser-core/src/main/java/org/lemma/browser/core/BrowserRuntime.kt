@@ -50,14 +50,16 @@ internal object BrowserRuntime {
             super.close()
         }
 
-        fun detached(): Boolean {
-            val listener = if (ownership == Ownership.RELEASED) state else null
-            return engine === runtime && isOpen && !settings.usePrivateMode &&
+        fun readyForTransfer(): Boolean =
+            engine === runtime && isOpen && !settings.usePrivateMode &&
                 settings.contextId == BrowserProfile.Personal.id && textInput.view == null &&
-                textInput.delegate === ordinaryInput && navigationDelegate === listener &&
-                progressDelegate === listener && contentDelegate === listener &&
                 historyDelegate == null && scrollDelegate == null &&
                 promptDelegate == null && permissionDelegate == null && mediaSessionDelegate == null
+
+        fun detached(): Boolean {
+            val listener = state ?: return false
+            return readyForTransfer() && textInput.delegate === ordinaryInput &&
+                navigationDelegate === listener && progressDelegate === listener && contentDelegate === listener
         }
     }
 
@@ -75,13 +77,17 @@ internal object BrowserRuntime {
     fun personalChrome(session: GeckoSession): BrowserPage.PersonalState? =
         (session as? PersonalDriveSession)?.takeIf { it.ownership == Ownership.DRIVE }?.state
 
-    /** Call only after the mapper, view and Drive's delegates have detached. */
+    /** After the mapper and view detach, replace the last Drive delegates before releasing ownership. */
     fun releasePersonalDriveSession(session: GeckoSession): Boolean {
         requireUiThread()
-        if (session !is PersonalDriveSession || session.ownership != Ownership.DRIVE) return false
+        if (session !is PersonalDriveSession || session.ownership != Ownership.DRIVE ||
+            !session.readyForTransfer()) return false
+        val state = session.state ?: return false
         session.textInput.setDelegate(session.ordinaryInput)
+        // GeckoViewProgress.onEnable emits initial about:blank events even on an open window.
+        // Keep the module enabled throughout Drive, parking and ordinary page ownership.
+        state.observeWhileReleased(session)
         if (!session.detached()) return false
-        checkNotNull(session.state).observeWhileReleased(session)
         session.ownership = Ownership.RELEASED
         return true
     }
