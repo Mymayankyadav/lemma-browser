@@ -2123,7 +2123,11 @@ class ManualTabView private constructor(
             if (activeSelection === selection && stamp.isCurrent()) {
                 val performed = menuRegistry.perform(action.id, context)
                 if (performed && action.id != MenuIds.SelectionSelectAll && activeSelection === selection) {
-                    removeSelectionToolbar(clear = true)
+                    // Private Ask reads the *live* Gecko selection asynchronously. Unselecting
+                    // here races that read and silently discards the transient attachment.
+                    // Remove the action bar, but leave Gecko's selection until the read settles.
+                    val awaitingPrivateCapture = privateMode && action.id == MenuIds.SelectionAsk
+                    removeSelectionToolbar(clear = !awaitingPrivateCapture)
                 }
             }
         }

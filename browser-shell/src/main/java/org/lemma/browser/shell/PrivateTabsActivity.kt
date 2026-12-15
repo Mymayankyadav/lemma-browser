@@ -145,6 +145,9 @@ class PrivateTabsActivity : Activity() {
 
     private fun refreshForeground() {
         val foreground = isForeground()
+        // Window focus can be withdrawn without onPause. A visible-looking but unfocused
+        // Private tab must not keep a live Binder lease or a retained conversation.
+        if (!foreground) tray?.setPrivateCompanionVisible(false)
         if (foreground) authenticator.onHostFocus()
         lock.setForeground(foreground)
     }

@@ -147,10 +147,15 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             await("system credential prompt") {
                 test.uiAutomation.rootInActiveWindow?.packageName?.toString()?.let { it != context.packageName } == true
             }
+            // API 35 may present biometric-first UI with a device-credential alternative.
+            // Use the real PIN surface when offered, never a synthetic lock bypass.
+            if (PersonalTabsFixture.findControl(test, "Use PIN", false, 200, null)) click(test, "Use PIN")
             shell(test, "input text " + pin)
             shell(test, "input keyevent 66")
-            await("private lock has been dismissed") {
-                !PersonalTabsFixture.findControl(test, context.getString(R.string.private_tab_lock_title), false, 100, null)
+            await("private tab is truly foreground and unlocked after platform credential") {
+                test.uiAutomation.rootInActiveWindow?.packageName?.toString() == context.packageName &&
+                    PersonalTabsFixture.findControl(test, "Private, switch to Personal", false, 100, null) &&
+                    !PersonalTabsFixture.findControl(test, context.getString(R.string.private_tab_lock_title), false, 100, null)
             }
             B49DeviceControls.clickId(test, activity, R.id.browser_ask)
             visible(test, "Private · Not saved in Lemma")
