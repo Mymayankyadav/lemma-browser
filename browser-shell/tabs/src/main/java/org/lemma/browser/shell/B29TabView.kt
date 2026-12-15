@@ -502,10 +502,20 @@ class ManualTabView private constructor(
         ask?.setAttached(chat != null)
     }
 
-    /** Production entry for the v12 ChatGPT draft route. */
+    internal fun canOfferChatGpt(question: String): Boolean =
+        !privateMode && !closed && chromePreferences.v12Look && ask?.chatGptQuestion(question) != null
+
+    /** Keep the explicit provider hand-off bound to the Personal page that opened the composer. */
     fun openChatGptComposer(question: String): Boolean {
-        if (privateMode || closed || !chromePreferences.v12Look) return false
-        return answers?.openChatGptComposer(question) { draft -> ask?.launchChatGptDraft(draft) } == true
+        val controls = ask ?: return false
+        if (!canOfferChatGpt(question) || !controls.canOpenChatGptDraft()) return false
+        val page = selectedPersonalTab() ?: return false
+        val session = selectedPersonalSession(page) ?: return false
+        return answers?.openChatGptComposer(question.trim()) { draft ->
+            if (!closed && chromePreferences.v12Look && selectedPersonalSession(page) === session) {
+                controls.launchChatGptDraft(draft)
+            }
+        } == true
     }
 
     fun setOmniboxHostHooks(hooks: OmniboxHostHooks) = omnibox.setHostHooks(hooks)

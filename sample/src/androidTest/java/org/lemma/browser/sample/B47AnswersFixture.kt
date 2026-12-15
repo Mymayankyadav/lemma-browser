@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.app.Activity
 import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Rect
 import android.os.SystemClock
 import android.util.AtomicFile
 import android.view.View
@@ -22,6 +25,8 @@ import org.lemma.browser.shell.ask.AskSource
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /** B47I device acceptance checks; use the real routes and the sample's disposable stores. */
@@ -53,22 +58,15 @@ class B47AnswersFixture : GuardedBrowserFixtureTest() {
     }
 
     fun testChatGptComposerAnswerAndPinnedRoute() = withStore("lemma-pinned-answers.v1.json", "[]") {
+        setActivityIntent(Intent().putExtra(COMPANION_DRAFTS_FIXTURE, true))
         fresh { activity, test ->
             val question = "Which orchid works in indirect light?"
             val answer = AskSayAnswer("A moth orchid suits indirect light.",
                 listOf(AskSource("Fixture guide")), "Orchid guide", provider = "ChatGPT", question = question)
             val chat = Bf1AskFixtures.FakeChat()
             try {
-                test.onMain {
-                    check(activity.tray.openChatGptComposer(question))
-                    val field = checkNotNull(activity.findViewById<EditText>(R.id.b47i_chatgpt_input))
-                    check(field.text.toString() == question)
-                    check(activity.findViewById<View>(R.id.b47i_chatgpt_send).isClickable)
-                }
-                awaitText(activity, test, R.string.b47i_chatgpt_composer)
-                click(activity, test, R.string.b47i_chatgpt_cancel)
-                await(test, "Native composer closes") {
-                    activity.findViewById<View>(R.id.b47i_chatgpt_composer_page) == null
+                B34CompanionFixture.withHttpsPage(activity, test) { _, _ ->
+                    exerciseChatGptProvider(activity, test, question)
                 }
                 test.onMain {
                     activity.tray.setAttachedAskChat(chat, "ChatGPT")
@@ -92,6 +90,71 @@ class B47AnswersFixture : GuardedBrowserFixtureTest() {
             } finally {
                 test.onMain { activity.tray.setAttachedAskChat(null) }
             }
+        }
+    }
+
+    private fun exerciseChatGptProvider(activity: MainActivity, test: Instrumentation, question: String) {
+        check(activity.companionFixture == null)
+        val intents = LinkedBlockingQueue<Intent>()
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_VIEW) return null
+                intents.add(Intent(intent))
+                return Instrumentation.ActivityResult(Activity.RESULT_OK, null)
+            }
+        }
+        fun chooseProvider() {
+            test.onMain {
+                val sparkle = checkNotNull(activity.findViewById<View>(R.id.browser_ask))
+                check(sparkle.isShown && sparkle.performClick())
+            }
+            await(test, "Companion question field") {
+                activity.findViewById<EditText>(R.id.companion_compose)?.let { it.isShown && it.isEnabled } == true
+            }
+            test.onMain {
+                val input = checkNotNull(activity.findViewById<EditText>(R.id.companion_compose))
+                input.setText("@ask $question")
+                check(activity.findViewById<View>(R.id.b47i_chatgpt_provider)?.isShown != true)
+                input.setText(question)
+            }
+            await(test, "Visible ChatGPT provider") {
+                val provider = activity.findViewById<TextView>(R.id.b47i_chatgpt_provider)
+                provider != null && provider.isShown && provider.isEnabled && provider.isClickable &&
+                    provider.text.toString() == activity.getString(R.string.ask_chatgpt) &&
+                    provider.height >= dp(activity, 48) && provider.getGlobalVisibleRect(Rect())
+            }
+            test.onMain { check(activity.findViewById<View>(R.id.b47i_chatgpt_provider).performClick()) }
+            await(test, "Native composer replaces Companion") {
+                activity.findViewById<View>(R.id.companion_panel)?.isShown != true &&
+                    activity.findViewById<View>(R.id.b47i_chatgpt_input)?.getGlobalVisibleRect(Rect()) == true
+            }
+            test.onMain {
+                val field = checkNotNull(activity.findViewById<EditText>(R.id.b47i_chatgpt_input))
+                check(field.text.toString() == question)
+                check(activity.findViewById<View>(R.id.b47i_chatgpt_send).isClickable)
+            }
+            awaitText(activity, test, R.string.b47i_chatgpt_composer)
+            check(intents.isEmpty())
+        }
+        test.addMonitor(monitor)
+        try {
+            chooseProvider()
+            click(activity, test, R.string.b47i_chatgpt_cancel)
+            await(test, "Native composer closes") {
+                activity.findViewById<View>(R.id.b47i_chatgpt_composer_page) == null
+            }
+            check(intents.isEmpty())
+            chooseProvider()
+            click(activity, test, R.string.b47i_chatgpt_continue)
+            val draft = checkNotNull(intents.poll(3, TimeUnit.SECONDS))
+            check(draft.hasCategory(Intent.CATEGORY_BROWSABLE))
+            check(draft.dataString == "https://chatgpt.com/?prompt=Which%20orchid%20works%20in%20indirect%20light%3F")
+            check(intents.isEmpty())
+            await(test, "Continue leaves the native composer") {
+                activity.findViewById<View>(R.id.b47i_chatgpt_composer_page) == null
+            }
+        } finally {
+            test.removeMonitor(monitor)
         }
     }
 
