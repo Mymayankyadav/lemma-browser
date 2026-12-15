@@ -177,7 +177,13 @@ class ManualTabView private constructor(
     private val onSystemOwnerReady: () -> Unit = {},
 ) : LinearLayout(activity), AutoCloseable, BrowserActivityActions, ProfileLinkTarget {
     private val profiles = ProfileManager(activity)
-    private val privateContexts = PrivateContexts { profiles.clearPrivateRoot(activity, it) }
+    private val chromePreferences = BrowserChromePreferences(activity)
+    // The launch decision belongs to this tray for its entire lifetime, including late session drains.
+    // The legacy Strict context is shared and never belongs to the per-root cleanup registry.
+    private val privateContexts = if (privateMode && chromePreferences.profileRoutingEnabled()) {
+        PrivateContexts { profiles.clearPrivateRoot(activity, it) }
+    } else null
+    internal val hasPrivateRoots: Boolean get() = privateContexts != null
     private val tabProfiles = mutableMapOf<String, TabProfile>()
     private val personalProfileRecords = if (privateMode) null else PersonalProfileRecords(activity)
 
@@ -192,7 +198,11 @@ class ManualTabView private constructor(
         return TabProfile(ref, kind, if (incoming?.switching == true) incoming.version else 1,
             if (incoming?.switching == true) incoming.openerRef else incoming?.ref ?: opener?.ref,
             if (incoming?.switching == true) incoming.openerVersion else incoming?.version ?: opener?.version,
-            if (privateMode) opener?.context ?: privateContexts.newRoot() else "personal")
+            when {
+                privateContexts != null -> opener?.context ?: privateContexts.newRoot()
+                privateMode -> "private"
+                else -> "personal"
+            })
     }
     private val downloadOwner = WeakReference(this)
     // Private activities never construct a personal history, memory, or pinned-answer store.
@@ -215,7 +225,6 @@ class ManualTabView private constructor(
     private val ask = if (privateMode) null else AskControls(activity, ::finishQuestion, ::sendQuestion,
         openChatGptComposer = ::openChatGptComposer)
     val browserPreferences = BrowserPreferences.from(activity)
-    private val chromePreferences = BrowserChromePreferences(activity)
     private val fullscreen = BrowserFullscreen(activity, privateMode)
     private var fullscreenPage: Page? = null
     private var pictureInPicture = false
@@ -1130,7 +1139,8 @@ class ManualTabView private constructor(
 
     private fun prunePages() {
         val openId = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
-        val retained = if (privateMode) emptyList() else undo?.entry?.tabs?.map(ManualTab::id).orEmpty()
+        // B49 retires a root on last close. Legacy Undo keeps the live document until expiry.
+        val retained = if (hasPrivateRoots) emptyList() else undo?.entry?.tabs?.map(ManualTab::id).orEmpty()
         if (miniTabs != null) (pages.keys - openId).forEach(::returnMiniTab)
         if (attached?.tabId?.let { it !in openId } == true) detachPage()
         pages.forEach { (id, page) ->
@@ -2528,7 +2538,10 @@ class ManualTabView private constructor(
             showNotice(R.string.popup_capacity)
             return null
         }
-        val popup = Page(profile = newProfile(opener.profile))
+        val popup = Page(
+            profile = newProfile(opener.profile),
+            openedBlankPopup = location.isEmpty() || location == BLANK,
+        )
         val child = try {
             create(popup)
         } catch (_: IllegalStateException) {
@@ -2741,7 +2754,7 @@ class ManualTabView private constructor(
         popups.clear()
         pages.values.forEach(::closePage)
         pages.clear()
-        if (privateMode) privateContexts.stop()
+        privateContexts?.stop()
         tabProfiles.clear()
         miniTabs = null
         // An unvisited, in-memory citation list has no durable browser pages to restore.
@@ -2758,6 +2771,7 @@ class ManualTabView private constructor(
         initialTitle: String = "",
         private var checkInitialAttachment: Boolean = false,
         profile: TabProfile = tabId?.let(::profileForTab) ?: newProfile(),
+        private val openedBlankPopup: Boolean = false,
     ) : BrowserPage.Events, ProfileSwitchHost {
         var profile = profile
             private set
@@ -2771,13 +2785,13 @@ class ManualTabView private constructor(
                 tabProfiles[tabId] = profile
                 personalProfileRecords?.write(tabId, profile)
             }
-            if (privateMode) privateContexts.retain(profile.context)
+            privateContexts?.retain(profile.context)
         }
         var showPopupOrigin = tabId == null && profile.openerRef != null
         private var rootReleased = false
         private var closingSessions = 0
         private fun releaseRootIfClosed() {
-            if (privateMode && released && browser == null && closingSessions == 0 && !rootReleased) {
+            if (privateContexts != null && released && browser == null && closingSessions == 0 && !rootReleased) {
                 rootReleased = true
                 privateContexts.release(profile.context)
             }
@@ -3625,8 +3639,11 @@ class ManualTabView private constructor(
             val address = initialAddress ?: return null
             loadAfterBind = false
             return try {
-                val page = if (privateMode) profiles.openPrivateRoot(activity, address, profile.context, this)
-                    else profiles.openPersonal(activity, address, this)
+                val page = when {
+                    privateContexts != null -> profiles.openPrivateRoot(activity, address, profile.context, this)
+                    privateMode -> profiles.openPrivate(activity, address, this)
+                    else -> profiles.openPersonal(activity, address, this)
+                }
                 bind(page, address)
                 if (loadAfterBind) page.navigate(address)
                 page
@@ -3993,7 +4010,11 @@ class ManualTabView private constructor(
                 loadAfterBind = true
                 return GeckoResult.deny()
             }
-            if (request.hasUserGesture && !request.isRedirect && showPopupOrigin) {
+            // The first load can inherit the opener's gesture. A deliberately blank popup
+            // can also contain a link before it has a committed web address.
+            if (showPopupOrigin && request.hasUserGesture && !request.isRedirect &&
+                request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT &&
+                (location != null || (openedBlankPopup && request.uri.isNotEmpty() && request.uri != BLANK))) {
                 showPopupOrigin = false
                 if (attached === this) updateToolbar()
             }
@@ -4169,6 +4190,12 @@ class ManualTabView private constructor(
 
         override fun close(ids: List<String>, label: Int) {
             change { rememberUndo(tabs.closeTabs(ids), label) }
+        }
+
+        override fun closeAll() {
+            // Only an opted-in Private tray treats Close all as Stop, including popups and Undo.
+            if (hasPrivateRoots) activity.finish()
+            else close(tabs.snapshot.tabs.map(ManualTab::id), R.string.switcher_tabs_closed)
         }
 
         override fun closeGroup(id: String) {

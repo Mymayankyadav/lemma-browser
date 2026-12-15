@@ -115,6 +115,61 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    fun testFlagOffPrivateTabsShareStateAndCloseAllPreservesLiveUndo() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshProfileRouting(test, this::getActivity, false) { activity, context, _ ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                test.uiAutomation.grantRuntimePermission(context.packageName, POST_NOTIFICATIONS)
+            }
+            val manager = context.getSystemService(NotificationManager::class.java)
+            assertTrue("An opt-out host could post notifications", manager.areNotificationsEnabled())
+            fun assertNoStopNotification() {
+                assertFalse("The Private Stop notification requires opt-in",
+                    manager.activeNotifications.any { it.tag == "lemma-private-tabs" })
+            }
+            fun closeAll() {
+                B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                B49DeviceControls.clickId(test, activity, R.id.tab_switcher_overflow)
+                click(test, "Close all tabs")
+            }
+            RootPage().use { page ->
+                try {
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/seed") }
+                    visible(test, "B49 seeded")
+                    assertNoStopNotification()
+                    focusPersonal(test, activity)
+                    // A second standalone launch must share the first tab's temporary Strict profile.
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/shared") }
+                    visible(test, "B49 cookie=yes storage=yes")
+                    assertNoStopNotification()
+                    click(test, "Mark this page")
+                    visible(test, "B49 live document")
+                    closeAll()
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_undo)
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_tab) { it.isSelected }
+                    // A reload or URL-only restore loses this in-memory edit.
+                    visible(test, "B49 live document")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_tab) { !it.isSelected }
+                    visible(test, "B49 seeded")
+                    click(test, "Read this root")
+                    visible(test, "B49 cookie=yes storage=yes")
+                    assertNoStopNotification()
+                    closeAll()
+                    visible(test, "Undo")
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus,
+                        "end the legacy Private tray only after Undo expires")
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                    visible(test, "B49 cookie=no storage=no")
+                    assertNoStopNotification()
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
     fun testPersonalPlusOpensPrivateAndInheritsLinkRoot() {
         val test = instrumentation
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
@@ -251,6 +306,26 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     val number = switched.last().ref.removePrefix("tab-")
                     click(test, activity.getString(R.string.b49_popup_origin, number, number))
                     visible(test, "B49 cookie=no storage=no")
+                    // The opening gesture leaves the banner available. A later tap in the
+                    // popup navigates that document and removes the banner, keeping the popup.
+                    fun followPopupLink(open: String, loaded: String, link: String, destination: String) {
+                        click(test, open)
+                        visible(test, loaded)
+                        visible(test, activity.getString(R.string.b49_popup_origin, number, number))
+                        click(test, link)
+                        visible(test, destination)
+                        visible(test, "Close pop-up")
+                        test.runOnMainSync {
+                            val tray = activity.tray
+                            val banner = tray.javaClass.getDeclaredField("popupOrigin")
+                                .apply { isAccessible = true }.get(tray) as View
+                            assertEquals("Navigation in the popup ends the opener banner", View.GONE, banner.visibility)
+                        }
+                        click(test, "Close pop-up")
+                        visible(test, "B49 cookie=no storage=no")
+                    }
+                    followPopupLink("Open B49 popup", "B49 popup loaded", "Read this root", "B49 cookie=no storage=no")
+                    followPopupLink("Open blank B49 popup", "B49 blank popup", "Follow the blank link", "B49 followed blank link")
                 } finally {
                     test.runOnMainSync { PrivateTabsActivity.stop(context) }
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
@@ -430,6 +505,8 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                         while (reader.readLine()?.isNotEmpty() == true) Unit
                         val script = if (path == "/popup") """
                             label.textContent = 'B49 popup loaded';
+                        """ else if (path == "/from-blank") """
+                            label.textContent = 'B49 followed blank link';
                         """ else if (path == "/seed") """
                             document.cookie = '$storageKey=seed; path=/';
                             localStorage.setItem('$storageKey', 'seed');
@@ -439,13 +516,26 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                             const storage = localStorage.getItem('$storageKey') === 'seed' ? 'yes' : 'no';
                             label.textContent = 'B49 cookie=' + cookie + ' storage=' + storage;
                         """
+                        val marker = if (path == "/shared") """
+                            <button type="button" onclick="document.getElementById('label').textContent='B49 live document'">Mark this page</button>
+                        """ else ""
                         val body = """
                             <!doctype html><meta name="viewport" content="width=device-width">
                             <title>B49 root</title><h1 id="label">Reading storage</h1>
                             <a href="/read">Read this root</a>
                             <p><a href="/seed">Seed this root</a></p>
                             <p><button type="button" onclick="window.open('/popup','','popup,width=420,height=560')">Open B49 popup</button></p>
-                            <script>const label = document.getElementById('label'); $script</script>
+                            $marker
+                            <p><button type="button" onclick="openBlankPopup()">Open blank B49 popup</button></p>
+                            <script>
+                              function openBlankPopup() {
+                                const child = window.open('', '', 'popup,width=420,height=560');
+                                child.document.body.innerHTML = '<h1>B49 blank popup</h1>' +
+                                  '<a href="' + location.origin + '/from-blank">Follow the blank link</a>';
+                              }
+                              const label = document.getElementById('label');
+                              $script
+                            </script>
                         """.trimIndent().toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
                             write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
