@@ -146,11 +146,9 @@ class PrivateTabsActivity : Activity() {
 
     private fun refreshForeground() {
         val foreground = isForeground()
-        // Window focus can be withdrawn without onPause. A visible-looking but unfocused
-        // Private tab must not keep a live Binder lease or a retained conversation.
-        // A same-activity popup menu can briefly own window focus. Only actual host
-        // backgrounding/top-resumed loss revokes the live Private lease here;
-        // onPause and onTopResumedActivityChanged also revoke it directly.
+        // A same-activity popup may briefly own window focus while the Private tab
+        // remains top-resumed and visible. Actual backgrounding or top-resumed loss
+        // revokes the lease; onPause and onTopResumedActivityChanged do so directly.
         if (!foreground && (!resumed || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed))) {
             tray?.setPrivateCompanionVisible(false)
         }

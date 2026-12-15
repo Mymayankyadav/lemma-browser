@@ -59,8 +59,13 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         open()
         val question = ask(test, activity, relay)
         val pid = checkNotNull(privatePid(context))
-        val closes = relay.closed.get()
+        val panelCloses = relay.closed.get()
         click(test, "Close Companion")
+        await("closing Companion revokes its prior thread") {
+            relay.closed.get() > panelCloses && relay.sent.get() == null
+        }
+        await("the visible Private tab obtains a fresh empty relay") { relay.active.get() == 1 }
+        val closes = relay.closed.get()
         B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
         B49DeviceControls.clickId(test, activity, R.id.tab_switcher_overflow)
         click(test, "Close all tabs")
@@ -83,13 +88,21 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         visible(test, "Private · Not saved in Lemma")
         assertTrue("redacted page capture becomes available", PersonalTabsFixture.findControl(test,
             "Ask about this page", 15_000, null) { it.isEnabled })
+        val firstCloses = relay.closed.get()
         click(test, "Close Companion")
+        await("page context starts with a new thread after panel close") {
+            relay.closed.get() > firstCloses && relay.active.get() == 1
+        }
         B49DeviceControls.clickId(test, activity, R.id.browser_menu)
         click(test, "Ask about this page")
         visible(test, "Page attached")
         val pageQuestion = askInPanel(test, relay, PrivateCompanionEventKind.ASK_PAGE)
         assertTrue("visible page text sent", relay.sent.get()?.context?.contains("B49 cookie=no storage=no") == true)
+        val pageCloses = relay.closed.get()
         click(test, "Close Companion")
+        await("page context is erased before the next selection") {
+            relay.closed.get() > pageCloses && relay.sent.get() == null && relay.active.get() == 1
+        }
         B49DeviceControls.longPress(test, "B49 cookie=no storage=no")
         click(test, "Ask")
         visible(test, "Selection attached")
@@ -169,7 +182,7 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
 
     private fun fixture(run: (Instrumentation, MainActivity, Context, Relay, () -> Unit) -> Unit) {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             val relay = Relay()
             PrivateCompanionService.installRelay(context, relay).use {
                 B49ProfilesFixture.RootPage().use { page ->

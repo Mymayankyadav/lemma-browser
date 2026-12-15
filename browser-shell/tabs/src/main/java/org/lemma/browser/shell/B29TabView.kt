@@ -1282,6 +1282,13 @@ class ManualTabView private constructor(
         viewport.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
 
+    // The panel's Close is a real live-thread boundary, not merely a hidden view.
+    // Keep the Private tab eligible for a fresh, empty Binder session afterward.
+    private fun closePrivateCompanion() {
+        retirePrivateCompanion()
+        syncPrivateCompanion()
+    }
+
     private fun retirePrivateCompanion() {
         hidePrivateCompanion()
         privateCapture?.suspendPrivateText()
@@ -1365,7 +1372,7 @@ class ManualTabView private constructor(
                     bridge.send(tab, kind, value, context, origin)
             },
             askPage = { stagePrivateContext(PrivateCompanionEventKind.ASK_PAGE, null) },
-            hide = ::hidePrivateCompanion,
+            hide = ::closePrivateCompanion,
             stop = {
                 retirePrivateCompanion()
                 privateStoppedTab = tab
