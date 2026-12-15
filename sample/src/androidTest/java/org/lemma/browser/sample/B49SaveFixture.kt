@@ -63,8 +63,16 @@ class B49SaveFixture : GuardedBrowserFixtureTest() {
     }
 
     fun testTrustedPrivateHttpsImageSavesWithoutPersonalDownloadRecord() {
+        verifyPrivateImageSave(profilesEnabled = true)
+    }
+
+    fun testFlagOffPrivateImageRetainsTheDownloadDialogAndSkipsPersonalHistory() {
+        verifyPrivateImageSave(profilesEnabled = false)
+    }
+
+    private fun verifyPrivateImageSave(profilesEnabled: Boolean) {
         val test = instrumentation
-        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshProfileRouting(test, this::getActivity, profilesEnabled) { activity, context, _ ->
             MediaPage(test).use { page ->
                 Bf4PasskeyTlsFixture().use { tls ->
                     tls.verifyHandshake()
@@ -110,12 +118,21 @@ class B49SaveFixture : GuardedBrowserFixtureTest() {
                         B49DeviceControls.longPress(test, "B49 fixture image")
                         B49DeviceControls.visible(test, "Image options")
                         B49DeviceControls.click(test, "Download image")
-                        B49DeviceControls.visible(test, "Save to this device?")
-                        val details = activity.getString(R.string.b49_save_details, filename,
-                            Formatter.formatFileSize(activity, page.image.size.toLong()))
-                        B49DeviceControls.visible(test, details)
-                        B49DeviceControls.visible(test, "Cancel")
-                        B49DeviceControls.click(test, "Save image")
+                        if (profilesEnabled) {
+                            B49DeviceControls.visible(test, "Save to this device?")
+                            val details = activity.getString(R.string.b49_save_details, filename,
+                                Formatter.formatFileSize(activity, page.image.size.toLong()))
+                            B49DeviceControls.visible(test, details)
+                            B49DeviceControls.visible(test, "Cancel")
+                            B49DeviceControls.click(test, "Save image")
+                        } else {
+                            B49DeviceControls.visible(test, "Download file?")
+                            B49DeviceControls.visible(test, activity.getString(R.string.browser_download_description, filename))
+                            assertFalse("Opt-out must keep the original Private download prompt",
+                                PersonalTabsFixture.findControl(test, "Save to this device?", false, 1_000, null))
+                            B49DeviceControls.visible(test, "Cancel")
+                            B49DeviceControls.click(test, "Save")
+                        }
                         val deadline = SystemClock.elapsedRealtime() + 15_000L
                         var uri = published()
                         while (uri == null && SystemClock.elapsedRealtime() < deadline) {

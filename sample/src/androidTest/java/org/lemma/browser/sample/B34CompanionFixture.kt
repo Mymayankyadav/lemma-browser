@@ -839,6 +839,18 @@ object B34CompanionFixture {
                     it.isShown && it.getChildAt(0).width > 0 && it.getChildAt(0).height > 0
                 } == true
             }
+            // Ink can enable Ask even before the verified frame arrives. Let the sheet and
+            // IME finish resizing the page so the stroke belongs to the final viewport.
+            fun drawingState(): String {
+                val overlay = activity.findViewById<View>(R.id.b35_drawing_overlay)
+                val status = overlay?.findViewById<TextView>(R.id.b45_draw_status)
+                return "overlay=${overlay?.isShown} status=${status?.text} capture=${overlay?.getTag(R.id.b35_drawing_overlay)}"
+            }
+            await(test, 30_000, ::drawingState) {
+                val overlay = activity.findViewById<ViewGroup>(R.id.b35_drawing_overlay)
+                val status = overlay?.findViewById<TextView>(R.id.b45_draw_status)
+                overlay?.isShown == true && overlay.hasWindowFocus() && status?.visibility == View.GONE
+            }
             onUi(test) {
                 val pad = activity.findViewById<ViewGroup>(R.id.b35_drawing_overlay).getChildAt(0)
                 val ask = activity.findViewById<Button>(R.id.b45_draw_ask)
@@ -846,10 +858,9 @@ object B34CompanionFixture {
                 motion(pad, MotionEvent.ACTION_DOWN, pad.width * .2f, pad.height * .5f)
                 motion(pad, MotionEvent.ACTION_MOVE, pad.width * .5f, pad.height * .55f)
                 motion(pad, MotionEvent.ACTION_UP, pad.width * .8f, pad.height * .5f)
+                check(ask.isEnabled && ask.performClick())
             }
-            await(test, 30_000) { activity.findViewById<Button>(R.id.b45_draw_ask)?.isEnabled == true }
-            onUi(test) { check(activity.findViewById<Button>(R.id.b45_draw_ask).performClick()) }
-            await(test, 30_000) {
+            await(test, 30_000, ::drawingState) {
                 val chip = activity.findViewById<View>(R.id.b35_drawing_chip)
                 val preview = chip?.let { described(it, activity.getString(R.string.b35_drawing_thumbnail)) } as? ImageView
                 chip?.isShown == true && preview?.drawable != null

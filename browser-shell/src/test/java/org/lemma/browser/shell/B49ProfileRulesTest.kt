@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.profiles.OpenSource
+import org.lemma.browser.shell.profiles.PrivateProfileRefs
 import org.lemma.browser.shell.profiles.ProfileOpenRequest
 import org.lemma.browser.shell.profiles.ProfileResolution
 import org.lemma.browser.shell.profiles.ProfileRules
@@ -89,6 +90,29 @@ class B49ProfileRulesTest {
             ProfileRules.resolve(ProfileOpenRequest(OpenSource.POPUP, privateTab.ref, privateTab.version), listOf(switched, child)))
         assertEquals(ProfileResolution.Open(TabProfileKind.PRIVATE, child.ref, privateTab.context),
             ProfileRules.resolve(ProfileOpenRequest(OpenSource.LINK, child.ref, child.version), listOf(switched, child)))
+    }
+
+    @Test fun switchedTabsAndTheirChildrenReserveEvenRefsAcrossTrayAndProcessRecreation() {
+        val firstProcess = PrivateProfileRefs()
+        val first = privateTab.copy(ref = firstProcess.allocateRef())
+        val switched = first.copy(kind = TabProfileKind.PERSONAL, version = 2, context = "personal")
+        val retained = checkNotNull(decodePersonalProfile(encodePersonalProfile(switched)))
+        val child = personal.copy(ref = "tab-99", openerRef = firstProcess.allocateRef(), openerVersion = 1)
+        firstProcess.advanceTo(2L) // An earlier launch cannot rewind a live process.
+        assertEquals("tab-6", firstProcess.allocateRef())
+        assertEquals(4L, PrivateProfileRefs.floorAbove(sequenceOf(retained)))
+        assertEquals(6L, PrivateProfileRefs.floorAbove(sequenceOf(child)))
+
+        val recreated = PrivateProfileRefs()
+        recreated.advanceTo(PrivateProfileRefs.floorAbove(sequenceOf(retained, child)))
+        val second = switched.copy(ref = recreated.allocateRef())
+        assertEquals("tab-6", second.ref)
+        val live = listOf(retained, child, second)
+        assertEquals(live.size, live.map { it.ref }.distinct().size)
+        for (opener in listOf(retained, second)) {
+            assertEquals(ProfileResolution.Open(TabProfileKind.PERSONAL, opener.ref, "personal"),
+                ProfileRules.resolve(ProfileOpenRequest(OpenSource.POPUP, opener.ref, opener.version), live))
+        }
     }
 
     @Test fun nonNativeOverrideIsRefused() {
