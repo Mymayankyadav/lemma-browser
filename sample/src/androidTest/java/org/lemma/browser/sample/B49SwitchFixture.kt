@@ -30,7 +30,7 @@ import org.lemma.browser.shell.R
 class B49SwitchFixture : GuardedBrowserFixtureTest() {
     fun testNarrowTargetsFilledFormStayAndBlankReplacement() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, _, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, _, _ ->
             val root = onMain(test) { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) }
             val originalWidth = onMain(test) { root.layoutParams.width }
             try {
@@ -52,13 +52,26 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                         assertTrue(control.getGlobalVisibleRect(rect))
                         assertTrue(rect.width() >= minimum && rect.height() >= minimum)
                     }
+                    // Reader's separate 48dp target and the site chip may not starve the address.
+                    val address = activity.findViewById<View>(R.id.browser_omnibox)
+                    val addressRect = Rect()
+                    assertTrue("Address target must remain visible at 320dp", address.getGlobalVisibleRect(addressRect))
+                    assertTrue("Address target must retain at least 48dp", addressRect.width() >= minimum)
                 }
                 val original = onMain(test) { checkNotNull(activity.tray.selectedPersonalTab()) }
                 onMain(test) { assertTrue(activity.findViewById<View>(R.id.b49_profile_switch).performClick()) }
-                assertTrue(control(test, "Switch to Private?", false))
-                assertTrue(control(test, "Stay", true))
-                await("Stay leaves the open page and selection unchanged") {
-                    onMain(test) { activity.hasWindowFocus() && activity.tray.selectedPersonalTab() == original }
+                assertTrue("Clean loaded catalogue switches without asking",
+                    control(test, "Private, switch to Personal", false))
+                assertTrue("A clean document must not show pending-work confirmation",
+                    !control(test, "Switch to Private?", false))
+                await("Only the clean source tab is retired") {
+                    onMain(test) { activity.tray.selectedPersonalTab()?.id != original.id }
+                }
+                assertTrue(control(test, "Private, switch to Personal", true))
+                assertTrue(control(test, "Personal, switch to Private", false))
+                await("Return to blank Personal for the dirty form") {
+                    onMain(test) { activity.hasWindowFocus() &&
+                        activity.findViewById<View>(R.id.new_tab_search)?.isShown == true }
                 }
 
                 FormPage().use { form ->

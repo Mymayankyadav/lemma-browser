@@ -36,7 +36,7 @@ import org.lemma.browser.shell.features.DownloadController
 class B49SaveFixture : GuardedBrowserFixtureTest() {
     fun testPrivateHttpImageAndVideoDoNotOfferForbiddenSaveActions() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             MediaPage(test).use { page ->
                 try {
                     test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/image") }
@@ -65,7 +65,7 @@ class B49SaveFixture : GuardedBrowserFixtureTest() {
 
     fun testTrustedPrivateHttpsImageSavesWithoutPersonalDownloadRecord() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             MediaPage(test).use { page ->
                 Bf4PasskeyTlsFixture().use { tls ->
                     tls.verifyHandshake()

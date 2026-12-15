@@ -26,7 +26,7 @@ import org.lemma.browser.shell.profiles.PersonalHandoff
 class B49LinkFixture : GuardedBrowserFixtureTest() {
     fun testLinkOverridesUseTheBadgedDestination() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             B49ProfilesFixture.RootPage().use { page ->
                 try {
                     test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/seed")) }

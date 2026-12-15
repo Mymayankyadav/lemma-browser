@@ -54,7 +54,7 @@ object PersonalHandoff {
         onOpened: ((Boolean) -> Unit)? = null, origin: TabTransferOrigin? = null): Boolean {
         if (component == null || !isHost(activity, component) || activity.isFinishing || activity.isDestroyed) return false
         val target = canonical(url) ?: return false
-        val capability = UrlCapability(target, onOpened).apply { this.origin = origin }
+        val capability = UrlCapability(target, onOpened).also { it.origin = origin }
         val intent = Intent(ACTION).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtras(Bundle().apply { putBinder(EXTRA, capability) })
         return try {
