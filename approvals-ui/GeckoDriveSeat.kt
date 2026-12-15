@@ -194,6 +194,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
         }
         runner = StepRunner(checked, stepPolicy, guard, stepAudit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority = approvalAuthority)
+        if (taskTabsEnabled) configureTaskGroup({ emptyList() }, {})
         if (paymentHandover == null) {
             view.setBrowserView(gecko)
             browser.openOwnerPage(initialPage)
@@ -390,6 +391,14 @@ class GeckoDriveSeat @JvmOverloads constructor(
         }
     }
 
+    fun configureTaskGroup(files: () -> List<org.lemma.browser.approvals.DriveEndFile>, openTaskChat: () -> Unit) {
+        check(taskTabsEnabled)
+        view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
+            browser::closeOwnerTab, files, openTaskChat)
+    }
+
+    fun setTaskTabActivity(activity: Map<String, String>) = view.setTaskTabActivity(activity)
+    fun showTaskGroup() = view.showTaskGroup()
     fun setTabTray(tray: View?) = view.setTabTray(tray)
 
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)

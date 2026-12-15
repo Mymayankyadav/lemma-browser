@@ -146,6 +146,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
         if (taskTabsEnabled) browser.enableTaskTabs()
         runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority)
+        if (taskTabsEnabled) configureTaskGroup({ emptyList() }, {})
         // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
         browser.onTrustedDispatch = { step, screenshot -> view.showDispatchedB48Step(step, gecko, screenshot) }
         try {
@@ -300,6 +301,14 @@ class ClassifiedGeckoDriveSeat internal constructor(
         val current = browser.readBinding()?.takeIf { runner.canRead(it.context) }?.let(::CollectionPage) ?: return null
         return if (snapshotId == null) current else collectionSelections[snapshotId]?.takeIf { it == current }
     }
+    fun configureTaskGroup(files: () -> List<org.lemma.browser.approvals.DriveEndFile>, openTaskChat: () -> Unit) {
+        check(taskTabsEnabled)
+        view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
+            browser::closeOwnerTab, files, openTaskChat)
+    }
+
+    fun setTaskTabActivity(activity: Map<String, String>) = view.setTaskTabActivity(activity)
+    fun showTaskGroup() = view.showTaskGroup()
     fun setTabTray(tray: View?) = view.setTabTray(tray)
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
