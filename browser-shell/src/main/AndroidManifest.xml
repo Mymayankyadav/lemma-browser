@@ -28,6 +28,9 @@
         </intent>
     </queries>
     <application>
+        <service
+            android:name="org.lemma.browser.shell.PrivateCompanionService"
+            android:exported="false" />
         <activity
             android:name="org.lemma.browser.shell.features.BrowserSystemActivity"
             android:exported="false"
