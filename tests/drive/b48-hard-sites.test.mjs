@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import test from 'node:test';
 import { fixtureBrowser } from '../browser-fixture.mjs';
 
@@ -106,4 +108,101 @@ test('an edge-to-edge frame cover does not grow the scrollable page and still in
   })()`, true);
   assert.deepEqual(result[0], result[1]);
   assert.deepEqual(result.slice(2), [true, false]);
+});
+
+test('the child proves its own editor and refuses a pointer delivered to its neighbour', async t => {
+  const child = createServer((_request, reply) => {
+    reply.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    reply.end(`<!doctype html><form><label for="city">Frame city</label><input id="city" type="text">
+        <button type="button">Apply frame form</button></form>`);
+  });
+  child.listen(0, '127.0.0.1');
+  await once(child, 'listening');
+  t.after(() => { child.closeAllConnections(); child.close(); });
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><iframe style="border:0" width="300" height="250"
+          src="http://127.0.0.1:${child.address().port}/"></iframe>`,
+  }, scripts);
+  await browser.load('/');
+  const { frameTree } = await browser.command('Page.getFrameTree');
+  const { executionContextId } = await browser.command('Page.createIsolatedWorld', {
+    frameId: frameTree.childFrames[0].frame.id, worldName: 'lemma-fixture',
+  });
+  const query = async expression => {
+    const { result, exceptionDetails } = await browser.command('Runtime.evaluate', {
+      contextId: executionContextId, expression, awaitPromise: true, returnByValue: true,
+    });
+    assert.ifError(exceptionDetails);
+    return result.value;
+  };
+  const [left, top] = await browser.evaluate(`(() => {
+    const box = document.querySelector('iframe').getBoundingClientRect();
+    return [box.left, box.top];
+  })()`);
+  const [ticket, field, neighbour] = await query(`(async () => {
+    const map = await lemmaPageMap.read({scope:'viewport'});
+    const field = map.elements.find(entry => entry.name === 'Frame city' && entry.role === 'textbox');
+    const prepared = lemmaPageInput.handle('input-prepare', {
+      action: 'type', text: 'Pune', ref: field.ref, snapshot: map.id,
+    });
+    const ticket = prepared.ticket;
+    const validated = lemmaPageInput.handle('input-validate', { ticket });
+    const hit = lemmaPageInput.handle('input-hit', { ticket, leased: true });
+    const box = document.querySelector('button').getBoundingClientRect();
+    return [ticket, validated && hit.rect, [box.left, box.top, box.right, box.bottom]];
+  })()`);
+  const status = () => query(`lemmaPageInput.handle('input-editor',{ ticket:${ticket}, traceEditor:true })`);
+  const click = async ([x, y, right, bottom]) => {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await browser.command('Input.dispatchMouseEvent', {
+        type, button:'left', clickCount:1, x:left + (x + right) / 2, y:top + (y + bottom) / 2,
+      });
+    }
+  };
+  assert.deepEqual(await status(), { focused: false, waiting: 'pointer' });
+  await click(field);
+  await new Promise(resolve => setTimeout(resolve, 450));
+  assert.deepEqual(await status(), { focused: true });
+  assert.equal(await query(`lemmaPageInput.handle('input-editor',{ ticket:${ticket + 1}, traceEditor:true })`), null);
+  assert.equal(await query(`lemmaPageInput.handle('input-prove',{ ticket:${ticket + 1} })`), 'sensitive');
+  // The focus-ring allowance is confined to the release comparison.
+  assert.equal(await query(`lemmaPageMap.liveNames(lemmaPageMap.redactionSecrets())(
+    document.querySelector('input'), 'textbox', false)`), '');
+  await click(neighbour);
+  assert.deepEqual(await status(), { focused: false, waiting: 'boundary' });
+  assert.equal(await query(`lemmaPageInput.handle('input-editor',{ ticket:${ticket} })`), null);
+  assert.equal(await query("document.querySelector('input').value"), '');
+});
+
+test('release rejects a changed label, another cover, an author outline and a reclassified editor', async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>label{display:inline-block;width:72px}</style>
+        <label for="city">Frame city</label><input id="city" type="text">`,
+  }, scripts);
+  for (const change of [
+    "document.querySelector('label').textContent = 'New city'",
+    "document.body.appendChild(document.createElement('div')).style.cssText='position:absolute;inset:0 auto auto 0;background:white;width:100px;height:40px'",
+    "document.querySelector('input').style.outline = '6px solid black'",
+    "document.querySelector('input').type = 'password'",
+  ]) {
+    await browser.load('/');
+    await browser.evaluate(`document.getElementById('city').addEventListener('focus', () => { ${change}; })`);
+    const [ticket, [l, top, r, bottom]] = await browser.evaluate(`(async () => {
+      const map = await lemmaPageMap.read({scope:'viewport'});
+      const field = map.elements.find(entry => entry.role === 'textbox' && entry.name === 'Frame city');
+      const { ticket } = lemmaPageInput.handle('input-prepare', {
+        action: 'type', text: 'Pune', ref: field.ref, snapshot: map.id,
+      });
+      return [ticket, lemmaPageInput.handle('input-validate', { ticket }).rect];
+    })()`, true);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await browser.command('Input.dispatchMouseEvent', {
+        type, button:'left', clickCount:1, x:(l + r) / 2, y:(top + bottom) / 2,
+      });
+    }
+    const proof = await browser.evaluate(`lemmaPageInput.handle('input-editor',{ticket:${ticket},traceEditor:true})`, true);
+    assert.deepEqual(proof, { focused: false, waiting: 'boundary' }, change);
+    assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-prove',{ticket:${ticket}})`, true), 'sensitive');
+    assert.equal(await browser.evaluate("document.querySelector('input').value"), '');
+  }
 });

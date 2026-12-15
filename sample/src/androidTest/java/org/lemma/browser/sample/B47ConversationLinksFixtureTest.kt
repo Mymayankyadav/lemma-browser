@@ -2,12 +2,16 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
-import android.os.SystemClock
 import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.TextView
 import androidx.room.Room
@@ -157,17 +161,38 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
     }
 
     private fun clickLink(owner: MainActivity, test: Instrumentation, label: String) {
-        val point = onUi(test) {
-            val link = descendants(owner.companion).filterIsInstance<TextView>().single {
-                it.isShown && it.isClickable && it.text.toString() == label
-            }
-            val bounds = Rect()
-            check(link.getGlobalVisibleRect(bounds)) { "The link is not visible: $label" }
-            bounds.centerX().toFloat() to bounds.centerY().toFloat()
+        // Companion consumes an outside touch while the keyboard is up. Newly appended
+        // answers also schedule a scroll. Wait for the actual button to settle before tapping.
+        onUi(test) {
+            owner.getSystemService(InputMethodManager::class.java)
+                .hideSoftInputFromWindow(owner.companion.windowToken, 0)
         }
+        var previous: Rect? = null
+        await(test, "stable, visible link: $label") {
+            if (!owner.hasWindowFocus() || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    owner.companion.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true)) return@await false
+            val link = descendants(owner.companion).filterIsInstance<TextView>().singleOrNull {
+                it.isShown && it.isEnabled && it.isClickable && it.text.toString() == label
+            } ?: return@await false
+            if (link.isLayoutRequested || link.width == 0 || link.height == 0) return@await false
+            val visible = Rect()
+            if (!link.getLocalVisibleRect(visible) || visible.height() < link.height) {
+                link.requestRectangleOnScreen(Rect(0, 0, link.width, link.height), true)
+                previous = null
+                return@await false
+            }
+            val location = IntArray(2).also(link::getLocationOnScreen)
+            visible.offset(location[0], location[1])
+            val stable = previous == visible
+            previous = visible
+            stable
+        }
+        val bounds = checkNotNull(previous)
+        val point = bounds.exactCenterX() to bounds.exactCenterY()
         val down = SystemClock.uptimeMillis()
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.first, point.second, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
             try { test.sendPointerSync(event) } finally { event.recycle() }
         }
     }

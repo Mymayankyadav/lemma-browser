@@ -14,6 +14,10 @@ internal class PersonalProfileRecords(context: Context) {
         return "tab-$next"
     }
 
+    fun privateRefFloor(): Long = PrivateProfileRefs.floorAbove(preferences.all.asSequence()
+        .filter { it.key.startsWith("tab:") }
+        .mapNotNull { (it.value as? String)?.let(::decodePersonalProfile) })
+
     fun read(id: String): TabProfile? =
         preferences.getString("tab:$id", null)?.let(::decodePersonalProfile)
 

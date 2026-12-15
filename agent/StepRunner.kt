@@ -963,7 +963,7 @@ class StepRunner(
             finish(batch, StepOutcome.BLOCKED)
             return
         }
-        completeGuarded(batch, prepared, lease, applied = true, approved, remember)
+        completeGuarded(batch, prepared, lease, applied = true, approved, remember, releasedMethod = held.method)
     }
 
     private fun releasePasskeyRequest(
@@ -995,6 +995,7 @@ class StepRunner(
         approved: StepPermission,
         remember: Boolean,
         refusedEditor: Boolean = false,
+        releasedMethod: String? = null,
     ) {
         try {
             val checked = lease.finish()
@@ -1027,7 +1028,7 @@ class StepRunner(
                     // B48 Part C: the one central settle hook. The input was delivered and the guard check passed;
                     // wait for the page to go quiet before reporting. It never extends authority: a stop, pause or
                     // expired deadline finishes the batch as before (an applied, checked step stays applied).
-                    settle(batch, prepared) {
+                    settle(batch, prepared, releasedMethod) {
                         try {
                             prepared.screenAuditOrigin().deliver { origin, failure ->
                                 if (active === batch && batch.prepared === prepared) {
@@ -1048,11 +1049,12 @@ class StepRunner(
     }
 
     /** Settle [prepared] (500 ms quiet, 8 s cap), keep what it reports for the step result, then continue. */
-    private fun settle(batch: Batch, prepared: PreparedBrowserStep, next: () -> Unit) {
+    private fun settle(batch: Batch, prepared: PreparedBrowserStep, releasedMethod: String?, next: () -> Unit) {
         fun owns() = active === batch && batch.prepared === prepared
-        // A held approved request deliberately cannot become network-quiet before the
-        // Owner receives its receipt. Report APPLIED with unsettled, not a false quiet proof.
-        if (batch.guard is RequestApprovalLease && batch.requiresHeldSource) {
+        // The response to an approved write can be held until its receipt is delivered.
+        // A released GET form navigates normally. Observe its new document after the
+        // request gate and the post-check have both passed.
+        if (batch.guard is RequestApprovalLease && batch.requiresHeldSource && releasedMethod != "GET") {
             if (owns()) next()
             return
         }

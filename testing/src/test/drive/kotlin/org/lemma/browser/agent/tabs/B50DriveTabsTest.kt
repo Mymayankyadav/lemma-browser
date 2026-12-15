@@ -2,6 +2,10 @@
 package org.lemma.browser.agent.tabs
 
 import org.lemma.browser.agent.*
+import org.lemma.browser.agent.classify.ClassifiedAction
+import org.lemma.browser.agent.classify.ClassifiedStepRunner
+import org.lemma.browser.agent.classify.IncompleteReview
+import org.lemma.browser.agent.classify.ReviewPage
 import java.io.File
 import java.net.URI
 import java.util.concurrent.CompletableFuture
@@ -11,6 +15,7 @@ object B50DriveTabsTest {
         fixture()
         registry()
         lateClick()
+        classifiedBeforeInput()
         println("B50 shared profile rules, contexts and stale action passed")
     }
     private fun field(json: String, key: String): String? {
@@ -76,6 +81,50 @@ object B50DriveTabsTest {
         check(tabs.closed("t2") == a.contextId)
         tabs.retire("t3")
         check(tabs.closed("t3") == b.contextId && tabs.contexts().isEmpty())
+    }
+
+    private fun classifiedBeforeInput() {
+        for (profile in DriveTabProfile.entries) {
+            val original = DriveTabBinding("t1", 4L, profile)
+            var selected = original
+            val browser = object : DriveBrowser {
+                override val requiresTabBinding = true
+                override fun currentTabBinding() = selected
+                override fun isAvailable() = true
+                override fun tabs() = listOf(DriveTab(selected.tabRef, "Fixture", false, true))
+                override fun prepare(step: DriveStep) = error("Pre-step review reached preparation")
+                override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean) =
+                    error("Pre-step review delivered input")
+                override fun cancelInput() = Unit
+            }
+            val scheduler = object : DriveScheduler {
+                override fun nowMillis() = 0L
+                override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable {}
+                override fun dispatch(action: () -> Unit) = action()
+            }
+            for (outcome in listOf(StepOutcome.YOUR_TURN, StepOutcome.BLOCKED, StepOutcome.PAUSED)) {
+                val review = CompletableFuture<ReviewPage?>()
+                var inspections = 0
+                val runner = ClassifiedStepRunner(browser, { error("Pre-step review evaluated input") },
+                    { error("Pre-step review armed a guard") }, {}, scheduler, { inspections++; review }, {}, {})
+                check(runner.giveBack())
+                val click = DriveStep.Click(ElementRef("12345:1", "e1"))
+                val pending = runner.runBound(listOf(BoundDriveStep(click, original)))
+                check(inspections == 1 && !pending.isDone)
+                when (outcome) {
+                    StepOutcome.YOUR_TURN -> review.complete(ReviewPage(URI("https://fixture.invalid"), ClassifiedAction.PAYMENT))
+                    StepOutcome.BLOCKED -> review.completeExceptionally(IncompleteReview())
+                    else -> {
+                        // The interrupted review still belongs to the page it checked.
+                        selected = DriveTabBinding("t2", 1L, DriveTabProfile.entries.single { it != profile })
+                        runner.pause(PauseReason.TAKE_OVER)
+                    }
+                }
+                val result = pending.join().single()
+                check(result.outcome == outcome && result.page == original) { "Missing reviewed page: $result" }
+                check(!result.settled && result.changed == StepChanges())
+            }
+        }
     }
 
     private fun lateClick() {

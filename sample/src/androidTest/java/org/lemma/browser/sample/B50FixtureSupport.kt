@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.app.Instrumentation
 import android.content.Context
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
+import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.companion.CompanionHost
 import org.lemma.browser.shell.companion.drive.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
 internal fun b50Views(view: View): Sequence<View> = sequence {
     yield(view)
@@ -54,4 +59,43 @@ internal open class B50FixtureHost : DriveTaskHost {
     }
     override fun handleCaseMyself(case: CaseRef) { local += case }
     override fun openInInbox(request: DecisionRef) { inbox += request }
+}
+
+/** Mount the production task pane, including its periodic reads of the authenticated host. */
+internal fun b50WithTask(
+    test: Instrumentation,
+    activity: MainActivity,
+    host: B50FixtureHost,
+    snapshot: () -> DriveTaskSnapshot,
+    exercise: (CompanionBrowser) -> Unit,
+) {
+    val prefs = BrowserChromePreferences(activity)
+    val previous = B34CompanionFixture.onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+    val binding = DriveTaskCompanionHost(host, snapshot, { error("Unexpected stop") },
+        { error("Unexpected file chooser") }, {}, enabled = true)
+    var opened: CompanionBrowser? = null
+    try {
+        val wrapper = B34CompanionFixture.onUi(test) {
+            activity.companion.close()
+            CompanionBrowser.personal(activity, "about:blank", CompanionHost(driveTasks = binding)).also {
+                opened = it
+                activity.setContentView(it)
+                it.open()
+            }
+        }
+        exercise(wrapper)
+    } finally {
+        B34CompanionFixture.onUi(test) {
+            try { opened?.close() } finally { prefs.v12Look = previous }
+        }
+    }
+}
+
+internal fun b50Await(test: Instrumentation, description: String, condition: () -> Boolean) {
+    val deadline = SystemClock.elapsedRealtime() + 15_000
+    do {
+        if (B34CompanionFixture.onUi(test, condition)) return
+        SystemClock.sleep(35)
+    } while (SystemClock.elapsedRealtime() < deadline)
+    error("Timed out awaiting $description")
 }

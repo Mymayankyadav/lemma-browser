@@ -29,6 +29,7 @@ import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertNull
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.profiles.TabProfile
+import org.lemma.browser.shell.profiles.TabProfileKind
 
 /** Uses the actual dedicated Private process and Gecko storage, not a fake context. */
 @Suppress("DEPRECATION")
@@ -170,6 +171,84 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus,
                         "closing the last Private tab ends the tray after Undo expires")
                     test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                    visible(test, "B49 cookie=no storage=no")
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testFlagOffPopupKeepsTheOriginalCloseControlWithoutAnOriginBanner() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshProfileRouting(test, this::getActivity, false) { activity, _, _ ->
+            RootPage().use { page ->
+                test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/read")) }
+                visible(test, "B49 cookie=no storage=no")
+                click(test, "Open B49 popup")
+                visible(test, "B49 popup loaded")
+                visible(test, "Close pop-up")
+                test.runOnMainSync {
+                    val tray = activity.tray
+                    val banner = tray.javaClass.getDeclaredField("popupOrigin")
+                        .apply { isAccessible = true }.get(tray) as View
+                    assertEquals("An opt-out host must never show the B49 banner", View.GONE, banner.visibility)
+                }
+                click(test, "Close pop-up")
+                visible(test, "B49 cookie=no storage=no")
+            }
+        }
+    }
+
+    fun testPrivateTrayRecreationPreservesDistinctSwitchedTabsAndAdmitsCurrentPopup() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                test.uiAutomation.grantRuntimePermission(context.packageName, POST_NOTIFICATIONS)
+            }
+            val manager = context.getSystemService(NotificationManager::class.java)
+            fun trayVisible() = manager.activeNotifications.any { it.tag == "lemma-private-tabs" }
+            RootPage().use { page ->
+                try {
+                    val switched = mutableListOf<TabProfile>()
+                    repeat(2) {
+                        // The only Private tab is switched away, finishing this tray. Leave
+                        // both replacements open in Personal when the next tray starts.
+                        test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                        visible(test, "Private, switch to Personal")
+                        visible(test, "B49 cookie=no storage=no")
+                        await("The new Private tray is live") { trayVisible() }
+                        click(test, "Private, switch to Personal")
+                        PersonalTabsFixture.awaitWindow(activity, {
+                            activity.hasWindowFocus() && activity.findViewById<View>(R.id.new_tab_search)?.isShown == true
+                        }, "admit the replacement as a blank Personal tab")
+                        await("Switching the sole Private tab retires this tray") { !trayVisible() }
+                        test.runOnMainSync {
+                            val tray = activity.tray
+                            val selected = checkNotNull(tray.javaClass.getDeclaredField("attached")
+                                .apply { isAccessible = true }.get(tray))
+                            val profile = selected.javaClass.getDeclaredField("profile")
+                                .apply { isAccessible = true }.get(selected) as TabProfile
+                            assertEquals(TabProfileKind.PERSONAL, profile.kind)
+                            assertEquals(2, profile.version)
+                            assertNull(profile.openerRef)
+                            switched.add(profile)
+                        }
+                        B49DeviceControls.navigate(test, activity, page.address + "/read")
+                        visible(test, "B49 cookie=no storage=no")
+                    }
+                    assertEquals("Two standalone switches require two refs", 2, switched.map { it.ref }.distinct().size)
+                    test.runOnMainSync {
+                        val tray = activity.tray
+                        val live = tray.javaClass.getDeclaredField("tabProfiles").apply { isAccessible = true }
+                            .get(tray) as Map<*, *>
+                        for (profile in switched) assertTrue("Switched tab must stay live", profile in live.values)
+                    }
+                    click(test, "Open B49 popup")
+                    visible(test, "B49 popup loaded")
+                    val number = switched.last().ref.removePrefix("tab-")
+                    click(test, activity.getString(R.string.b49_popup_origin, number, number))
                     visible(test, "B49 cookie=no storage=no")
                 } finally {
                     test.runOnMainSync { PrivateTabsActivity.stop(context) }
@@ -343,9 +422,11 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     listener.accept().use { socket ->
                         socket.soTimeout = 2_000
                         val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
-                        val seed = reader.readLine()?.startsWith("GET /seed ") == true
+                        val path = reader.readLine()?.split(' ')?.getOrNull(1)
                         while (reader.readLine()?.isNotEmpty() == true) Unit
-                        val script = if (seed) """
+                        val script = if (path == "/popup") """
+                            label.textContent = 'B49 popup loaded';
+                        """ else if (path == "/seed") """
                             document.cookie = 'b49root=seed; path=/';
                             localStorage.setItem('b49root', 'seed');
                             label.textContent = 'B49 seeded';
@@ -359,6 +440,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                             <title>B49 root</title><h1 id="label">Reading storage</h1>
                             <a href="/read">Read this root</a>
                             <p><a href="/seed">Seed this root</a></p>
+                            <p><button type="button" onclick="window.open('/popup','','popup,width=420,height=560')">Open B49 popup</button></p>
                             <script>const label = document.getElementById('label'); $script</script>
                         """.trimIndent().toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
