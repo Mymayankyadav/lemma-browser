@@ -31,6 +31,7 @@ internal class CompanionGecko(
     private val handler: Handler,
     private val access: CompanionAccess,
     private val io: Executor,
+    private val privateTextAllowed: (() -> Boolean)? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     private data class Pending(
         val tab: CompanionTab,
@@ -50,7 +51,7 @@ internal class CompanionGecko(
     )
 
     init {
-        require(!session.settings.usePrivateMode)
+        require(!session.settings.usePrivateMode || privateTextAllowed != null)
         extensionFor(session).accept({ installed ->
             if (installed != null && !session.isOpen) {
                 RetiredPageMapPorts.drain(session, installed)
@@ -65,7 +66,7 @@ internal class CompanionGecko(
         val sender = port.sender
         if (closed || !session.isOpen || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || !sender.isTopLevel ||
-            webUri(sender.url.orEmpty()) == null || session.settings.usePrivateMode
+            webUri(sender.url.orEmpty()) == null || (session.settings.usePrivateMode && privateTextAllowed?.invoke() != true)
         ) {
             port.disconnect()
             return
@@ -106,7 +107,7 @@ internal class CompanionGecko(
         val proofStage = packet.optString("captureFailure").takeIf {
             (active.operation == "begin" || active.operation == "end") && it in captureFailureStages
         }
-        val refusal = access.refusal(active.tab, session.settings.usePrivateMode)
+        val refusal = refusalFor(active.tab, active.operation)
         if (refusal != null) active.future.completeExceptionally(CaptureRefused(refusal))
         else if (!sameDocument(active.tab.address, packet.optString("address")) || data == null || data === JSONObject.NULL ||
             active.operation == "end" && data == false && proofStage != null) {
@@ -118,8 +119,26 @@ internal class CompanionGecko(
         else active.future.complete(data)
     }
 
+    private fun refusalFor(tab: CompanionTab, operation: String): CaptureRefusal? {
+        if (!session.settings.usePrivateMode) return access.refusal(tab)
+        if (privateTextAllowed?.invoke() != true || operation !in setOf("page", "selection")) {
+            return CaptureRefusal.PRIVATE
+        }
+        return access.refusal(tab)
+    }
+
+    /** Only the redacted text projection is available to the transient private relay. */
+    fun preparePrivateText(tab: CompanionTab, request: CaptureRequest): CompletableFuture<CaptureDraft> {
+        if (!session.settings.usePrivateMode || privateTextAllowed?.invoke() != true) return unavailable(CaptureRefusal.PRIVATE)
+        if (request !is CaptureRequest.Selection && (request !is CaptureRequest.Page || !request.visibleOnly || request.screenshot)) {
+            return unavailable(CaptureRefusal.PRIVATE)
+        }
+        access.refusal(tab)?.let { return unavailable(it) }
+        return prepareAllowed(tab, request, null, GeckoView::capturePixels)
+    }
+
     private fun ask(tab: CompanionTab, operation: String, options: JSONObject = JSONObject()): CompletableFuture<Any> {
-        access.refusal(tab, session.settings.usePrivateMode)?.let {
+        refusalFor(tab, operation)?.let {
             return unavailable(it)
         }
         val active = port ?: return unavailable(stage = STAGE_NOT_READY)
@@ -424,7 +443,13 @@ internal class CompanionGecko(
             val accessor = GeckoSession::class.java.getDeclaredMethod("getRuntime").apply { isAccessible = true }
             val runtime = accessor.invoke(session) as GeckoRuntime
             extensions.getOrPut(runtime) {
-                runtime.webExtensionController.ensureBuiltIn("resource://android/assets/lemma-page-map/", EXTENSION_ID)
+                val controller = runtime.webExtensionController
+                val installed = controller.ensureBuiltIn("resource://android/assets/lemma-page-map/", EXTENSION_ID)
+                if (!session.settings.usePrivateMode) installed else installed.then { extension ->
+                    if (extension == null) GeckoResult.fromException(IllegalStateException("Page map unavailable"))
+                    else if (extension.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(extension)
+                    else controller.setAllowedInPrivateBrowsing(extension, true)
+                }
             }
         } catch (failure: Exception) {
             GeckoResult.fromException(failure)

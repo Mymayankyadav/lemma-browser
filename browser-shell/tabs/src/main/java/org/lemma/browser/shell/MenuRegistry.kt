@@ -290,6 +290,8 @@ class MenuHost {
     var saveToLemma: ((MenuContext) -> Unit)? = null
     var openInMiniBrowser: ((MenuMiniBrowserRequest) -> Unit)? = null
     var askAbout: ((MenuAskRequest) -> Unit)? = null
+    internal var privateCompanionAsk: ((MenuAskRequest) -> Unit)? = null
+    internal var privateCompanionCanAsk: (MenuContext) -> Boolean = { false }
     var saveOptions: ((MenuContext) -> Unit)? = null
     var findImageSource: ((MenuContext) -> Unit)? = null
     var researchThis: ((MenuContext) -> Unit)? = null
@@ -431,7 +433,11 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
      */
     fun actions(context: MenuContext): List<MenuAction> = slots(context.target).mapNotNull { slot ->
         if (resolve(slot, context) == null) return@mapNotNull null
-        val group = if (context.isPrivate && slot.id == MenuIds.BackToWorkspace) MenuGroup.WORKSPACE else slot.group
+        val group = when {
+            context.isPrivate && slot.id == MenuIds.BackToWorkspace -> MenuGroup.WORKSPACE
+            context.isPrivate && slot.id == MenuIds.AskAboutPage -> MenuGroup.THIS_PAGE
+            else -> slot.group
+        }
         val profileRows = handlers.containsKey(MenuIds.OpenLinkPersonalTab)
         val label = if (profileRows && slot.id == MenuIds.NewPrivateTab) "New Personal tab" else slot.label
         MenuAction(slot.id, group, label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }.also {
@@ -476,6 +482,10 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
     }
 
     private fun resolve(slot: MenuSlot, context: MenuContext): (() -> Unit)? {
+        if (context.isPrivate && slot.id in setOf(MenuIds.AskAboutPage, MenuIds.SelectionAsk)) {
+            if (!slot.visible(context) || !host.privateCompanionCanAsk(context)) return null
+            return host.privateCompanionAsk?.bind(MenuAskRequest(context, MenuAskIntent.ASK))
+        }
         if ((context.isPrivate && !slot.privateAllowed) || !slot.visible(context)) return null
         if (context.isPrivate && slot.id == MenuIds.OpenLinkPrivateTab && handlers.containsKey(MenuIds.OpenLinkPersonalTab)) return null
         slot.hook?.let { return host.resolve(it, context) }
@@ -682,7 +692,7 @@ private val knownMenuSlots = menuSlots.values.flatten().associateBy(MenuSlot::id
 internal object V12BrowserOverflow {
     val icons = listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage)
     val rows = listOf(MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History,
-        MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings)
+        MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.AskAboutPage, MenuIds.Settings)
 
     val moreTools = listOf(MenuIds.Bookmarks, MenuIds.ReadingList, MenuIds.RecentTabs,
         MenuIds.OpenPageInMiniBrowser, MenuIds.PageTranslate, MenuIds.PageListen, MenuIds.ReaderView,

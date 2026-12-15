@@ -123,11 +123,12 @@ class PrivateCompanionService : Service() {
         }
 
         private fun allowedOrigin(origin: String?): Boolean {
-            val uri = origin?.let(::webUri) ?: return false
-            if (!uri.rawPath.isNullOrEmpty() || uri.rawQuery != null || uri.rawFragment != null || origin.length > 512) return false
+            val value = origin ?: return false
+            val uri = webUri(value) ?: return false
+            if (!uri.rawPath.isNullOrEmpty() || uri.rawQuery != null || uri.rawFragment != null || value.length > 512) return false
             val policy = policyOrigin(uri)
             if (policy != null && !rules.requestable(policy)) return false
-            return runCatching { !registered.askOffForSite(origin) && live?.canReadPage(origin) == true }.getOrDefault(false)
+            return runCatching { !registered.askOffForSite(value) && live?.canReadPage(value) == true }.getOrDefault(false)
         }
 
         fun revoke() {

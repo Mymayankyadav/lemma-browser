@@ -185,8 +185,10 @@ internal class BrowserToolbar(
         setOnLongClickListener { availableShortcut() == ToolbarShortcut.FORWARD && actions.history(false) }
     }
     private val bookmark = iconButton(R.id.browser_bookmark) { actions.bookmark() }
+    private var privateCompanionAvailable = false
     private val ask = iconButton(R.id.browser_ask) { button ->
-        if (v12) {
+        if (privateMode && privateCompanionAvailable) actions.ask()
+        else if (v12) {
             if (!privateMode) button.companionEntry?.open?.invoke("")
         } else {
             val entry = button.companionEntry?.takeIf { !privateMode && it.canSend }
@@ -409,13 +411,20 @@ internal class BrowserToolbar(
     }
 
     /** B42: switch the colours, the site control and the omnibox between the earlier look and v12. */
+    fun setPrivateCompanionAvailable(available: Boolean) {
+        if (!privateMode || privateCompanionAvailable == available) return
+        privateCompanionAvailable = available
+        ask.visibility = if (v12 && !available) View.GONE else View.VISIBLE
+        state?.let(::render)
+    }
+
     private fun applyLook() {
         val background = if (v12) palette.page else colors.surface
         top.setBackgroundColor(background)
         bottom.setBackgroundColor(background)
         wideRow.setBackgroundColor(if (v12) palette.page else Color.TRANSPARENT)
         wideRow.setPadding(0, 0, 0, 0)
-        ask.visibility = if (v12 && privateMode) View.GONE else View.VISIBLE
+        ask.visibility = if (v12 && privateMode && !privateCompanionAvailable) View.GONE else View.VISIBLE
         (pill.background as GradientDrawable).setColor(if (v12) palette.sunken else colors.pill)
         // B46C: the pill owns the fill; a focused inner ripple otherwise paints a rectangle.
         address.background = if (v12) null else ripple(colors.secondary)
@@ -463,9 +472,9 @@ internal class BrowserToolbar(
         forward.isLongClickable = availableShortcut() == ToolbarShortcut.FORWARD && state.forward
         bookmark.update(Glyph.STAR, R.string.history_save_bookmark, state.canBookmark)
         ask.update(
-            if (privateMode) Glyph.ADD else Glyph.ASK,
-            if (privateMode) R.string.browser_new_private_tab else R.string.browser_ask,
-            !privateMode || state.capacity,
+            if (privateMode && !privateCompanionAvailable) Glyph.ADD else Glyph.ASK,
+            if (privateMode && !privateCompanionAvailable) R.string.browser_new_private_tab else R.string.browser_ask,
+            !privateMode || privateCompanionAvailable || state.capacity,
         )
         menu.update(Glyph.MENU, R.string.page_menu)
         if (state.popup) {
@@ -534,10 +543,10 @@ internal class BrowserToolbar(
         }
         forward.isLongClickable = availableShortcut() == ToolbarShortcut.FORWARD && state.forward
         ask.showV12(
-            if (privateMode) V12Icon.PLUS else V12Icon.ASK,
-            if (privateMode) R.string.browser_new_private_tab else R.string.browser_ask,
-            !privateMode || state.capacity,
-            nav = (if (privateMode) R.string.b42_nav_new_tab else R.string.b42_nav_ask).takeIf { label },
+            if (privateMode && !privateCompanionAvailable) V12Icon.PLUS else V12Icon.ASK,
+            if (privateMode && !privateCompanionAvailable) R.string.browser_new_private_tab else R.string.browser_ask,
+            !privateMode || privateCompanionAvailable || state.capacity,
+            nav = (if (privateMode && !privateCompanionAvailable) R.string.b42_nav_new_tab else R.string.b42_nav_ask).takeIf { label },
         )
         menu.showV12(V12Icon.MENU_V, R.string.page_menu, nav = R.string.b42_nav_menu.takeIf { label })
         if (state.popup) {
