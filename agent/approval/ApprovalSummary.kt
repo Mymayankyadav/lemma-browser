@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.approval
 
+import org.lemma.browser.agent.DriveKey
+import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.ScreenPoint
+import org.lemma.browser.agent.ScreenshotRef
+import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.containsCardNumber
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
@@ -91,6 +96,41 @@ sealed class ApprovalDetails(val action: ActionClass) {
     data object Password : ApprovalDetails(ActionClass.SECRET_FILL_PASSWORD) {
         override fun json() = emptyMap<String, Any>()
     }
+}
+
+/** Local presentation metadata from a trusted typed step, never from page text.
+ * This does not change the authenticated approval JSON or its digest.
+ * Focused text is deliberately not retained.
+ */
+internal class B48StepSummary private constructor(
+    val kind: StepKind,
+    val key: DriveKey? = null,
+    val screenshot: ScreenshotRef? = null,
+    val point: ScreenPoint? = null,
+    val end: ScreenPoint? = null,
+) {
+    companion object {
+        fun from(step: DriveStep): B48StepSummary? = when (step) {
+            is DriveStep.Key -> B48StepSummary(step.kind, key = step.key)
+            is DriveStep.PointTap -> B48StepSummary(step.kind, screenshot = step.screenshot, point = step.at)
+            is DriveStep.PointDrag -> B48StepSummary(step.kind, screenshot = step.screenshot, point = step.from, end = step.to)
+            is DriveStep.PointScroll -> B48StepSummary(step.kind, screenshot = step.screenshot, point = step.at)
+            is DriveStep.TypeFocused, is DriveStep.Wait -> B48StepSummary(step.kind)
+            else -> null
+        }
+    }
+}
+
+internal fun StepKind.isB48Point() = this in setOf(StepKind.POINT_TAP, StepKind.POINT_DRAG, StepKind.POINT_SCROLL)
+
+internal fun b48ActionLabel(kind: StepKind, key: DriveKey? = null): String? = when (kind) {
+    StepKind.POINT_TAP -> "Tap on the page"
+    StepKind.POINT_DRAG -> "Drag on the page"
+    StepKind.POINT_SCROLL -> "Scroll part of the page"
+    StepKind.KEY -> key?.let { "Press ${it.wireName}" } ?: "Press key"
+    StepKind.TYPE_FOCUSED -> "Type in the focused field"
+    StepKind.WAIT -> "Wait"
+    else -> null
 }
 
 /** The host binds trusted metadata and the live target before offering an approval. */

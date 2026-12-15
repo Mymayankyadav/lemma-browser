@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.lemma.browser.shell.companion.DriveTaskHeaderState
+import org.lemma.browser.shell.companion.drive.*
+import org.lemma.browser.shell.profiles.TabProfileKind
+import java.time.Instant
+
+class B50PeopleTest {
+    private val now = Instant.parse("2026-12-14T00:00:00Z")
+    private val task = DriveTaskRef("fixture-task")
+    private val ari = DriveParticipant(ParticipantRef("worker-ari"), "Ari", ParticipantRole.WORKER, listOf("Photo only"), now.plusSeconds(60))
+    private val sam = DriveParticipant(ParticipantRef("worker-sam"), "Sam", ParticipantRole.WORKER, listOf("Transcript only"), now.plusSeconds(60))
+
+    @Test fun rolesResolveOnlyToUniqueActiveParticipantAndNeverChangeScope() {
+        val participants = listOf(ari, sam)
+        assertEquals(listOf(ari, sam), RolePicker.resolve("@Worker", participants, now))
+        assertEquals(ari.ref, RolePicker.resolve("@ari", participants, now).single().ref)
+        assertEquals(listOf("Photo only"), ari.scope)
+        assertEquals(listOf("Transcript only"), sam.scope)
+        assertTrue(RolePicker.resolve("Ari", listOf(ari.copy(active = false), sam), now).isEmpty())
+        assertTrue(RolePicker.resolve("Ari", listOf(ari, ari), now).isEmpty())
+        assertTrue(RolePicker.resolve("Ari", participants, now.plusSeconds(60)).isEmpty())
+    }
+
+    @Test fun onlyAnUnambiguousLiveMainOrWorkerCanReceiveAnAnswer() {
+        for (role in ParticipantRole.entries) {
+            val sender = ari.copy(role = role)
+            val author = RolePicker.questionAuthor(sender.ref, listOf(sender, sam), now)
+            if (role == ParticipantRole.MAIN || role == ParticipantRole.WORKER) assertEquals(sender, author)
+            else assertNull(author)
+        }
+        assertNull(RolePicker.questionAuthor(ari.ref, listOf(ari, ari), now))
+        assertNull(RolePicker.questionAuthor(ari.ref, listOf(ari.copy(active = false)), now))
+        assertNull(RolePicker.questionAuthor(ari.ref, listOf(ari), now.plusSeconds(60)))
+    }
+
+    @Test fun authenticatedQuestionRoutesRequireCurrentScopeAuthorAndAppointment() {
+        val state = DriveTaskState()
+        val end = now.plusSeconds(45)
+        val scope = DriveEventScope(task, 2, true, "t1", TabProfileKind.PRIVATE, "session", end)
+        val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 5, "https://fixture.invalid")
+        val question = DriveTaskEvent.Question(scope, "q", ari.ref, "Which one?", listOf("First"), true, false, end)
+        val base = DriveTaskSnapshot(task, "Application", DriveTaskHeaderState.Planning, sessionRef = "session",
+            participants = listOf(ari), liveTabs = listOf(tab), events = listOf(question))
+        state.update(base, now)
+        fun route(event: DriveTaskEvent.Question, snapshot: DriveTaskSnapshot) =
+            RolePicker.questionRoute(event, snapshot, state, now)
+        for (role in listOf(ParticipantRole.MAIN, ParticipantRole.WORKER, ParticipantRole.WORKSPACE, ParticipantRole.REVIEWER)) {
+            val sender = ari.copy(role = role)
+            val live = base.copy(participants = listOf(sender))
+            val bound = checkNotNull(route(question, live))
+            assertEquals(listOf(ari.ref), bound.recipients)
+            assertNull(route(question, live.copy(participants = listOf(sender, sender))))
+            assertNull(route(question, live.copy(participants = listOf(sender.copy(active = false)))))
+            assertNull(route(question, live.copy(participants = listOf(sender.copy(endsAt = now)))))
+            assertNull(route(question, live.copy(sessionRef = "other")))
+            assertNull(route(question, live.copy(task = DriveTaskRef("other"))))
+            assertNull(route(question, live.copy(liveTabs = emptyList())))
+            assertNotEquals(bound, route(question, live.copy(liveTabs = listOf(tab.copy(version = 6)))))
+            assertNull(route(question, live.copy(events = listOf(question,
+                question.copy(scope = scope.copy(sequence = 3, expiresAt = now))))))
+        }
+
+        val author = ari.copy(role = ParticipantRole.SECURITY)
+        val appointment = SecurityAppointment(NominationRef("nomination"), "Security", "Review", "Scope",
+            listOf("Task"), listOf("Redacted"), end, false)
+        val status = DriveTaskEvent.SecurityStatus(scope.copy(sequence = 1), author, appointment = appointment)
+        val clarification = question.copy(choices = listOf("Yes", "No"), allowText = false,
+            clarification = true, securityNomination = appointment.ref)
+        fun security(event: DriveTaskEvent.Question = clarification, current: DriveTaskEvent.SecurityStatus = status,
+                     sender: DriveParticipant = author) = route(event,
+            base.copy(events = listOf(current, event), participants = listOf(sender)))
+        assertEquals(emptyList<ParticipantRef>(), checkNotNull(security()).recipients)
+        assertNull(security(question))
+        assertNull(security(clarification.copy(securityNomination = null)))
+        assertNull(security(clarification.copy(clarification = false)))
+        assertNull(security(clarification.copy(allowText = true)))
+        assertNull(security(clarification.copy(choices = listOf("Yes", "Maybe"))))
+        assertNull(security(clarification.copy(endsAt = now)))
+        assertNull(security(sender = ari))
+        assertNull(security(current = status.copy(participant = sam)))
+        assertNull(security(current = status.copy(appointment = null)))
+        assertNull(security(current = status.copy(appointment = appointment.copy(waiting = true))))
+        assertNull(security(current = status.copy(appointment = appointment.copy(endsAt = now))))
+        assertNull(security(current = status.copy(appointment = appointment.copy(ref = NominationRef("new")))))
+        assertNull(security(current = status.copy(scope = status.scope.copy(sessionRef = "expired"))))
+        assertNull(security(current = status.copy(scope = status.scope.copy(expiresAt = now))))
+    }
+
+    @Test fun privateEventsDisappearOnCloseEndAndStopAndCannotReplay() {
+        val state = DriveTaskState()
+        val personal = DriveTaskEvent.Message(DriveEventScope(task, 1), null, "Plan")
+        val transient = DriveTaskEvent.Message(DriveEventScope(task, 2, true, "t1", TabProfileKind.PRIVATE, "session-1"), ari.ref, "Private question")
+        val snapshot = DriveTaskSnapshot(task, "Application", DriveTaskHeaderState.Planning, sessionRef = "session-1",
+            liveTabs = listOf(DriveLiveTab("t1", TabProfileKind.PRIVATE, 1, "https://fixture.invalid")), events = listOf(personal, transient))
+        assertEquals(listOf(personal, transient), state.update(snapshot, now))
+        assertEquals(listOf(personal), state.update(snapshot.copy(liveTabs = emptyList()), now))
+        assertEquals(listOf(personal), state.update(snapshot, now))
+        assertEquals(listOf(personal), state.update(snapshot.copy(sessionRef = null, liveTabs = emptyList()), now))
+        assertEquals(listOf(personal), state.update(snapshot.copy(sessionRef = "session-2"), now))
+        state.clear()
+        assertTrue(state.events.isEmpty())
+    }
+
+    @Test fun malformedPrivateScopeAndAmbiguousTabAreRefused() {
+        val state = DriveTaskState()
+        val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 1, "https://fixture.invalid")
+        val event = DriveTaskEvent.Message(DriveEventScope(task, 2, false, "t1", TabProfileKind.PRIVATE, "s"), ari.ref, "Private")
+        val snapshot = DriveTaskSnapshot(task, "Application", DriveTaskHeaderState.Planning, sessionRef = "s",
+            liveTabs = listOf(tab), events = listOf(event))
+        assertTrue(state.update(snapshot, now).isEmpty())
+        val good = event.copy(scope = event.scope.copy(transient = true))
+        assertTrue(state.update(snapshot.copy(liveTabs = listOf(tab, tab), events = listOf(good)), now).isEmpty())
+    }
+}

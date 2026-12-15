@@ -4,7 +4,6 @@ package org.lemma.browser.shell.features
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest.permission.WRITE_EXTERNAL_STORAGE
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -13,6 +12,7 @@ import android.os.Looper
 import android.webkit.URLUtil
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.WebResponse
 import org.mozilla.geckoview.GeckoSession
 import java.io.IOException
@@ -38,28 +38,36 @@ internal class BrowserDownloads(
         val repeatable = !privateMode && DownloadRequestObserver.confirmsGet(response)
         val download = response.downloadResponse(body)
         val request = owner.begin { discard(body) } ?: return
-        request.show(V12AlertBuilder(activity)
-            .setTitle(R.string.browser_download)
-            .setMessage(activity.getString(R.string.browser_download_description, download.name))
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.browser_save) { _, _ ->
-                request.hide()
-                val permissions = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) arrayOf(WRITE_EXTERNAL_STORAGE) else emptyArray()
-                BrowserSystemActivity.permit(activity, permissions) { allowed ->
-                    if (!allowed) request.cancel()
-                    else request.finish {
-                        if (privateMode) savePrivate(activity.applicationContext, download)
-                        else DownloadController.forContext(activity).let { controller ->
-                            controller.enqueue(response.uri, download, repeatable, sourceSession, navigationRules) { result ->
-                                val record = result.getOrNull()
-                                if (record != null && onSaved != null) onSaved(record) else controller.finishNotice(result)
-                            }
-                            // Saving proceeds even if the independent notification request is denied.
-                            controller.requestNotifications(activity)
+        val usePrivateSheet = privateMode && BrowserChromePreferences(activity).profileRoutingEnabled()
+        fun save() {
+            request.hide()
+            val permissions = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) arrayOf(WRITE_EXTERNAL_STORAGE) else emptyArray()
+            BrowserSystemActivity.permit(activity, permissions) { allowed ->
+                if (!allowed) request.cancel()
+                else request.finish {
+                    // Both Private dialogs must bypass the durable Personal download controller.
+                    if (privateMode) savePrivate(activity.applicationContext, download, usePrivateSheet)
+                    else DownloadController.forContext(activity).let { controller ->
+                        controller.enqueue(response.uri, download, repeatable, sourceSession, navigationRules) { result ->
+                            val record = result.getOrNull()
+                            if (record != null && onSaved != null) onSaved(record) else controller.finishNotice(result)
                         }
+                        // Saving proceeds even if the independent notification request is denied.
+                        controller.requestNotifications(activity)
                     }
                 }
-            }.create())
+            }
+        }
+        if (usePrivateSheet) {
+            val details = PrivateSaveDetails(download.name, download.totalBytes, download.mimeType.startsWith("image/"))
+            request.show(PrivateSaveSheet.create(activity, details, request::cancel, ::save))
+        } else {
+            request.show(V12AlertBuilder(activity)
+                .setTitle(R.string.browser_download)
+                .setMessage(activity.getString(R.string.browser_download_description, download.name))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.browser_save) { _, _ -> save() }.create())
+        }
     }
 
     companion object {
@@ -68,7 +76,7 @@ internal class BrowserDownloads(
         }
 
         // An explicitly saved private file remains in the system folder without a personal history row.
-        private fun savePrivate(context: Context, response: DownloadResponse) {
+        private fun savePrivate(context: Context, response: DownloadResponse, usePrivateSheet: Boolean) {
             downloadWorkers.execute {
                 val saved = runCatching {
                     response.body.use { source ->
@@ -82,7 +90,10 @@ internal class BrowserDownloads(
                         }
                     }
                 }.isSuccess
-                Handler(Looper.getMainLooper()).post { downloadNotice(context, saved) }
+                Handler(Looper.getMainLooper()).post {
+                    if (saved && usePrivateSheet) android.widget.Toast.makeText(context, R.string.b49_saved_to_downloads, android.widget.Toast.LENGTH_SHORT).show()
+                    else downloadNotice(context, saved)
+                }
             }
         }
     }

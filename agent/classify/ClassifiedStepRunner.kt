@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.classify
 
+import org.lemma.browser.agent.BoundDriveStep
+import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.ApprovalChoice
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveAuditEvent
@@ -14,6 +16,7 @@ import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepChanges
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepResult
@@ -48,7 +51,8 @@ class ClassifiedStepRunner internal constructor(
     private val renewReference: (DriveStep) -> DriveStep? = { it },
     approvalAuthority: ApprovalAuthority? = null,
 ) {
-    private class Batch(val steps: List<DriveStep>) {
+    private class Batch(val steps: List<DriveStep>, val bindings: List<DriveTabBinding?>) {
+        val binding get() = bindings[outcomes.size]
         val result = CompletableFuture<List<StepResult>>()
         val outcomes = mutableListOf<StepResult>()
         val current get() = steps[outcomes.size]
@@ -57,6 +61,8 @@ class ClassifiedStepRunner internal constructor(
         var timer: AutoCloseable? = null
         var reading: CompletableFuture<ReviewPage?>? = null
         var preparing: CompletableFuture<Unit>? = null
+        /** The inner runner's result for the current step: what changed, whether it settled, and any refusal code. */
+        var last: StepResult? = null
     }
 
     private class PaymentPause(var handoff: DriveState? = null)
@@ -133,15 +139,20 @@ class ClassifiedStepRunner internal constructor(
         return giveBack().also { if (!it) paymentPause = previous }
     }
 
-    fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
-        require(steps.size in 1..StepRunner.MAX_BATCH)
+    fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> = runInternal(steps, steps.map { null })
+    fun runBound(steps: List<BoundDriveStep>): CompletableFuture<List<StepResult>> =
+        runInternal(steps.map { it.step }, steps.map { it.binding })
+
+    private fun runInternal(steps: List<DriveStep>, bindings: List<DriveTabBinding?>): CompletableFuture<List<StepResult>> {
+        require(StepRunner.validBatch(steps)) { "A batch has 1 to ${StepRunner.MAX_BATCH} steps, at most one point step, and only key, type_focused and wait after it" }
         if (batch != null) return CompletableFuture<List<StepResult>>().apply {
             completeExceptionally(IllegalStateException("A Drive batch is already active"))
         }
-        val job = Batch(steps.toList())
+        val job = Batch(steps.toList(), bindings.toList())
         batch = job
         job.checking = true
-        if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
+        if (!stepRunner.bindingCurrent(job.binding)) stale(job)
+        else if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
         else {
             job.timer = scheduler.after(10_000) { if (batch === job) reviewFailed(job) }
             val preparing = runCatching { prepareReferences(job.steps, stepRunner::canRead) }.getOrElse { failure ->
@@ -158,9 +169,27 @@ class ClassifiedStepRunner internal constructor(
         return job.result
     }
 
+    private fun stale(job: Batch) {
+        val pending = job.binding?.let { stepRunner.runBound(listOf(BoundDriveStep(job.current, it))) }
+            ?: stepRunner.run(listOf(job.current))
+        pending.whenComplete { outcomes, failure -> scheduler.dispatch {
+            if (batch !== job) return@dispatch
+            if (failure != null) fail(job, failure)
+            else {
+                job.last = outcomes.single()
+                finishStep(job, outcomes.single().outcome, continueBatch = false)
+            }
+        } }
+    }
+
     private fun next(job: Batch) {
         if (batch !== job) return
         job.alreadyApplied = false
+        job.last = null
+        if (!stepRunner.bindingCurrent(job.binding)) {
+            stale(job)
+            return
+        }
         if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) {
             finishReview(job, StepOutcome.PAUSED)
             return
@@ -172,10 +201,13 @@ class ClassifiedStepRunner internal constructor(
             if (recordCheck(job, null, StepOutcome.BLOCKED)) finishStep(job, StepOutcome.BLOCKED)
             return
         }
-        stepRunner.run(listOf(step)).whenComplete { outcomes, failure -> scheduler.dispatch {
+        val pending = job.binding?.let { stepRunner.runBound(listOf(BoundDriveStep(step, it))) }
+            ?: stepRunner.run(listOf(step))
+        pending.whenComplete { outcomes, failure -> scheduler.dispatch {
             if (batch !== job) return@dispatch
             if (failure != null) fail(job, failure)
             else {
+                job.last = outcomes.single()
                 val outcome = outcomes.single().outcome
                 if (outcome == StepOutcome.APPLIED) {
                     beginReview(job, beforeFirstStep = false)
@@ -192,6 +224,10 @@ class ClassifiedStepRunner internal constructor(
 
     private fun inspect(job: Batch, until: Long, beforeFirstStep: Boolean) {
         if (batch !== job) return
+        if (beforeFirstStep && !stepRunner.bindingCurrent(job.binding)) {
+            stale(job)
+            return
+        }
         if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) {
             finishReview(job, StepOutcome.PAUSED)
             return
@@ -217,8 +253,10 @@ class ClassifiedStepRunner internal constructor(
             job.timer?.close()
             val cause = (failure as? CompletionException)?.cause ?: failure
             if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
-            else if (cause is ReviewReadUnavailable && beforeFirstStep && job.current.kind in navigationSteps) {
+            else if (cause is ReviewReadUnavailable && beforeFirstStep && job.current.kind in pageFreeSteps) {
                 // A step with no DOM target still needs its own StepRunner policy and guard checks.
+                // B48: a point step, a key and typed text act on the page, so they are NOT in this set. When the
+                // page cannot be read for the review they fail closed (reviewFailed below), whatever their kind.
                 job.checking = false
                 next(job)
             } else if (cause is IncompleteReview || cause is ReviewReadUnavailable) reviewFailed(job)
@@ -289,7 +327,17 @@ class ClassifiedStepRunner internal constructor(
         job.timer?.close()
         job.checking = false
         val step = job.current
-        job.outcomes += StepResult(step.kind, outcome, action = step.action)
+        val inner = job.last?.takeIf { it.kind == step.kind }
+        // A review can finish before dispatch. It belongs to the validated binding,
+        // even if the Owner switched tabs while it was pending. Once dispatched,
+        // preserve the inner runner's actual result (including a navigation).
+        val page = if (inner != null) inner.page else job.binding ?: browser.currentTabBinding()
+        // What the effect did (changed, settled) and why a step was refused (code) come from the inner runner.
+        // A review hand-off after an applied step reports the step as applied with what it changed.
+        job.outcomes += StepResult(step.kind, outcome, step.action,
+            changed = inner?.changed?.takeIf { outcome == StepOutcome.APPLIED } ?: StepChanges(),
+            settled = inner?.settled == true && outcome == StepOutcome.APPLIED,
+            code = inner?.code.takeIf { outcome != StepOutcome.APPLIED }, page = page)
         if (continueBatch && job.outcomes.size < job.steps.size) {
             job.timer = scheduler.after(0) { next(job) }
         } else {
@@ -319,5 +367,7 @@ class ClassifiedStepRunner internal constructor(
         val ownerInput = setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)
         val navigationSteps = setOf(StepKind.NAVIGATE, StepKind.BACK, StepKind.FORWARD, StepKind.RELOAD,
             StepKind.TAB_OPEN, StepKind.TAB_SWITCH, StepKind.TAB_CLOSE)
+        /** Steps that need no readable page before they run. WAIT touches nothing. */
+        val pageFreeSteps = navigationSteps + StepKind.WAIT
     }
 }

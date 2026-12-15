@@ -15,7 +15,7 @@
       "parent": { "scopes": ["addon_parent"], "paths": [["lemmaWorkerRequest"]], "script": "worker-request-api.js" }
     }
   },
-  "background": { "scripts": ["input-boundary-registry.js", "owned-request.js"] },
+  "background": { "scripts": ["input-boundary-registry.js", "owned-request.js", "frame-hub.js"] },
   "content_scripts": [{
     "matches": ["http://*/*", "https://*/*"],
     "all_frames": true,
@@ -25,8 +25,9 @@
     "js": ["input-boundary.js"]
   }, {
     "matches": ["http://*/*", "https://*/*"],
-    "all_frames": false,
+    "all_frames": true,
+    "match_about_blank": true,
     "run_at": "document_idle",
-    "js": ["privacy.js", "page-map.js", "page-capture.js", "page-input.js", "bridge.js"]
+    "js": ["frame-map.js", "frame-input.js", "privacy.js", "settle.js", "page-map.js", "page-capture.js", "page-input.js", "bridge.js"]
   }]
 }

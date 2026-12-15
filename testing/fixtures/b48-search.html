@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B48 Enter-only search</title>
+<style>body { margin: 12px; font: 18px system-ui; } input { width: 100%; padding: 16px; font: 18px system-ui; box-sizing: border-box; } p { margin: 8px 0; }</style>
+<h1 id="heading">Search the catalogue</h1>
+<!-- There is no submit button. Enter is the only way to search. -->
+<form id="f" action="/b48-search.html" method="get">
+  <input id="q" name="q" type="search" aria-label="Search the catalogue" autocomplete="off">
+</form>
+<p id="out">Nothing searched</p>
+<script>
+  const query = new URLSearchParams(location.search).get('q');
+  if (query !== null) {
+    document.title = 'Results for ' + query;
+    document.getElementById('out').textContent = 'Results for ' + query;
+  }
+</script>

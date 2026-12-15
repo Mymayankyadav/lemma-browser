@@ -3,12 +3,14 @@
 const lemmaPageCapture = (() => {
   let active;
   let retired;
+  let beginFailure = 'not-started';
 
   function clear(reason = 'cleared') {
     const previous = active;
     if (!previous) return;
     active = null;
     retired = { id: previous.id, reason };
+    if (reason !== 'ended' && reason !== 'cleared') console.warn('B48: capture invalidated:', reason);
     previous.observer.disconnect();
     previous.listeners.abort();
     clearTimeout(previous.deadline);
@@ -57,7 +59,9 @@ const lemmaPageCapture = (() => {
     clear();
     const styles = prepareCaptureStyles(crop);
     const plan = lemmaPageMap.screenshotMask(crop, readSnapshot);
+    beginFailure = plan ? 'region-limit' : lemmaPageMap.maskFailureReason();
     if (!plan || plan.rectangles.length > 1023) {
+      console.warn(plan ? 'B48: capture mask exceeds region limit' : 'B48: capture mask plan unavailable');
       styles.forEach(style => style.remove());
       return null;
     }
@@ -66,6 +70,8 @@ const lemmaPageCapture = (() => {
     // The witness moves with the page, so a compositor scroll also invalidates the frame.
     const { view } = plan;
     if (view.width < 24 || view.height < 24 || !Number.isFinite(view.scale) || view.scale <= 0) {
+      beginFailure = 'viewport';
+      console.warn('B48: capture viewport dimensions or scale invalid');
       styles.forEach(style => style.remove());
       return null;
     }
@@ -80,10 +86,16 @@ const lemmaPageCapture = (() => {
     const root = overlay.attachShadow({ mode: 'closed' });
     for (const [left, top, right, bottom] of [...plan.rectangles, witness]) {
       const box = document.createElement('div');
-      const x = Math.floor(left) - pad;
-      const y = Math.floor(top) - pad;
+      // Padding an edge-to-edge frame past the viewport creates new
+      // scrollable overflow and can resize Gecko's visual viewport. Limit
+      // only the off-screen padding. The original rectangles are still
+      // independently checked in the composited pixels and covered natively.
+      const x = Math.max(0, Math.floor(left) - pad);
+      const y = Math.max(0, Math.floor(top) - pad);
+      const x2 = Math.min(view.width, Math.ceil(right) + pad);
+      const y2 = Math.min(view.height, Math.ceil(bottom) + pad);
       box.style.cssText = `position:absolute;left:${view.pageLeft + x}px;top:${view.pageTop + y}px;` +
-        `width:${Math.ceil(right) + pad - x}px;height:${Math.ceil(bottom) + pad - y}px;` +
+        `width:${x2 - x}px;height:${y2 - y}px;` +
         `background:rgb(${color.join(',')});pointer-events:none`;
       root.append(box);
     }
@@ -115,6 +127,8 @@ const lemmaPageCapture = (() => {
     window.visualViewport.addEventListener('scroll', invalidate, options);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (!stable(token)) {
+      beginFailure = retired?.id === id ? retired.reason : 'unstable-after-paint';
+      console.warn('B48: capture plan unstable after paint');
       if (active === token) clear('plan');
       return null;
     }
@@ -124,17 +138,21 @@ const lemmaPageCapture = (() => {
       else requestAnimationFrame(checkFrame);
     }
     requestAnimationFrame(checkFrame);
+    beginFailure = 'proved';
     return { id, color, view, clip: plan.clip, rectangles: [...plan.rectangles, witness] };
   }
 
   function end(id) {
     const token = active;
-    if (token?.id !== id) return false;
+    if (token?.id !== id) {
+      console.warn('B48: capture end has no matching active witness');
+      return false;
+    }
     const matched = stable(token);
     clear(matched ? 'ended' : 'plan');
     return matched;
   }
 
   function endReason(id) { return retired?.id === id ? retired.reason : 'replaced'; }
-  return { begin, end, clear, endReason };
+  return { begin, end, clear, endReason, beginReason: () => beginFailure };
 })();

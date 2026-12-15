@@ -126,7 +126,11 @@ public final class FixtureServer {
                     "/b31-hindi.html", "/b31-reader.html", "/b31-zoom.html" ->
                     send(exchange, HTML, readFixture(path));
                 case "/b34-companion.html", "/b9-files.html", "/b9-date.html", "/b9-color.html", "/b9-permissions.html",
-                    "/b9-media.html", "/b9-links.html", "/b10-login.html" -> send(exchange, HTML, readFixture(path));
+                    "/b9-media.html", "/b9-links.html", "/b10-login.html",
+                    "/b48-react.html", "/b48-shadow.html", "/b48-booking.html", "/b48-canvas.html", "/b48-slider.html",
+                    "/b48-search.html", "/b48-cookie.html", "/b48-scroller.html", "/b48-infinite.html", "/b48-screenshot.html",
+                    "/b50-stale-action.html", "/b50-approved-file.html" ->
+                    send(exchange, HTML, readFixture(path));
                 case "/b9/tone.wav" -> send(exchange, "audio/wav", tone());
                 case "/b36/direct-off.html", "/b36/direct-ask.html", "/b36/hls.html",
                     "/b36/dash.html", "/b36/mse.html", "/b36/eme.html" -> send(exchange, HTML, readFixture(path));

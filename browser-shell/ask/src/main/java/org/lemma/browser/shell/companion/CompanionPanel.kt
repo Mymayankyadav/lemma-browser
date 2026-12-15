@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -146,6 +147,13 @@ internal class CompanionPanel(
         visibility = GONE
     }
     private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private var taskAvailable = false
+    private var taskActive = false
+    private val taskBody = FrameLayout(context).apply { visibility = GONE; isSaveFromParentEnabled = false }
+    private val taskOnlyAdd = action("+") { actions.addContext() }.apply {
+        contentDescription = context.getString(R.string.companion_attachment)
+        visibility = GONE
+    }
     private val state = text(14f).apply {
         id = R.id.companion_state
         typeface = Typeface.DEFAULT_BOLD
@@ -321,6 +329,8 @@ internal class CompanionPanel(
         composer.addView(question, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         composer.addView(send)
         addView(composer)
+        addView(taskOnlyAdd)
+        addView(taskBody, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         palette = if (BrowserChromePreferences(context).v12Look) V12Tokens.palette(context) else null
         restyle()
     }
@@ -483,6 +493,16 @@ internal class CompanionPanel(
             composer.addView(voice)
         }
         composer.addView(send)
+    }
+
+    fun taskSurface(available: Boolean, view: View?) {
+        taskAvailable = available
+        taskActive = view != null
+        if (taskBody.getChildAt(0) !== view) {
+            taskBody.removeAllViews()
+            if (view != null) taskBody.addView(view, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        reflectVisibility()
     }
 
     fun state(
@@ -787,6 +807,12 @@ internal class CompanionPanel(
         send.visibility = VISIBLE
         // The earlier look keeps its legacy header text; the v12 one shows the state under the avatar.
         if (p != null && !searchable) state.visibility = GONE else state.visibility = VISIBLE
+        taskOnlyAdd.visibility = if (taskAvailable && !taskActive && !searchable && !showingPeek) VISIBLE else GONE
+        taskBody.visibility = if (taskActive) VISIBLE else GONE
+        if (taskActive) {
+            for (view in listOf(header, peekAsk, scroll, empty, statusCard, modeAction, openChat, chipsScroll, composer)) view.visibility = GONE
+            head.visibility = VISIBLE
+        }
     }
 
     private fun text(size: Float) = TextView(context).apply {

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b48_tap">Tap on the page</string>
+    <string name="b48_drag">Drag on the page</string>
+    <string name="b48_scroll_at">Scroll part of the page</string>
+    <string name="b48_press_key">Press %1$s</string>
+    <string name="b48_press_unknown_key">Press key</string>
+    <string name="b48_type_focused">Type in the focused field</string>
+    <string name="b48_wait">Wait</string>
+    <string name="b48_point_preview">Point preview</string>
+    <string name="b48_point_preview_unavailable">Point preview unavailable</string>
+</resources>

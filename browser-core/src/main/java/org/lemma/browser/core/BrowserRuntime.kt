@@ -9,6 +9,12 @@ import android.os.Build
 import android.os.Looper
 import android.os.Process
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.FileVisitResult
+import java.nio.file.attribute.BasicFileAttributes
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -19,10 +25,43 @@ import org.mozilla.geckoview.GeckoSessionSettings
 internal object BrowserRuntime {
     const val PRIVATE_PROCESS = ForegroundProcessRole.PRIVATE_SUFFIX
     private var runtime: GeckoRuntime? = null
+    private var privateStorage: File? = null
+
+    /** Once per dedicated process, before any tab (including a native blank tab) is admitted. */
+    fun preparePrivateProcess(context: Context): File {
+        requireProfileHost(context, BrowserProfile.Private)
+        return privateStorage ?: resetPrivateProfileStorage(context.noBackupFilesDir).also { privateStorage = it }
+    }
+
+    /** The entire Strict Gecko profile belongs to the dead process, not to Personal or Lookup. */
+    fun resetPrivateProfileStorage(noBackupFilesDir: File): File {
+        val storage = File(noBackupFilesDir, "lemma-b6-foreground-private")
+        try {
+            val path = storage.toPath()
+            if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+                // Never follow a link out of the dedicated profile while sweeping old data.
+                Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        Files.delete(file)
+                        return FileVisitResult.CONTINUE
+                    }
+                    override fun postVisitDirectory(dir: Path, exc: java.io.IOException?): FileVisitResult {
+                        if (exc != null) throw exc
+                        Files.delete(dir)
+                        return FileVisitResult.CONTINUE
+                    }
+                })
+            }
+            Files.createDirectory(path)
+        } catch (failure: java.io.IOException) {
+            throw IllegalStateException("Could not reset the Strict private Gecko profile", failure)
+        }
+        return storage
+    }
 
     fun engine(context: Context, profile: BrowserProfile): GeckoRuntime {
         requireProfileHost(context, profile)
-        val privatePage = profile === BrowserProfile.Private
+        val privatePage = profile.isStrictPrivate
         val engine = runtime ?: create(context.applicationContext, privatePage).also { runtime = it }
         if (privatePage) {
             val settings = engine.settings
@@ -45,7 +84,7 @@ internal object BrowserRuntime {
                 .useTrackingProtection(profile.isPrivate)
                 .build(),
         ).apply {
-            if (profile === BrowserProfile.Private && isDebuggable(context)) {
+            if (profile.isStrictPrivate && isDebuggable(context)) {
                 // Gecko enables its content-blocking log module through this delegate.
                 contentBlockingDelegate = object : ContentBlocking.Delegate {}
             }
@@ -54,13 +93,19 @@ internal object BrowserRuntime {
 
     fun requireProfileHost(context: Context, profile: BrowserProfile) {
         requireUiThread()
-        when (profile) {
-            BrowserProfile.Private -> check(isPrivateProcess(context)) {
+        when {
+            profile.isStrictPrivate -> check(isPrivateProcess(context)) {
                 "Strict private browsing requires the dedicated host. Use StrictPrivateEntry.openPrivate to launch it."
             }
-            BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
+            profile === BrowserProfile.Personal -> check(isPersonalProcess(context)) { "Personal browsing requires the foreground host" }
             else -> error("Expected a foreground profile")
         }
+    }
+
+    fun clearPrivateRoot(context: Context, profile: BrowserProfile) {
+        requireProfileHost(context, profile)
+        check(profile.isStrictPrivate && profile !== BrowserProfile.Private)
+        runtime?.storageController?.clearDataForSessionContext(profile.id)
     }
 
     fun isPrivateProcess(context: Context): Boolean = processRole(context) == ForegroundProcessRole.STRICT_PRIVATE
@@ -137,8 +182,7 @@ internal object BrowserRuntime {
                 .consoleOutput(false)
                 .aboutConfigEnabled(false)
             if (privatePage) {
-                val storage = File(context.noBackupFilesDir, "lemma-b6-foreground-private")
-                check(storage.isDirectory || storage.mkdir()) { "Could not create the Strict private Gecko profile" }
+                val storage = preparePrivateProcess(context)
                 builder.arguments(arrayOf("-profile", storage.absolutePath)).isolatedProcessEnabled(true)
             }
             return GeckoRuntime.create(context, builder.build()).also { it.notifyTelemetryPrefChanged(false) }

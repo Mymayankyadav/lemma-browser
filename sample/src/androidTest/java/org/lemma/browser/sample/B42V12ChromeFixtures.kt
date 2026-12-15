@@ -380,8 +380,12 @@ object B42V12ChromeFixtures {
         val row = activity.findViewById<View>(R.id.browser_v12_close).parent as ViewGroup
         assertTrue(row.isShown)
         near("Browser row height", 52, row.height, activity)
-        assertEquals(listOf(R.id.browser_v12_close, R.id.browser_omnibox_pill, R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu),
-            (0 until row.childCount).map { row.getChildAt(it).id })
+        val flag = BrowserChromePreferences(activity).privateByDefault
+        val expected = listOf(R.id.browser_v12_close, R.id.browser_omnibox_pill) +
+            (if (flag) listOf(R.id.b49_profile_switch) else emptyList()) +
+            listOf(R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu)
+        assertEquals(expected, (0 until row.childCount).map { row.getChildAt(it).id })
+        if (!flag) assertTrue("B49 profile switch defaults off", activity.findViewById<View>(R.id.b49_profile_switch) == null)
         val pill = activity.findViewById<View>(R.id.browser_omnibox_pill)
         near("Omnibox height", 48, pill.height, activity)
         for (id in listOf(R.id.browser_site_chip, R.id.browser_omnibox)) {
@@ -389,7 +393,10 @@ object B42V12ChromeFixtures {
             assertTrue(control.parent === pill)
             target(control)
         }
-        listOf(R.id.browser_v12_close, R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu).forEach { target(activity.findViewById(it)) }
+        (listOf(R.id.browser_v12_close) + (if (flag) listOf(R.id.b49_profile_switch) else emptyList()) +
+            listOf(R.id.browser_ask, R.id.browser_tabs, R.id.browser_menu)).forEach { target(activity.findViewById(it)) }
+        if (flag) assertEquals("Personal, switch to Private",
+            activity.findViewById<View>(R.id.b49_profile_switch).contentDescription.toString())
         return row
     }
 

@@ -1057,3 +1057,147 @@ test('the held request sees fields added by the browser formdata event', { timeo
   await Promise.all([didLoad, released]);
   assert.deepEqual(browser.requests.filter(path => path.startsWith('/submitted')), ['/submitted?query=fiction&sort=price']);
 });
+
+test('point hit describes a shadow control and a same-origin frame without arming a ticket', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><div id="host" style="position:fixed;left:20px;top:20px"></div>
+      <iframe src="/point-frame" style="position:fixed;left:20px;top:120px;width:200px;height:80px;border:0"></iframe>
+      <label for="secret" style="position:fixed;left:250px;top:20px;width:120px;height:50px">Secret control</label>
+      <input id="secret" type="password" value="PointFixtureSecret" hidden>
+      <script>
+        const shadow = document.querySelector('#host').attachShadow({mode:'open'});
+        shadow.innerHTML = '<button style="width:160px;height:60px"><span>Shadow control</span></button>';
+      </script>`,
+    '/point-frame': '<!doctype html><style>body{margin:0}</style><button style="width:180px;height:60px">Frame control</button>',
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  assert.ok(page);
+  const hit = (x, y) => browser.evaluate(
+    `lemmaPageInput.handle('input-point-hit', ${JSON.stringify({x, y})})`, true,
+  );
+  const shadow = await hit(100, 50);
+  assert.equal(shadow.resolved, true);
+  assert.equal(shadow.role, 'button');
+  assert.equal(shadow.name, 'Shadow control');
+  assert.equal(shadow.eligible, false);
+  assert.equal(shadow.ticket, undefined);
+  const framed = await hit(100, 150);
+  assert.equal(framed.resolved, true);
+  assert.equal(framed.role, 'button');
+  assert.equal(framed.name, 'Frame control');
+  assert.equal(framed.frameOrigin, await browser.evaluate('location.origin'));
+  assert.equal(framed.eligible, false);
+  const secret = await hit(300, 40);
+  assert.equal(secret.sensitive, true);
+  assert.equal(secret.eligible, false);
+  assert.doesNotMatch(JSON.stringify(secret), /PointFixtureSecret/);
+  assert.equal(await hit(-1, 50), null);
+});
+
+test('point hit with nothing under the point returns no authorized target', () => {
+  const input = runInNewContext(scripts.at(-1) + '\nlemmaPageInput;', {
+    document: { elementFromPoint: () => null },
+    lemmaPageMap: { viewport: () => ({ left: 0, top: 0, width: 100, height: 100 }), redactionSecrets: () => [] },
+  });
+  const result = input.handle('input-point-hit', { x: 20, y: 20 });
+  assert.equal(result.resolved, false);
+  assert.equal(result.eligible, false);
+  assert.equal(result.ticket, undefined);
+});
+
+test('B48 focused read binds only the live public editor and never returns a secret', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><input id="shelf" aria-label="Shelf search">
+      <input id="other" aria-label="Other search">
+      <input id="secret" type="password" value="PrivateFixtureCanary">`,
+  }, scripts);
+  await browser.load('/');
+  const call = options => browser.evaluate(
+    `lemmaPageInput.handle('input-focused', ${JSON.stringify(options)})`, true);
+  const map = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  const ref = map.elements.find(entry => entry.name === 'Shelf search').ref;
+  const options = { action: 'type', text: 'Books', snapshot: map.id, ref };
+  await browser.evaluate("document.querySelector('#shelf').focus()");
+  const publicTarget = await call(options);
+  assert.equal(publicTarget.eligible, true);
+  assert.equal(publicTarget.ref, ref);
+  assert.equal(publicTarget.snapshot, map.id);
+  assert.equal(publicTarget.plainEditor, true);
+  await browser.evaluate("document.querySelector('#other').focus()");
+  const different = await call(options);
+  assert.equal(different.ref, null);
+  assert.equal(different.snapshot, null);
+  await browser.evaluate("document.querySelector('#secret').focus()");
+  const secret = await call(options);
+  assert.deepEqual(secret, { code: 'secure_field', sensitive: true });
+  assert.ok(!JSON.stringify(secret).includes('PrivateFixtureCanary'));
+  await browser.evaluate("document.activeElement.blur()");
+  assert.deepEqual(await call(options), { code: 'not_focused' });
+});
+
+test('B48 a mapped inline custom click uses the ordinary button classifier and input proof', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.custom{display:block;width:180px;height:36px}</style>
+      <div id="custom" class="custom" onclick="window.customClicks++" aria-label="Read catalogue">Read catalogue</div>
+      <button type="button" aria-label="Read catalogue">Read catalogue</button>
+      <script>window.customClicks = 0</script>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const custom = page.elements.find(entry => entry.role === 'clickable');
+  const native = page.elements.find(entry => entry.role === 'button');
+  assert.ok(custom);
+  assert.ok(native);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  const prepare = target => call('input-prepare', { action: 'click', snapshot: page.id, ref: target.ref });
+  const ordinary = await prepare(native);
+  const prepared = await prepare(custom);
+  assert.equal(prepared.eligible, true);
+  for (const key of ['role', 'type', 'name', 'sensitive', 'eligible', 'destination', 'form', 'downloadTarget']) {
+    assert.deepEqual(prepared[key], ordinary[key], key);
+  }
+  const ticket = { ticket: prepared.ticket };
+  const proof = await call('input-validate', ticket);
+  assert.ok(proof);
+  assert.ok(await call('input-hit', ticket));
+  const [left, top, right, bottom] = proof.rect;
+  const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  assert.equal(await browser.evaluate('customClicks'), 1);
+  assert.deepEqual(await call('input-effect', ticket), { effective: true });
+
+  const stale = await prepare(custom);
+  await browser.evaluate("document.querySelector('#custom').removeAttribute('onclick')");
+  assert.equal(await call('input-validate', { ticket: stale.ticket }), null);
+});
+
+test('B48 custom targets with ambiguous activation or redacted names remain ineligible', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.custom{display:block;width:180px;height:36px}</style>
+      <input type="password" value="FixturePrivateValue" hidden>
+      <div class="custom" onclick="void 0" aria-label="Open FixturePrivateValue">Open</div>
+      <label class="custom" for="password" aria-label="Credential label">Credential label</label>
+      <input id="password" type="password">
+      <form><div class="custom" onclick="void 0" aria-label="Form action">Form action</div></form>
+      <div class="custom" onclick="void 0" aria-label="Outer action">
+        <button type="button">Nested control</button>
+      </div>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  assert.doesNotMatch(JSON.stringify(page), /FixturePrivateValue/);
+  for (const name of ['Open ••••', 'Credential label', 'Form action', 'Outer action']) {
+    const target = page.elements.find(entry => entry.role === 'clickable' && entry.name === name);
+    assert.ok(target, name);
+    const options = { action: 'click', snapshot: page.id, ref: target.ref };
+    const prepared = await browser.evaluate(`lemmaPageInput.handle('input-prepare', ${JSON.stringify(options)})`, true);
+    assert.ok(prepared, name);
+    assert.equal(prepared.eligible, false, name);
+    if (name === 'Credential label') assert.equal(prepared.sensitive, true);
+    assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-validate', {ticket:${prepared.ticket}})`, true), null);
+  }
+});

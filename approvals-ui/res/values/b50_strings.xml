@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b50_drive_group">Drive tabs</string>
+    <string name="b50_paused_inspect">Paused · Select a tab to inspect it</string>
+    <string name="b50_new_private">New Private tab · Signed out · No browser memory</string>
+    <string name="b50_switch_cancel">Switching tabs cancels pending input on the old page.</string>
+    <string name="b50_activity">Drive activity</string>
+    <string name="b50_resume_tab">Resume tab %1$s</string>
+    <string name="b50_opened_by">Opened by tab %1$s</string>
+    <string name="b50_same_temporary">Same temporary session</string>
+    <string name="b50_same_regular">Same regular profile</string>
+    <string name="b50_close_return">Close and return to tab %1$s</string>
+    <string name="b50_end_drive">End Drive</string>
+    <string name="b50_end_disclosure">When you close these tabs: Private pages disappear from Lemma. Pending Private requests are cancelled. Your Personal application stays open.</string>
+    <string name="b50_close_private">Close %1$d Private tabs</string>
+    <string name="b50_open_task_chat">Open task chat</string>
+    <string name="b50_no_browser_access">No browser access is active.</string>
+    <string name="b50_mode_private">Private</string>
+    <string name="b50_mode_personal">Personal</string>
+    <string name="b50_drive_paused">Drive paused</string>
+</resources>

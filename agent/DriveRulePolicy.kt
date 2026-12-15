@@ -103,13 +103,15 @@ class DriveRulePolicy private constructor(
         val veto = classified?.takeIf {
             it.permanentlyBlocked || it.requiresPasskey || it == ActionClass.SIGN_IN || it == ActionClass.UPLOAD
         }
+        // B48: every step kind is named here. A point step on an element is classified, site-listed, approved
+        // and request-gated as the ref step on that element would be (CLICK); it never falls to NAVIGATE.
         val action = veto ?: when (context.step.kind) {
-            StepKind.TYPE, StepKind.SELECT, StepKind.CHECK -> ActionClass.FIELD_EDIT
+            StepKind.TYPE, StepKind.SELECT, StepKind.CHECK, StepKind.TYPE_FOCUSED -> ActionClass.FIELD_EDIT
             StepKind.DOWNLOAD -> if (target?.downloadTarget == true && classified == ActionClass.DOWNLOAD) {
                 ActionClass.DOWNLOAD
             } else return StepPermission.Block
-            StepKind.SCROLL, StepKind.READ_MAP -> ActionClass.READ
-            StepKind.CLICK -> {
+            StepKind.SCROLL, StepKind.READ_MAP, StepKind.POINT_SCROLL, StepKind.WAIT -> ActionClass.READ
+            StepKind.CLICK, StepKind.POINT_TAP -> {
                 if (target == null || classified == null) return StepPermission.Block
                 when {
                     !target.previewComplete -> return StepPermission.Block
@@ -118,10 +120,29 @@ class DriveRulePolicy private constructor(
                     else -> classified
                 }
             }
+            // A drag moves something already on the page. It cannot submit or navigate, so it is a field edit on
+            // a range or checkbox-like control and a read otherwise.
+            StepKind.POINT_DRAG -> {
+                if (target == null || classified == null || !target.previewComplete) return StepPermission.Block
+                if (classified == ActionClass.FIELD_EDIT) ActionClass.FIELD_EDIT else ActionClass.READ
+            }
+            // A key acts on the verified recipient. Enter in a form is that form's submit; Enter on a link is a
+            // navigation; anything else is a read-class UI action. No recipient, no key.
+            StepKind.KEY -> {
+                if (target == null || classified == null || !target.previewComplete) return StepPermission.Block
+                val key = (context.step as? DriveStep.Key)?.key
+                when {
+                    target.formMethod != null && (key == DriveKey.ENTER ||
+                        key == DriveKey.SPACE && target.role.equals("button", ignoreCase = true)) -> ActionClass.FORM_SUBMIT
+                    target.destination != null && key == DriveKey.ENTER && classified == ActionClass.READ -> ActionClass.NAVIGATE
+                    classified == ActionClass.FIELD_EDIT && key == DriveKey.SPACE -> ActionClass.FIELD_EDIT
+                    else -> ActionClass.READ
+                }
+            }
             else -> ActionClass.NAVIGATE
         }
         val manualOrder = action == ActionClass.ORDER &&
-            (!passkeyEnabled || approvalMetadata == null || context.step !is DriveStep.Click)
+            (!passkeyEnabled || approvalMetadata == null || context.step.clickTargetRef(target) == null)
         if (manualOrder || action in setOf(ActionClass.PAYMENT, ActionClass.SENSITIVE_INPUT, ActionClass.SIGN_IN)) {
             return StepPermission.YourTurn(
                 when (action) {
@@ -149,7 +170,11 @@ class DriveRulePolicy private constructor(
             expectedScriptWrite(context) ?: return StepPermission.Block
         } else null
         val destination = (expected?.uri ?: context.destination)?.let { it.httpsDriveOrigin() ?: return StepPermission.Block }
-        val permissions = listOfNotNull(source, destination).distinct().associateWith { evaluateOrigin(it, action) }
+        // B48 Part E: a target in a cross-origin frame is also judged by the frame's own origin.
+        val frame = target?.frameOrigin?.let { origin -> Origin.parse(origin) ?: return StepPermission.Block }
+        // A held request exists only for the top document's own form; a frame's submit is not supported yet.
+        if (frame != null && awaitRequest) return StepPermission.Block
+        val permissions = listOfNotNull(source, frame, destination).distinct().associateWith { evaluateOrigin(it, action) }
         if (permissions.values.any { it == StepPermission.Block }) return StepPermission.Block
         val asks = permissions.mapNotNull { (origin, permission) ->
             (permission as? StepPermission.Ask)?.let { origin to it }
@@ -162,12 +187,14 @@ class DriveRulePolicy private constructor(
 
     private fun evaluatePasskey(context: StepContext, source: Origin, action: ActionClass): StepPermission {
         val sourceRules = rulesFor(source, action) ?: return StepPermission.Block
-        val click = context.step as? DriveStep.Click ?: return StepPermission.Block
         val target = context.target ?: return StepPermission.Block
+        // A tap at a point that resolved to an element takes the passkey approval of the ref click on it; one that
+        // resolved to nothing has no ref and stays refused.
+        val clickRef = context.step.clickTargetRef(target) ?: return StepPermission.Block
         val stepId = context.approvalStepId ?: return StepPermission.Block
         val binder = context.approvalRequestBinder ?: return StepPermission.Block
         val visibleSource = context.page.screenedDriveOrigin() ?: return StepPermission.Block
-        if (target.sensitive || !target.previewComplete || target.ref != click.target ||
+        if (target.sensitive || !target.previewComplete || target.ref != clickRef ||
             context.displaySourceOrigin != visibleSource
         ) return StepPermission.Block
 
@@ -196,7 +223,7 @@ class DriveRulePolicy private constructor(
             endpoint
         }
         val summary = try {
-            ApprovalSummary(sourceRules.request.sessionId, stepId, context.tabId, source, click.target,
+            ApprovalSummary(sourceRules.request.sessionId, stepId, context.tabId, source, clickRef,
                 metadata.details, commitment)
         } catch (_: IllegalArgumentException) {
             return StepPermission.Block
