@@ -93,12 +93,21 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                         assertTrue("Reader must leave 48dp of address", measured.width() >=
                             (48 * resourcesDensity(activity)).roundToInt())
                     }
-                    assertTrue(PersonalTabsFixture.findControl(test, "Unsaved draft", 15_000, EditText::class.java) { node ->
-                        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep this draft")
+                    // Gecko exposes an empty HTML input's accessible label as its hint.
+                    // Require the exact labelled editor, never its neighbouring static text.
+                    assertTrue("The Unsaved draft editor must accept input",
+                        PersonalTabsFixture.findMatchingControl(test, 15_000, EditText::class.java) { node ->
+                            val labelled = listOf(node.hintText, node.text, node.contentDescription)
+                                .any { it?.toString() == "Unsaved draft" }
+                            node.isEditable && labelled &&
+                                node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                                    putString(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep this draft")
+                                })
                         })
-                    })
-                    assertTrue(control(test, "Keep this draft", false))
+                    assertTrue("The draft value must appear in the page", control(test, "Keep this draft", false))
+                    await("The actual page receives a trusted input event") {
+                        onMain(test) { activity.title.toString() == "B49 edited form" }
+                    }
                     // Close the keyboard, not the page, before tapping the mode button.
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                         onMain(test) { root.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true }) {
@@ -173,6 +182,11 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                             </article>
                             <script>
                               const draft = document.getElementById('draft');
+                              draft.addEventListener('input', event => {
+                                if (event.isTrusted && draft.value === 'Keep this draft') {
+                                  document.title = 'B49 edited form';
+                                }
+                              });
                               addEventListener('beforeunload', event => {
                                 if (draft.value) { event.preventDefault(); event.returnValue = ''; }
                               });
