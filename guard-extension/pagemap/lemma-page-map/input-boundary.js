@@ -34,7 +34,7 @@
         if (!active.checkEdit) return;
         allowed = active.checkEdit(event, path, owner);
       } else {
-        allowed = event.type !== 'contextmenu' && active.check(path, owner, event.type);
+        allowed = event.type !== 'contextmenu' && active.check(path, owner, event.type, event);
       }
     } catch { /* Deny when the live hit cannot be verified. */ }
     if (allowed) return;

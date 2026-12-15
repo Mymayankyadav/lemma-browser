@@ -1248,6 +1248,7 @@ class GeckoDriveBrowser(
         fun current() = elementOperation === operation && before() && tab.mapper.documentEpoch == documentEpoch
         fun elapsed() = SystemClock.uptimeMillis() - validationStarted
         fun refuse(reason: String): Boolean {
+            android.util.Log.w("B48", "Native input refused: $reason")
             tab.mapper.onProofResult?.invoke("input-dispatch", "$reason/${elapsed()}ms")
             return false
         }
@@ -1284,7 +1285,7 @@ class GeckoDriveBrowser(
         }.thenCompose { ready ->
             if (ready && gestureCurrent(traceRefusal = true)) tab.mapper.input("validate", args) else done(JSONObject())
         }.thenCompose { response ->
-            val proof = response.optJSONObject("data") ?: return@thenCompose done(false)
+            val proof = response.optJSONObject("data") ?: return@thenCompose done(refuse("no-validation-proof"))
             if (!gestureCurrent(traceRefusal = true)) return@thenCompose done(false)
             val bounds = toSurface(tab, proof) ?: return@thenCompose done(refuse("surface-unavailable"))
             // A point step taps where it was aimed, which must be inside the element the page resolved there.
@@ -1340,7 +1341,8 @@ class GeckoDriveBrowser(
                     val moveY = (step.dy / plan.scale).coerceIn(-view.height.toFloat(), view.height.toFloat())
                     // The finger travels opposite to the content: scrolling down by dy swipes up by dy.
                     val end = PointF((point.x - move).coerceIn(1f, view.width - 1f), (point.y - moveY).coerceIn(1f, view.height - 1f))
-                    swipe(point, end, 300L, ::current, trace)
+                    swipe(point, end, 300L, ::current, trace,
+                        PointInput.ViewPoint(step.dx / plan.scale, step.dy / plan.scale))
                 }
                 else -> checkRelease().thenCompose { checked ->
                     if (!checked || !gestureCurrent(traceRefusal = true)) done(false)
@@ -1436,7 +1438,10 @@ class GeckoDriveBrowser(
                 if (!proof.consume(echo?.opt("ticket"), echo?.opt("nonce"), tab.mapper.documentEpoch)) {
                     throw SensitiveEditorRefusal()
                 }
-                if (!ready || !canCommit() || !hasPlainNativeEditor()) return@dispatch done(false)
+                if (!ready || !canCommit() || !hasPlainNativeEditor()) {
+                    android.util.Log.w("B48", "Native editor not ready for dispatch")
+                    return@dispatch done(false)
+                }
                 // The one-use proof is checked again inside Gecko's synchronous
                 // editor transaction, including after page beforeinput handlers.
                 tab.mapper.input("commit", JSONObject().put("ticket", ticket).put("nonce", proof.nonce).put("text", text))
@@ -1520,6 +1525,7 @@ class GeckoDriveBrowser(
     /** A native touch drag: down, [PointInput.dragPath] moves spread over [durationMs], then up (or cancel). */
     private fun swipe(
         from: PointF, to: PointF, durationMs: Long, authorized: () -> Boolean, trace: (String) -> Unit,
+        scroll: PointInput.ViewPoint? = null,
     ): CompletableFuture<Boolean> {
         val result = CompletableFuture<Boolean>()
         if (view.session == null) {
@@ -1540,7 +1546,10 @@ class GeckoDriveBrowser(
             trace("down-not-delivered")
             return done(false)
         }
-        val path = PointInput.dragPath(PointInput.ViewPoint(from.x, from.y), PointInput.ViewPoint(to.x, to.y))
+        val start = PointInput.ViewPoint(from.x, from.y)
+        val end = PointInput.ViewPoint(to.x, to.y)
+        val path = if (scroll == null) PointInput.dragPath(start, end)
+            else PointInput.scrollPath(start, end, scroll.x, scroll.y)
         val interval = (durationMs / path.size).coerceAtLeast(1L)
         var index = 0
         fun release(allowed: Boolean) {
@@ -1581,7 +1590,9 @@ class GeckoDriveBrowser(
                 result.completeExceptionally(failure)
                 return
             }
-            if (!moved) release(false) else scheduler.after(interval) { move() }
+            if (!moved) release(false)
+            else if (index == path.size) release(authorized())
+            else scheduler.after(interval) { move() }
         }
         scheduler.after(interval) { move() }
         return result

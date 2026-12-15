@@ -270,7 +270,7 @@ const lemmaPageInput = (() => {
     }
     active.documents = docs;
     active.stopWatchingDocuments = stopWatchingDocuments;
-    const clearBoundary = document.lemmaInputBoundary.arm((path, doc, eventType) => {
+    const clearBoundary = document.lemmaInputBoundary.arm((path, doc, eventType, event) => {
       if (active.gestureRevoked || doc !== owner) return false;
       const item = map.currentTarget(active.options.ref, active.options.snapshot);
       if (item?.node !== active.item.node) return false;
@@ -295,6 +295,13 @@ const lemmaPageInput = (() => {
           if (!embeddedCaptureReady(active) || !fresh?.description.eligible || fresh.proof !== active.proof) return false;
         }
       }
+      // A closed root hides even a trusted event's original node from
+      // composedPath() at Window. Only the native actor can attest that the
+      // exact prepared button received this event. A host hit is insufficient.
+      const root = item.node.getRootNode();
+      if (root.mode === 'closed' && path[0] === root.host && !path.includes(item.node)) {
+        return event?.isTrusted === true && active.closedEvent === event && item.node.localName === 'button';
+      }
       for (const member of path) {
         if (member === item.node) return true;
         // B48: a drag may end on the node its release was proved against (the drop target), never on another.
@@ -318,6 +325,7 @@ const lemmaPageInput = (() => {
       clearTimeout(deadline);
       try { active.releaseNativeFence?.(); } catch { /* The chrome window may have retired. */ }
       active.releaseNativeFence = null;
+      active.closedEvent = null;
       clearBoundary();
       restoreFrames();
       if (active.lease) {
@@ -332,9 +340,11 @@ const lemmaPageInput = (() => {
     const arm = Object.getOwnPropertyDescriptor(globalThis, 'lemmaNativeInputFence')?.value;
     if (typeof arm !== 'function' || !active.documents) return false;
     active.releaseNativeFence?.();
-    active.releaseNativeFence = arm([...active.item.frames, active.item.node], active.documents, eventType =>
-      preparation === active && !active.gestureRevoked && embeddedCaptureReady(active) &&
-        (!RELEASE_EVENTS.includes(eventType) || active.pointer !== null), () => revokeGesture(active));
+    active.releaseNativeFence = arm([...active.item.frames, active.item.node], active.documents, (eventType, exactEvent) => {
+      active.closedEvent = exactEvent;
+      return preparation === active && !active.gestureRevoked && embeddedCaptureReady(active) &&
+        (!RELEASE_EVENTS.includes(eventType) || active.pointer !== null);
+    }, () => revokeGesture(active));
     return typeof active.releaseNativeFence === 'function';
   }
 
@@ -402,25 +412,32 @@ const lemmaPageInput = (() => {
     }
   }
 
+  function deepestHit(root, x, y) {
+    let node = root.elementFromPoint(x, y);
+    for (let depth = 0; node && depth < 64; depth++) {
+      const shadow = pagePrivacy.shadowTree?.(node) ?? node.shadowRoot;
+      if (!shadow) return node;
+      if (typeof shadow.elementFromPoint !== 'function') return null;
+      const next = shadow.elementFromPoint(x, y);
+      if (next === node) return node;
+      node = next;
+    }
+    return null;
+  }
+
   function validHit(item, rect, view) {
     let x = (rect[0] + rect[2]) / 2 + view.left;
     let y = (rect[1] + rect[3]) / 2 + view.top;
     let root = document;
     for (const frame of item.frames) {
-      let hit = root.elementFromPoint(x, y);
-      while (hit?.shadowRoot?.elementFromPoint(x, y) && hit.shadowRoot.elementFromPoint(x, y) !== hit) {
-        hit = hit.shadowRoot.elementFromPoint(x, y);
-      }
+      const hit = deepestHit(root, x, y);
       if (hit !== frame || !frame.contentDocument) return false;
       const bounds = frame.getBoundingClientRect();
       x = (x - bounds.left) * frame.offsetWidth / bounds.width - frame.clientLeft;
       y = (y - bounds.top) * frame.offsetHeight / bounds.height - frame.clientTop;
       root = frame.contentDocument;
     }
-    let hit = root.elementFromPoint(x, y);
-    while (hit?.shadowRoot?.elementFromPoint(x, y) && hit.shadowRoot.elementFromPoint(x, y) !== hit) {
-      hit = hit.shadowRoot.elementFromPoint(x, y);
-    }
+    const hit = deepestHit(root, x, y);
     for (let node = hit; node; node = map.parentOf(node)) {
       if (node === item.node) return true;
     }
@@ -608,16 +625,18 @@ const lemmaPageInput = (() => {
     active.beforeInput = null;
     active.effect = false;
     const doc = pagePrivacy.ownerDocument(node);
+    // Observe inside closed roots so composedPath() proves the real target.
+    const pointerRoot = node.getRootNode().mode === 'closed' ? node.getRootNode() : doc;
     const listen = { capture: true, signal: signals.signal };
-    doc.addEventListener('pointerdown', event => {
+    pointerRoot.addEventListener('pointerdown', event => {
       if (event.isTrusted && event.composedPath().includes(node)) active.pointer = event.pointerId;
     }, listen);
-    doc.addEventListener('pointerup', event => {
+    pointerRoot.addEventListener('pointerup', event => {
       if (event.isTrusted && active.pointer === event.pointerId && event.composedPath().includes(node)) {
         active.releasedAt = performance.now();
       }
     }, listen);
-    doc.addEventListener('pointercancel', event => {
+    pointerRoot.addEventListener('pointercancel', event => {
       if (event.isTrusted && active.pointer === event.pointerId) {
         active.pointer = null;
         active.releasedAt = null;
@@ -625,7 +644,7 @@ const lemmaPageInput = (() => {
     }, listen);
     const eventType = { click: 'click', download: 'click', select: 'change', check: 'change' }[active.options.action];
     // Native change bubbles inside a shadow tree without crossing its root.
-    const effectRoot = eventType === 'change' ? node.getRootNode() : doc;
+    const effectRoot = eventType === 'change' ? node.getRootNode() : pointerRoot;
     if (eventType) effectRoot.addEventListener(eventType, event => {
       if (active.pointer === null || !event.isTrusted) return;
       const path = event.composedPath();
@@ -636,7 +655,7 @@ const lemmaPageInput = (() => {
       }
       active.effect = true;
     }, listen);
-    doc.addEventListener('click', event => {
+    pointerRoot.addEventListener('click', event => {
       if (active.options.action !== 'type' && event.isTrusted && event.composedPath().includes(node)) {
         queueMicrotask(() => active.disarm?.());
       }
@@ -1179,6 +1198,12 @@ const lemmaPageInput = (() => {
         screenTypeText: active.options.action === 'type', currentSecrets: secrets,
       });
       return fresh?.description.eligible === true && fresh.proof === active.proof;
+    }
+    // An ordinary click may dismiss its own dialog synchronously. Only the
+    // ticket's already observed trusted release and click can prove delivery
+    // after removal. No new input or authorization uses a disconnected node.
+    if (operation === 'input-effect' && active.options.action === 'click' && !node.isConnected) {
+      return { effective: !active.gestureRevoked && active.effect === true && Number.isFinite(active.releasedAt) };
     }
     if (current?.node !== node && !['input-prove', 'input-commit'].includes(operation)) {
       return operation === 'input-editor' && active.sensitivityRefused ? 'sensitive' : null;

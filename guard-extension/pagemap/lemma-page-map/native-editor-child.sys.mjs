@@ -75,8 +75,13 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
         const filter = event => {
           if (!event.isTrusted) return;
           try {
+            // A closed tree retargets composedPath() outside the tree. Attest
+            // only this exact trusted event for the armed button, never its
+            // host, a different descendant, or another frame's document.
+            const exact = event.originalTarget === path.node && path.node.localName === 'button' &&
+              path.node.getRootNode().mode === 'closed';
             if (event.type !== 'contextmenu' && event.originalTarget?.ownerDocument === path.owner &&
-                usable(event.type) === true && live()) return;
+                usable(event.type, exact ? event : null) === true && live()) return;
           } catch { /* A changed route cannot receive native input. */ }
           event.preventDefault();
           event.stopImmediatePropagation();

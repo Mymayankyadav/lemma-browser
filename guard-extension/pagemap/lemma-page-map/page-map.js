@@ -123,8 +123,14 @@ const lemmaPageMap = (() => {
       const assigned = element.assignedNodes({ flatten: true });
       if (assigned.length) return assigned;
     }
-    // Privileged shadow discovery provides the same redaction proof for closed author roots.
-    return (pagePrivacy.shadowTree(element) ?? element).childNodes;
+    // Pixel and credential scans always see the complete shadow tree. Public
+    // maps must not disclose even the presence or metadata of a closed editor.
+    const shadow = pagePrivacy.shadowTree(element);
+    if (!pixels && shadow && !element.shadowRoot) {
+      if (!element.localName.includes('-') ||
+          shadow.querySelector('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"]')) return [];
+    }
+    return (shadow ?? element).childNodes;
   }
 
   function scan(root, frames, limit = MAX_INSPECTED, pixels = false, discoverClickables = false) {
@@ -336,12 +342,20 @@ const lemmaPageMap = (() => {
     if (node.hasAttribute('onclick') || node.hasAttribute('tabindex') && node.tabIndex >= 0 ||
         // A label that wraps its own input adds nothing: the input is mapped as itself.
         node.localName === 'label' && node.control?.localName === 'input' && !node.contains(node.control)) return true;
-    if (nativeListener(node)) return true;
     // A descendant can inherit a pointer cursor without having its own action.
     // An inline declaration is direct evidence even when the parent is also a pointer.
     const parent = parentOf(node);
-    return win.getComputedStyle(node).cursor === 'pointer' &&
-      (!parent || win.getComputedStyle(parent).cursor !== 'pointer' || node.style.cursor === 'pointer');
+    if (win.getComputedStyle(node).cursor === 'pointer' &&
+        (!parent || win.getComputedStyle(parent).cursor !== 'pointer' || node.style.cursor === 'pointer')) return true;
+    if (!nativeListener(node)) return false;
+    // A delegated event listener on a group is not a separate control.
+    // Preserve direct evidence on the group (handled above), and do not
+    // consume the names of its independently actionable children.
+    for (const child of node.children) {
+      if (child.hasAttribute('onclick') || child.hasAttribute('tabindex') && child.tabIndex >= 0 ||
+          win.getComputedStyle(child).cursor === 'pointer' && win.getComputedStyle(node).cursor !== 'pointer') return false;
+    }
+    return true;
   }
 
   function outerClickables(nodes, secrets, runs) {
@@ -1813,6 +1827,22 @@ const lemmaPageMap = (() => {
         }
       }
     }
+    // A heading can repeat an editor's accessible name verbatim. Keep both
+    // entries, but place the unique actionable match first within its band.
+    // Never substitute one ref for another when handling an input operation.
+    if (!semanticOnly && !companion) {
+      for (const heading of map.elements.filter(entry => entry.role === 'heading' && entry.name)) {
+        const matches = map.elements.filter(entry => ['textbox', 'searchbox'].includes(entry.role) &&
+          entry.name === heading.name && entry.where === heading.where && !entry.states?.disabled);
+        if (matches.length !== 1) continue;
+        const start = map.elements.indexOf(heading);
+        const end = map.elements.indexOf(matches[0]);
+        if (start < end) {
+          map.elements.splice(start, 1);
+          map.elements.splice(end, 0, heading);
+        }
+      }
+    }
     // B48 Part E: stitch each cross-origin frame's elements where its iframe is, with refs from this
     // document's one counter, offset rects, and the origin the browser reported for that frame. A frame that
     // did not answer in time, or whose embedding cannot be proved, stays a placeholder with no children.
@@ -1869,7 +1899,7 @@ const lemmaPageMap = (() => {
     const baseline = snapshots.get(sinceLast);
     snapshots.set(map.id, { scope, semanticOnly, element: map.element, serialized, targets, frameRoutes,
       root: document.documentElement, url: location.href, historyRevision, liveRevision });
-    if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
+    trimReadSnapshots();
     if (baseline?.scope === scope && baseline.element === map.element && baseline.semanticOnly === semanticOnly) {
       const delta = {
         ...map, sinceLast,
@@ -2571,7 +2601,7 @@ const lemmaPageMap = (() => {
     }
     const id = documentId + ':' + (++sequence);
     snapshots.set(id, { root, url: address, historyRevision, liveRevision, targets: new Map() });
-    if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
+    trimReadSnapshots();
     return { id, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, secrets)), media };
   }
 
@@ -2619,6 +2649,13 @@ const lemmaPageMap = (() => {
     return found;
   }
 
+  // Input uses a single private target beside the bounded read history.
+  // It must survive even when all read slots are in use.
+  function trimReadSnapshots() {
+    const reads = [...snapshots.entries()].filter(([, version]) => !version.point);
+    if (reads.length > MAX_SNAPSHOTS) snapshots.delete(reads[0][0]);
+  }
+
   function frameRoute(ref, id) { return snapshots.get(id)?.frameRoutes?.get(ref) ?? null; }
 
   // B48 Part B · a point step resolves to the element under the point. That element joins a private, one-target
@@ -2630,13 +2667,9 @@ const lemmaPageMap = (() => {
     const ref = 'e' + (++refSequence);
     const role = roleOf(node) ?? 'region';
     const targets = new Map([[ref, { node, frames, role }]]);
+    for (const [prior, version] of snapshots) if (version.point) snapshots.delete(prior);
     snapshots.set(id, { root: document.documentElement, url: location.href, historyRevision: credentials.historyRevision,
       liveRevision: credentials.liveRevision, targets, point: true });
-    // Point targets never evict a map the caller may still be using.
-    while (snapshots.size > MAX_SNAPSHOTS) {
-      const victim = [...snapshots.entries()].find(([, version]) => version.point)?.[0] ?? snapshots.keys().next().value;
-      snapshots.delete(victim);
-    }
     return { snapshot: id, ref };
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
