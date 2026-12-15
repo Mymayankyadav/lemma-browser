@@ -38,7 +38,7 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
             header.removeAllViews()
             header.addView(driveTaskHeader(context, snapshot.title, snapshot.state) { stop(snapshot.task) })
         }
-        val metadata = snapshot.copy(events = emptyList(), participants = emptyList(), liveTabs = emptyList())
+        val metadata = snapshot.copy(files = files, events = emptyList(), participants = emptyList(), liveTabs = emptyList())
         if (old != metadata || minute != bucket || liveFiles != files) {
             contents.removeAllViews()
             snapshot.reports.forEach { contents.addView(ResearchReportCard.view(context, it)) }
@@ -50,12 +50,12 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
         liveFiles = files
     }
 
-    fun clear() {
+    fun clear(retire: Boolean = true) {
         previous = null
         minute = null
         liveFiles = emptyList()
         header.removeAllViews()
         contents.removeAllViews()
-        thread.clear()
+        thread.clear(retire)
     }
 }

@@ -60,8 +60,19 @@ internal class DriveThread(
 
     private fun currentEvent(event: DriveTaskEvent): Boolean {
         val live = current() ?: return false
-        return live.events.count { it.scope.sequence == event.scope.sequence } == 1 &&
-            event in live.events && state.accepts(event, live, Instant.now())
+        if (live.events.count { it.scope.sequence == event.scope.sequence } != 1 ||
+            event !in live.events || !state.accepts(event, live, Instant.now())) return false
+        // A newer event for the same interactive object retires its old controls.
+        return live.events.none { newer ->
+            newer.scope.task == event.scope.task && newer.scope.sequence > event.scope.sequence &&
+                when (event) {
+                    is DriveTaskEvent.Question -> newer is DriveTaskEvent.Question && newer.ref == event.ref
+                    is DriveTaskEvent.Participant -> newer is DriveTaskEvent.Participant && event.join != null && newer.join?.ref == event.join.ref
+                    is DriveTaskEvent.SecurityStatus -> newer is DriveTaskEvent.SecurityStatus
+                    is DriveTaskEvent.SecurityCase -> newer is DriveTaskEvent.SecurityCase && newer.preview.ref == event.preview.ref
+                    else -> false
+                }
+        }
     }
 
     private fun currentParticipants(): List<DriveParticipant> =
@@ -86,8 +97,8 @@ internal class DriveThread(
         val list = currentParticipants()
         if (list.isEmpty() || picking) return
         picking = true
-        try {
-            RolePicker.show(context, list, Instant.now()) { participant ->
+        sheet?.dismiss()
+        val picker = RolePicker.show(context, list, Instant.now()) { participant ->
                 if (participant !in currentParticipants()) return@show
                 if (participant.role == ParticipantRole.SECURITY) {
                     // This opens the Security status/case, not a message or grant.
@@ -98,8 +109,10 @@ internal class DriveThread(
                 }
                 if (input.text.endsWith("@")) input.text.delete(input.length() - 1, input.length())
                 refreshRecipients()
-            }
-        } finally { picking = false }
+        }
+        sheet = picker
+        picker?.setOnDismissListener { picking = false; if (sheet === picker) sheet = null }
+        if (picker == null) picking = false
     }
 
     private fun showSecurity() {
@@ -164,8 +177,6 @@ internal class DriveThread(
         }
         val visible = state.update(snapshot, now)
         val participants = RolePicker.eligible(snapshot.participants, now)
-        val requests = visible.filterIsInstance<DriveTaskEvent.Decision>().map { it.request }
-        decisionPresses.retain(requests)
         if (visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings) {
             sheet?.dismiss()
             cards.removeAllViews()
@@ -233,17 +244,18 @@ internal class DriveThread(
         refreshRecipients()
     }
 
-    fun clear() {
-        task = null
-        state.clear()
+    fun clear(retire: Boolean = true) {
+        if (retire) { task = null; state.clear() } else state.discardEvents()
         previousEvents = emptyList()
         previousParticipants = emptyList()
         previousBindings = emptyList()
-        decisionPresses.clear()
-        answered.clear()
-        joins.clear()
-        appointments.clear()
-        cases.clear()
+        if (retire) {
+            decisionPresses.clear()
+            answered.clear()
+            joins.clear()
+            appointments.clear()
+            cases.clear()
+        }
         recipients.clear()
         explicitRecipients = false
         sheet?.dismiss()

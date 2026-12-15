@@ -378,7 +378,7 @@ class CompanionBrowser private constructor(
     fun hide(): Boolean {
         if (!expanded) return false
         driveSetup?.dismiss()
-        drivePane?.clear()
+        drivePane?.clear(retire = false)
         panel.taskSurface(false, null)
         pageMarks?.cancelDrawing()
         // Ordinary text belongs to the group thread, not the transient capture sheet.
@@ -762,7 +762,7 @@ class CompanionBrowser private constructor(
             runCatching { binding.snapshot() }.getOrNull()?.takeUnless { it.task == stoppedTask } else null
         if (snapshot == null) {
             val wasShowing = showingDriveTask
-            drivePane?.clear()
+            drivePane?.clear(retire = binding == null)
             panel.taskSurface(binding != null, null)
             showingDriveTask = false
             if (wasShowing) layoutPanel()
@@ -1957,6 +1957,7 @@ class CompanionBrowser private constructor(
     override fun close() {
         if (closed) return
         hide()
+        drivePane?.clear()
         closed = true
         handler.removeCallbacks(poll)
         pageMarks?.close()

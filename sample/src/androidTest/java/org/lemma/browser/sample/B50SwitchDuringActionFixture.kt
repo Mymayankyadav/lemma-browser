@@ -10,8 +10,9 @@ import java.util.concurrent.TimeUnit
 class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
     fun testQueuedClickIsRetiredWhenOwnerSwitchesAndStopClosesTabs() {
         val test = instrumentation
-        val activity = activity
+        val activity = getActivity()
         val gate = CompletableFuture<GuardLease>()
+        val entered = CompletableFuture<Unit>()
         var hold = false
         var cancelled = false
         val lease = object : GuardLease {
@@ -19,7 +20,7 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             override fun cancel() { cancelled = true }
         }
         B48HardSitesFixture.Seat(activity, test, URI("http://127.0.0.1:8765/b48-react.html"), setOf(8765),
-            taskTabs = true, gate = { if (hold) gate else CompletableFuture.completedFuture(lease) }).use { seat ->
+            taskTabs = true, gate = { if (hold) { entered.complete(Unit); gate } else CompletableFuture.completedFuture(lease) }).use { seat ->
             seat.start()
             val old = test.onUi { checkNotNull(seat.browser.currentTabBinding()) }
             val map = seat.awaitMap { m -> seat.entries(m).any { it.optString("name") == "Add one" } }
@@ -28,6 +29,7 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             test.onUi { hold = true }
             val pending = test.onUi { seat.runner.runBound(listOf(BoundDriveStep(DriveStep.Click(ref), old))) }
             // Wait for preparation to reach the queued guard. The incomplete gate cannot dispatch input.
+            entered.get(10, TimeUnit.SECONDS)
             check(!pending.isDone)
             test.onUi {
                 seat.runner.pause(PauseReason.TAKE_OVER)
@@ -38,6 +40,7 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
                 gate.complete(lease)
             }
             check(pending.get(10, TimeUnit.SECONDS).single().outcome != StepOutcome.APPLIED)
+            test.onUi { check(cancelled) }
             val returned = seat.awaitText("Count 0")
             check(seat.hasText(returned, "Count 0"))
             check(test.onUi { seat.browser.screenshots.get(screenshot.ref) == null })
@@ -48,7 +51,7 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             check(stale.page?.profile == DriveTabProfile.PRIVATE)
             test.onUi {
                 seat.runner.pause(PauseReason.TAKE_OVER)
-                check(seat.browser.openOwnerPrivateTab())
+                check(seat.browser.openOwnerPrivateTab(URI("http://127.0.0.1:8765/b48-react.html")))
                 seat.runner.stop()
                 check(seat.browser.tabs().isEmpty())
             }

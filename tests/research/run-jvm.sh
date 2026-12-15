@@ -67,7 +67,7 @@ B38_RESOURCES
     -no-stdlib -no-reflect -jvm-target 17 -classpath "$test_classpath" -d "$work_dir/classes" \
     rules/src/main/kotlin/org/lemma/browser/rules/*.kt \
     agent/{DriveStep,DriveRulePolicy,OwnedWriteFence,RequestApprovalLease,StepRunner}.kt \
-    agent/approval/*.kt agent/classify/DriveClassifier.kt agent/classify/ProviderOrigins.kt \
+    agent/tabs/*.kt agent/approval/*.kt agent/classify/DriveClassifier.kt agent/classify/ProviderOrigins.kt \
     agent/media/MediaSource.kt \
     secure-fill/src/main/kotlin/{SecureFill,SecureFillRun}.kt \
     lookups/src/main/kotlin/org/lemma/browser/lookups/PublicResearchPolicy.kt \

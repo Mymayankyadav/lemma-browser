@@ -355,10 +355,14 @@ class GeckoDriveBrowser(
         return true
     }
 
-    fun openOwnerPrivateTab(): Boolean {
+    fun openOwnerPrivateTab(): Boolean = openOwnerPrivateTab(null)
+
+    fun openOwnerPrivateTab(uri: URI?): Boolean {
         if (!requiresTabBinding || closed || tabs.size >= StepRunner.MAX_TABS ||
             mode != DriveMode.YOU_ARE_DRIVING && mode != DriveMode.YOUR_TURN) return false
-        createTab("t${tabSequence + 1}", false)
+        if (uri != null && (!uri.isWebUri() || !allowsUri(uri))) return false
+        val tab = createTab("t${tabSequence + 1}", false)
+        uri?.let { tab.session.loadUri(it.toASCIIString()) }
         return true
     }
 
@@ -366,7 +370,8 @@ class GeckoDriveBrowser(
         if (!requiresTabBinding || closed || mode != DriveMode.YOU_ARE_DRIVING && mode != DriveMode.YOUR_TURN) return false
         val tab = tabs[ref] ?: return false
         if (tabs.size == 1) return false
-        if (activeId == ref) select(tab.opener?.takeIf { tabs[it.id] === it } ?: tabs.values.first { it !== tab })
+        val opener = tab.opener?.takeIf { tabs[it.id] === it }
+        if (opener != null) select(opener) else if (activeId == ref) select(tabs.values.first { it !== tab })
         closeTab(tab)
         return true
     }
@@ -1764,8 +1769,9 @@ class GeckoDriveBrowser(
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
                 if (!allowOwnedPopups) return null
+                val openerBinding = taskTabs?.identity(tab.id)?.binding
                 return popups.handOff(session) {
-                    if (!isAvailable() || tabs[activeId] !== tab || tabs.size >= StepRunner.MAX_TABS ||
+                    if ((taskTabs != null && openerBinding != taskTabs?.identity(tab.id)?.binding) || !isAvailable() || tabs[activeId] !== tab || tabs.size >= StepRunner.MAX_TABS ||
                         mode !in setOf(DriveMode.YOUR_TURN, DriveMode.YOU_ARE_DRIVING) || requestTransports.isNotEmpty() ||
                         parseUri(uri)?.let(allowsUri) != true
                     ) null else createTab("t${tabSequence + 1}", false, tab).session

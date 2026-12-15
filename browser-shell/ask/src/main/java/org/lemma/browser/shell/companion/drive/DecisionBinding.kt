@@ -18,6 +18,7 @@ object DecisionBinding {
             request.transient != (request.profile == TabProfileKind.PRIVATE) ||
             request.sessionRef == null || request.sessionRef != snapshot.sessionRef) return false
         if (request.effect == DecisionEffect.READ_ACCESS && request.profile != TabProfileKind.PERSONAL) return false
+        if (request.effect in setOf(DecisionEffect.EXPORT, DecisionEffect.READ_ACCESS) && request.tier != DecisionTier.SCREEN_LOCK) return false
         val tab = snapshot.liveTabs.singleOrNull { it.ref == request.tabRef } ?: return false
         if (tab.profile != request.profile || tab.version != request.tabVersion ||
             tab.site != request.site || tab.field != request.field) return false
@@ -48,6 +49,9 @@ object DecisionBinding {
 
     fun presentation(request: DecisionRequest, snapshot: DriveTaskSnapshot?, receipt: DriveTaskEvent.Receipt?,
                      pressed: Boolean, now: Instant): DecisionPresentation {
+        if (request.transient && (snapshot == null || request.sessionRef != snapshot.sessionRef ||
+            snapshot.liveTabs.singleOrNull { it.ref == request.tabRef }?.profile != TabProfileKind.PRIVATE))
+            return DecisionPresentation.CHANGED
         when (request.state) {
             DecisionState.REPLACED -> return DecisionPresentation.REPLACED
             DecisionState.CANCELLED -> return DecisionPresentation.CANCELLED

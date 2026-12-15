@@ -27,10 +27,10 @@ internal object RolePicker {
         ParticipantRole.WORKER -> "${participant.name} · Worker"
     }
 
-    fun show(context: Context, participants: List<DriveParticipant>, now: Instant, chosen: (DriveParticipant) -> Unit) {
+    fun show(context: Context, participants: List<DriveParticipant>, now: Instant, chosen: (DriveParticipant) -> Unit): AlertDialog? {
         val live = eligible(participants, now)
-        if (live.isEmpty()) return
-        AlertDialog.Builder(context).setTitle("Who should receive this?")
+        if (live.isEmpty()) return null
+        return AlertDialog.Builder(context).setTitle("Who should receive this?")
             .setItems(live.map(::label).toTypedArray()) { _, index -> chosen(live[index]) }
             .setNegativeButton("Cancel", null).create().apply {
                 window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)

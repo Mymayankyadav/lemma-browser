@@ -50,6 +50,8 @@ internal class DriveTaskState {
         return snapshot.liveTabs.singleOrNull { it.ref == scope.tabRef }?.profile == TabProfileKind.PRIVATE
     }
 
+    fun discardEvents() { events = emptyList() }
+
     fun clear() {
         task = null
         session = null

@@ -55,10 +55,11 @@ object DecisionCard {
         val main = Handler(Looper.getMainLooper())
 
         fun currentReceipt(): DriveTaskEvent.Receipt? {
-            val all = snapshot()?.events?.filterIsInstance<DriveTaskEvent.Receipt>()
-                ?.filter { it.ref == request.ref && it.revision == request.revision }.orEmpty()
+            val live = snapshot() ?: return null
+            val all = live.events.filterIsInstance<DriveTaskEvent.Receipt>()
+                .filter { it.ref == request.ref && it.revision == request.revision }
             if (all.size == 1 && DecisionBinding.receiptMatches(request, all.single())) return all.single()
-            return receipt?.takeIf { all.isEmpty() && DecisionBinding.receiptMatches(request, it) }
+            return receipt?.takeIf { it in live.events && all.isEmpty() && DecisionBinding.receiptMatches(request, it) }
         }
         fun presentation(): DecisionPresentation =
             DecisionBinding.presentation(request, snapshot(), currentReceipt(), presses.pressed(request), now())
@@ -75,7 +76,7 @@ object DecisionCard {
             stateLine.text = "Waiting for host"
             host.decide(request.ref, request.revision, allow) { outcome ->
                 main.post {
-                    if (isAttachedToWindow) {
+                    if (isAttachedToWindow && snapshot() != null && presentation() == DecisionPresentation.AWAITING_RECEIPT) {
                         stateLine.text = when (outcome) {
                             DecisionOutcome.ACCEPTED -> if (allow) "Approved by you · Waiting for site confirmation" else "Denied"
                             DecisionOutcome.CHANGED -> "Changed"
