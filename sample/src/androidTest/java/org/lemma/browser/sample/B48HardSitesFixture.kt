@@ -109,6 +109,10 @@ internal object B48HardSitesFixture {
                     { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
                     browser::crop, browser::locate, runner::pause, browser::locateForDisplay, { browser.refreshApproval(runner, it) })
                 chrome.setBrowserView(view)
+                if (taskTabs) chrome.setTaskGroup(browser::tabs, browser::selectOwnerTab,
+                    browser::openOwnerPrivateTab, browser::closeOwnerTab, { emptyList() }, {},
+                    switchMode = browser::switchOwnerProfile, canSwitch = { personalHandoff != null },
+                    pendingRequest = { runner.hasPendingWork() || browser.hasPendingRequests() })
                 // The app draws edge to edge on Android 15. Anything tapped must sit inside the system bars,
                 // or a real tap can land on a system window.
                 activity.setContentView(FrameLayout(activity).apply {
@@ -132,6 +136,13 @@ internal object B48HardSitesFixture {
 
         private fun allows(uri: URI) = uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port in allowedPorts &&
             uri.rawUserInfo == null
+
+        /** B52: interact with the actual DriveChrome sheet, not a standalone test copy. */
+        fun showModeSwitch() {
+            chrome.showTaskProfileSwitch(checkNotNull(browser.currentTabBinding()).tabRef)
+        }
+        fun modeLabels(): List<String> = b50Labels(chrome)
+        fun chooseMode(label: String) { b50Button(chrome, label).performClick() }
 
         fun at(name: String) { step = name }
 

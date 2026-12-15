@@ -22,8 +22,6 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
         var hold = false
         var cancelled = 0
         var guardReleased = 0
-        var stays = 0
-        var switched = 0
         val lease = object : GuardLease {
             override fun finish(): CompletableFuture<Boolean> {
                 guardReleased++
@@ -45,29 +43,23 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
             entered.get(10, TimeUnit.SECONDS)
             check(!pending.isDone)
             test.onUi {
-                val stay = PersonalDriveNotice.switchSheet(activity, DriveTabProfile.PRIVATE, true,
-                    { stays++ }, { error("Stay must not switch") })
-                check(b50Labels(stay).contains("Cancel the pending upload request."))
-                b50Button(stay, "Stay").performClick()
+                seat.showModeSwitch()
+                check(seat.modeLabels().contains("Cancel the pending upload request."))
+                seat.chooseMode("Stay")
                 check(seat.browser.currentTabBinding() == before)
                 check(seat.runner.state.mode == DriveMode.DRIVING)
             }
-            check(stays == 1 && !pending.isDone && cancelled == 0 && guardReleased == 0 && site.uploads.get() == 0)
+            check(!pending.isDone && cancelled == 0 && guardReleased == 0 && site.uploads.get() == 0)
             test.onUi {
-                val sheet = PersonalDriveNotice.switchSheet(activity, DriveTabProfile.PRIVATE, true,
-                    { error("Switch must not stay") }, {
-                        switched++
-                        seat.runner.pause(PauseReason.TAKE_OVER)
-                        check(seat.browser.switchOwnerProfile(before.tabRef, DriveTabProfile.PERSONAL))
-                    })
-                b50Button(sheet, "Switch").performClick()
+                seat.showModeSwitch()
+                seat.chooseMode("Switch")
                 check(seat.browser.currentTabBinding()?.profile == DriveTabProfile.PERSONAL)
                 check(seat.browser.currentTabBinding()?.tabVersion != before.tabVersion)
             }
             gate.complete(lease)
             check(pending.get(10, TimeUnit.SECONDS).single().outcome != StepOutcome.APPLIED)
             check(guardReleased == 0 && site.uploads.get() == 0) { "A cancelled pending transport sent a file" }
-            check(cancelled > 0 && switched == 1)
+            check(cancelled > 0)
             test.onUi {
                 check(seat.runner.giveBack())
                 val stale = seat.runner.runBound(listOf(BoundDriveStep(click, before)))
