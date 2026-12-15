@@ -12,6 +12,7 @@ import android.widget.Toast
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
 internal data class CompanionEntry(val canSend: Boolean, val open: (String) -> Unit, val canOpenDraft: () -> Boolean)
 
@@ -26,6 +27,7 @@ internal class AskControls(
     private val openDraft: (String) -> Unit = { address ->
         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addCategory(Intent.CATEGORY_BROWSABLE))
     },
+    private val openChatGptComposer: ((String) -> Boolean)? = null,
 ) {
     private var input: AddressBarInput.Ask? = null
     private var attached = false
@@ -88,10 +90,38 @@ internal class AskControls(
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     }
 
+    fun chatGptQuestion(text: String): String? {
+        val entry = actions.companionEntry ?: return null
+        return providerQuestion(text, attached, entry.canSend)
+    }
+
+    fun canOpenChatGptDraft(): Boolean = actions.companionEntry?.canOpenDraft?.invoke() == true
+
+    /** Recheck the edited text and current site before the explicit external hand-off. */
+    fun launchChatGptDraft(text: String) {
+        val question = chatGptQuestion(text) ?: return
+        if (!canOpenChatGptDraft()) {
+            Toast.makeText(activity, R.string.companion_never, Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            openDraft(AskProvider.CHATGPT.draft(question))
+            draftOpened(question)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(activity, R.string.ask_open_failed, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(activity, R.string.ask_open_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun launch(provider: AskProvider) {
         val text = input?.takeUnless(AddressBarInput.Ask::companion)?.question ?: return
         if (actions.companionEntry?.canOpenDraft?.invoke() == false) {
             Toast.makeText(activity, R.string.companion_never, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (provider == AskProvider.CHATGPT && BrowserChromePreferences(activity).v12Look) {
+            openChatGptComposer?.invoke(text)
             return
         }
         try {

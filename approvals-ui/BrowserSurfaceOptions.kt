@@ -9,6 +9,7 @@ import android.content.res.Configuration
 data class BrowserSurfaceOptions(
     val enabled: Boolean = false,
     val theme: BrowserSurfaceTheme = BrowserSurfaceTheme.SYSTEM,
+    val v12: Boolean = false,
 ) {
     fun palette(systemNight: Boolean): LemmaColors = LemmaTokens.v8Palette(theme, systemNight)
 

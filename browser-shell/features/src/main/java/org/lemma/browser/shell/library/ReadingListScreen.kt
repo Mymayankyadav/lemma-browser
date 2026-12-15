@@ -27,8 +27,10 @@ internal class ReadingListScreen(
     private val downloads: DownloadController,
     private val currentPage: () -> Pair<String, String>?,
     private val openPage: (String) -> Unit,
+    private val allBookmarks: (() -> Unit)? = null,
 ) : LibraryListScreen(activity, R.string.library_reading_list, R.string.library_reading_search) {
     override val rowIcon: V12Icon get() = V12Icon.READING
+    override val inlineSearch: Boolean get() = true
 
     private data class OfflineCopy(val uri: Uri, val mimeType: String)
 
@@ -37,6 +39,7 @@ internal class ReadingListScreen(
     private var files = emptyList<DownloadRecord>()
     private var observer: AutoCloseable? = null
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val savedCount = ui.libraryText(14f, secondary = true)
     private val unreadFilter = filterButton(R.string.library_unread)
     private val readFilter = filterButton(R.string.library_read)
     private val filters = RadioGroup(ui).apply {
@@ -53,11 +56,15 @@ internal class ReadingListScreen(
 
     override fun shown() {
         if (v12) {
+            val all = ui.libraryButton(ui.getString(R.string.library_all_bookmarks)) { allBookmarks?.invoke() }
+            all.isEnabled = allBookmarks != null
+            libraryHeader(savedCount, all)
+            all.headerGlyph(V12Icon.ARROW_LEFT)
             unreadFilter.v12ChoiceChip(palette)
             readFilter.v12ChoiceChip(palette)
             (unreadFilter.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.marginEnd = ui.dp(8)
         }
-        controls.addView(filters)
+        if (v12) belowSearch.addView(filters) else controls.addView(filters)
         files = downloadableCopies(downloads.records())
         observer = downloads.observe { records ->
             val copies = downloadableCopies(records)
@@ -94,6 +101,7 @@ internal class ReadingListScreen(
 
     private fun load(scrollToTop: Boolean = false) {
         val revision = ++request
+        if (v12) refreshCount(revision)
         if (scrollToTop) display(emptyList(), R.string.library_loading, scrollToTop = true)
         store.readingList(read, query) { result ->
             if (!active || request != revision) return@readingList
@@ -128,6 +136,20 @@ internal class ReadingListScreen(
                     val empty = if (query.isNotEmpty()) R.string.library_no_matches
                     else if (read) R.string.library_empty_read else R.string.library_empty_unread
                     display(copies.map { (entry, copy) -> row(entry, copy) }, empty, scrollToTop)
+                }
+            }
+        }
+    }
+
+    private fun refreshCount(revision: Int) {
+        store.readingList(false, "") { unread ->
+            if (active && request == revision) {
+                unread.onSuccess { unreadEntries ->
+                    store.readingList(true, "") { finished ->
+                        if (active && request == revision) finished.onSuccess { readEntries ->
+                            savedCount.text = savedPages(unreadEntries.size + readEntries.size)
+                        }
+                    }
                 }
             }
         }

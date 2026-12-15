@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B46: the v12 popup menu (night). -->
+<resources>
+    <color name="b46_popup_surface">#FF30302E</color>
+    <color name="b46_popup_border">#FF50504D</color>
+    <color name="b46_popup_text">#FFFAF9F5</color>
+    <color name="b46_popup_ripple">#1FFAF9F5</color>
+    <style name="B46V12Popup" parent="@android:style/Theme.DeviceDefault">
+        <item name="android:popupMenuStyle">@style/B46V12PopupMenu</item>
+        <item name="android:textAppearanceLargePopupMenu">@style/B46V12PopupText</item>
+        <item name="android:textAppearanceSmallPopupMenu">@style/B46V12PopupText</item>
+        <item name="android:listPreferredItemHeightSmall">48dp</item>
+        <item name="android:dropDownItemStyle">@style/B46V12PopupText</item>
+    </style>
+    <style name="B46V12Alert" parent="@android:style/Theme.DeviceDefault.Dialog.Alert">
+        <item name="android:colorAccent">#FFD885A2</item>
+        <item name="android:colorControlActivated">#FFD885A2</item>
+        <item name="android:textColorPrimary">@color/b46_popup_text</item>
+        <item name="android:textColorSecondary">#FFC2C0B6</item>
+        <item name="android:listPreferredItemHeight">48dp</item>
+        <item name="android:listPreferredItemHeightSmall">48dp</item>
+    </style>
+</resources>

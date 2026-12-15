@@ -42,10 +42,10 @@ internal class TabSwitcherStyle(
         else -> colour(0xfff5f3ef, 0xff262624)
     }
     val card: Int get() = v12Palette?.surface ?: colour(0xffffffff, 0xff343432)
-    val border: Int get() = v12Palette?.hairline ?: colour(0xffd4d1c9, 0xff50504d)
+    val border: Int get() = v12Palette?.border ?: colour(0xffd4d1c9, 0xff50504d)
     val ink: Int get() = v12Palette?.text ?: colour(0xff181716, 0xfff9f9f5)
     val secondary: Int get() = v12Palette?.muted ?: colour(0xff5e5d59, 0xffcac9c1)
-    val purple: Int get() = colour(0xff6b4fa0, 0xffc6aef2)
+    val purple: Int get() = if (v12 && privateMode) V12Tokens.privatePalette(context).accent else colour(0xff6b4fa0, 0xffc6aef2)
     val purpleSoft: Int get() = colour(0xffefe9f8, 0xff3a3348)
     val accent: Int get() = v12Palette?.accent ?: if (privateMode) purple else colour(0xffa8476d, 0xffe993b2)
     val accentSoft: Int get() = v12Palette?.accentSoft ?: if (privateMode) purpleSoft else colour(0xfff4e5ea, 0xff59424b)
@@ -111,6 +111,7 @@ internal class TabSwitcherStyle(
         minWidth = dp(48)
         setPadding(dp(8), dp(4), dp(8), dp(4))
         background = ripple()
+        if (v12) stateListAnimator = null
         setOnClickListener { action() }
     }
 
@@ -136,7 +137,7 @@ internal class TabSwitcherStyle(
     }
 }
 
-internal enum class TabSwitcherIcon { SEARCH, ADD, MENU, CLOSE, BACK, EXPAND, COLLAPSE, CHECK, PIN, WINDOW, DOCUMENT, CLOCK }
+internal enum class TabSwitcherIcon { SEARCH, ADD, MENU, CLOSE, BACK, EXPAND, COLLAPSE, CHECK, PIN, WINDOW, DOCUMENT, CLOCK, GLOBE, EYE_OFF }
 
 private class SwitcherIconDrawable(
     private val icon: TabSwitcherIcon,
@@ -207,6 +208,16 @@ private class SwitcherIconDrawable(
                 canvas.drawCircle(12f, 12f, 8.5f, paint)
                 line(12f, 7f, 12f, 12f)
                 line(12f, 12f, 16f, 14f)
+            }
+            TabSwitcherIcon.GLOBE -> {
+                canvas.drawCircle(12f, 12f, 8.5f, paint)
+                line(3.5f, 12f, 20.5f, 12f)
+                canvas.drawOval(8f, 3.5f, 16f, 20.5f, paint)
+            }
+            TabSwitcherIcon.EYE_OFF -> {
+                path { moveTo(3f, 12f); cubicTo(6f, 6.5f, 18f, 6.5f, 21f, 12f); cubicTo(18f, 17.5f, 6f, 17.5f, 3f, 12f) }
+                canvas.drawCircle(12f, 12f, 2.6f, paint)
+                line(4f, 4f, 20f, 20f)
             }
         }
         canvas.restore()

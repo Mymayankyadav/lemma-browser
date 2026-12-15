@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b47e_reply_hint">Reply to Claude</string>
+    <string name="b47e_not_answered">Not answered</string>
+    <string name="b47e_answered">Answered</string>
+    <string name="b47e_group_tabs">%1$s · %2$d tabs</string>
+    <string name="b47e_ungrouped">Personal tabs</string>
+    <string name="b47e_hand_off">Hand off</string>
+    <string name="b47e_history">History</string>
+    <string name="b47e_what_claude_saw">What Claude saw</string>
+    <string name="b47e_outside_group">Open a tab outside this group?</string>
+    <string name="b47e_open_tab">Open tab</string>
+    <string name="b47e_this_page">This page</string>
+    <string name="b47e_visible_handoff">Claude sees only what you send. Add context to share something from this page.</string>
+    <string name="b47e_visible_listening">Claude is listening in this tab group. Claude can use what you send and the page access you allow.</string>
+    <string name="b47e_drawing_detail">Drawing · %1$d marks · %2$d page elements</string>
+</resources>

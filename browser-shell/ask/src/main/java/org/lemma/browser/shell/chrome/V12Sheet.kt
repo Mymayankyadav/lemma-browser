@@ -201,6 +201,8 @@ internal fun v12SheetDialog(
     content: View,
     secure: Boolean,
     panel: Int = V12Sheet.PANEL_WIDTH,
+    centerWide: Boolean = false,
+    closeTarget: Int = V12Sheet.SLOT,
 ): Dialog {
     val wide = V12Sheet.wide(activity)
     val dialog = Dialog(activity)
@@ -209,7 +211,8 @@ internal fun v12SheetDialog(
     dialog.setContentView(LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         v12SheetBody(palette, wide)
-        addView(V12SheetHead(activity, palette, title, closeLabel, grabber = !wide, onClose = dialog::dismiss))
+        addView(V12SheetHead(activity, palette, title, closeLabel, grabber = !wide, onClose = dialog::dismiss,
+            closeTarget = closeTarget))
         addView(object : ScrollView(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maximum
@@ -220,6 +223,10 @@ internal fun v12SheetDialog(
     })
     dialog.setCanceledOnTouchOutside(true)
     dialog.v12SheetWindow(activity, wide, secure)
+    if (wide && centerWide) dialog.window?.apply {
+        setGravity(Gravity.CENTER)
+        attributes = attributes.apply { y = 0 }
+    }
     dialog.setOnShowListener { dialog.v12SheetSize(activity, wide, panel) }
     return dialog
 }
@@ -254,6 +261,7 @@ internal class V12SheetHead(
     onClose: () -> Unit,
     /** A sheet that already has a Close control (with its id and TalkBack name) passes it here to keep it. */
     closeView: View? = null,
+    closeTarget: Int = V12Sheet.SLOT,
 ) : LinearLayout(context) {
     val titleView: TextView
     val close: View
@@ -290,7 +298,7 @@ internal class V12SheetHead(
             setPaddingRelative(context.v12Px(V12Sheet.INSET), if (grabber) context.v12Px(6) else 0, context.v12Px(8), 0)
             addView(titleView, LayoutParams(0, WRAP_CONTENT, 1f))
             addView(actions)
-            addView(close, LayoutParams(context.v12Px(V12Sheet.SLOT), context.v12Px(V12Sheet.SLOT)))
+            addView(close, LayoutParams(context.v12Px(closeTarget), context.v12Px(closeTarget)))
         }
         frame.addView(row, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         addView(frame, LayoutParams(MATCH_PARENT, context.v12Px(V12Sheet.HEAD)))
@@ -426,10 +434,42 @@ internal fun TextView.v12Button(palette: V12Palette, kind: V12ButtonKind) {
     setPaddingRelative(context.v12Px(20), 0, context.v12Px(20), 0)
 }
 
+/** A frame button with a rectangular 8dp corner (rather than a chip's pill). Opt-in for the G surfaces. */
+internal fun TextView.v12RoundedButton(palette: V12Palette, kind: V12ButtonKind, radius: Int = 8,
+    destructive: Boolean = false) {
+    v12Button(palette, kind)
+    val colors = if (destructive) V12Fill(palette.danger, palette.danger, palette.onAccent) else palette.button(kind)
+    val disabled = if (kind == V12ButtonKind.QUIET) colors.copy(text = palette.tertiary)
+        else V12Fill(palette.sunken, palette.sunken, palette.tertiary)
+    fun shape(fill: Int, stroke: Int) = GradientDrawable().apply {
+        cornerRadius = context.v12PxF(radius)
+        setColor(fill)
+        if (stroke != fill) setStroke(context.v12Px(1), stroke)
+    }
+    fun state(fill: V12Fill) = RippleDrawable(ColorStateList.valueOf(palette.ripple),
+        shape(fill.fill, fill.stroke), shape(Color.WHITE, Color.WHITE))
+    background = StateListDrawable().apply {
+        addState(intArrayOf(-android.R.attr.state_enabled), state(disabled))
+        addState(intArrayOf(), state(colors))
+    }
+    setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+        intArrayOf(palette.tertiary, colors.text)))
+}
+
 /** The v12 switch: accent track when on, border track when off. */
 internal fun Switch.v12Switch(palette: V12Palette) {
     val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-    trackTintList = ColorStateList(states, intArrayOf(palette.accent, palette.border))
+    // B46: an opaque pill track (the platform track is drawn at 30% alpha, which washed the on colour out).
+    fun pill(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = context.v12Px(40).toFloat()
+        setSize(context.v12Px(44), context.v12Px(24))
+    }
+    trackTintList = null
+    trackDrawable = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_checked), pill(palette.accent))
+        addState(intArrayOf(), pill(palette.border))
+    }
     thumbTintList = ColorStateList(states, intArrayOf(palette.onAccent, palette.surface))
     setTextColor(palette.text)
 }

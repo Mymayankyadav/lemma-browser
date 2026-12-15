@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.chrome.v12PopupContext
 import android.app.Activity
 import android.app.Dialog
 import android.content.ActivityNotFoundException
@@ -486,7 +487,7 @@ class ManualTabView private constructor(
     private fun openMenu(anchor: View) {
         val page = attached ?: return
         val browser = page.browser ?: return
-        PopupMenu(activity, anchor).apply {
+        PopupMenu(v12PopupContext(activity), anchor).apply {
             menu.add(R.string.b32_open_site_information).setOnMenuItemClickListener { showSiteInformation(); true }
             if (!privateMode) menu.add(R.string.b32_open_browser_settings)
                 .setOnMenuItemClickListener { showBrowserSettings(); true }

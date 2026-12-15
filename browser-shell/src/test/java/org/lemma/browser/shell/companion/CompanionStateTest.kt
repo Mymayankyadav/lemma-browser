@@ -19,6 +19,109 @@ class CompanionStateTest {
     private val page = CompanionTab("lesson-tab", "lesson-group", "https://reference.fixture.invalid/lesson")
     private val attachment = CompanionAttachment(UUID.fromString("7a9ea152-5f94-4351-a50d-bd83a5430471"), 7, now.plusSeconds(720))
 
+    @Test fun askValidationAndExpiryKeepTheReplyBoundToTheQuestion() {
+        val ask = checkNotNull(CompanionAsk.validated("ask-1", "Which lecture?", listOf("One", "Two"), false, now.plusSeconds(60)))
+        assertTrue(ask.accepts("One", now))
+        assertFalse(ask.accepts("Other", now))
+        assertTrue(ask.copy(allowText = true).accepts("Other", now))
+        assertFalse(ask.accepts("One", ask.expiresAt))
+        assertTrue(ask.expired(ask.expiresAt))
+        assertNull(CompanionAsk.validated("ask-1", " ", emptyList(), true, now))
+        assertNull(CompanionAsk.validated("ask-1", "Which?", listOf("1", "2", "3", "4"), false, now))
+        val thread = CompanionThread()
+        val route = CompanionAnswerRoute(thread.topic, page, emptyMap())
+        val answer = CompanionSay("", emptyList(), ask = ask)
+        thread.receive(answer, route, askAttachment = attachment)
+        thread.receive(answer, route, askAttachment = attachment)
+        assertEquals(1, thread.messages.size)
+        assertEquals(attachment, thread.pendingAsk(now)?.askAttachment)
+        assertNull(thread.pendingAsk(ask.expiresAt))
+        thread.answeredAsks.add(ask.id)
+        assertNull(thread.pendingAsk(now))
+    }
+
+    @Test fun expiredReplyDoesNotRequestAuthorizationOrSend() {
+        val relay = NoWriteRelay()
+        val sender = CompanionSender(relay, Executor(Runnable::run)) { now }
+        val ask = CompanionAsk("ask-1", "Which?", listOf("One"), false, now)
+        assertTrue(sender.answer(page, ask, "One", attachment, emptyList()) { true }.toCompletableFuture().isCompletedExceptionally)
+        assertEquals(0, relay.authorizations)
+        assertEquals(0, relay.requests)
+    }
+
+    @Test fun conversationLinksAreRevalidatedAgainstSentAndCurrentTabs() {
+        val access = CompanionAccess({ true }) { it.contains("never-ask.fixture.invalid") }
+        val other = page.copy(id = "lecture-2", address = "https://reference.fixture.invalid/lecture")
+        val link = CompanionLink("Tab 2", tabRef = other.id)
+        val sent = listOf(page, other)
+        fun resolve(current: List<CompanionTab>, reopen: Boolean = false, seek: Boolean = false,
+                    target: CompanionLink = link, advertised: List<CompanionTab> = sent) =
+            resolveConversationLink(target, page.group, advertised, current, access, { reopen }, seek)
+        assertEquals(CompanionLinkTarget(other, closed = false, outside = false), resolve(sent))
+        assertNull(resolve(sent, advertised = listOf(page)))
+        assertNull(resolve(sent + other))
+        assertNull(resolve(listOf(page)))
+        assertEquals(CompanionLinkTarget(other, closed = true, outside = false), resolve(listOf(page), reopen = true))
+        val moved = other.copy(group = "elsewhere")
+        assertEquals(CompanionLinkTarget(moved, closed = false, outside = true), resolve(listOf(page, moved)))
+        assertNull(resolve(listOf(page, other.copy(address = "https://never-ask.fixture.invalid/pay"))))
+        assertNull(resolve(sent, target = link.copy(seekSeconds = 751.0)))
+        assertEquals(other, resolve(sent, seek = true, target = link.copy(seekSeconds = 751.0))?.tab)
+    }
+
+    @Test fun answerLinksOnlyResolveToUniqueEligibleTabsInTheCurrentGroup() {
+        val access = CompanionAccess({ true }) { it.contains("never-ask.fixture.invalid") }
+        val lecture = page.copy(id = "lecture-2", address = "https://reference.fixture.invalid/lecture")
+        val outside = lecture.copy(id = "outside", group = "other-group")
+        val refused = lecture.copy(id = "refused", address = "https://never-ask.fixture.invalid/pay")
+        val tabs = listOf(page, lecture, outside, refused)
+        val byRef = CompanionLink("Tab 2 · Lecture 7", tabRef = lecture.id)
+        assertEquals(lecture, byRef.openTab(page.group, tabs, access))
+        assertEquals(lecture, CompanionLink("Lecture", url = lecture.address).openTab(page.group, tabs, access))
+        assertNull(byRef.openTab(page.group, tabs - lecture, access))
+        assertNull(byRef.openTab(page.group, tabs + lecture.copy(id = lecture.id), access))
+        assertNull(byRef.openTab(page.group, tabs.map { if (it.id == lecture.id) it.copy(group = "other") else it }, access))
+        assertNull(byRef.openTab(page.group, tabs.map { if (it.id == lecture.id) it.copy(address = refused.address) else it }, access))
+        assertNull(CompanionLink("Outside", tabRef = outside.id).openTab(page.group, tabs, access))
+        assertNull(CompanionLink("Refused", tabRef = refused.id).openTab(page.group, tabs, access))
+        assertNull(CompanionLink("Refused URL", url = refused.address).openTab(page.group, tabs, access))
+        assertNull(byRef.copy(seekSeconds = 751.0).openTab(page.group, tabs, access))
+    }
+
+    @Test fun answerLinkShapeRejectsMalformedTargetsAndTimes() {
+        val valid = CompanionLink("📚".repeat(40), tabRef = "lecture-2")
+        assertTrue(valid.valid())
+        assertTrue(valid.copy(seekSeconds = 751.0).valid())
+        assertFalse(valid.copy(label = "📚".repeat(41)).valid())
+        assertFalse(valid.copy(label = "").valid())
+        assertFalse(valid.copy(label = "Go\u202eto tab").valid())
+        assertFalse(valid.copy(tabRef = null).valid())
+        assertFalse(valid.copy(url = page.address).valid())
+        assertFalse(valid.copy(tabRef = "../other").valid())
+        assertFalse(CompanionLink("Bad", url = "javascript:alert(1)").valid())
+        assertFalse(CompanionLink("Bad", url = "https://user:pass@reference.fixture.invalid/").valid())
+        assertFalse(valid.copy(seekSeconds = -1.0).valid())
+        assertFalse(valid.copy(seekSeconds = Double.NaN).valid())
+        assertFalse(valid.copy(seekSeconds = Double.POSITIVE_INFINITY).valid())
+    }
+
+    @Test fun turnTabListContainsOnlyEligibleGroupOriginsAndExactlyOneActiveTab() {
+        val access = CompanionAccess({ true }) { it.contains("never-ask.fixture.invalid") }
+        val active = page.copy(address = page.address + "?token=local#chapter")
+        val other = page.copy(id = "other", address = "https://reference.fixture.invalid:8443/a?x=y", title = "Other\u0000 tab")
+        val blocked = other.copy(id = "blocked", address = "https://never-ask.fixture.invalid/login")
+        val outside = other.copy(id = "outside", group = "another-group")
+        val list = turnTabs(active, listOf(other, active.copy(title = "Lecture 7"), blocked, outside), access)
+        assertEquals(listOf(
+            CompanionTurnTab("other", "Other tab", "https://reference.fixture.invalid:8443", false),
+            CompanionTurnTab(active.id, "Lecture 7", "https://reference.fixture.invalid", true)
+        ), list)
+        assertTrue(turnTabs(blocked, listOf(blocked, active), access).isEmpty())
+        assertEquals(listOf(CompanionTurnTab(active.id, "", "https://reference.fixture.invalid", true)),
+            turnTabs(active, emptyList(), access))
+        assertFalse(turnTabs(active, listOf(active, active), access).any(CompanionTurnTab::active))
+    }
+
     @Test fun settingsChooseOnlyTheirExpectedDefault() {
         assertNull(defaultChip(CompanionDefault.NOTHING, true))
         assertNull(defaultChip(CompanionDefault.SELECTION, false))

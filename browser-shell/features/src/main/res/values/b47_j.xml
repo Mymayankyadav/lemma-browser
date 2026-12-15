@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b47j_continue_title">Continue on phone</string>
+    <string name="b47j_received_description">Open the page shared from your workspace.</string>
+    <string name="b47j_open_browser">Open Browser</string>
+    <string name="b47j_review_request">Review request</string>
+    <item name="b47j_open_browser" type="id"/>
+    <item name="b47j_review_request" type="id"/>
+    <string name="b47j_continue_description">Send the current tab to the phone linked to your Lemma workspace.</string>
+    <string name="b47j_send_to_device">Send to %1$s</string>
+    <string name="b47j_also_on_phone">Also on your phone</string>
+    <string name="b47j_back_to_browser">Back to Browser</string>
+    <string name="b47j_preview_title">Handoff preview</string>
+    <string name="b47j_preview_for">Handoff preview for %1$s</string>
+</resources>

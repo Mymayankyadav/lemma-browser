@@ -6,6 +6,19 @@
   let shown = true;
   let reported;
   let timer;
+  let videoLinks = false;
+  let advertisedVideo;
+
+  // A never-played video does not yet have a Gecko MediaSession. Expose its
+  // duration only to the native Personal tab, never a URL or a frame selector.
+  function linkVideo() {
+    if (!videoLinks || !shown || window !== window.top) return;
+    const videos = document.querySelectorAll('video');
+    if (videos.length !== 1) return;
+    const video = videos[0];
+    if (video.isConnected && video.readyState >= 1 && Number.isFinite(video.duration) &&
+        video.duration > 0 && video.seekable.length > 0) return video;
+  }
   const observer = new MutationObserver(schedule);
   const bind = () => browser.runtime.sendMessage({ type: 'lemma-bind-owner-media' }).catch(() => false);
 
@@ -13,6 +26,8 @@
     if (mediaPort !== current) return;
     mediaPort = null;
     reported = undefined;
+    videoLinks = false;
+    advertisedVideo = undefined;
     globalThis.lemmaOwnerMediaCommand?.('{"operation":"b36-release"}', () => {});
   }
 
@@ -37,7 +52,24 @@
       if (mediaPort !== current) return;
       const operation = message?.operation;
       if (operation === 'b36-close-port') { hide(); return; }
-      if (operation === 'b36-presence') { report(true); return; }
+      if (operation === 'b36-presence') {
+        if (typeof message.videoLinks === 'boolean') videoLinks = message.videoLinks;
+        report(true);
+        return;
+      }
+      if (operation === 'b47-video-seek') {
+        const video = linkVideo();
+        const seconds = message.seconds;
+        if (!video || video !== advertisedVideo || location.href !== message.address ||
+            !Number.isFinite(seconds) || seconds < 0 || seconds > video.duration) return;
+        for (let i = 0; i < video.seekable.length; i++) {
+          if (video.seekable.start(i) <= seconds && seconds <= video.seekable.end(i)) {
+            video.currentTime = seconds;
+            break;
+          }
+        }
+        return;
+      }
       if (!/^b36-(?:list|check|moment|resume|captions|download|site-download|resource-ack|resource-cancel|resource-redirect|release)$/.test(operation)) return;
       if (operation === 'b36-release') revision++;
       const atRequest = revision;
@@ -81,7 +113,9 @@
     if (!present && !mediaPort && !globalThis.lemmaOwnerMediaRootNeeded) return;
     try {
       const port = mediaPort ?? connectMedia();
-      const state = JSON.stringify({ type: 'b36-media-present', present, address: location.href });
+      advertisedVideo = linkVideo();
+      const state = JSON.stringify({ type: 'b36-media-present', present, address: location.href,
+        videoDuration: advertisedVideo?.duration });
       if (force || state !== reported) {
         port.postMessage(state);
         reported = state;
@@ -101,6 +135,9 @@
 
   globalThis.lemmaOwnerMediaRootReady = () => report();
   window.addEventListener('loadedmetadata', () => report(), true);
+  for (const event of ['durationchange', 'canplay', 'emptied']) {
+    window.addEventListener(event, () => { if (videoLinks) report(); }, true);
+  }
   window.addEventListener('hashchange', schedule);
   window.addEventListener('popstate', schedule);
   addEventListener('pageshow', observe);

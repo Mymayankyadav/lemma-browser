@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.siteinfo
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
@@ -750,7 +751,7 @@ internal class GeckoSiteInformation(
             return null
         }
         val request = owner.begin { resolve(false) } ?: return null
-        request.show(AlertDialog.Builder(activity)
+        request.show(V12AlertBuilder(activity)
             .setTitle(label)
             .setMessage(activity.getString(R.string.b32_siteinfo_permission_request, origin.host, activity.getString(label)))
             .setNegativeButton(R.string.browser_deny) { _, _ -> request.finish { resolve(false) } }

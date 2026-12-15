@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="b47f_private_search_page" type="id"/>
+    <item name="b47f_private_search_input" type="id"/>
+    <item name="b47f_private_search_submit" type="id"/>
+    <string name="b47f_private_title">Private search</string>
+    <string name="b47f_private_back">Back to private home</string>
+    <string name="b47f_private_hint">Search privately</string>
+    <string name="b47f_search_action">Search</string>
+    <string name="b47f_private_explanation">Search without adding pages to Personal history.</string>
+    <string name="b47f_private_notice">Private search stays in this private session.</string>
+</resources>

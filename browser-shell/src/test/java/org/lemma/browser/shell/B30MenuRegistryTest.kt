@@ -66,6 +66,101 @@ class B30MenuRegistryTest {
         assertTrue(registry.isAvailable(MenuIds.MediaSaveOptions, media))
     }
 
+    @Test fun v12OverflowHasOnlyTheSettledBrowserActionsInOrder() {
+        val registry = fullRegistry()
+        val offered = registry.actions(page.copy(mediaPage = true))
+        val expected = listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage,
+            MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History, MenuIds.Downloads,
+            MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings)
+        assertEquals(expected, V12BrowserOverflow.actions(offered).map(MenuAction::id))
+        assertTrue(offered.any { it.group == MenuGroup.WITH_CLAUDE })
+        val privateActions = registry.actions(page.copy(isPrivate = true))
+        assertEquals(expected.filter { id -> privateActions.any { it.id == id } },
+            V12BrowserOverflow.actions(privateActions).map(MenuAction::id))
+        assertEquals(emptyList<MenuAction>(), V12BrowserOverflow.actions(emptyList()))
+        val partial = offered.filter { it.id == MenuIds.Reload || it.id == MenuIds.AskAboutPage }
+        assertEquals(listOf(MenuIds.Reload), V12BrowserOverflow.actions(partial).map(MenuAction::id))
+    }
+
+    @Test fun v12MoreToolsIsSyntheticOrderedAndKeepsTheRegistryIntact() {
+        val registry = fullRegistry()
+        val context = page.copy(mediaPage = true)
+        val offered = registry.actions(context)
+        val expectedFirst = listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage,
+            MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History, MenuIds.Downloads,
+            MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.MoreTools, MenuIds.Settings)
+        val expectedMore = listOf(MenuIds.Bookmarks, MenuIds.ReadingList, MenuIds.RecentTabs,
+            MenuIds.OpenPageInMiniBrowser, MenuIds.PageTranslate, MenuIds.PageListen, MenuIds.ReaderView,
+            MenuIds.PagePictureInPicture, MenuIds.Zoom, MenuIds.Print, MenuIds.AddToHomeScreen, MenuIds.OpenInApp,
+            MenuIds.PinnedAnswers, MenuIds.BrowsingMemories, MenuIds.DriveTasks, MenuIds.QuickDelete)
+        assertEquals(expectedFirst, V12BrowserOverflow.pageOneIds(offered))
+        assertEquals(expectedMore, V12BrowserOverflow.moreActions(offered).map(MenuAction::id))
+        val rendered = V12BrowserOverflow.actions(offered) + V12BrowserOverflow.moreActions(offered)
+        assertFalse(rendered.any { it.group == MenuGroup.WITH_CLAUDE })
+        val claudeIds = listOf(MenuIds.AskAboutPage, MenuIds.DrawToAsk, MenuIds.ResearchThis,
+            MenuIds.WatchWithClaude, MenuIds.LetClaudeDrive, MenuIds.PageSaveOptions, MenuIds.WhatClaudeSaw)
+        assertTrue(offered.map(MenuAction::id).containsAll(claudeIds))
+        assertTrue(claudeIds.none { id -> id in expectedFirst || id in expectedMore })
+        assertFalse(registry.isAvailable(MenuIds.MoreTools, context))
+        assertFalse(registry.perform(MenuIds.MoreTools, context))
+
+        val private = registry.actions(context.copy(isPrivate = true))
+        assertEquals(listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage,
+            MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.SharePage,
+            MenuIds.DesktopSite, MenuIds.MoreTools), V12BrowserOverflow.pageOneIds(private))
+        assertEquals(listOf(MenuIds.PageTranslate, MenuIds.PageListen, MenuIds.ReaderView, MenuIds.Zoom,
+            MenuIds.Print, MenuIds.OpenInApp), V12BrowserOverflow.moreActions(private).map(MenuAction::id))
+        assertFalse(private.any { it.group == MenuGroup.WITH_CLAUDE })
+
+        val partial = offered.filter { it.id in listOf(MenuIds.Settings, MenuIds.Reload, MenuIds.Zoom, MenuIds.WatchWithClaude) }
+        assertEquals(listOf(MenuIds.Reload, MenuIds.MoreTools, MenuIds.Settings), V12BrowserOverflow.pageOneIds(partial))
+        assertEquals(listOf(MenuIds.Zoom), V12BrowserOverflow.moreActions(partial).map(MenuAction::id))
+        val noMore = partial.filterNot { it.id == MenuIds.Zoom }
+        assertEquals(listOf(MenuIds.Reload, MenuIds.Settings), V12BrowserOverflow.pageOneIds(noMore))
+        assertTrue(V12BrowserOverflow.moreActions(noMore).isEmpty())
+        assertEquals(emptyList<String>(), V12BrowserOverflow.pageOneIds(emptyList()))
+
+        // Projection does not reorder or remove the legacy registry rows or their callbacks.
+        assertEquals(offered.map(MenuAction::id), registry.ids(context))
+        assertEquals(listOf(MenuGroup.ICONS, MenuGroup.TABS, MenuGroup.YOUR_BROWSING, MenuGroup.THIS_PAGE,
+            MenuGroup.WITH_CLAUDE, MenuGroup.LEMMA, MenuGroup.QUICK_DELETE), registry.actions(context).map(MenuAction::group).distinct())
+        var zoomCalls = 0
+        registry.register(MenuIds.Zoom) { zoomCalls++ }
+        V12BrowserOverflow.moreActions(registry.actions(context)).single { it.id == MenuIds.Zoom }.handler(context)
+        assertEquals(1, zoomCalls)
+    }
+
+    @Test fun v12SelectionFrameOrderPreservesEveryLiveActionAndLegacyOrder() {
+        val registry = fullRegistry()
+        val legacy = listOf(MenuIds.SelectionCopy, MenuIds.SelectionSearch, MenuIds.SelectionAsk, MenuIds.SelectionExplain,
+            MenuIds.SelectionTranslate, MenuIds.SelectionDefine, MenuIds.Highlight, MenuIds.MakeCard,
+            MenuIds.SelectionShare, MenuIds.SelectionSelectAll)
+        val frame = listOf(MenuIds.SelectionCopy, MenuIds.SelectionSearch, MenuIds.SelectionAsk, MenuIds.SelectionExplain,
+            MenuIds.SelectionTranslate, MenuIds.Highlight, MenuIds.MakeCard, MenuIds.SelectionDefine,
+            MenuIds.SelectionShare, MenuIds.SelectionSelectAll)
+        val extension = MenuAction("selection.fixture-extra", MenuGroup.SELECTION, "Extra") { }
+        registry.register(MenuTarget.SELECTION, extension)
+        assertEquals(legacy + extension.id, registry.ids(selection))
+        assertEquals(legacy + extension.id, registry.actions(selection, v12Look = false).map(MenuAction::id))
+        val v12 = registry.actions(selection, v12Look = true)
+        assertEquals(frame + extension.id, v12.map(MenuAction::id))
+        assertEquals(v12.map(MenuAction::id), V12SelectionBar.rows(registry.ids(selection)).flatten())
+
+        val private = selection.copy(isPrivate = true)
+        assertEquals(listOf(MenuIds.SelectionCopy, MenuIds.SelectionSearch, MenuIds.SelectionTranslate,
+            MenuIds.SelectionShare, MenuIds.SelectionSelectAll), registry.actions(private, v12Look = true).map(MenuAction::id))
+        for (context in listOf(page, link, image, media)) {
+            assertEquals(registry.ids(context), registry.actions(context, v12Look = true).map(MenuAction::id))
+        }
+        val requests = mutableListOf<MenuAskRequest>()
+        registry.host.askAbout = { requests += it }
+        for (id in listOf(MenuIds.SelectionAsk, MenuIds.SelectionExplain, MenuIds.SelectionDefine)) {
+            registry.actions(selection, v12Look = true).single { it.id == id }.handler(selection)
+        }
+        assertEquals(listOf(MenuAskIntent.ASK, MenuAskIntent.EXPLAIN, MenuAskIntent.DEFINE)
+            .map { MenuAskRequest(selection, it) }, requests)
+    }
+
     @Test fun pagePictureInPictureDispatchesWithoutAMediaElement() {
         val pinned = mutableListOf<MenuContext>()
         val registry = MenuRegistry().apply { register(MenuIds.PagePictureInPicture) { pinned += it } }

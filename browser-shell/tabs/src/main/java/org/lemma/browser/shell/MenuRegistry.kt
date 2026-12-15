@@ -348,6 +348,7 @@ object MenuIds {
     const val PinnedAnswers = "lemma.pinned-answers"
     const val BrowsingMemories = "lemma.browsing-memories"
     const val DriveTasks = "lemma.drive-tasks"
+    const val MoreTools = "page.more-tools"
     const val Settings = "lemma.settings"
     const val BackToWorkspace = "lemma.back-to-workspace"
     const val QuickDelete = "browsing.quick-delete"
@@ -403,7 +404,7 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
 
     /** Add a row after the reserved rows in the given group. Extensions are personal by default. */
     fun register(target: MenuTarget, action: MenuAction, privateAllowed: Boolean = false) {
-        require(action.id.isNotBlank() && action.id !in knownMenuSlots) { "Invalid extension ID: ${action.id}" }
+        require(action.id.isNotBlank() && action.id !in knownMenuSlots && action.id != MenuIds.MoreTools) { "Invalid extension ID: ${action.id}" }
         require(menuSlots.getValue(target).any { it.group == action.group }) { "Invalid group for $target" }
         val privateGroup = target != MenuTarget.PAGE || action.group in privatePageGroups
         extensions[action.id] = MenuExtension(
@@ -427,6 +428,17 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
         val group = if (context.isPrivate && slot.id == MenuIds.BackToWorkspace) MenuGroup.WORKSPACE else slot.group
         MenuAction(slot.id, group, slot.label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }
     }.distinctBy { it.label.trim().lowercase() }
+
+    /** R19/v9-b08: apply the frame's selection order only for the v12 selection surface.
+     * Other targets and the public, legacy one-argument API retain their registry order.
+     * The existing selection renderer uses the same V12SelectionBar order.
+     */
+    internal fun actions(context: MenuContext, v12Look: Boolean): List<MenuAction> {
+        val offered = actions(context)
+        if (!v12Look || context.target != MenuTarget.SELECTION) return offered
+        val byId = offered.associateBy(MenuAction::id)
+        return V12SelectionBar.order(offered.map(MenuAction::id)).mapNotNull(byId::get)
+    }
 
     fun isAvailable(id: String, context: MenuContext): Boolean =
         slots(context.target).firstOrNull { it.id == id }?.let { resolve(it, context) } != null
@@ -644,3 +656,34 @@ private val menuSlots = mapOf(
 )
 
 private val knownMenuSlots = menuSlots.values.flatten().associateBy(MenuSlot::id)
+
+
+/** B46D: the settled page overflow, retaining only actions the live registry offered.
+ * Context menus and the flag-off registry keep their existing actions and order.
+ */
+internal object V12BrowserOverflow {
+    val icons = listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage)
+    val rows = listOf(MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History,
+        MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings)
+
+    val moreTools = listOf(MenuIds.Bookmarks, MenuIds.ReadingList, MenuIds.RecentTabs,
+        MenuIds.OpenPageInMiniBrowser, MenuIds.PageTranslate, MenuIds.PageListen, MenuIds.ReaderView,
+        MenuIds.PagePictureInPicture, MenuIds.Zoom, MenuIds.Print, MenuIds.AddToHomeScreen,
+        MenuIds.OpenInApp, MenuIds.PinnedAnswers, MenuIds.BrowsingMemories, MenuIds.DriveTasks, MenuIds.QuickDelete)
+
+    fun actions(offered: List<MenuAction>): List<MenuAction> = ordered(icons + rows, offered)
+
+    fun moreActions(offered: List<MenuAction>): List<MenuAction> = ordered(moreTools, offered)
+
+    /** The synthetic navigation row belongs to the sheet, not to the action registry. */
+    fun pageOneIds(offered: List<MenuAction>): List<String> {
+        val ids = actions(offered).map(MenuAction::id)
+        if (moreActions(offered).isEmpty()) return ids
+        return ids.filterNot { it == MenuIds.Settings } + MenuIds.MoreTools + ids.filter { it == MenuIds.Settings }
+    }
+
+    private fun ordered(ids: List<String>, offered: List<MenuAction>): List<MenuAction> {
+        val byId = offered.filterNot { it.group == MenuGroup.WITH_CLAUDE }.associateBy(MenuAction::id)
+        return ids.mapNotNull(byId::get)
+    }
+}

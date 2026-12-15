@@ -6,6 +6,7 @@ import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -134,7 +135,11 @@ internal fun Context.v12RowTile(palette: V12Palette, icon: V12Icon): Drawable {
             cornerRadius = dp(V12Library.TILE_RADIUS).toFloat()
             setSize(size, size)
         },
-        V12IconDrawable(this, icon, palette.accent, dp(V12Library.TILE_ICON)),
+        when (icon) {
+            V12Icon.LAYERS, V12Icon.LIST, V12Icon.PLAY, V12Icon.HELP ->
+                V12LibraryGlyph(icon, if (icon == V12Icon.HELP) palette.danger else if (icon == V12Icon.LAYERS) palette.accent else palette.muted)
+            else -> V12IconDrawable(this, icon, palette.accent, dp(V12Library.TILE_ICON))
+        },
     )).apply {
         setLayerInset(1, inset, inset, inset, inset)
         setBounds(0, 0, size, size)
@@ -142,10 +147,17 @@ internal fun Context.v12RowTile(palette: V12Palette, icon: V12Icon): Drawable {
 }
 
 /** Frame `.br-search-field`: the sunken 48 pill with the search glyph and a muted hint. */
-internal fun EditText.v12SearchField(palette: V12Palette) {
+internal fun EditText.v12SearchField(palette: V12Palette, outlined: Boolean = false) {
     background = GradientDrawable().apply {
-        setColor(palette.sunken)
-        cornerRadius = context.dp(V12Library.SEARCH_HEIGHT / 2).toFloat()
+        if (outlined) {
+            // native-history: a surface field with a border and a 14 dp radius, always shown under "Recent visits".
+            setColor(palette.surface)
+            setStroke(context.dp(1), palette.border)
+            cornerRadius = context.dp(14).toFloat()
+        } else {
+            setColor(palette.sunken)
+            cornerRadius = context.dp(V12Library.SEARCH_HEIGHT / 2).toFloat()
+        }
     }
     v12Text(palette.text, 16f)
     setHintTextColor(palette.muted)
@@ -171,15 +183,15 @@ internal fun android.widget.CompoundButton.v12ChoiceChip(palette: V12Palette) {
         addState(intArrayOf(android.R.attr.state_checked), pill(palette.accentSoft, palette.accentSoft))
         addState(intArrayOf(), pill(palette.surface, palette.border))
     }
-    // The chip is 36 high inside a 44 target.
+    // The chip keeps a 48 dp target.
     background = RippleDrawable(ColorStateList.valueOf(palette.ripple),
         android.graphics.drawable.InsetDrawable(shape, 0, context.dp(4), 0, context.dp(4)), null)
     v12Text(palette.text, 14f, 600)
     setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
         intArrayOf(palette.accentInk, palette.text)))
     gravity = Gravity.CENTER
-    minHeight = context.dp(44)
-    minimumHeight = context.dp(44)
+    minHeight = context.dp(48)
+    minimumHeight = context.dp(48)
     setPaddingRelative(context.dp(14), 0, context.dp(14), 0)
 }
 
@@ -188,4 +200,59 @@ internal fun TextView.v12CardHeading(palette: V12Palette) {
     v12Text(palette.text, V12Library.HEADING_SP, V12Library.HEADING_WEIGHT)
     setPaddingRelative(context.dp(16), context.dp(12), context.dp(16), context.dp(4))
     minHeight = 0
+}
+
+
+/** Library-specific glyphs; the shared chrome icons keep their existing meaning elsewhere. */
+private class V12LibraryGlyph(private val icon: V12Icon, ink: Int) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ink
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    override fun draw(canvas: Canvas) {
+        canvas.save()
+        canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+        canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
+        fun line(vararg coordinates: Float) {
+            val path = Path().apply {
+                moveTo(coordinates[0], coordinates[1])
+                for (i in 2 until coordinates.size step 2) lineTo(coordinates[i], coordinates[i + 1])
+            }
+            canvas.drawPath(path, paint)
+        }
+        when (icon) {
+            V12Icon.LAYERS -> line(3f, 19f, 3f, 6f, 10f, 6f, 12f, 8f, 21f, 8f, 21f, 19f, 3f, 19f)
+            V12Icon.LIST -> {
+                line(5f, 3f, 14f, 3f, 19f, 8f, 19f, 21f, 5f, 21f, 5f, 3f)
+                line(14f, 3f, 14f, 8f, 19f, 8f)
+                line(8f, 12f, 16f, 12f)
+                line(8f, 16f, 16f, 16f)
+            }
+            V12Icon.PLAY -> {
+                canvas.drawRoundRect(3f, 3f, 21f, 21f, 2f, 2f, paint)
+                line(7f, 3f, 7f, 21f)
+                line(17f, 3f, 17f, 21f)
+                for (y in listOf(9f, 15f)) {
+                    line(3f, y, 7f, y)
+                    line(17f, y, 21f, y)
+                }
+            }
+            V12Icon.HELP -> {
+                canvas.drawCircle(12f, 12f, 9f, paint)
+                line(12f, 7f, 12f, 13f)
+                canvas.drawPoint(12f, 16f, paint)
+            }
+            else -> Unit
+        }
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Drawable opacity")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
