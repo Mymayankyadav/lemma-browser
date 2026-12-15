@@ -3,6 +3,8 @@ package org.lemma.browser.agent.visual
 
 import org.lemma.browser.agent.ScreenPoint
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.sqrt
 
 object PointInputTest {
     @JvmStatic
@@ -31,7 +33,26 @@ object PointInputTest {
         check(full.y == -1500f)
         check(PointInput.scrollPath(origin, full, -80f / 0.75f, 2400f).last() == full)
         check(runCatching { PointInput.scrollEnd(origin, 0, 4097, 1f) }.isFailure)
+        nestedRowBoundary()
         longScroll()
+    }
+
+    private fun nestedRowBoundary() {
+        // A 1080 x 1790 surface, 2.625 device pixels per CSS pixel, two 50 CSS px
+        // rows below the nested fixture's top border. The 40% point straddles
+        // the row seam when Gecko converts a touch to a ScreenIntPoint.
+        val scale = sqrt(1_150_000.0 / (1080 * 1790)).toFloat()
+        val shot = ScreenPoint((1080 * scale).toInt() / 2, ((1790 * scale).toInt() * 0.4).toInt())
+        val boundary = 1790 * 0.25 + (2 + 2 * 50) * 2.625
+        check(shot.y / scale > boundary && floor(shot.y / scale) < boundary)
+        val down = PointInput.map(shot, scale)
+        check(down.y < boundary && down == PointInput.ViewPoint(floor(shot.x / scale), 715f)) {
+            "Classified the next row instead of Gecko's DOWN: $down"
+        }
+        val end = PointInput.scrollEnd(down, 0, 700, scale)
+        check(end.y == down.y - 700 / scale)
+        val edge = PointInput.map(ScreenPoint((1080 * scale).toInt() - 1, (1790 * scale).toInt() - 1), scale)
+        check(edge.x < 1080f && edge.y < 1790f && edge.x == floor(edge.x) && edge.y == floor(edge.y))
     }
 
     private fun longScroll() {
