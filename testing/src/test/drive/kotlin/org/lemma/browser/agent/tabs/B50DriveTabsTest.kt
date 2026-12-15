@@ -109,7 +109,8 @@ object B50DriveTabsTest {
         val runner = StepRunner(browser, { evaluated++; StepPermission.Allow }, { error("Stale action reached guard") },
             {}, scheduler, {}, {})
         check(runner.giveBack())
-        val click = DriveStep.Click(ElementRef("map1", "e1"))
+        check(runCatching { ElementRef("map1", "e1") }.exceptionOrNull() is IllegalArgumentException)
+        val click = DriveStep.Click(ElementRef("12345:1", "e1"))
         val pending = runner.runBound(listOf(BoundDriveStep(click, old)))
         registry.open("t2", DriveOpenSource.STANDALONE, null, null)
         registry.select("t2")

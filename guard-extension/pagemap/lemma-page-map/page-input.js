@@ -551,7 +551,10 @@ const lemmaPageInput = (() => {
     const name = confirmChoice ? map.confirmedChoiceName(node, liveRole, initial, secrets) :
       secrets ? map.liveNames(secrets)(node, liveRole, initial) : 'Sensitive field';
     if (name === null) return null;
-    const submit = secrets ? submission(node, secrets) : null;
+    // Implicit Enter submissions belong in the same fingerprint as a submit
+    // button. A change of action, method or fields invalidates the key proof.
+    const submit = secrets ? submission(node, secrets) ??
+      (options.key === 'Enter' ? implicitSubmission(node, secrets) : null) : null;
     const form = submit?.preview ?? null;
     let eligible = false;
     let choice = null;
@@ -1067,20 +1070,6 @@ const lemmaPageInput = (() => {
     preparation.keyPrepared = !typing;
     const result = { ...prepared, snapshot: registered.snapshot, ref: registered.ref, editable: pagePrivacy.editable(node),
       plainEditor: plainEditor(node), frameOrigin: null };
-    if (!typing && options.key === 'Enter' && !result.form) {
-      const secrets = map.redactionSecrets('map');
-      const implicit = secrets && implicitSubmission(node, secrets);
-      if (secrets === null || secrets === undefined) return null;
-      if (implicit) {
-        result.form = implicit.preview;
-        result.displayAddress = pagePrivacy.safeUrl(implicit.preview.uri ?? location.href, node.baseURI, secrets);
-        if (!implicit.preview.complete || !implicit.preview.uri) result.eligible = false;
-        if (implicit.preview.sensitive) {
-          result.sensitive = true;
-          result.eligible = false;
-        }
-      }
-    }
     return result;
   }
 
@@ -1095,7 +1084,7 @@ const lemmaPageInput = (() => {
     const node = found.node;
     if (node.matches(':disabled,[aria-disabled="true"]') || pagePrivacy.sensitive(node) ||
         Array.from(formControls(node)).some(pagePrivacy.sensitive)) return false;
-    if (options.first === true) {
+    if (options.first === true || active.options.key === 'Enter' || active.options.key === 'Space') {
       const current = map.currentTarget(active.options.ref, active.options.snapshot);
       const secrets = map.redactionSecrets('map');
       const fresh = secrets && current && inspect(current, active.options, { currentSecrets: secrets });
