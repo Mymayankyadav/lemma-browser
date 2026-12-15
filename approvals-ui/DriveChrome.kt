@@ -103,7 +103,7 @@ class DriveChrome(
 
     /** Only trusted task-host status is supplied here, never a page's preview or a grant. */
     fun setTaskTabActivity(activity: Map<String, String>) {
-        taskActivity = activity.toMap()
+        taskActivity = activity.filterKeys { ref -> taskGroupHost?.tabs?.invoke()?.any { it.id == ref } == true }
         if (taskGroupShowing) refreshTaskGroup()
     }
 
@@ -122,7 +122,9 @@ class DriveChrome(
             return
         }
         if (!taskGroupShowing || state.mode == DriveMode.STOPPED) return
-        val model = DriveGroupPresentation.from(task, host.tabs(), taskActivity)
+        val tabs = host.tabs()
+        taskActivity = taskActivity.filterKeys { ref -> tabs.any { it.id == ref } }
+        val model = DriveGroupPresentation.from(task, tabs, taskActivity)
         fun inspect(ref: String) {
             takeOver()
             if (host.select(ref)) {

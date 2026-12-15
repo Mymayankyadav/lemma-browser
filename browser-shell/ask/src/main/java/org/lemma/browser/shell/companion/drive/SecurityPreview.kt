@@ -46,6 +46,7 @@ object SecurityPreview {
                     }
                 }
                 actions.control("Keep review on this device") { run { keepLocal?.invoke() ?: host.handleCaseMyself(preview.ref) } }
+                actions.retireWhen { submitted || now() >= preview.endsAt || !current() }
             }
         }
 }

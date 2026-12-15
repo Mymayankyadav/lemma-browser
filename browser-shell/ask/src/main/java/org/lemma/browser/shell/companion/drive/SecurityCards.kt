@@ -55,7 +55,7 @@ object SecurityCards {
                         if (current() && now() < invite.endsAt)
                             context.getSystemService(ClipboardManager::class.java)
                                 ?.setPrimaryClip(ClipData.newPlainText("Security invitation", invite.prompt))
-                    }
+                    }.retireWhen { now() >= invite.endsAt || !current() }
                 }
                 event.appointment?.let { appointment ->
                     body.line("Confirm Security appointment", true)

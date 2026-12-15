@@ -36,3 +36,18 @@ internal fun timeLeft(now: Instant, ends: Instant): String {
     return if (seconds <= 0) "Expired" else if (seconds < 60) "$seconds seconds left"
     else "${(seconds + 59) / 60} minutes left"
 }
+
+/** Retire the visible affordance on expiration or supersession, not only when tapped. */
+internal fun android.view.View.retireWhen(unavailable: () -> Boolean) {
+    val tick = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow) return
+            if (unavailable()) visibility = android.view.View.GONE
+            else postDelayed(this, 1000)
+        }
+    }
+    addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: android.view.View) { post(tick) }
+        override fun onViewDetachedFromWindow(v: android.view.View) { removeCallbacks(tick) }
+    })
+}

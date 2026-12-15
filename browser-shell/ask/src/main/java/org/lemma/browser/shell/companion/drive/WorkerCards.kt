@@ -21,7 +21,7 @@ object WorkerCards {
             if (now() < invitation.endsAt && available()) control("Copy invitation prompt") {
                 if (now() < invitation.endsAt && available()) context.getSystemService(ClipboardManager::class.java)
                     ?.setPrimaryClip(ClipData.newPlainText("Worker invitation", invitation.prompt))
-            }
+            }.retireWhen { now() >= invitation.endsAt || !available() }
         }
 
     fun join(context: Context, join: ParticipantJoin, now: () -> Instant, available: () -> Boolean,
@@ -45,6 +45,7 @@ object WorkerCards {
             }
             actions.control("Decline") { press(false) }
             actions.control("Unlock to add") { press(true) }
+            actions.retireWhen { sent || now() >= join.endsAt || !available() }
         }
     }
 }

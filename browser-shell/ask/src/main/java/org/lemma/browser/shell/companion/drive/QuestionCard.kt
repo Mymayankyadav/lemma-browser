@@ -20,6 +20,7 @@ object QuestionCard {
         line(question.question)
         val countdown = line(timeLeft(now(), question.endsAt))
         if (question.clarification) line("No reply leaves this field open.")
+        val selected = line("")
         val actions = LinearLayout(context).apply { orientation = VERTICAL; isSaveFromParentEnabled = false }
         addView(actions)
         var answered = false
@@ -28,6 +29,7 @@ object QuestionCard {
             if (!waiting() || !validQuestion(value) || !question.allowText && value !in question.choices) return
             answered = true
             actions.removeAllViews()
+            selected.text = ""
             countdown.text = "Answer sent"
             answer(value)
         }
@@ -36,7 +38,7 @@ object QuestionCard {
             question.choices.distinct().forEach { value ->
                 actions.control(value) {
                     if (question.clarification) {
-                        if (waiting()) { choice = value; countdown.text = "Selected: $value" }
+                        if (waiting()) { choice = value; selected.text = "Selected: $value" }
                     } else finish(value)
                 }
             }
@@ -61,9 +63,10 @@ object QuestionCard {
                 if (!isAttachedToWindow || answered) return
                 if (!waiting()) {
                     actions.removeAllViews()
+                    selected.text = ""
                     countdown.text = "Not answered"
                 } else {
-                    if (choiceLabel(countdown.text.toString())) Unit else countdown.text = timeLeft(now(), question.endsAt)
+                    countdown.text = timeLeft(now(), question.endsAt)
                     postDelayed(this, 1000)
                 }
             }
@@ -74,5 +77,4 @@ object QuestionCard {
         })
     }
 
-    private fun choiceLabel(text: String): Boolean = text.startsWith("Selected: ")
 }
