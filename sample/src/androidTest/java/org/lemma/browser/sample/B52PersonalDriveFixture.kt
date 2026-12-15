@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.view.inputmethod.EditorInfo
 import org.lemma.browser.agent.BoundDriveStep
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.PauseReason
@@ -9,15 +10,302 @@ import org.lemma.browser.agent.StepSettlement
 import org.lemma.browser.agent.tabs.DriveOpenSource
 import org.lemma.browser.agent.tabs.DriveTabProfile
 import org.lemma.browser.core.BrowserPage
+import org.lemma.browser.core.DriveRuntimeFixture
 import org.lemma.browser.core.ProfileManager
+import org.lemma.browser.shell.siteinfo.ForwardingGeckoDelegates
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /** Real Gecko sessions on one runtime: the Owner's Personal cookie is not a Drive capability. */
 class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
+    private class OrdinaryEvents : BrowserPage.Events {
+        override val promptDelegate = object : GeckoSession.PromptDelegate {}
+        override val permissionDelegate = object : GeckoSession.PermissionDelegate {}
+        val starts = mutableListOf<String>()
+        var address = ""
+        var title = ""
+        override fun onLocation(location: String) { address = location }
+        override fun onTitle(title: String) { this.title = title }
+        override fun onPageStart(location: String) { starts.add(location) }
+    }
+
+    /** Like the ordinary toolbar, wrap the page delegate only after the host binds the adopted view. */
+    private class BoundNavigation(session: GeckoSession) :
+        ForwardingGeckoDelegates.Navigation(session.navigationDelegate) {
+        var back: Boolean? = null
+        var forward: Boolean? = null
+        override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+            super.onCanGoBack(session, canGoBack)
+            back = canGoBack
+        }
+
+        override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+            super.onCanGoForward(session, canGoForward)
+            forward = canGoForward
+        }
+    }
+
+    fun testOrdinaryPageAdoptsLivePersonalSessionOnceWithoutReload() {
+        val test = instrumentation
+        val activity = getActivity()
+        val manager = test.onUi { ProfileManager(activity) }
+        val runtime = test.onUi { DriveRuntimeFixture.runtime(activity) }
+        val events = OrdinaryEvents()
+        fun adopt(session: GeckoSession) = manager.adoptPersonal(activity, session, events)
+        test.onUi {
+            // Even the correct context on the very same engine is not ownership.
+            val unrelated = GeckoSession(GeckoSessionSettings.Builder().contextId("personal").build())
+            unrelated.open(runtime)
+            try { check(adopt(unrelated) == null && unrelated.isOpen) } finally { unrelated.close() }
+        }
+        AdoptionSite().use { site ->
+            val sessions = mutableMapOf<String, GeckoSession>()
+            val adopted = CompletableFuture<BrowserPage>()
+            val spare = CompletableFuture<GeckoSession>()
+            B48HardSitesFixture.Seat(activity, test, site.start, setOf(site.start.port), taskTabs = true,
+                onTabSession = { ref, session -> sessions[ref] = session },
+                personalHandoff = { ref, session, location ->
+                    if (ref == "t1") {
+                        check(location == site.second && session.textInput.view == null)
+                        val page = checkNotNull(adopt(session))
+                        adopted.complete(page)
+                        // Failure after taking ownership must not close the new ordinary page.
+                        throw IllegalStateException("Host failed after taking the page")
+                    } else spare.complete(session)
+                },
+            ).use { seat ->
+                seat.start()
+                test.onUi {
+                    seat.runner.pause(PauseReason.TAKE_OVER)
+                    check(adopt(sessions.getValue("t1")) == null) // Private
+                    check(seat.browser.switchOwnerProfile("t1", DriveTabProfile.PERSONAL))
+                    val live = sessions.getValue("t1")
+                    check(adopt(live) == null) // Drive still owns it
+                    live.loadUri(site.first.toASCIIString())
+                }
+                B49DeviceControls.click(test, "Continue to second page")
+                B49DeviceControls.click(test, "Mark live document")
+                B49DeviceControls.visible(test, "Marked before Stop")
+                test.onUi {
+                    check(seat.browser.openOwnerPrivateTab())
+                    check(seat.browser.switchOwnerProfile("t2", DriveTabProfile.PERSONAL))
+                    check(seat.browser.selectOwnerTab("t1"))
+                    check(adopt(sessions.getValue("t2")) == null) // Detached view, still owned by Drive
+                    val driveInput = sessions.getValue("t1").textInput.delegate
+                    seat.runner.stop()
+                    check(seat.browser.tabs().isEmpty())
+                    check(sessions.getValue("t1").textInput.delegate !== driveInput)
+                }
+            }
+            val page = adopted.get(30, TimeUnit.SECONDS)
+            val session = sessions.getValue("t1")
+            try {
+                val unused = spare.get(30, TimeUnit.SECONDS)
+                check(runCatching { adopt(unused) }.exceptionOrNull() is IllegalStateException) // off UI thread
+                test.onUi {
+                    check(unused === sessions.getValue("t2") && unused.isOpen)
+                    unused.close()
+                    check(adopt(unused) == null)
+                    unused.open(runtime)
+                    try { check(adopt(unused) == null) } finally { unused.close() }
+                    check(adopt(session) == null) // already taken
+                    check(session.isOpen && (page.view as GeckoView).session === session)
+                    check(session.promptDelegate === events.promptDelegate &&
+                        session.permissionDelegate === events.permissionDelegate)
+                    check(session.textInput.view === page.view)
+                    activity.setContentView(page.view)
+                    val navigation = BoundNavigation(session)
+                    session.navigationDelegate = navigation
+                    val ordinaryInput = session.textInput.delegate
+                    check(page.syncCurrentState())
+                    check(events.address == site.second.toASCIIString() && events.title == "Personal adoption")
+                    check(navigation.back == true && navigation.forward == false)
+                    check(session.textInput.delegate === ordinaryInput)
+                }
+                B49DeviceControls.visible(test, "Marked before Stop")
+                B49DeviceControls.click(test, "Edit Personal note")
+                b50Await(test, "ordinary Personal editor") {
+                    page.view.hasFocus() && page.view.onCreateInputConnection(EditorInfo()) != null
+                }
+                test.sendStringSync("owner")
+                b50Await(test, "trusted input in the adopted document") { events.title == "Ordinary input received" }
+                test.onUi {
+                    check(events.starts.isEmpty() && site.firstLoads.get() == 1 && site.secondLoads.get() == 1) {
+                        "Adoption replayed a navigation"
+                    }
+                    session.goBack()
+                }
+                B49DeviceControls.visible(test, "Continue to second page")
+                test.onUi { session.goForward() }
+                B49DeviceControls.visible(test, "Mark live document")
+            } finally {
+                test.onUi { page.close() }
+            }
+            check(test.onUi { !session.isOpen && !page.syncCurrentState() })
+        }
+    }
+
+    fun testDeferredAdoptionReplaysTheCurrentDocumentAfterBinding() {
+        val test = instrumentation
+        val activity = getActivity()
+        val sessions = mutableMapOf<String, GeckoSession>()
+        val released = CompletableFuture<GeckoSession>()
+        AdoptionSite().use { site ->
+            B48HardSitesFixture.Seat(activity, test, site.start, setOf(site.start.port), taskTabs = true,
+                onTabSession = { ref, session -> sessions[ref] = session },
+                personalHandoff = { _, session, _ -> released.complete(session) },
+            ).use { seat ->
+                seat.start()
+                test.onUi {
+                    seat.runner.pause(PauseReason.TAKE_OVER)
+                    check(seat.browser.switchOwnerProfile("t1", DriveTabProfile.PERSONAL))
+                    sessions.getValue("t1").loadUri(site.parked.toASCIIString())
+                }
+                B49DeviceControls.click(test, "Advance within document")
+                B49DeviceControls.visible(test, "Waiting to transfer")
+                test.onUi { seat.runner.stop() }
+            }
+            val session = released.get(30, TimeUnit.SECONDS)
+            val events = OrdinaryEvents()
+            var adopted: BrowserPage? = null
+            try {
+                // The app has not attached the tab yet. A real same-document traversal and
+                // the site's popstate handler change all four values since Drive detached.
+                test.onUi {
+                    check(session.isOpen && session.textInput.view == null)
+                    session.goBack()
+                }
+                lateinit var navigation: BoundNavigation
+                // The HTTP witness and Gecko's UI callbacks travel on different threads.
+                // Adopt and sync once, then await the complete native state within the same deadline.
+                b50Await(test, "current address, title and history after the parked document changed") {
+                    if (site.changed.count != 0L) return@b50Await false
+                    if (adopted == null) {
+                        val page = checkNotNull(ProfileManager(activity).adoptPersonal(activity, session, events))
+                        adopted = page
+                        activity.setContentView(page.view)
+                        navigation = BoundNavigation(session)
+                        session.navigationDelegate = navigation
+                        check(page.syncCurrentState())
+                    }
+                    events.address == site.parked.toASCIIString() && events.title == "Changed while parked" &&
+                        navigation.back == false && navigation.forward == true
+                }
+                B49DeviceControls.visible(test, "Returned while parked")
+                test.onUi {
+                    check(events.address == site.parked.toASCIIString() && events.title == "Changed while parked")
+                    check(navigation.back == false && navigation.forward == true)
+                    check(events.starts.isEmpty() && site.parkedLoads.get() == 1)
+                }
+            } finally {
+                test.onUi { adopted?.close() ?: session.close() }
+            }
+        }
+    }
+
+    private class AdoptionSite : AutoCloseable {
+        private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val start = URI("http://127.0.0.1:" + server.localPort + "/start")
+        val first = start.resolve("/first")
+        val second = start.resolve("/second")
+        val parked = start.resolve("/parked")
+        val changed = CountDownLatch(1)
+        val parkedLoads = AtomicInteger()
+        val firstLoads = AtomicInteger()
+        val secondLoads = AtomicInteger()
+        private val worker = thread(name = "B52 live Personal page", isDaemon = true) {
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        val input = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val path = input.readLine()?.split(' ')?.getOrNull(1)
+                        while (input.readLine()?.isNotEmpty() == true) Unit
+                        val content = when (path) {
+                            "/changed" -> {
+                                changed.countDown()
+                                "OK"
+                            }
+                            "/parked" -> {
+                                parkedLoads.incrementAndGet()
+                                """
+                                    <h1 id="status">Initial page</h1>
+                                    <button onclick="advance()">Advance within document</button>
+                                    <script>
+                                      function advance() {
+                                        history.pushState({}, '', '#waiting');
+                                        document.title = 'Waiting';
+                                        document.getElementById('status').textContent = 'Waiting to transfer';
+                                      }
+                                      addEventListener('popstate', () => {
+                                        document.title = 'Changed while parked';
+                                        document.getElementById('status').textContent = 'Returned while parked';
+                                        fetch('/changed');
+                                      });
+                                    </script>
+                                """.trimIndent()
+                            }
+                            "/first" -> {
+                                firstLoads.incrementAndGet()
+                                """<a href="/second">Continue to second page</a>"""
+                            }
+                            "/second" -> {
+                                secondLoads.incrementAndGet()
+                                """
+                                    <h1 id="marker">Second page</h1>
+                                    <button onclick="markDocument()">Mark live document</button>
+                                    <p><input id="draft" aria-label="Unsaved Personal draft" autocomplete="off"></p>
+                                    <p><button onclick="document.getElementById('note').focus()">Edit Personal note</button></p>
+                                    <input id="note" aria-label="Personal note" autocomplete="off">
+                                    <script>
+                                      function markDocument() {
+                                        document.getElementById('draft').value = 'Unsaved before Stop';
+                                        document.getElementById('marker').textContent = 'Marked before Stop';
+                                      }
+                                      document.getElementById('note').addEventListener('input', event => {
+                                        if (event.isTrusted && event.target.value === 'owner' &&
+                                            document.getElementById('draft').value === 'Unsaved before Stop' &&
+                                            document.getElementById('marker').textContent === 'Marked before Stop')
+                                          document.title = 'Ordinary input received';
+                                      });
+                                    </script>
+                                """.trimIndent()
+                            }
+                            else -> "<p>Starting Private</p>"
+                        }
+                        val body = ("""<!doctype html><meta name="viewport" content="width=device-width">""" +
+                            "<title>Personal adoption</title>" + content).toByteArray()
+                        socket.getOutputStream().apply {
+                            write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                "Cache-Control: no-store\r\nContent-Length: " + body.size + "\r\nConnection: close\r\n\r\n")
+                                .toByteArray(Charsets.US_ASCII))
+                            write(body)
+                            flush()
+                        }
+                    }
+                } catch (_: IOException) {
+                    // Gecko may abandon a speculative connection.
+                }
+            }
+        }
+
+        override fun close() {
+            server.close()
+            worker.join(3_000)
+            check(!worker.isAlive)
+        }
+    }
+
     fun testPreparedOpenAndOwnerLongPressKeepSourcePage() {
         val test = instrumentation
         B49ProfilesFixture.RootPage().use { root ->

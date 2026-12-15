@@ -32,6 +32,7 @@ import org.lemma.browser.agent.visual.PointTarget
 import org.lemma.browser.agent.visual.ScreenshotMarks
 import org.lemma.browser.agent.visual.ScreenshotTaker
 import org.lemma.browser.agent.visual.SeatScreenshots
+import org.lemma.browser.core.BrowserRuntime
 import org.lemma.browser.securefill.CodeDigits
 import org.lemma.browser.securefill.FillExposureBoundary
 import org.lemma.browser.securefill.FillKind
@@ -379,6 +380,7 @@ class GeckoDriveBrowser(
         if (closed || handoffPersonal == null || mode !in setOf(DriveMode.YOUR_TURN, DriveMode.YOU_ARE_DRIVING)) return false
         val old = tabs[ref] ?: return false
         if (registry.identity(ref)?.binding?.profile == target) return false
+        if (target == DriveTabProfile.PERSONAL && !BrowserRuntime.ownsPersonalEngine(view.context, runtime)) return false
         cancelInput()
         tabBoundary(true) // revoke B50 approvals and any paused work before changing the native session
         onFileDocumentRetired?.invoke(ref)
@@ -393,6 +395,7 @@ class GeckoDriveBrowser(
             seatEpoch++
         }
         screenshotStore.clear()
+        BrowserRuntime.discardPersonalDriveSession(old.session)
         old.mapper.closeAfterSecureDelivery {
             popups.close(old.session) {
                 changed.retiredContext?.let { runtime.storageController.clearDataForSessionContext(it) }
@@ -425,6 +428,7 @@ class GeckoDriveBrowser(
         val registry = taskTabs ?: return false
         if (closed || handoffPersonal == null || tabs.size >= StepRunner.MAX_TABS ||
             mode != DriveMode.YOU_ARE_DRIVING && mode != DriveMode.YOUR_TURN) return false
+        if (!BrowserRuntime.ownsPersonalEngine(view.context, runtime)) return false
         val parent = tabs[source.tabRef] ?: return false
         val uri = parent.uri ?: return false
         if (parent.loading || !parent.loaded || !uri.isWebUri() || !allowsUri(uri)) return false
@@ -1940,14 +1944,19 @@ class GeckoDriveBrowser(
         val personal = identity?.binding?.profile == DriveTabProfile.PERSONAL
         // Ordinary Personal pages use a named context too. An unnamed session on
         // the same runtime would have a separate cookie jar.
-        val settings = GeckoSessionSettings.Builder().usePrivateMode(!personal)
-            .contextId(identity?.contextId ?: profile).build()
-        val session = GeckoSession(settings)
+        val session = if (personal) BrowserRuntime.newPersonalDriveSession(view.context, runtime)
+        else GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true)
+            .contextId(identity?.contextId ?: profile).build())
+        val chrome = BrowserRuntime.personalChrome(session)
         lateinit var tab: Tab
         val mapper = PageMapper(session, extension, allowsUri) { tab.uri }
         mapper.secureFillEnabled = secureFillEnabled
         tab = Tab(id, chat, session, mapper, opener)
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { chrome?.onCanGoBack(session, canGoBack) }
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { chrome?.onCanGoForward(session, canGoForward) }
+
             override fun onLocationChange(
                 session: GeckoSession,
                 url: String?,
@@ -1955,6 +1964,7 @@ class GeckoDriveBrowser(
                 hasUserGesture: Boolean,
             ) {
                 if (tab.id == activeId) seatEpoch++
+                chrome?.onLocationChange(session, url, perms, hasUserGesture)
                 val previous = tab.uri
                 tab.mapper.releaseSnapshot()
                 tab.location++
@@ -1987,6 +1997,7 @@ class GeckoDriveBrowser(
                     request.lease.sourceNavigationStarted(url, request.step.auditOrigin.takeIf { agentLoad === session })
                 }
                 if (tab.id == activeId) seatEpoch++
+                chrome?.onPageStart(session, url)
                 tab.navigation++
                 tab.loading = true
                 tab.loaded = false
@@ -2012,6 +2023,10 @@ class GeckoDriveBrowser(
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                chrome?.onTitleChange(session, title)
+            }
+
             override fun onCloseRequest(session: GeckoSession) {
                 val parent = tab.opener ?: return
                 if (tabs[id] !== tab || tabs.size == 1) return
@@ -2100,6 +2115,7 @@ class GeckoDriveBrowser(
     }
 
     private fun closeTab(tab: Tab) {
+        BrowserRuntime.discardPersonalDriveSession(tab.session)
         onFileDocumentRetired?.invoke(tab.id)
         tabs.remove(tab.id)
         val registry = taskTabs
@@ -2177,10 +2193,18 @@ class GeckoDriveBrowser(
                     tab.session.contentDelegate = null
                     tab.session.historyDelegate = null
                     tab.session.scrollDelegate = null
+                    tab.session.promptDelegate = null
+                    tab.session.permissionDelegate = null
+                    tab.session.mediaSessionDelegate = null
+                    if (!BrowserRuntime.releasePersonalDriveSession(tab.session)) {
+                        if (BrowserRuntime.discardPersonalDriveSession(tab.session)) popups.close(tab.session)
+                        return@closeAfterSecureDelivery
+                    }
                     try {
                         handoffPersonal.invoke(tab.id, tab.session, tab.uri)
                     } catch (_: RuntimeException) {
-                        popups.close(tab.session)
+                        // The callback may already have transferred the live page to its new owner.
+                        if (BrowserRuntime.discardPersonalDriveSession(tab.session)) popups.close(tab.session)
                     }
                 }
             } else closeTab(tab)

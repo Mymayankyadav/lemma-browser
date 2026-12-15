@@ -27,6 +27,82 @@ internal object BrowserRuntime {
     private var runtime: GeckoRuntime? = null
     private var privateStorage: File? = null
 
+    // GeckoSession.getRuntime() is package-private. The private type is the kit's
+    // registration, created on the owning runtime before exposing a session to Drive.
+    // Closing the window retires the registration even if the object is reopened.
+    private enum class Ownership { DRIVE, RELEASED, RETIRED }
+
+    private class PersonalDriveSession(val engine: GeckoRuntime) :
+        GeckoSession(sessionSettings(BrowserProfile.Personal)) {
+        var ownership = Ownership.DRIVE
+        var state: BrowserPage.PersonalState? = BrowserPage.PersonalState()
+        val ordinaryInput = textInput.delegate
+
+        override fun open(runtime: GeckoRuntime) {
+            check(runtime === engine)
+            super.open(runtime)
+        }
+
+        override fun close() {
+            requireUiThread()
+            ownership = Ownership.RETIRED
+            state = null
+            super.close()
+        }
+
+        fun detached(): Boolean {
+            val listener = if (ownership == Ownership.RELEASED) state else null
+            return engine === runtime && isOpen && !settings.usePrivateMode &&
+                settings.contextId == BrowserProfile.Personal.id && textInput.view == null &&
+                textInput.delegate === ordinaryInput && navigationDelegate === listener &&
+                progressDelegate === listener && contentDelegate === listener &&
+                historyDelegate == null && scrollDelegate == null &&
+                promptDelegate == null && permissionDelegate == null && mediaSessionDelegate == null
+        }
+    }
+
+    fun ownsPersonalEngine(context: Context, engine: GeckoRuntime): Boolean {
+        requireUiThread()
+        return engine === runtime && isPersonalProcess(context)
+    }
+
+    fun newPersonalDriveSession(context: Context, engine: GeckoRuntime): GeckoSession {
+        check(ownsPersonalEngine(context, engine))
+        return PersonalDriveSession(engine)
+    }
+
+    /** The recorder receives chrome callbacks only. No page or form data is handed to Drive. */
+    fun personalChrome(session: GeckoSession): BrowserPage.PersonalState? =
+        (session as? PersonalDriveSession)?.takeIf { it.ownership == Ownership.DRIVE }?.state
+
+    /** Call only after the mapper, view and Drive's delegates have detached. */
+    fun releasePersonalDriveSession(session: GeckoSession): Boolean {
+        requireUiThread()
+        if (session !is PersonalDriveSession || session.ownership != Ownership.DRIVE) return false
+        session.textInput.setDelegate(session.ordinaryInput)
+        if (!session.detached()) return false
+        checkNotNull(session.state).observeWhileReleased(session)
+        session.ownership = Ownership.RELEASED
+        return true
+    }
+
+    fun takePersonalDriveSession(context: Context, session: GeckoSession): BrowserPage.PersonalState? {
+        requireUiThread()
+        if (session !is PersonalDriveSession || session.ownership != Ownership.RELEASED ||
+            !isPersonalProcess(context) || !session.detached()) return null
+        // Consume before binding the view, even if an Events getter re-enters adoption.
+        session.ownership = Ownership.RETIRED
+        return session.state.also { session.state = null }
+    }
+
+    /** A failed callback can only close a session no ordinary page has taken. */
+    fun discardPersonalDriveSession(session: GeckoSession): Boolean {
+        requireUiThread()
+        if (session !is PersonalDriveSession || session.ownership == Ownership.RETIRED) return false
+        session.ownership = Ownership.RETIRED
+        return true
+    }
+
     /** Once per dedicated process, before any tab (including a native blank tab) is admitted. */
     fun preparePrivateProcess(context: Context): File {
         requireProfileHost(context, BrowserProfile.Private)
@@ -75,15 +151,16 @@ internal object BrowserRuntime {
         return engine
     }
 
+    private fun sessionSettings(profile: BrowserProfile): GeckoSessionSettings =
+        GeckoSessionSettings.Builder()
+            .contextId(profile.id)
+            .usePrivateMode(profile.isPrivate)
+            .useTrackingProtection(profile.isPrivate)
+            .build()
+
     fun newSession(context: Context, profile: BrowserProfile): GeckoSession {
         requireProfileHost(context, profile)
-        return GeckoSession(
-            GeckoSessionSettings.Builder()
-                .contextId(profile.id)
-                .usePrivateMode(profile.isPrivate)
-                .useTrackingProtection(profile.isPrivate)
-                .build(),
-        ).apply {
+        return GeckoSession(sessionSettings(profile)).apply {
             if (profile.isStrictPrivate && isDebuggable(context)) {
                 // Gecko enables its content-blocking log module through this delegate.
                 contentBlockingDelegate = object : ContentBlocking.Delegate {}

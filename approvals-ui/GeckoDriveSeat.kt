@@ -510,7 +510,10 @@ class GeckoDriveSeat @JvmOverloads constructor(
         if (state.mode == DriveMode.STOPPED) {
             expiry?.close()
             expiry = null
-            if (taskTabsEnabled) browser.close()
+            if (taskTabsEnabled) {
+                payment?.close()
+                browser.close()
+            }
             onStop()
         }
     }
