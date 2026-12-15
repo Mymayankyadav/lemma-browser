@@ -62,7 +62,8 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
             File(owner.noBackupFilesDir, "manual-personal-tabs.db").absolutePath)
             .addMigrations(TabDatabase.MIGRATION_1_2).build()
         try {
-            val group = groupDb.snapshot().groups().single { it.name == "Fixture study" }.id
+            val namedGroup = groupDb.snapshot().groups().single { it.name == "Fixture study" }
+            val group = namedGroup.id
             fun members(): Set<String> = groupDb.openHelper.readableDatabase.query(
                 "SELECT id FROM tab_details WHERE groupId = ?", arrayOf(group),
             ).use { cursor ->
@@ -132,7 +133,16 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
                 onUi(test) {
                     owner.companion.hide()
                     owner.tray.openTabSwitcher()
+                    // A new group starts collapsed. Its tab controls mount only after expansion.
+                    val header = descendants(owner.tray).single {
+                        it.id == R.id.tab_switcher_group && it.tag == group && it.isShown
+                    }
+                    val expand = owner.getString(R.string.switcher_expand_group, namedGroup.name)
+                    check(descendants(header.parent as ViewGroup).single {
+                        it.isShown && it.isClickable && it.contentDescription == expand
+                    }.performClick())
                 }
+                check(!groupDb.snapshot().groups().single { it.id == group }.collapsed)
                 await(test, "named group close control") {
                     descendants(owner.tray).any { it.id == R.id.tab_switcher_close_tab && it.tag == closedTab && it.isShown }
                 }
