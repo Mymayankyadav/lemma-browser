@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b46_image_search_with">Search with %1$s</string>
+    <string name="b46_site_permissions">Site permissions</string>
+    <string name="b46_site_info_done">Done</string>
+    <string name="b46_media_sheet_title">Claude</string>
+</resources>

@@ -3,6 +3,7 @@
 
 package org.lemma.browser.shell.settings
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Fragment
@@ -89,7 +90,7 @@ internal class BrowserDownloadSettings(
         val description = if (pdf) activity.getString(R.string.b32_pdf_open_description, name)
             else if (ask) activity.getString(R.string.b32_download_choose_destination, name)
             else activity.getString(R.string.b32_download_save_to_folder, name, locationLabel(location))
-        request.show(AlertDialog.Builder(activity)
+        request.show(V12AlertBuilder(activity)
             .setTitle(if (pdf) R.string.b32_pdf_open else R.string.browser_download)
             .setMessage(description)
             .setNegativeButton(android.R.string.cancel, null)
@@ -168,7 +169,7 @@ internal class BrowserDownloadSettings(
     private fun chooseLocation(onChosen: (String) -> Unit) {
         val window = settingsWindow() ?: return
         val request = folder.begin {} ?: return
-        request.show(AlertDialog.Builder(activity)
+        request.show(V12AlertBuilder(activity)
             .setTitle(R.string.b32_download_location)
             .setItems(arrayOf(defaultLocation, activity.getString(R.string.b32_download_choose_folder))) { _, index ->
                 if (index == 0) request.finish { onChosen(defaultLocation) }

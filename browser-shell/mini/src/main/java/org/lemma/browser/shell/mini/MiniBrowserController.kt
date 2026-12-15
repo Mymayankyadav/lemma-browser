@@ -31,8 +31,8 @@ internal interface MiniWatchBinding : AutoCloseable {
 }
 
 /** Owns one in-app mini window. Call and observe on the UI thread. */
-class MiniBrowserController<S : Any>(private val tabs: MiniPersonalTabs<S>) : TabBadgeProvider {
-    private val geometry = MiniBrowserLayout()
+class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs: MiniPersonalTabs<S>, v12: Boolean = false) : TabBadgeProvider {
+    private val geometry = MiniBrowserLayout(v12)
     private val observers = linkedSetOf<(MiniBrowserSnapshot) -> Unit>()
     private var state = MiniState.BUBBLE
     private var restoreState = MiniState.DOCK_BOTTOM
@@ -179,11 +179,7 @@ class MiniBrowserController<S : Any>(private val tabs: MiniPersonalTabs<S>) : Ta
             }
             MiniAction.SIZE_SMALL, MiniAction.SIZE_MEDIUM, MiniAction.SIZE_LARGE -> when (state) {
                 MiniState.FLOAT -> geometry.quickSize(action)
-                MiniState.DOCK_BOTTOM, MiniState.DOCK_SIDE -> geometry.snapDock(when (action) {
-                    MiniAction.SIZE_SMALL -> 0.35f
-                    MiniAction.SIZE_MEDIUM -> 0.50f
-                    else -> 0.65f
-                })
+                MiniState.DOCK_BOTTOM, MiniState.DOCK_SIDE -> geometry.quickDockSize(action)
                 else -> Unit
             }
         }
@@ -191,6 +187,8 @@ class MiniBrowserController<S : Any>(private val tabs: MiniPersonalTabs<S>) : Ta
         publish()
         return null
     }
+
+    internal fun selectedQuickSize(): MiniAction? = geometry.selectedQuickSize(state)
 
     fun onShortcut(shortcut: MiniShortcut): Boolean {
         if (tabs.selected == null || state == MiniState.FULL || !foreground || obscured || !viewAttached) return false

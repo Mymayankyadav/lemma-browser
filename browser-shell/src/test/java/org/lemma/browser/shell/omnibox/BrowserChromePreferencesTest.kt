@@ -10,6 +10,16 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class BrowserChromePreferencesTest {
+    @Test fun privateLaunchUsesTheHostLookWithoutWritingToItsCachedPreferences() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        assertTrue(BrowserChromePreferences(store, launchLook = true).v12Look)
+        assertTrue(values.isEmpty())
+        BrowserChromePreferences(store).v12Look = true
+        assertFalse(BrowserChromePreferences(store, launchLook = false).v12Look)
+        assertTrue(BrowserChromePreferences(store).v12Look)
+    }
+
     @Test fun defaultsAndPersistedValuesAreTheSettingsContract() {
         val values = mutableMapOf<String, Any?>()
         val store = fakePreferences(values)
@@ -47,6 +57,21 @@ class BrowserChromePreferencesTest {
         assertEquals(listOf("forward", "new_tab", "share", "bookmark", "draw_to_ask"), ToolbarShortcut.entries.map(ToolbarShortcut::value))
         preferences.toolbarShortcut = ToolbarShortcut.DRAW_TO_ASK
         assertEquals(ToolbarShortcut.DRAW_TO_ASK, restored.toolbarShortcut)
+    }
+
+    @Test fun v12DefaultsToTopButExplicitPositionsAndTheOldDefaultArePreserved() {
+        val store = fakePreferences(mutableMapOf())
+        val preferences = BrowserChromePreferences(store)
+        assertEquals(AddressBarPosition.BOTTOM, preferences.addressBarPosition)
+        preferences.v12Look = true
+        assertEquals(AddressBarPosition.TOP, preferences.addressBarPosition)
+        preferences.v12Look = false
+        assertEquals(AddressBarPosition.BOTTOM, preferences.addressBarPosition)
+        preferences.v12Look = true
+        preferences.addressBarPosition = AddressBarPosition.BOTTOM
+        assertEquals(AddressBarPosition.BOTTOM, BrowserChromePreferences(store).addressBarPosition)
+        preferences.addressBarPosition = AddressBarPosition.TOP
+        assertEquals(AddressBarPosition.TOP, BrowserChromePreferences(store).addressBarPosition)
     }
 
     @Test fun searchTermsAreShownOnlyForTheSelectedEngineResults() {

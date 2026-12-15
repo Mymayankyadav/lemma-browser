@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.pagetools
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import android.app.Dialog
 import android.content.SharedPreferences
@@ -131,7 +132,7 @@ internal class PageTools(
         val qrPage = available()
         val qrAddress = qrPage?.url
         val models = if (supported == true) BrowserSettingsLink(::modelSummary) {
-            show(android.app.AlertDialog.Builder(activity)
+            show(V12AlertBuilder(activity)
                 .setTitle(R.string.b32_settings_downloaded_models)
                 .setMessage(modelSummary()).setPositiveButton(android.R.string.ok, null).create())
         } else null
@@ -227,6 +228,12 @@ internal class PageTools(
         val content = activity.toolColumn()
         val always = CheckBox(activity).apply {
             setText(R.string.page_translate_always)
+            if (v12) {
+                page.translation.pair?.let { pair ->
+                    contentDescription = text
+                    text = activity.getString(R.string.b47g_translate_always_language, languageName(pair.from))
+                }
+            }
             minHeight = activity.dp(48)
             isChecked = page.translation.always
             if (v12) v12CheckRow(palette)
@@ -390,7 +397,7 @@ internal class PageTools(
             if (screen == null) notice(R.string.page_qr_unavailable) else show(screen)
         }
         if (!privateMode) display()
-        else show(android.app.AlertDialog.Builder(activity)
+        else show(V12AlertBuilder(activity)
             .setTitle(R.string.page_qr)
             .setMessage(R.string.page_qr_private_warning)
             .setNegativeButton(android.R.string.cancel, null)

@@ -21,4 +21,6 @@
     <string name="b42_nav_close">Close</string>
     <string name="b42_nav_ask">Ask</string>
     <string name="b42_nav_menu">Menu</string>
+    <item type="id" name="omnibox_reload" />
+    <string name="b46_address_row">Address row</string>
 </resources>

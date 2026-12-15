@@ -125,6 +125,40 @@ object B30MenuFixture {
             check(instrumentation.onUi { run.tray.selectedPersonalTab() } == beforeSearch)
             run.node("2 tabs")
 
+            // The v12 inline provider controls must keep the same private-address rejection.
+            val prefs = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity)
+            val oldLook = instrumentation.onUi { prefs.v12Look }
+            val oldProvider = instrumentation.onUi { run.tray.menuHost.defaultImageSearch }
+            try {
+                instrumentation.onUi {
+                    prefs.v12Look = true
+                    run.tray.menuHost.defaultImageSearch = org.lemma.browser.shell.MenuImageSearchProvider.GOOGLE_LENS
+                }
+                run.openContext("link", ContextElement.TYPE_NONE)
+                checkV12ContextRows(activity, instrumentation, "Link options", listOf(
+                    "Open in new tab", "Open in private tab", "Copy link", "Copy link text", "Share link", "Download link",
+                ))
+                run.backFromSheet()
+                run.openContext("image", ContextElement.TYPE_IMAGE)
+                checkV12ContextRows(activity, instrumentation, "Image options", listOf(
+                    "Open image in new tab", "Download image", "Copy image", "Share image",
+                    "Search with Google Lens", "Bing", "TinEye", "Yandex",
+                ))
+                run.node("Search with Google Lens", ShellR.id.browser_menu_sheet)
+                run.node("Bing", ShellR.id.browser_menu_sheet)
+                run.node("TinEye", ShellR.id.browser_menu_sheet)
+                run.node("Yandex", ShellR.id.browser_menu_sheet)
+                val beforeInline = instrumentation.onUi { run.tray.selectedPersonalTab() }
+                run.click("Bing", ShellR.id.browser_menu_sheet)
+                run.node("Image search requires a public image address")
+                check(instrumentation.onUi { run.tray.selectedPersonalTab() } == beforeInline)
+            } finally {
+                instrumentation.onUi {
+                    prefs.v12Look = oldLook
+                    run.tray.menuHost.defaultImageSearch = oldProvider
+                }
+            }
+
             for (format in listOf("svg-image", "avif-image")) {
                 run.openContext(format, ContextElement.TYPE_IMAGE)
                 run.click("Download image", ShellR.id.browser_menu_sheet)
@@ -312,6 +346,30 @@ object B30MenuFixture {
             run.click("Menu")
             run.click("Last 15 minutes", ShellR.id.browser_menu_sheet)
             check(requests.poll(10, TimeUnit.SECONDS) == 15) { "The native home menu did not dispatch to its live host" }
+            await("the native home regaining focus") { instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it } }
+            val prefs = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity)
+            val original = instrumentation.onUi { prefs.v12Look }
+            try {
+                instrumentation.onUi {
+                    prefs.v12Look = true
+                    check(activity.findViewById<View>(ShellR.id.browser_menu).performClick())
+                }
+                val sheet = await("the native home v12 menu") {
+                    instrumentation.onUi { findNativePanel(ShellR.id.browser_menu_sheet) }
+                }
+                instrumentation.onUi {
+                    val download = sheet.descendants().filterIsInstance<ImageButton>().single {
+                        it.spokenLabel() == activity.getString(ShellR.string.b47b_download_page)
+                    }
+                    check(!download.isEnabled) { "Download is enabled without a downloadable page" }
+                    // Programmatic activation must not bypass the disabled slot and close the menu.
+                    download.performClick()
+                    check(sheet.isShown)
+                }
+                run.backFromSheet()
+            } finally {
+                instrumentation.onUi { prefs.v12Look = original }
+            }
         }
 
     @JvmStatic
@@ -428,6 +486,7 @@ object B30MenuFixture {
             run.load("link")
             run.load("image")
             run.goBackToLink()
+            checkMoreToolsBack(activity, instrumentation)
             run.checkPendingBookmark()
             run.rowsInOrder("Forward", "Bookmark", "Download page", "Site information", "Reload", "New tab",
                 "Bookmarks", "History", "Downloads", "Reading list", "Find in page", "Desktop site", "Last 15 minutes")
@@ -535,6 +594,111 @@ object B30MenuFixture {
                 }
             }
         }
+
+    /** The v12 context sheets retain their ordered actions and headings (frames v9-b06 and v9-b07). */
+    private fun checkV12ContextRows(activity: MainActivity, instrumentation: Instrumentation, title: String, expected: List<String>) {
+        val sheet = await("the $title context sheet") {
+            instrumentation.onUi { findNativePanel(ShellR.id.browser_menu_sheet) }
+        }
+        instrumentation.onUi {
+            check((sheet.parent as View).descendants().filterIsInstance<TextView>().any { it.isShown && it.text.toString() == title })
+            val rows = sheet.descendants().filter { it.isShown && it.isClickable && it.spokenLabel() in expected }.toList()
+            check(rows.map { it.spokenLabel() } == expected) { "Incorrect $title order: ${rows.map { it.spokenLabel() }}" }
+            val minimum = (48 * activity.resources.displayMetrics.density).roundToInt()
+            check(rows.all { it.width >= minimum && it.height >= minimum }) { "$title has a target below 48dp" }
+            val headLabels = listOf(activity.getString(ShellR.string.browser_menu_close),
+                activity.getString(ShellR.string.browser_menu_expand))
+            val headActions = (sheet.parent as View).descendants().filter {
+                it.isShown && it.isClickable && it.spokenLabel() in headLabels
+            }.toList()
+            check(headActions.size == headLabels.size && headActions.all { it.width >= minimum && it.height >= minimum }) {
+                "$title has a header target below 48dp"
+            }
+        }
+    }
+
+    /** R19: both Back paths stay in the same window, and a second system Back closes it. */
+    private fun checkMoreToolsBack(activity: MainActivity, instrumentation: Instrumentation) {
+        val preferences = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity)
+        val original = instrumentation.onUi { preferences.v12Look }
+        val host = instrumentation.onUi { activity.tray.menuHost }
+        val originalDrive = instrumentation.onUi { host.letClaudeDrive }
+        val more = activity.getString(ShellR.string.b47b_more_tools)
+        val back = activity.getString(ShellR.string.b47b_menu_back)
+        val id = ShellR.id.browser_menu_sheet
+        fun currentSheet() = await("the v12 menu") { instrumentation.onUi { findNativePanel(id) } }
+        fun selectMore(sheet: View) = instrumentation.onUi {
+            val row = sheet.descendants().single { it.isShown && it.isClickable && it.spokenLabel() == more }
+            row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true)
+            check(row.performClick()) { "More tools did not accept activation" }
+        }
+        fun assertNoDriveEntry(sheet: View) {
+            val labels = sheet.descendants().filter { it.isShown && it.isClickable }.map { it.spokenLabel() }.toList()
+            check("Let Claude drive" !in labels) { "Walk step 26: Drive is still reachable from the v12 overflow" }
+        }
+        fun assertSecondPage(sheet: View) = instrumentation.onUi {
+            assertNoDriveEntry(sheet)
+            check(findNativePanel(id) === sheet) { "More tools opened another sheet" }
+            check(sheet.descendants().any { it.isShown && it.isClickable && it.spokenLabel() == "Zoom" })
+            check(sheet.descendants().none { it.isShown && it.isClickable && it.spokenLabel() == "New tab" })
+        }
+        fun assertFirstPage(sheet: View) = instrumentation.onUi {
+            assertNoDriveEntry(sheet)
+            check(findNativePanel(id) === sheet) { "Back dismissed or replaced the menu" }
+            check(sheet.descendants().any { it.isShown && it.isClickable && it.spokenLabel() == more })
+            check(sheet.descendants().any { it.isShown && it.isClickable && it.spokenLabel() == "New tab" })
+            check(sheet.descendants().none { it.isShown && it.isClickable && it.spokenLabel() == "Zoom" })
+        }
+        try {
+            instrumentation.onUi {
+                host.letClaudeDrive = { error("Drive must be started from the Companion under v12") }
+                preferences.v12Look = true
+                check(activity.findViewById<View>(ShellR.id.browser_menu).performClick())
+            }
+            val sheet = currentSheet()
+            assertFirstPage(sheet)
+            selectMore(sheet)
+            instrumentation.waitForIdleSync()
+            assertSecondPage(sheet)
+            instrumentation.onUi {
+                val arrow = (sheet.parent as View).descendants().single { it.isShown && it.spokenLabel() == back }
+                val minimum = (48 * activity.resources.displayMetrics.density).roundToInt()
+                check(arrow.width >= minimum && arrow.height >= minimum)
+                check(arrow.performClick())
+            }
+            instrumentation.waitForIdleSync()
+            assertFirstPage(sheet)
+            selectMore(sheet)
+            instrumentation.waitForIdleSync()
+            assertSecondPage(sheet)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            instrumentation.waitForIdleSync()
+            assertFirstPage(sheet)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("second Back dismissing the v12 menu") {
+                instrumentation.onUi { findNativePanel(id) == null && activity.hasWindowFocus() }.takeIf { it }
+            }
+            instrumentation.onUi {
+                preferences.v12Look = false
+                check(activity.findViewById<View>(ShellR.id.browser_menu).performClick())
+            }
+            val legacy = currentSheet()
+            instrumentation.onUi {
+                check(legacy.descendants().any { it.isShown && it.isClickable && it.spokenLabel() == "Let Claude drive" }) {
+                    "Flag-off overflow lost the registered Drive action"
+                }
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("legacy menu dismissing") {
+                instrumentation.onUi { findNativePanel(id) == null && activity.hasWindowFocus() }.takeIf { it }
+            }
+        } finally {
+            instrumentation.onUi {
+                host.letClaudeDrive = originalDrive
+                preferences.v12Look = original
+            }
+        }
+    }
 
     @JvmStatic
     fun visibleControlLabels(instrumentation: Instrumentation): List<String> =

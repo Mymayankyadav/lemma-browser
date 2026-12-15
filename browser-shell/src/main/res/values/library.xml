@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
+    <string name="library_history_page_recent">Recent visits</string>
     <string name="library_history_newer">Newer visits</string>
     <string name="library_history_older">Older visits</string>
     <string name="library_history_page">History page %1$d</string>
@@ -34,6 +35,19 @@
     <string name="library_folder_name">Folder name</string>
     <string name="library_open_folder">Open folder</string>
     <string name="library_folder_item">Folder</string>
+    <string name="library_all_bookmarks">All bookmarks</string>
+    <string name="library_folders_heading">Folders</string>
+    <string name="library_recently_saved">Recently saved</string>
+    <string name="library_save_current_page">Save current page</string>
+    <string name="library_saved_counts">%1$s · %2$s</string>
+    <plurals name="library_saved_pages">
+        <item quantity="one">%1$d saved page</item>
+        <item quantity="other">%1$d saved pages</item>
+    </plurals>
+    <plurals name="library_folder_count">
+        <item quantity="one">%1$d folder</item>
+        <item quantity="other">%1$d folders</item>
+    </plurals>
     <string name="library_sort">Sort by</string>
     <string name="library_newest">Newest</string>
     <string name="library_oldest">Oldest</string>

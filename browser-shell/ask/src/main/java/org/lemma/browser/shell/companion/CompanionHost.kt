@@ -7,6 +7,9 @@ import org.lemma.browser.agent.watch.WatchPolicy
 
 enum class CompanionFilePicker { PHOTO, PDF }
 
+/** A host-owned action; the host keeps its existing consent and approval gates. */
+data class CompanionTask(val id: String, val label: String, val run: () -> Unit)
+
 /** Native surfaces controlled by the embedding app, outside the browser's own sheet and pickers. */
 data class CompanionProtectedSurfaces(
     val sheetOpen: Boolean = false,
@@ -30,4 +33,11 @@ class CompanionHost @JvmOverloads constructor(
     val protectedSurfaces: () -> CompanionProtectedSurfaces = { CompanionProtectedSurfaces() },
     val watchPolicy: WatchPolicy = WatchPolicy { _, _ -> false },
     val watchAudit: WatchAudit? = null,
+    val askClaudeTo: (() -> List<CompanionTask>)? = null,
+    /** Both callbacks must be supplied together for host-owned tabs. Seek is absolute seconds. */
+    val canSeekPersonalTab: ((CompanionTab, Double) -> Boolean)? = null,
+    val seekPersonalTab: ((CompanionTab, Double) -> Boolean)? = null,
+    /** Reopen in the original group, selecting the reopened tab. */
+    val canReopenPersonalTab: ((CompanionTab) -> Boolean)? = null,
+    val reopenPersonalTab: ((CompanionTab) -> Boolean)? = null,
 )

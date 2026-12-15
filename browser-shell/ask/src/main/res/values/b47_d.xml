@@ -1,0 +1,13 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b47d_add_message">Add to your message</string>
+    <string name="b47d_show_claude">Show Claude</string>
+    <string name="b47d_ask_claude">Ask Claude to</string>
+    <string name="b47d_part_page">Part of page</string>
+    <string name="b47d_draw_screen">Draw on screen</string>
+    <string name="b47d_file_photo">File or photo</string>
+    <string name="b47d_voice">Voice input</string>
+    <string name="b47d_this_page">This page</string>
+    <string name="b47d_selection_question">What does this selection mean?</string>
+    <string name="b47d_image_preview">Selected image preview</string>
+</resources>

@@ -55,6 +55,25 @@ class SharedBrowserPreferencesTest {
     }
 
     @Test
+    fun v12AddressRowDefaultAndUndoAgreeWithToolbar() {
+        val chrome = TestSharedPreferences()
+        val toolbar = BrowserChromePreferences(chrome)
+        toolbar.v12Look = true
+        val settings = settings(chrome = chrome)
+        assertEquals(AddressBarPosition.TOP, settings[BrowserPreferences.AddressBar])
+        assertEquals(ChromeAddressBar.TOP, toolbar.addressBarPosition)
+        val change = checkNotNull(settings.set(BrowserPreferences.AddressBar, AddressBarPosition.BOTTOM))
+        assertEquals(AddressBarPosition.BOTTOM, settings[BrowserPreferences.AddressBar])
+        assertEquals(ChromeAddressBar.BOTTOM, toolbar.addressBarPosition)
+        assertTrue(change.undo())
+        assertEquals(AddressBarPosition.TOP, settings[BrowserPreferences.AddressBar])
+        assertEquals(ChromeAddressBar.TOP, toolbar.addressBarPosition)
+        toolbar.v12Look = false
+        assertEquals(AddressBarPosition.BOTTOM, settings[BrowserPreferences.AddressBar])
+        assertEquals(ChromeAddressBar.BOTTOM, toolbar.addressBarPosition)
+    }
+
+    @Test
     fun searchChoiceWritesBothLegacyFieldsTogetherAndUndoRespectsLaterChanges() {
         val chrome = TestSharedPreferences()
         val toolbar = BrowserChromePreferences(chrome)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
@@ -52,6 +53,7 @@ import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
+import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.shell.ask.AskChatTransport
 import org.lemma.browser.shell.ask.AskControls
 import org.lemma.browser.shell.ask.AttachedAskPanel
@@ -102,6 +104,7 @@ import org.lemma.browser.shell.newtab.NewTabDestination
 import org.lemma.browser.shell.newtab.NewTabHooks
 import org.lemma.browser.shell.newtab.NewTabPage
 import org.lemma.browser.shell.newtab.NewTabPrivateLock
+import org.lemma.browser.shell.newtab.V12PrivateSearchPage
 import org.lemma.browser.shell.omnibox.AddressBarPosition
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.OmniboxHostHooks
@@ -179,7 +182,8 @@ class ManualTabView private constructor(
     private var downloadReader: ((Uri, String) -> Unit)? = null
     private val memories = if (privateMode) null else MemoryInboxControls(activity)
     private val answers = if (privateMode) null else AttachedAskPanel(activity, ::navigate)
-    private val ask = if (privateMode) null else AskControls(activity, ::finishQuestion, ::sendQuestion)
+    private val ask = if (privateMode) null else AskControls(activity, ::finishQuestion, ::sendQuestion,
+        openChatGptComposer = ::openChatGptComposer)
     val browserPreferences = BrowserPreferences.from(activity)
     private val chromePreferences = BrowserChromePreferences(activity)
     private val fullscreen = BrowserFullscreen(activity, privateMode)
@@ -245,6 +249,7 @@ class ManualTabView private constructor(
     private val citedGroups = mutableMapOf<String, CitedPages>()
     private val popups = mutableListOf<Page>()
     private val viewport = GeckoPageFrame(activity)
+    private var privateSearchShowing = false
     private val revealToolbar = button(R.string.browser_show_toolbar) { setAutoHidden(false) }.apply {
         setBackgroundResource(android.R.color.transparent)
         contentDescription = resources.getString(R.string.browser_show_toolbar)
@@ -342,7 +347,11 @@ class ManualTabView private constructor(
     private var newTabHooks = if (privateMode) NewTabHooks(privateTabLock = privateLock) else NewTabHooks()
     private val navigationRules = HostNavigationPolicy(resources.getString(R.string.browser_rule_unavailable))
     private val homePage = lazy {
-        NewTabPage(activity, privateMode, history, ::openOmnibox, ::openHomeLink).apply {
+        NewTabPage(activity, privateMode, history, ::openOmnibox, ::openHomeLink,
+            onPrivateTabs = if (privateMode) ::openTabSwitcher else null,
+            onPersonalTabs = if (privateMode) ({ if (!privateLocked && !closed) leavePrivate() }) else null,
+            onPrivateSearch = ::openPrivateSearch,
+        ).apply {
             setHooks(newTabHooks)
         }
     }
@@ -358,7 +367,11 @@ class ManualTabView private constructor(
             newTab = { openNewTab() },
             share = { attached?.actionAddress?.let(::share) },
             bookmark = ::bookmarkPage,
-            ask = { if (privateMode) openNewTab() else showOmnibox(forAsk = true) },
+            ask = {
+                if (!chromePreferences.v12Look) {
+                    if (privateMode) openNewTab() else showOmnibox(forAsk = true)
+                }
+            },
             tabs = ::toggleTrayOrClosePopup,
             menu = { openMenu() },
             swipeTab = ::swipeTab,
@@ -371,15 +384,46 @@ class ManualTabView private constructor(
         onDismiss = ::afterOmniboxDismissed,
         askActions = ask?.actions,
         onQueryChanged = { query -> ask?.update(addressBarInput(query)) },
+        reloadPage = ::reloadOrStop,
     )
 
     data class SelectedTab(val id: String, val address: String)
+
+    /** Incoming handoffs are Personal only; they do not require a currently loaded page. */
+    fun canReceivePersonalTab(): Boolean = !closed && !privateMode && !privateLocked
 
     /** Read the current selection on a user-initiated handoff. Pop-ups and private pages stay local. */
     fun selectedPersonalTab(): SelectedTab? {
         if (privateMode || switcherOpen) return null
         val page = attached ?: return null
         return SelectedTab(page.tabId ?: return null, page.actionAddress ?: return null)
+    }
+
+    /** A paused video can have metadata before Gecko creates an active MediaSession. */
+    internal var pausedVideoSeek: ((GeckoSession, String, Double, Boolean) -> Boolean)? = null
+
+    /** Real, currently seekable media in this exact Personal page, including a live background tab. */
+    fun canSeekPersonalTab(id: String, address: String, seconds: Double): Boolean =
+        !closed && !privateMode && chromePreferences.v12Look && tabs.snapshot.tabs.any { it.id == id } &&
+            pages[id]?.takeIf { it.actionAddress == address }?.canSeekAbsolute(seconds) == true
+
+    /** Must be called after selecting the tab; never seek the previous foreground page. */
+    fun seekPersonalTab(id: String, address: String, seconds: Double): Boolean {
+        if (selectedPersonalTab() != SelectedTab(id, address) || !canSeekPersonalTab(id, address, seconds)) return false
+        return attached?.seekAbsolute(seconds) == true
+    }
+
+    fun canReopenPersonalTab(id: String, address: String, group: String): Boolean =
+        !closed && !privateMode && !privateLocked && chromePreferences.v12Look && canOpenTab() &&
+            (group == "ungrouped" || preferences.tabGroupsEnabled) &&
+            tabs.canReopenAddress(id, address, group.takeUnless { it == "ungrouped" })
+
+    fun reopenPersonalTab(id: String, address: String, group: String): Boolean {
+        if (!canReopenPersonalTab(id, address, group)) return false
+        var reopened = false
+        val saved = change { reopened = tabs.reopenAddress(id, address, group.takeUnless { it == "ungrouped" }) }
+        if (saved && reopened) closeSwitcher()
+        return saved && reopened
     }
 
     internal fun selectedPersonalSession(tab: SelectedTab): GeckoSession? =
@@ -399,10 +443,29 @@ class ManualTabView private constructor(
     }
 
     /** The phone supplies the transport for an already-attached owner-visible chat on the UI thread. */
-    fun setAttachedAskChat(chat: AskChatTransport?) {
+    fun setAttachedAskChat(chat: AskChatTransport?) = setAttachedAskChat(chat, "Claude")
+
+    /** Provider is host-supplied, never inferred from the answer's text. */
+    fun setAttachedAskChat(chat: AskChatTransport?, provider: String) {
         if (privateMode || closed) return
-        answers?.attach(chat)
+        answers?.attach(chat, provider)
         ask?.setAttached(chat != null)
+    }
+
+    internal fun canOfferChatGpt(question: String): Boolean =
+        !privateMode && !closed && chromePreferences.v12Look && ask?.chatGptQuestion(question) != null
+
+    /** Keep the explicit provider hand-off bound to the Personal page that opened the composer. */
+    fun openChatGptComposer(question: String): Boolean {
+        val controls = ask ?: return false
+        if (!canOfferChatGpt(question) || !controls.canOpenChatGptDraft()) return false
+        val page = selectedPersonalTab() ?: return false
+        val session = selectedPersonalSession(page) ?: return false
+        return answers?.openChatGptComposer(question.trim()) { draft ->
+            if (!closed && chromePreferences.v12Look && selectedPersonalSession(page) === session) {
+                controls.launchChatGptDraft(draft)
+            }
+        } == true
     }
 
     fun setOmniboxHostHooks(hooks: OmniboxHostHooks) = omnibox.setHostHooks(hooks)
@@ -451,6 +514,11 @@ class ManualTabView private constructor(
             regeneratePdf = ::generateCurrentPdf,
             downloadContext = ::downloadContext,
             navigationRules = navigationRules,
+            // B47H: History's empty state opens a real new tab (never a blank address through validation).
+            openNewTab = {
+                if (switcherOpen) closeSwitcher()
+                openNewTab()
+            },
         ).also { library = it }
         current.show(page)
     }
@@ -552,6 +620,27 @@ class ManualTabView private constructor(
 
     fun openOmnibox() = showOmnibox(forAsk = false)
 
+    private fun openPrivateSearch() {
+        if (!privateMode || !chromePreferences.v12Look || closed || privateLocked || switcherOpen ||
+            attached?.navigation?.atNativeHome != true) {
+            openOmnibox()
+            return
+        }
+        privateSearchShowing = true
+        attached?.let(::renderPage)
+    }
+
+    private fun closePrivateSearch() {
+        if (!privateSearchShowing) return
+        privateSearchShowing = false
+        attached?.let(::renderPage)
+    }
+
+    private fun submitPrivateSearch(terms: String) {
+        if (!privateSearchShowing || !privateMode || !chromePreferences.v12Look) return
+        chromePreferences.searchAddress(terms.trim())?.let(::navigate)
+    }
+
     override fun onUserLeaveHint() {
         if (!closed && !privateLocked && fullscreen.supportsPictureInPicture && fullscreenPage != null &&
             browserSettingsDialog?.isShowing != true && siteInformationDialog?.isShowing != true &&
@@ -581,6 +670,11 @@ class ManualTabView private constructor(
         menuHost.backToWorkspace = { leaveBrowser() }
         registerMenuActions()
         answers?.statusChanged = omnibox::showAskStatus
+        answers?.askFromPins = {
+            if (chromePreferences.v12Look) {
+                if (!closed && !privateMode) findViewById<View>(R.id.browser_ask)?.companionEntry?.open?.invoke("")
+            } else showOmnibox(forAsk = true)
+        }
         orientation = VERTICAL
         isSaveFromParentEnabled = false
         isFocusableInTouchMode = true
@@ -738,7 +832,7 @@ class ManualTabView private constructor(
 
     private var sidebarIds = emptyList<String>()
 
-    private fun effectiveAddressPosition() = if (wide) AddressBarPosition.TOP else chromePreferences.addressBarPosition
+    private fun effectiveAddressPosition() = if (wide && !chromePreferences.v12Look) AddressBarPosition.TOP else chromePreferences.addressBarPosition
 
     private fun startFaviconReader() {
         if (iconInstallStarted) return
@@ -850,6 +944,7 @@ class ManualTabView private constructor(
 
     fun openTabSwitcher() {
         if (closed || popups.isNotEmpty() || fullscreenPage != null || pictureInPicture) return
+        privateSearchShowing = false
         if (privateLocked) {
             switcherOpen = true
             return
@@ -883,6 +978,10 @@ class ManualTabView private constructor(
             return true
         }
         if (omnibox.dismiss()) return true
+        if (privateSearchShowing) {
+            closePrivateSearch()
+            return true
+        }
         if (fullscreenPage != null) {
             leaveFullscreen()
             return true
@@ -897,10 +996,24 @@ class ManualTabView private constructor(
             hideFind()
             return true
         }
-        return backInTab()
+        if (backInTab()) return true
+        if (!chromePreferences.v12Look) return false
+        leaveBrowser()
+        return true
     }
 
     private fun backInTab(): Boolean {
+        if (privateSearchShowing) {
+            closePrivateSearch()
+            return true
+        }
+        // R19: a popup is a transient surface; Back closes it before touching the tab's history.
+        if (chromePreferences.v12Look) {
+            popups.lastOrNull()?.let {
+                dismissPopup(it)
+                return true
+            }
+        }
         if (attached?.move(back = true) == true) return true
         val popup = popups.lastOrNull() ?: return false
         dismissPopup(popup)
@@ -1169,7 +1282,12 @@ class ManualTabView private constructor(
                 browserErrorPage(activity, failure) { if (attached === page) actOnError(page, failure) },
                 FrameParams(MATCH_PARENT, MATCH_PARENT),
             )
-            page.navigation.atNativeHome -> viewport.addView(homePage.value, FrameParams(MATCH_PARENT, MATCH_PARENT))
+            page.navigation.atNativeHome -> viewport.addView(
+                if (privateSearchShowing && privateMode && chromePreferences.v12Look)
+                    V12PrivateSearchPage(activity, ::closePrivateSearch, ::submitPrivateSearch)
+                else homePage.value,
+                FrameParams(MATCH_PARENT, MATCH_PARENT),
+            )
             else -> {
                 val browser = page.browser ?: page.open()
                 if (page.failure != null || page.navigation.atNativeHome) {
@@ -1246,6 +1364,7 @@ class ManualTabView private constructor(
     }
 
     private fun showOmnibox(forAsk: Boolean) {
+        if (forAsk && chromePreferences.v12Look) return
         if (closed || privateLocked || switcherOpen || attached == null || omnibox.isShowing) return
         if (fullscreenPage != null || pictureInPicture) return
         siteInformationDialog?.dismiss()
@@ -1318,6 +1437,7 @@ class ManualTabView private constructor(
 
     private fun navigate(location: String, checkInitialAttachment: Boolean) {
         val target = webAddress(location)?.toASCIIString() ?: return
+        privateSearchShowing = false
         val page = attached ?: return
         if (closed || privateLocked || switcherOpen) return
         vacantPrivateId = null
@@ -1338,7 +1458,8 @@ class ManualTabView private constructor(
         } else {
             val failure = page.failure
             if (failure != null) {
-                if (failure.isRetryable()) failure.address?.let(::navigate)
+                if (failure.crashed && chromePreferences.v12Look) actOnError(page, failure)
+                else if (failure.isRetryable()) failure.address?.let(::navigate)
             } else {
                 hideFind()
                 page.browser?.let { browser ->
@@ -1351,7 +1472,12 @@ class ManualTabView private constructor(
 
     private fun actOnError(page: Page, failure: BrowserFailure) {
         when (failure.type) {
-            BrowserError.OFFLINE, BrowserError.DNS, BrowserError.NETWORK -> failure.address?.let(::navigate)
+            BrowserError.OFFLINE, BrowserError.DNS, BrowserError.NETWORK -> {
+                if (failure.crashed && chromePreferences.v12Look) {
+                    page.closeBrowser()
+                    failure.address?.let { page.navigate(it, false) } ?: page.showHome()
+                } else failure.address?.let(::navigate)
+            }
             BrowserError.CERTIFICATE -> showSiteInformation()
             BrowserError.RULE, BrowserError.SAFE_BROWSING -> if (!page.move(back = true)) page.showHome()
         }
@@ -1367,7 +1493,7 @@ class ManualTabView private constructor(
             val address = geckoWebAddress(entry.address)?.toASCIIString()
             entry.title.ifBlank { address ?: resources.getString(R.string.tab_loading) }
         }.toTypedArray()
-        showNavigationDialog(AlertDialog.Builder(activity)
+        showNavigationDialog(V12AlertBuilder(activity)
             .setTitle(if (back) R.string.browser_back_history else R.string.browser_forward_history)
             .setItems(labels) { _, index -> if (attached === page) page.jump(entries[index]) }
             .setNegativeButton(android.R.string.cancel, null)
@@ -1395,7 +1521,7 @@ class ManualTabView private constructor(
         }
         val host = browserDisplayAddress(address)?.first ?: return
         val state = resources.getString(page.siteStatus)
-        showNavigationDialog(AlertDialog.Builder(activity)
+        showNavigationDialog(V12AlertBuilder(activity)
             .setTitle(R.string.browser_site_info_title)
             .setMessage("$host\n$state")
             .setPositiveButton(android.R.string.ok, null)
@@ -1462,6 +1588,9 @@ class ManualTabView private constructor(
             ) { saveCurrentPageForOfflineReading() })
         }
         if (!privateMode) {
+            registerMenuAction(MenuIds.DriveTasks, { _, _ ->
+                chromePreferences.v12Look && enclosingDriveChrome()?.canOpenV12DriveTasks() == true
+            }) { _, _ -> enclosingDriveChrome()?.openV12DriveTasks() }
             registerMenuAction(MenuIds.Settings) { _, _ -> showBrowserSettings() }
             registerMenuAction(MenuIds.RecentTabs) { _, _ ->
                 switcher.showRecentlyClosed()
@@ -1555,6 +1684,16 @@ class ManualTabView private constructor(
         pageTools.register { id, visible, action ->
             registerMenuAction(id, { page, _ -> page.hasWebDocument && visible() }) { _, _ -> action() }
         }
+    }
+
+    /** The running Drive chrome is the owner of its native task destination. */
+    private fun enclosingDriveChrome(): DriveChrome? {
+        var current: android.view.ViewParent? = parent
+        while (current != null) {
+            if (current is DriveChrome) return current
+            current = current.parent
+        }
+        return null
     }
 
     private fun registerMenuAction(
@@ -1674,6 +1813,15 @@ class ManualTabView private constructor(
             result.copyLink = context.url?.takeIf { it.isNotBlank() }?.let { address -> { copyText(address) } }
         }
         val actions = menuRegistry.actions(context)
+        if (chromePreferences.v12Look && context.target == MenuTarget.IMAGE) {
+            result.imageSearch = menuHost.defaultImageSearch to { provider ->
+                // The inline options must pass the same registry visibility and page-owner checks as the chooser.
+                if (menuSheet === result && stamp.isCurrent() && menuRegistry.isAvailable(MenuIds.SearchImage, context)) {
+                    result.dismiss()
+                    context.imageUrl?.let { searchImage(stamp, it, provider) }
+                }
+            }
+        }
         val switchStates = mapOf(
             MenuIds.DesktopSite to (stamp.page.browser?.desktopSite == true),
             MenuIds.MediaLoop to stamp.page.isLooping(context),
@@ -1714,7 +1862,7 @@ class ManualTabView private constructor(
         removeSelectionToolbar()
         activeSelection = selection
         val context = page.menuContext(MenuTarget.SELECTION).copy(quote = selection.text)
-        val actions = menuRegistry.actions(context)
+        val actions = menuRegistry.actions(context, v12Look = chromePreferences.v12Look)
         if (actions.isEmpty()) {
             activeSelection = null
             return
@@ -1933,7 +2081,7 @@ class ManualTabView private constructor(
             setSingleLine()
             importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
         }
-        val dialog = AlertDialog.Builder(activity)
+        val dialog = V12AlertBuilder(activity)
             .setTitle(R.string.browser_edit_bookmark)
             .setView(editor)
             .setNegativeButton(android.R.string.cancel, null)
@@ -2846,6 +2994,26 @@ class ManualTabView private constructor(
         fun isLooping(context: MenuContext): Boolean =
             targetFor(context)?.loop ?: (loopContext?.let { it.mediaUrl == context.mediaUrl && activeMediaFor(context) != null } == true)
 
+        private fun absoluteSeekPosition(seconds: Double): Double? =
+            companionMediaSeekPosition(seconds, mediaDuration, hasWebDocument && !released &&
+                activeMedia?.isActive == true && mediaFeatures and MediaSession.Feature.SEEK_TO != 0L)
+
+        private fun pausedVideo(seconds: Double, apply: Boolean): Boolean {
+            if (privateMode || !hasWebDocument || released || !chromePreferences.v12Look) return false
+            val owner = session ?: return false
+            val page = actionAddress ?: return false
+            return pausedVideoSeek?.invoke(owner, page, seconds, apply) == true
+        }
+
+        fun canSeekAbsolute(seconds: Double): Boolean = absoluteSeekPosition(seconds) != null || pausedVideo(seconds, false)
+
+        fun seekAbsolute(seconds: Double): Boolean {
+            val position = absoluteSeekPosition(seconds) ?: return pausedVideo(seconds, true)
+            val engine = activeMedia ?: return false
+            engine.seekTo(position, false)
+            return true
+        }
+
         fun seekMedia(context: MenuContext, delta: Double) {
             if (hasMenuTarget(context)) { controlMedia(context, "seek", delta.toInt()); return }
             if (!canSeek(context)) return
@@ -2963,15 +3131,23 @@ class ManualTabView private constructor(
                 }
 
                 override fun onCrash(session: GeckoSession) {
+                    val crashedAddress = displayAddress?.let { webAddress(it)?.toASCIIString() }
                     invalidateMenuActions()
                     tools?.startNavigation(BLANK)
                     content.onCrash(session)
+                    if (chromePreferences.v12Look && !closed) {
+                        showFailure(BrowserFailure(BrowserError.NETWORK, crashedAddress, crashed = true))
+                    }
                 }
 
                 override fun onKill(session: GeckoSession) {
+                    val crashedAddress = displayAddress?.let { webAddress(it)?.toASCIIString() }
                     invalidateMenuActions()
                     tools?.startNavigation(BLANK)
                     content.onKill(session)
+                    if (chromePreferences.v12Look && !closed) {
+                        showFailure(BrowserFailure(BrowserError.NETWORK, crashedAddress, crashed = true))
+                    }
                 }
 
                 override fun onWebAppManifest(session: GeckoSession, manifest: JSONObject) {

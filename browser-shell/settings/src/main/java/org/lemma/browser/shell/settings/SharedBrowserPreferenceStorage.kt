@@ -86,8 +86,9 @@ internal class SharedBrowserPreferenceStorage(
 
     private fun changeChrome(name: String, replacement: (Any?) -> Any?): BrowserPreferenceChange? {
         val keys = chromeKeys.getValue(name)
-        val before = chrome.read().let { saved -> keys.associateWith { saved[it] } }
-        val value = replacement(decodeChrome(name, before)) ?: return null
+        val saved = chrome.read()
+        val before = keys.associateWith { saved[it] }
+        val value = replacement(decodeChrome(name, saved)) ?: return null
         val changes = encodeChrome(name, value)
         val expected = before + changes
         chrome.write(changes)
@@ -146,6 +147,8 @@ internal class SharedBrowserPreferenceStorage(
         fun decodeChrome(name: String, values: Map<String, Any?>): Any? {
             val value = values[chromeKeys.getValue(name).first()]
             return when {
+                name == BrowserPreferences.AddressBar.storageId && value == null &&
+                    values[BrowserChromePreferences.KEY_V12_LOOK] == true -> "top"
                 name == searchName && value == "custom" -> values[template]
                 name == shortcutsName && value == "hide" -> NewTabShortcuts.HIDE_SHORTCUTS.name
                 else -> value
