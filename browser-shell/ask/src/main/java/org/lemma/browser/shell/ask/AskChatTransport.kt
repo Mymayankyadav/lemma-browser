@@ -16,6 +16,8 @@ data class AskSayAnswer @JvmOverloads constructor(
     val sources: List<AskSource> = emptyList(),
     val title: String? = null,
     val page: String? = null,
+    val provider: String? = null,
+    val question: String? = null,
 )
 
 /** The phone implements this for one already-attached, owner-visible Watch or Drive chat. */

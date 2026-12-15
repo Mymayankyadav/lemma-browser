@@ -530,6 +530,7 @@ class GeckoDriveBrowser(
                 val elements = data.optJSONArray("elements")
                 val controls = setOf("button", "link", "textbox", "checkbox", "radio", "combobox",
                     "listbox", "option", "switch", "slider", "spinbutton", "searchbox", "tab", "menuitem", "clickable")
+                val externalRefs = mutableSetOf<String>()
                 val targets = if (!request.marks || elements == null) emptyList() else buildList {
                     for (i in 0 until elements.length()) {
                         val entry = elements.optJSONObject(i) ?: continue
@@ -538,11 +539,16 @@ class GeckoDriveBrowser(
                         if (rect.length() != 4) continue
                         val v = List(4) { rect.optDouble(it).toFloat() }
                         if (v.any { !it.isFinite() } || v[0] >= v[2] || v[1] >= v[3]) continue
-                        add(ScreenshotMarks.Target(entry.optString("ref"), project(v[0], v[1], v[2], v[3])))
+                        val controlRef = entry.optString("ref")
+                        if (entry.optString("role") == "slider" && entry.optString("type") == "range" &&
+                            entry.optString("name") != "Sensitive field" && !entry.has("frame")) {
+                            externalRefs.add(controlRef)
+                        }
+                        add(ScreenshotMarks.Target(controlRef, project(v[0], v[1], v[2], v[3])))
                     }
                 }
                 val visual = ScreenshotTaker.take(ref, bitmap, captureBinding,
-                    view.resources.displayMetrics.density, targets, masked, frames, ::currentCapture)
+                    view.resources.displayMetrics.density, targets, masked, frames, ::currentCapture, externalRefs)
                     ?: return@readVisual null
                 if (!request.marks && elements != null) {
                     // The rects only served the marks Claude did not ask for; they are not part of its map.

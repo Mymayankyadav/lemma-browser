@@ -30,6 +30,9 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
     private var attachment: Attachment? = null
     private var version = 0L
     private var pendingMessage: AskOwnerMessage? = null
+    private var sourceProvider = "Claude"
+    private var lastOwnerQuestion: String? = null
+    private var composer: V12ChatGptComposerPage? = null
     private var closed = false
     private var pinList: AlertDialog? = null
     private var pinned: android.app.Dialog? = null
@@ -50,13 +53,15 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         var answers: AutoCloseable? = null
     }
 
-    fun attach(chat: AskChatTransport?) {
+    fun attach(chat: AskChatTransport?, provider: String = "Claude") {
         if (closed) return
+        sourceProvider = if (provider.equals("ChatGPT", ignoreCase = true)) "ChatGPT" else "Claude"
         val previous = attachment
         if (chat === previous?.chat && (chat == null || previous?.answers != null)) return
         val current = chat?.let(::Attachment)
         attachment = current
         pendingMessage = null
+        lastOwnerQuestion = null
         version++
         panel.hide()
         clearStatus()
@@ -79,9 +84,10 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         val chat = attachment?.chat ?: return
         if (pendingMessage != null) return
         val event = ownerMessage(chat.sessionId, addressBarInput(question)) ?: return
-        if (attachment?.answers == null) attach(chat)
+        if (attachment?.answers == null) attach(chat, sourceProvider)
         val current = attachment?.takeIf { it.chat === chat && it.answers != null } ?: return
         pendingMessage = event
+        lastOwnerQuestion = event.payload.text
         showStatus(R.string.ask_waiting)
         val complete = { ok: Boolean ->
             ui.post {
@@ -104,6 +110,16 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         }
     }
 
+    /** Native composer is launched by the actual ChatGPT provider choice. */
+    fun openChatGptComposer(question: String, onSubmit: (String) -> Unit): Boolean {
+        if (closed || !BrowserChromePreferences(activity).v12Look) return false
+        composer?.dismiss()
+        val next = V12ChatGptComposerPage(activity, question, onSubmit) { composer = null }
+        if (!next.show()) return false
+        composer = next
+        return true
+    }
+
     fun showPins() {
         pins.run(PinnedAnswers::list) { result ->
             if (closed || activity.isFinishing) return@run
@@ -120,7 +136,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
                 } else {
                     v12ChoiceSheet(activity, activity.getString(R.string.ask_pinned_answers),
                         answers.map { it.title?.takeIf(String::isNotBlank) ?: it.say.take(90) }, answers.map { null }) { which ->
-                        show(answers[which])
+                        show(answers[which], fromPins = true)
                     }
                 }
                 sheet.show()
@@ -132,7 +148,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
                 .apply {
                     if (answers.isEmpty()) setMessage(R.string.ask_no_pinned_answers)
                     else setItems(answers.map { it.title?.takeIf(String::isNotBlank) ?: it.say.take(90) }.toTypedArray()) { _, which ->
-                        show(answers[which])
+                        show(answers[which], fromPins = true)
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -145,7 +161,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         var page: V12PinnedAnswersPage? = null
         page = V12PinnedAnswersPage(activity,
             onAsk = { page?.dismiss(); askFromPins?.invoke() },
-            onOpen = { answer -> page?.dismiss(); show(answer) },
+            onOpen = { answer -> page?.dismiss(); show(answer, fromPins = true) },
             onUnpin = { answer ->
                 pins.run({ setPinned(answer, false); list() }) { result ->
                     if (closed || pinsPage !== page) return@run
@@ -159,14 +175,25 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         return true
     }
 
-    private fun show(answer: AskSayAnswer) {
+    private fun show(answer: AskSayAnswer, fromPins: Boolean = false) {
+        val contextual = if (!fromPins && answer.provider == null) answer.copy(
+            provider = sourceProvider,
+            question = if (sourceProvider == "ChatGPT") answer.question ?: lastOwnerQuestion else answer.question,
+        ) else answer
         val shown = ++version
         clearStatus()
-        panel.show(answer, false) { setPinned(answer, shown, true) }
-        pins.run({ answer in list() }) { result ->
+        showAnswerPanel(contextual, false, shown)
+        pins.run({ contextual in list() }) { result ->
             if (!closed && version == shown && panel.visibility == View.VISIBLE && result.getOrDefault(false)) {
-                panel.show(answer, true) { setPinned(answer, shown, false) }
+                showAnswerPanel(contextual, true, shown)
             }
+        }
+    }
+
+    private fun showAnswerPanel(answer: AskSayAnswer, pinned: Boolean, shown: Long) {
+        val chatGpt = answer.provider.equals("ChatGPT", ignoreCase = true)
+        panel.show(answer, pinned, chatGpt, if (chatGpt) answer.question else null) {
+            setPinned(answer, shown, !pinned)
         }
     }
 
@@ -174,7 +201,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         pins.run({ setPinned(answer, desired) }) { result ->
             if (closed) return@run
             val pinned = result.getOrElse { pinError(); return@run }
-            if (version == shown && panel.visibility == View.VISIBLE) panel.show(answer, pinned) { setPinned(answer, shown, !pinned) }
+            if (version == shown && panel.visibility == View.VISIBLE) showAnswerPanel(answer, pinned, shown)
         }
     }
 
@@ -206,6 +233,8 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         pinned = null
         pinsPage?.dismiss()
         pinsPage = null
+        composer?.dismiss()
+        composer = null
         panel.hide()
         statusChanged = null
         askFromPins = null
@@ -219,7 +248,9 @@ internal fun cleanAnswer(answer: AskSayAnswer): AskSayAnswer? {
         val address = source.address?.takeIf { it.length <= 8192 }?.let(::webAddress)?.toASCIIString()
         AskSource(label, address)
     }.distinct().take(8).toList()
-    return AskSayAnswer(body, sources, answer.title?.trim()?.take(120)?.takeIf(String::isNotBlank))
+    return AskSayAnswer(body, sources, answer.title?.trim()?.take(120)?.takeIf(String::isNotBlank),
+        provider = answer.provider?.trim()?.take(32)?.takeIf(String::isNotBlank),
+        question = answer.question?.trim()?.take(2000)?.takeIf(String::isNotBlank))
 }
 
 internal class PinnedAnswers(context: Context) {
@@ -236,7 +267,9 @@ internal class PinnedAnswers(context: Context) {
                 AskSource(source.getString("label"), source.optString("address").takeIf(String::isNotEmpty))
             }
             AskSayAnswer(answer.getString("say"), sources, answer.optString("title").takeIf(String::isNotEmpty),
-                answer.optString("page").takeIf(String::isNotEmpty))
+                answer.optString("page").takeIf(String::isNotEmpty),
+                answer.optString("provider").takeIf(String::isNotEmpty),
+                answer.optString("question").takeIf(String::isNotEmpty))
         }
     }
 
@@ -245,7 +278,8 @@ internal class PinnedAnswers(context: Context) {
         if ((answer in before) == desired) return desired
         val after = if (desired) listOf(answer) + before else before - answer
         val json = JSONArray(after.map { entry ->
-            JSONObject().put("say", entry.say).put("title", entry.title.orEmpty()).put("page", entry.page.orEmpty()).put("sources", JSONArray(
+            JSONObject().put("say", entry.say).put("title", entry.title.orEmpty()).put("page", entry.page.orEmpty())
+                .put("provider", entry.provider.orEmpty()).put("question", entry.question.orEmpty()).put("sources", JSONArray(
                 entry.sources.map { JSONObject().put("label", it.label).put("address", it.address.orEmpty()) },
             ))
         })

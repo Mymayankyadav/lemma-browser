@@ -1050,6 +1050,12 @@ class StepRunner(
     /** Settle [prepared] (500 ms quiet, 8 s cap), keep what it reports for the step result, then continue. */
     private fun settle(batch: Batch, prepared: PreparedBrowserStep, next: () -> Unit) {
         fun owns() = active === batch && batch.prepared === prepared
+        // A held approved request deliberately cannot become network-quiet before the
+        // Owner receives its receipt. Report APPLIED with unsettled, not a false quiet proof.
+        if (batch.guard is RequestApprovalLease && batch.requiresHeldSource) {
+            if (owns()) next()
+            return
+        }
         try {
             browser.settle(prepared, ::owns).deliver { settlement, error ->
                 if (!owns()) return@deliver

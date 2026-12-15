@@ -6,10 +6,8 @@ import android.app.Instrumentation
 import android.content.ContentUris
 import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.ResultReceiver
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.text.format.Formatter
@@ -28,6 +26,7 @@ import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNull
 import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.B49PrivatePinReceipt
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.features.DownloadController
 
@@ -36,7 +35,7 @@ import org.lemma.browser.shell.features.DownloadController
 class B49SaveFixture : GuardedBrowserFixtureTest() {
     fun testPrivateHttpImageAndVideoDoNotOfferForbiddenSaveActions() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             MediaPage(test).use { page ->
                 try {
                     test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/image") }
@@ -65,7 +64,7 @@ class B49SaveFixture : GuardedBrowserFixtureTest() {
 
     fun testTrustedPrivateHttpsImageSavesWithoutPersonalDownloadRecord() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             MediaPage(test).use { page ->
                 Bf4PasskeyTlsFixture().use { tls ->
                     tls.verifyHandshake()
@@ -96,10 +95,8 @@ class B49SaveFixture : GuardedBrowserFixtureTest() {
                         test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/image") }
                         B49DeviceControls.visible(test, "B49 image page")
                         val pinned = CompletableFuture<Boolean>()
-                        val receipt = object : ResultReceiver(Handler(Looper.getMainLooper())) {
-                            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
-                                pinned.complete(resultCode == Activity.RESULT_OK)
-                            }
+                        val receipt = B49PrivatePinReceipt(Handler(Looper.getMainLooper())) {
+                            pinned.complete(it == Activity.RESULT_OK)
                         }
                         context.sendBroadcast(Intent("org.lemma.browser.sample.B49_PIN_PRIVATE_FIXTURE")
                             .setClassName(context.packageName, "org.lemma.browser.shell.B49PrivateTlsFixtureReceiver")

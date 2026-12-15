@@ -52,6 +52,49 @@ class B47AnswersFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    fun testChatGptComposerAnswerAndPinnedRoute() = withStore("lemma-pinned-answers.v1.json", "[]") {
+        fresh { activity, test ->
+            val question = "Which orchid works in indirect light?"
+            val answer = AskSayAnswer("A moth orchid suits indirect light.",
+                listOf(AskSource("Fixture guide")), "Orchid guide", provider = "ChatGPT", question = question)
+            val chat = Bf1AskFixtures.FakeChat()
+            try {
+                test.onMain {
+                    check(activity.tray.openChatGptComposer(question))
+                    val field = checkNotNull(activity.findViewById<EditText>(R.id.b47i_chatgpt_input))
+                    check(field.text.toString() == question)
+                    check(activity.findViewById<View>(R.id.b47i_chatgpt_send).isClickable)
+                }
+                awaitText(activity, test, R.string.b47i_chatgpt_composer)
+                click(activity, test, R.string.b47i_chatgpt_cancel)
+                await(test, "Native composer closes") {
+                    activity.findViewById<View>(R.id.b47i_chatgpt_composer_page) == null
+                }
+                test.onMain {
+                    activity.tray.setAttachedAskChat(chat, "ChatGPT")
+                    chat.answer(answer)
+                }
+                awaitText(activity, test, R.string.b47i_chatgpt_answer)
+                test.onMain { check(text(question) != null && text(answer.say) != null) }
+                click(activity, test, R.string.b47i_pin_answer)
+                awaitText(activity, test, R.string.b47i_chatgpt_pinned)
+                click(activity, test, R.string.ask_dismiss)
+                open(activity, test, MenuIds.PinnedAnswers)
+                await(test, "ChatGPT saved in native pins") { text("Orchid guide") != null }
+                test.onMain {
+                    val title = checkNotNull(text("Orchid guide"))
+                    val clickable = generateSequence(title as View) { it.parent as? View }
+                        .first { it.isClickable }
+                    check(clickable.performClick())
+                }
+                awaitText(activity, test, R.string.b47i_chatgpt_pinned)
+                test.onMain { check(text(question) != null && text(answer.say) != null) }
+            } finally {
+                test.onMain { activity.tray.setAttachedAskChat(null) }
+            }
+        }
+    }
+
     fun testPinnedAnswersEmpty() = withStore("lemma-pinned-answers.v1.json", "[]") {
         fresh { activity, test ->
             open(activity, test, MenuIds.PinnedAnswers)

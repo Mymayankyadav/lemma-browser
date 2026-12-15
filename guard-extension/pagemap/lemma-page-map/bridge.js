@@ -508,7 +508,8 @@ function connectLemmaPage() {
         }
       }
       else return;
-      const captureReason = operation === 'capture-end' && data === false ? lemmaPageCapture.endReason(options.id) : undefined;
+      const captureReason = operation === 'capture-end' && data === false ? lemmaPageCapture.endReason(options.id) :
+        operation === 'capture-begin' && !data ? lemmaPageCapture.beginReason() : undefined;
       if (operation === 'read' && !data) console.warn('B48: top map read returned no data');
       if (operation === 'read-validate' && !data) console.warn('B48: map snapshot validation failed');
       if (operation === 'capture-begin' && !data) console.warn('B48: capture begin returned no mask plan');

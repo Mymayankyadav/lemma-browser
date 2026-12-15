@@ -14,7 +14,7 @@ object ScreenshotMarks {
     data class Label(val number: Int, val ref: String, val rect: Box)
 
     fun layout(
-        rects: List<Target>, width: Int, height: Int, masked: List<Box>, textPixels: Float = 11f,
+        rects: List<Target>, width: Int, height: Int, masked: List<Box>, textPixels: Float = 11f, externallyPlaced: Set<String> = emptySet(),
     ): List<Label> {
         require(width > 0 && height > 0 && textPixels.isFinite() && textPixels > 0f)
         val marks = mutableListOf<Label>()
@@ -24,10 +24,22 @@ object ScreenshotMarks {
             val number = ref.takeIf { it.matches(Regex("e[1-9][0-9]*")) }
                 ?.drop(1)?.toIntOrNull() ?: continue
             if (!refs.add(ref) || rect.left >= rect.right || rect.top >= rect.bottom ||
-                rect.right <= 0 || rect.bottom <= 0 || rect.left >= width || rect.top >= height ||
-                masked.any(rect::overlaps)) continue
+                rect.right <= 0 || rect.bottom <= 0 || rect.left >= width || rect.top >= height) continue
             val labelWidth = ceil(textPixels * (number.toString().length + 1)).toInt().coerceAtLeast(1)
             if (labelWidth > width || labelHeight > height) continue
+            if (masked.any(rect::overlaps)) {
+                // A non-sensitive range control stays completely masked. Its small badge can
+                // occupy a safe margin above the control and never paints onto the mask.
+                if (ref in externallyPlaced) {
+                    val smallHeight = minOf(labelHeight, 20)
+                    val left = rect.left.coerceIn(0, width - labelWidth)
+                    val top = rect.top - smallHeight
+                    val badge = Box(left, top, left + labelWidth, top + smallHeight)
+                    if (top >= 0 && badge.bottom <= height && masked.none(badge::overlaps) &&
+                        marks.none { it.rect.overlaps(badge) }) marks.add(Label(number, ref, badge))
+                }
+                continue
+            }
             var x = rect.left.coerceIn(0, width - labelWidth)
             var y = rect.top.coerceIn(0, height - labelHeight)
             val startX = x
