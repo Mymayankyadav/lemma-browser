@@ -35,6 +35,15 @@ internal class DriveTaskState {
         if (scope.task != snapshot.task || scope.sequence < 0 || scope.expiresAt?.let { now >= it } == true) return false
         val isPrivate = scope.profile == TabProfileKind.PRIVATE
         if (scope.transient != isPrivate) return false
+        if (scope.tabRef != null && scope.profile == null) return false
+        val liveProfile = snapshot.liveTabs.singleOrNull { it.ref == scope.tabRef }?.profile
+        if (liveProfile != null && liveProfile != scope.profile) return false
+        if (event is DriveTaskEvent.Decision) {
+            val request = event.request
+            if (request.task != scope.task || request.tabRef != scope.tabRef || request.profile != scope.profile ||
+                request.transient != scope.transient || request.sessionRef != scope.sessionRef) return false
+        }
+        if (event is DriveTaskEvent.Receipt && scope.tabRef == null) return false
         if (!isPrivate) return true
         if (scope.sessionRef == null || scope.sessionRef != snapshot.sessionRef || scope.tabRef == null) return false
         if (task == snapshot.task && session == snapshot.sessionRef && scope.tabRef in closedPrivate) return false

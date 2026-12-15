@@ -22,6 +22,8 @@ internal class DriveThread(
     private var task: DriveTaskRef? = null
     private var previousEvents: List<DriveTaskEvent> = emptyList()
     private var previousParticipants: List<DriveParticipant> = emptyList()
+    private var previousBindings: List<DriveLiveTab> = emptyList()
+    private val decisionPresses = DecisionPresses()
     private val answered = mutableSetOf<String>()
     private val joins = mutableSetOf<JoinRef>()
     private val recipients = linkedSetOf<ParticipantRef>()
@@ -139,7 +141,9 @@ internal class DriveThread(
         }
         val visible = state.update(snapshot, now)
         val participants = RolePicker.eligible(snapshot.participants, now)
-        if (visible != previousEvents || participants != previousParticipants) {
+        val requests = visible.filterIsInstance<DriveTaskEvent.Decision>().map { it.request }
+        decisionPresses.retain(requests)
+        if (visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings) {
             sheet?.dismiss()
             cards.removeAllViews()
             visible.forEach { event ->
@@ -171,13 +175,37 @@ internal class DriveThread(
                     is DriveTaskEvent.HandOver -> cards.addView(HandOverCard.view(context, event,
                         current = { currentEvent(event) }, stop = { stop(snapshot.task) },
                         takeOver = binding.takeOver?.let { action -> { action(snapshot.task) } }))
-                    is DriveTaskEvent.Decision, is DriveTaskEvent.Receipt, is DriveTaskEvent.SecurityStatus,
+                    is DriveTaskEvent.Decision -> {
+                        val request = event.request
+                        val receipt = visible.filterIsInstance<DriveTaskEvent.Receipt>()
+                            .filter { it.ref == request.ref && it.revision == request.revision }.singleOrNull()
+                        cards.addView(DecisionCard.view(context, request, binding.operations,
+                            snapshot = {
+                                if (currentEvent(event)) current()?.let { live ->
+                                    live.copy(events = live.events.filter { state.accepts(it, live, Instant.now()) })
+                                } else null
+                            }, presses = decisionPresses, receipt = receipt,
+                            reviewVersion = {
+                                val live = current()
+                                if (live != null && currentEvent(event)) {
+                                    val latest = live.events.filterIsInstance<DriveTaskEvent.Decision>()
+                                        .filter { it.request.ref == request.ref && it.request.revision > request.revision }
+                                        .maxByOrNull { it.request.revision }
+                                    if (latest != null && currentEvent(latest)) binding.operations.openInInbox(latest.request.ref)
+                                }
+                            },
+                            compareVersions = binding.compareVersions?.let { run -> { if (currentEvent(event)) run(request) } },
+                            viewReceipt = if (receipt != null) binding.viewReceipt?.let { run -> { if (currentEvent(receipt)) run(receipt) } } else null,
+                            useHere = binding.useHere?.let { run -> { if (currentEvent(event)) run(request) } }))
+                    }
+                    is DriveTaskEvent.Receipt, is DriveTaskEvent.SecurityStatus,
                     is DriveTaskEvent.SecurityCase, is DriveTaskEvent.Assessment -> Unit
                 }
             }
         }
         previousEvents = visible
         previousParticipants = participants
+        previousBindings = snapshot.liveTabs
         refreshRecipients()
     }
 
@@ -186,6 +214,8 @@ internal class DriveThread(
         state.clear()
         previousEvents = emptyList()
         previousParticipants = emptyList()
+        previousBindings = emptyList()
+        decisionPresses.clear()
         answered.clear()
         joins.clear()
         recipients.clear()
