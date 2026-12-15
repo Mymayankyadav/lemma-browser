@@ -22,18 +22,16 @@ internal class DriveTabs(private val newContext: () -> String = { "lemma-drive-$
         private set
 
     fun identity(ref: String): DriveTabIdentity? = live[ref]
+    fun contexts(): Set<String> = physical.values.toSet()
     fun binding(): DriveTabBinding? = selected?.let(live::get)?.binding
     fun open(ref: String, source: DriveOpenSource, opener: String?, version: Long?): DriveTabIdentity? {
         if (ref in live || ref in physical) return null
-        val parent = when (source) {
-            DriveOpenSource.STANDALONE -> {
-                if (opener != null || version != null) return null
-                null
-            }
-            else -> live[opener]?.takeIf { it.binding.tabVersion == version && it.binding.profile == DriveTabProfile.PRIVATE }
-                ?: return null
-        }
-        val context = parent?.contextId ?: newContext().takeIf { it !in physical.values } ?: return null
+        val fresh = if (source == DriveOpenSource.STANDALONE) newContext() else ""
+        val resolved = DriveTabRules.resolve(source, opener, version, live.values, fresh) as? DriveTabRules.Resolution.Open
+            ?: return null
+        if (resolved.profile != DriveTabProfile.PRIVATE) return null
+        val context = resolved.context
+        if (source == DriveOpenSource.STANDALONE && context in physical.values) return null
         return DriveTabIdentity(DriveTabBinding(ref, 1L, DriveTabProfile.PRIVATE), context, opener, version).also {
             live[ref] = it
             physical[ref] = context

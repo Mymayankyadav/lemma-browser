@@ -547,7 +547,7 @@ class GeckoDriveBrowser(
      * or the store retained it, otherwise a copy without it. Call only at that publication boundary.
      */
     internal fun publishedPage(page: MappedPage): MappedPage {
-        currentTabBinding()?.let {
+        if (page.data.optString("id").isNotBlank()) currentTabBinding()?.let {
             page.data.put("profile", it.profile.wireName).put("tab_ref", it.tabRef).put("tab_version", it.tabVersion)
         }
         if (page.visual == null || publishScreenshot(page)) return page
@@ -829,7 +829,8 @@ class GeckoDriveBrowser(
         }
         val revision = source.navigation
         val epoch = source.mapper.documentEpoch
-        fun current() = isAvailable() && activeId == initial.id && tabs[source.id] === source &&
+        val originalEpoch = seatEpoch
+        fun current() = (!requiresTabBinding || originalEpoch == seatEpoch) && isAvailable() && activeId == initial.id && tabs[source.id] === source &&
             source.navigation == revision && source.uri == page && source.mapper.documentEpoch == epoch &&
             PointTarget.current(screenshotStore, aim, pointBinding(source)) === image
         return freshRegionMatches(source, image, aim, ::current).thenCompose { fresh ->
@@ -873,6 +874,7 @@ class GeckoDriveBrowser(
         step: DriveStep, source: Tab, page: URI, initial: Tab,
     ): CompletableFuture<PreparedBrowserStep?> {
         val revision = source.navigation
+        val originalEpoch = seatEpoch
         val options = JSONObject()
         when (step) {
             is DriveStep.Key -> options.put("key", step.key.wireName)
@@ -881,7 +883,8 @@ class GeckoDriveBrowser(
         }
         return source.mapper.input("key-prepare", options).thenApply<PreparedBrowserStep?> { reply ->
             val data = reply.optJSONObject("data")
-            if (source.navigation != revision || source.uri != page || initial.id != activeId || data == null) {
+            if (source.navigation != revision || source.uri != page || initial.id != activeId || data == null ||
+                (requiresTabBinding && originalEpoch != seatEpoch)) {
                 return@thenApply null
             }
             when (data.opt("code")) {
@@ -1947,6 +1950,7 @@ class GeckoDriveBrowser(
     override fun close() {
         if (closed) return
         closed = true
+        taskTabs?.contexts()?.forEach { context -> runtime.storageController.clearDataForSessionContext(context) }
         screenshotStore.close()
         cancelInput()
         downloadChecks.shutdownNow()
