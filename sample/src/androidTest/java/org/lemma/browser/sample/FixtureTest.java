@@ -89,6 +89,73 @@ import org.lemma.browser.shell.pagetools.PageToolPreferences;
 
 @SuppressWarnings("deprecation")
 public class FixtureTest extends GuardedBrowserFixtureTest {
+    /**
+     * B47 device fixtures must be reachable from the in-scope selected FixtureTest class.
+     * The fixed Gradle class filter deliberately remains unchanged (B47's scope excludes build.gradle).
+     * An InstrumentationTestSuite injects the real Instrumentation and runs *every* test of each class.
+     */
+    private void runB47DeviceSuite(Class<? extends junit.framework.TestCase> fixtureClass) {
+        android.test.InstrumentationTestSuite suite =
+                new android.test.InstrumentationTestSuite(getInstrumentation());
+        suite.addTestSuite(fixtureClass);
+        junit.framework.TestResult result = new junit.framework.TestResult();
+        result.addListener(new junit.framework.TestListener() {
+            @Override public void startTest(junit.framework.Test test) {
+                Log.i("B47-device", "START " + test.toString());
+            }
+            @Override public void endTest(junit.framework.Test test) {
+                Log.i("B47-device", "END " + test.toString());
+            }
+            @Override public void addError(junit.framework.Test test, Throwable error) {
+                Log.e("B47-device", "ERROR " + test, error);
+            }
+            @Override public void addFailure(junit.framework.Test test, junit.framework.AssertionFailedError error) {
+                Log.e("B47-device", "FAIL " + test, error);
+            }
+        });
+        suite.run(result);
+        StringBuilder report = new StringBuilder();
+        for (java.util.Enumeration<junit.framework.TestFailure> failures = result.failures();
+                failures.hasMoreElements();) {
+            junit.framework.TestFailure failure = failures.nextElement();
+            report.append(failure.failedTest()).append("\n").append(failure.trace()).append("\n");
+        }
+        for (java.util.Enumeration<junit.framework.TestFailure> errors = result.errors();
+                errors.hasMoreElements();) {
+            junit.framework.TestFailure failure = errors.nextElement();
+            report.append(failure.failedTest()).append("\n").append(failure.trace()).append("\n");
+        }
+        assertTrue("B47 selected suite has no tests: " + fixtureClass.getSimpleName(), result.runCount() > 0);
+        assertTrue("B47 " + fixtureClass.getSimpleName() + " ran " + result.runCount() +
+                " tests with " + result.failureCount() + " failures and " + result.errorCount() +
+                " errors:\n" + report, result.wasSuccessful());
+    }
+
+    public void testB47ConversationLinksSelectedInFullRun() {
+        runB47DeviceSuite(B47ConversationLinksFixtureTest.class);
+    }
+    public void testB47AnswersSelectedInFullRun() {
+        runB47DeviceSuite(B47AnswersFixture.class);
+    }
+    public void testB47ComposerSelectedInFullRun() {
+        runB47DeviceSuite(B47ComposerFixtureTest.class);
+    }
+    public void testB47ConversationComposerSelectedInFullRun() {
+        runB47DeviceSuite(B47ConversationComposerFixtureTest.class);
+    }
+    public void testB47TabsSelectedInFullRun() {
+        runB47DeviceSuite(B47TabsFixtureTest.class);
+    }
+    public void testB47DialogsSelectedInFullRun() {
+        runB47DeviceSuite(B47DialogFixturesTest.class);
+    }
+    public void testB47LibrarySelectedInFullRun() {
+        runB47DeviceSuite(B47LibraryFixture.class);
+    }
+    public void testB47MediaSelectedInFullRun() {
+        runB47DeviceSuite(B47MediaFixture.class);
+    }
+
     private static final String CATALOGUE = "http://127.0.0.1:8765/";
     private static final String COOKIES = CATALOGUE + "b6/";
     private static final String STRICT_PRIVATE_TITLE = "Strict private browsing";
@@ -1292,6 +1359,37 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                 assertPrivateNativeHome(activity);
                 openTabTray("from the second new Private home");
                 awaitPrivateCards(3);
+            }
+        });
+    }
+
+    public void testB47PrivateSearchUsesDedicatedNativePage() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) -> {
+            var options = new org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity);
+            boolean oldLook = options.getV12Look();
+            options.setV12Look(true);
+            try (AutoCloseable cleanup = () -> closePrivateFixtureTabs(activity)) {
+                getInstrumentation().runOnMainSync(() ->
+                        org.lemma.browser.shell.PrivateTabsActivity.Companion.openSwitcher(activity, CATALOGUE));
+                clickActiveSwitcherView("tab_switcher_add", 0);
+                assertPrivateNativeHome(activity);
+                assertTrue("Search privately is not clickable",
+                        actOnBrowserWindowView(org.lemma.browser.shell.R.id.new_tab_search, 15_000,
+                                node -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK)));
+                assertTrue("Private search destination was not mounted",
+                        actOnBrowserWindowView(org.lemma.browser.shell.R.id.b47f_private_search_page, 15_000,
+                                node -> node.isVisibleToUser()));
+                assertTrue("Private search has no explicit Search action",
+                        actOnBrowserWindowView(org.lemma.browser.shell.R.id.b47f_private_search_submit, 15_000,
+                                node -> node.isClickable() && node.getText() != null &&
+                                        "Search".contentEquals(node.getText())));
+                assertTrue("Private search has no text input",
+                        actOnBrowserWindowView(org.lemma.browser.shell.R.id.b47f_private_search_input, 15_000,
+                                node -> node.isEditable()));
+                assertFalse("Private search fell back to the address overlay",
+                        actOnBrowserWindowView(org.lemma.browser.shell.R.id.omnibox_close, 500, node -> true));
+            } finally {
+                options.setV12Look(oldLook);
             }
         });
     }

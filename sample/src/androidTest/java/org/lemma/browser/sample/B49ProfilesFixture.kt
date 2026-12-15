@@ -35,7 +35,7 @@ import org.lemma.browser.shell.profiles.TabProfile
 class B49ProfilesFixture : GuardedBrowserFixtureTest() {
     fun testTemporaryRootDoesNotSurvivePrivateProcessDeath() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             val manager = context.getSystemService(ActivityManager::class.java)
             fun pid(): Int? = manager.runningAppProcesses?.singleOrNull {
                 it.processName == context.packageName + ":lemma_private" && it.uid == Process.myUid()
@@ -78,7 +78,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
 
     fun testStandalonePrivateRootsDoNotShareStateAndStopEndsTheTray() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             RootPage().use { page ->
                 fun open(path: String) {
                     test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + path) }
@@ -115,17 +115,19 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
 
     fun testPersonalPlusOpensPrivateAndInheritsLinkRoot() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             RootPage().use { page ->
                 try {
                     test.runOnMainSync { activity.tray.openTabSwitcher() }
                     test.runOnMainSync {
                         assertTrue(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
                     }
-                    visible(test, "Private, switch to Personal")
-                    // Navigate the just-created standalone tab; do not open another root.
+                    // Drive the just-opened address editor if present, then assert the
+                    // mode button once page navigation has exposed the toolbar.
+                    // Do not create another Private root by reopening the '+' action.
                     B49DeviceControls.navigate(test, activity, page.address + "/seed")
                     visible(test, "B49 seeded")
+                    visible(test, "Private, switch to Personal")
                     B49DeviceControls.longPress(test, "Read this root")
                     visible(test, "Open in new tab, Private")
                     click(test, "Open in new tab, Private")
@@ -149,7 +151,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
 
     fun testClosingTheLastPrivateTabClearsItsRoot() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             RootPage().use { page ->
                 try {
                     test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/seed") }
@@ -173,7 +175,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
 
     fun testLivePopupAdmissionRejectsStaleOpenerVersion() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, _, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, _, _ ->
             RootPage().use { page ->
                 test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/read")) }
                 visible(test, "B49 cookie=no storage=no")
@@ -212,7 +214,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
 
     fun testPrivateNotificationActionClosesBackgroundTabs() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 test.uiAutomation.grantRuntimePermission(context.packageName, POST_NOTIFICATIONS)
             }
@@ -247,7 +249,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
 
     fun testDriveOwnerStopClosesBackgroundPrivateTabs() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 test.uiAutomation.grantRuntimePermission(context.packageName, POST_NOTIFICATIONS)
             }

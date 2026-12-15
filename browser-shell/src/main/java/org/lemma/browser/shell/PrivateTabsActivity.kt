@@ -26,6 +26,7 @@ import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.profiles.PersonalHandoff
+import org.lemma.browser.shell.profiles.TabTransferOrigin
 import java.lang.ref.WeakReference
 
 /** Owns Private sessions in their dedicated task and retains them in memory when the owner leaves it. */
@@ -147,7 +148,12 @@ class PrivateTabsActivity : Activity() {
         val foreground = isForeground()
         // Window focus can be withdrawn without onPause. A visible-looking but unfocused
         // Private tab must not keep a live Binder lease or a retained conversation.
-        if (!foreground) tray?.setPrivateCompanionVisible(false)
+        // A same-activity popup menu can briefly own window focus. Only actual host
+        // backgrounding/top-resumed loss revokes the live Private lease here;
+        // onPause and onTopResumedActivityChanged also revoke it directly.
+        if (!foreground && (!resumed || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed))) {
+            tray?.setPrivateCompanionVisible(false)
+        }
         if (foreground) authenticator.onHostFocus()
         lock.setForeground(foreground)
     }
@@ -270,7 +276,8 @@ class PrivateTabsActivity : Activity() {
     private fun showLaunch() {
         val launch = incoming
         incoming = null
-        val addresses = launch?.endpoint?.let(PrivateTabTransfer::receive).orEmpty()
+        val (addresses, origin) = launch?.endpoint?.let(PrivateTabTransfer::receiveWithOrigin)
+            ?: (emptyList<String>() to null)
         val creatingTray = tray == null
         val view = tray ?: ManualTabView.privateTabs(
             this,
@@ -288,11 +295,12 @@ class PrivateTabsActivity : Activity() {
         when (launch?.action) {
             NEW_TAB -> view.openNewTab(reusePrivateSeed = creatingTray)
             SWITCH_TAB -> {
-                val opened = addresses == listOf(BLANK) && view.openPrivateBlankForSwitch(creatingTray)
+                val opened = addresses == listOf(BLANK) && origin?.switching == true &&
+                    view.openPrivateBlankForSwitch(creatingTray, origin)
                 launch.endpoint?.let { PrivateTabTransfer.report(it, if (opened) setOf(0) else emptySet()) }
             }
             OPEN_PAGE -> {
-                view.openPrivateAddresses(addresses)
+                view.openPrivateAddresses(addresses, origin)
                 view.showPrivatePage()
             }
             MOVE_TABS -> {
@@ -307,10 +315,11 @@ class PrivateTabsActivity : Activity() {
 
     internal fun canOpenPersonal(): Boolean = personalHost?.let { PersonalHandoff.isHost(this, it) } == true
 
-    internal fun openPersonal(url: String, onOpened: ((Boolean) -> Unit)? = null): Boolean {
+    internal fun openPersonal(url: String, onOpened: ((Boolean) -> Unit)? = null,
+        origin: TabTransferOrigin? = null): Boolean {
         if (closed || !resumed || !::lock.isInitialized || lock.isLocked ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed)) return false
-        return PersonalHandoff.open(this, personalHost, url, onOpened)
+        return PersonalHandoff.open(this, personalHost, url, onOpened, origin)
     }
 
     private fun isDedicatedProcess(): Boolean {
@@ -423,15 +432,17 @@ class PrivateTabsActivity : Activity() {
         internal fun openNewTab(activity: Activity) { launch(activity, NEW_TAB) }
 
         @JvmOverloads
-        fun open(activity: Activity, startPage: String, personalHost: ComponentName? = PersonalHandoff.hostFor(activity)) {
-            if (startPage == BLANK) launch(activity, NEW_TAB, personalHost = personalHost)
-            else launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)), personalHost = personalHost)
+        fun open(activity: Activity, startPage: String, personalHost: ComponentName? = PersonalHandoff.hostFor(activity),
+            origin: TabTransferOrigin? = null) {
+            if (startPage == BLANK) launch(activity, NEW_TAB, personalHost = personalHost, origin = origin)
+            else launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)), personalHost = personalHost, origin = origin)
         }
 
         /** A profile switch carries only a blank marker and waits for admission by the destination. */
-        internal fun open(activity: Activity, startPage: String, onOpened: (Boolean) -> Unit): Boolean {
+        internal fun open(activity: Activity, startPage: String, onOpened: (Boolean) -> Unit,
+            origin: TabTransferOrigin? = null): Boolean {
             if (startPage != BLANK || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
-            return launch(activity, SWITCH_TAB, listOf(BLANK), { onOpened(0 in it) })
+            return launch(activity, SWITCH_TAB, listOf(BLANK), { onOpened(0 in it) }, origin = origin)
         }
 
         fun openSwitcher(activity: Activity, startPage: String) {
@@ -457,12 +468,13 @@ class PrivateTabsActivity : Activity() {
             addresses: List<String>? = null,
             onMoved: ((Set<Int>) -> Unit)? = null,
             personalHost: ComponentName? = PersonalHandoff.hostFor(activity),
+            origin: TabTransferOrigin? = null,
         ): Boolean {
             if (activity.isFinishing || activity.isDestroyed) {
                 onMoved?.invoke(emptySet())
                 return false
             }
-            val request = addresses?.let { PrivateTabTransfer(it, onMoved) }
+            val request = addresses?.let { PrivateTabTransfer(it, onMoved, origin) }
             val intent = Intent(activity, PrivateTabsActivity::class.java).setAction(action).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )

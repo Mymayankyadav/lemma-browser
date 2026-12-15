@@ -58,6 +58,7 @@ internal class NewTabPage(
     private val onOpen: (address: String, destination: NewTabDestination) -> Unit,
     private val onPrivateTabs: (() -> Unit)? = null,
     private val onPersonalTabs: (() -> Unit)? = null,
+    private val onPrivateSearch: (() -> Unit)? = null,
 ) : ScrollView(activity) {
     /** B43 VP03: frames v9-b15 and native-private-home while the v12 look is on (read when the page is made). */
     private val v12 = BrowserChromePreferences(activity).v12Look
@@ -275,7 +276,7 @@ internal class NewTabPage(
                 v12Text(palette.muted, 15f)
                 setLineSpacing(0f, 1.15f)
             })
-            addView(actionButton(R.string.b43_private_search, onSearch).apply {
+            addView(actionButton(R.string.b43_private_search, onPrivateSearch ?: onSearch).apply {
                 id = R.id.new_tab_search
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 v12Text(palette.text, 15f, 600)
