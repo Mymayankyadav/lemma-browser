@@ -84,7 +84,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         val chat = attachment?.chat ?: return
         if (pendingMessage != null) return
         val event = ownerMessage(chat.sessionId, addressBarInput(question)) ?: return
-        if (attachment?.answers == null) attach(chat)
+        if (attachment?.answers == null) attach(chat, sourceProvider)
         val current = attachment?.takeIf { it.chat === chat && it.answers != null } ?: return
         pendingMessage = event
         lastOwnerQuestion = event.payload.text
@@ -136,7 +136,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
                 } else {
                     v12ChoiceSheet(activity, activity.getString(R.string.ask_pinned_answers),
                         answers.map { it.title?.takeIf(String::isNotBlank) ?: it.say.take(90) }, answers.map { null }) { which ->
-                        show(answers[which])
+                        show(answers[which], fromPins = true)
                     }
                 }
                 sheet.show()
@@ -148,7 +148,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
                 .apply {
                     if (answers.isEmpty()) setMessage(R.string.ask_no_pinned_answers)
                     else setItems(answers.map { it.title?.takeIf(String::isNotBlank) ?: it.say.take(90) }.toTypedArray()) { _, which ->
-                        show(answers[which])
+                        show(answers[which], fromPins = true)
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -161,7 +161,7 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         var page: V12PinnedAnswersPage? = null
         page = V12PinnedAnswersPage(activity,
             onAsk = { page?.dismiss(); askFromPins?.invoke() },
-            onOpen = { answer -> page?.dismiss(); show(answer) },
+            onOpen = { answer -> page?.dismiss(); show(answer, fromPins = true) },
             onUnpin = { answer ->
                 pins.run({ setPinned(answer, false); list() }) { result ->
                     if (closed || pinsPage !== page) return@run
@@ -175,8 +175,8 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         return true
     }
 
-    private fun show(answer: AskSayAnswer) {
-        val contextual = if (answer.provider == null) answer.copy(
+    private fun show(answer: AskSayAnswer, fromPins: Boolean = false) {
+        val contextual = if (!fromPins && answer.provider == null) answer.copy(
             provider = sourceProvider,
             question = if (sourceProvider == "ChatGPT") answer.question ?: lastOwnerQuestion else answer.question,
         ) else answer

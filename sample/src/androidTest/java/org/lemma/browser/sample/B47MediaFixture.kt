@@ -142,8 +142,8 @@ class B47MediaFixture : InstrumentationTestCase() {
             }
             try {
                 onMain {
-                    check(!handoff.showReceivedTab(received.copy(address = "javascript:alert(1)"), opened::add))
-                    check(handoff.showReceivedTab(received, opened::add) { reviews++ })
+                    check(!handoff.showReceivedTab(received.copy(address = "javascript:alert(1)"), { opened.add(it) }))
+                    check(handoff.showReceivedTab(received, { opened.add(it) }) { reviews++ })
                 }
                 await("received tab native page") { text(tabs, "Received orchid tab")?.isShown == true }
                 onMain {
@@ -152,7 +152,7 @@ class B47MediaFixture : InstrumentationTestCase() {
                     check(review.isEnabled && review.performClick())
                     check(reviews == 1 && opened.isEmpty())
                     check(tabs.findViewById<View>(R.id.b47j_review_request) == null)
-                    check(handoff.showReceivedTab(received, opened::add) { reviews++ })
+                    check(handoff.showReceivedTab(received, { opened.add(it) }) { reviews++ })
                     val open = checkNotNull(tabs.findViewById<Button>(R.id.b47j_open_browser))
                     check(open.isEnabled && open.performClick())
                     check(opened.single() == received.address && reviews == 1)
