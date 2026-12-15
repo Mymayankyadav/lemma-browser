@@ -1938,9 +1938,10 @@ class GeckoDriveBrowser(
     private fun attachTab(id: String, chat: Boolean, opener: Tab?, identity: DriveTabIdentity?,
                           nativePopup: Boolean): Tab {
         val personal = identity?.binding?.profile == DriveTabProfile.PERSONAL
-        val settings = GeckoSessionSettings.Builder().usePrivateMode(!personal).apply {
-            if (!personal) contextId(identity?.contextId ?: profile)
-        }.build()
+        // Ordinary Personal pages use a named context too. An unnamed session on
+        // the same runtime would have a separate cookie jar.
+        val settings = GeckoSessionSettings.Builder().usePrivateMode(!personal)
+            .contextId(identity?.contextId ?: profile).build()
         val session = GeckoSession(settings)
         lateinit var tab: Tab
         val mapper = PageMapper(session, extension, allowsUri) { tab.uri }

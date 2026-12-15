@@ -8,9 +8,10 @@ import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepSettlement
 import org.lemma.browser.agent.tabs.DriveOpenSource
 import org.lemma.browser.agent.tabs.DriveTabProfile
-import org.lemma.browser.core.DriveRuntimeFixture
+import org.lemma.browser.core.BrowserPage
+import org.lemma.browser.core.ProfileManager
 import org.mozilla.geckoview.GeckoSession
-import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -52,6 +53,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                     check(original.isOpen && sessions.getValue(source.tabRef) === original)
                     check(child.binding.profile == DriveTabProfile.PERSONAL && child.openerRef == source.tabRef)
                     check(child.contextId != retained.contextId)
+                    check(sessions.getValue(child.binding.tabRef).settings.contextId == child.contextId)
                 }
                 seat.awaitMap { it.optString("title") == "B49 root" }
                 test.onUi {
@@ -75,21 +77,22 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
         val test = instrumentation
         val activity = getActivity()
         B49ProfilesFixture.RootPage().use { root ->
-            val runtime = test.onUi { DriveRuntimeFixture.runtime(activity) }
+            // Seed exactly the container used by a real ordinary tab. An unnamed
+            // GeckoSession on this runtime is a different cookie jar.
             val seeded = CompletableFuture<Boolean>()
             val ordinary = test.onUi {
-                GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(false).build()).also { session ->
-                    session.progressDelegate = object : GeckoSession.ProgressDelegate {
-                        override fun onPageStop(session: GeckoSession, success: Boolean) {
-                            seeded.complete(success)
-                        }
-                    }
-                    session.open(runtime)
-                    session.loadUri(root.address + "/seed")
-                }
+                ProfileManager(activity).openPersonal(activity, root.address + "/seed", object : BrowserPage.Events {
+                    override fun onTitle(title: String) = Unit
+                    override fun onPageStop(success: Boolean) { seeded.complete(success) }
+                })
             }
             try {
                 check(seeded.get(30, TimeUnit.SECONDS)) { "The ordinary Personal session did not seed its cookie" }
+                val ordinaryContext = test.onUi {
+                    val session = checkNotNull((ordinary.view as GeckoView).session)
+                    check(session.isOpen && !session.settings.usePrivateMode)
+                    checkNotNull(session.settings.contextId)
+                }
                 val adopted = CompletableFuture<GeckoSession>()
                 val sessions = mutableMapOf<String, GeckoSession>()
                 val address = URI(root.address + "/read")
@@ -113,7 +116,11 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                         check(seat.browser.switchOwnerProfile(before.tabRef, DriveTabProfile.PERSONAL))
                         val personal = checkNotNull(seat.browser.currentTabBinding())
                         check(personal.profile == DriveTabProfile.PERSONAL && personal.tabVersion > before.tabVersion)
-                        sessions.getValue(before.tabRef).loadUri(address.toASCIIString())
+                        val current = sessions.getValue(before.tabRef)
+                        check(!current.settings.usePrivateMode && current.settings.contextId == ordinaryContext) {
+                            "Drive Personal did not use the ordinary Personal session context"
+                        }
+                        current.loadUri(address.toASCIIString())
                     }
                     storage("B49 cookie=yes storage=yes")
                     test.onUi {
@@ -123,13 +130,38 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                     storage("B49 cookie=no storage=no")
                     test.onUi { check(seat.browser.selectOwnerTab("t1")) }
                     storage("B49 cookie=yes storage=yes")
+                    // A popup inherits the live opener's container. Its close must
+                    // leave both the opener and the ordinary browser signed in.
+                    B49DeviceControls.click(test, "Open B49 popup")
+                    B49DeviceControls.visible(test, "B49 popup loaded")
+                    val child = test.onUi {
+                        val active = checkNotNull(seat.browser.currentTabBinding())
+                        check(active.profile == DriveTabProfile.PERSONAL && active.tabRef != "t1")
+                        check(sessions.getValue(active.tabRef).settings.contextId == ordinaryContext)
+                        active.tabRef
+                    }
+                    B49DeviceControls.click(test, "Read this root")
+                    storage("B49 cookie=yes storage=yes")
+                    test.onUi {
+                        check(seat.browser.closeOwnerTab(child))
+                        check(seat.browser.currentTabBinding()?.tabRef == "t1")
+                    }
+                    storage("B49 cookie=yes storage=yes")
                     test.onUi { seat.runner.stop() }
                     val returned = adopted.get(30, TimeUnit.SECONDS)
                     check(test.onUi { returned.isOpen && seat.browser.tabs().isEmpty() })
+                    check(test.onUi { returned === sessions.getValue("t1") && returned.settings.contextId == ordinaryContext })
                     check(test.onUi { seat.runner.state.mode == org.lemma.browser.agent.DriveMode.STOPPED })
                     // Ordinary Personal now owns the open session; retiring the Drive did not delete its data.
                     test.onUi { returned.close() }
                 }
+                // Re-read through the real ordinary browser after all Drive tabs
+                // have closed. No Drive-owned reader is present at this point.
+                test.onUi {
+                    activity.setContentView(ordinary.view)
+                    ordinary.navigate(address.toASCIIString())
+                }
+                B49DeviceControls.visible(test, "B49 cookie=yes storage=yes")
             } finally {
                 test.onUi { ordinary.close() }
             }
