@@ -21,12 +21,14 @@ internal class MediaDocumentConnection(
     val session: GeckoSession,
     private val extension: WebExtension,
     private val navigationStarted: () -> Unit,
+    private val videoLinks: () -> Boolean,
     private val changed: () -> Unit,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
     class Document(val port: WebExtension.Port, val origin: URI) {
         val topLevel: Boolean get() = port.sender.isTopLevel
         var address: String? = null
         var hasMedia = false
+        var videoDuration = Double.NaN
         var keyPermissionRevision = 0L
     }
 
@@ -102,7 +104,8 @@ internal class MediaDocumentConnection(
         val document = Document(port, origin)
         documents[port] = document
         port.setDelegate(this)
-        send(document, JSONObject().put("operation", "b36-presence"))
+        send(document, JSONObject().put("operation", "b36-presence")
+            .put("videoLinks", document.topLevel && videoLinks()))
     }
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
@@ -115,6 +118,7 @@ internal class MediaDocumentConnection(
                 if (mediaDocumentOrigin(address) != document.origin) return
                 document.address = address.toASCIIString()
                 document.hasMedia = data.optBoolean("present")
+                document.videoDuration = data.optDouble("videoDuration", Double.NaN)
                 changed()
             }
             "reply" -> {

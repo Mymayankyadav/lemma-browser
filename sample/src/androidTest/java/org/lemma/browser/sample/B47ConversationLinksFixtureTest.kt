@@ -39,6 +39,19 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
     }
 
     private fun exercise(owner: MainActivity, test: Instrumentation) {
+        // The fixture catalogue is the host's start page and its address is deliberately
+        // omitted by PersonalTabStore. Give the tab to be reopened a distinct, stored URL.
+        val book = CATALOGUE + "book.html"
+        onUi(test) {
+            owner.tray.openOmnibox()
+            owner.findViewById<EditText>(R.id.browser_address).apply {
+                setText(book)
+                onEditorAction(EditorInfo.IME_ACTION_GO)
+            }
+        }
+        await(test, "original group page") {
+            owner.title.toString() == "Sample book record" && owner.tray.selectedPersonalTab()?.address == book
+        }
         B29TabFixtures.createGroup(owner, test)
         onUi(test) { owner.onBackPressedDispatcher.onBackPressed() }
         val groupDb = Room.databaseBuilder(owner, TabDatabase::class.java,
@@ -56,7 +69,9 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
             val videoTab = onUi(test) { checkNotNull(owner.tray.selectedPersonalTab()).id }
             val closedTab = originalMembers.single { it != videoTab }
             val closedAddress = checkNotNull(groupDb.snapshot().tabs().single { it.id == closedTab }.address)
+            check(closedAddress == book)
             Bf4PasskeyTlsFixture().use { tls ->
+                tls.verifyHandshake()
                 val video = tls.registerMediaResource("b36/direct-ask.html")
                 tls.registerMediaResource("b36/direct.mp4")
                 tls.registerMediaResource("b36/captions.vtt")
@@ -84,6 +99,8 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
                 await(test, "confirmed Companion") { B34CompanionFixture.header(owner).contains("listening") }
                 onUi(test) { check(owner.findViewById<View>(R.id.companion_send).performClick()) }
                 await(test, "sent group turn") { fake.messages.isNotEmpty() }
+                val sent = onUi(test) { fake.messages.values.single().getJSONObject("payload").getJSONArray("tabs") }
+                check((0 until sent.length()).map { sent.getJSONObject(it).getString("tab_ref") }.toSet() == originalMembers)
 
                 // SampleCompanion.say only constructs text and refs. Deliver a real Say event
                 // through the fixture transport's existing observer, not directly to the view.

@@ -656,7 +656,9 @@ class CompanionBrowser private constructor(
             }
             CompanionChip.ELEMENT, CompanionChip.IMAGE, CompanionChip.VIDEO_MOMENT -> chooseElement(chip)
             CompanionChip.AREA -> chooseArea()
-            CompanionChip.DRAWING -> drawOnPage()
+            // The + sheet still owns window focus during this click. The drawing
+            // controller needs the same focused page as the toolbar pen.
+            CompanionChip.DRAWING -> if (composerV12) drawAfterMenuDismiss() else drawOnPage()
             CompanionChip.WHOLE_PAGE -> prepare(page, CompanionChip.WHOLE_PAGE, CaptureRequest.Page())
             CompanionChip.FILE -> chooseFile(page)
             CompanionChip.ANOTHER_TAB -> chooseOtherTab(page)
