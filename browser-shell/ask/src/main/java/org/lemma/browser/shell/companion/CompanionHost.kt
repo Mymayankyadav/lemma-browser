@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.companion
 
 import android.net.Uri
+import org.lemma.browser.shell.PrivateCompanionEvent
+import org.lemma.browser.shell.PrivateCompanionTab
 import org.lemma.browser.agent.watch.WatchAudit
 import org.lemma.browser.agent.watch.WatchPolicy
 
@@ -16,6 +18,26 @@ data class CompanionProtectedSurfaces(
     val approvalWaiting: Boolean = false,
     val paymentHandover: Boolean = false,
 )
+
+/**
+ * Main-process host capability for an explicitly enabled Private Companion. This is NOT
+ * CompanionTransport: implementations must use the transient live relay, never uploads,
+ * hand-off storage, Personal history, notifications, checkpoints or an offline queue.
+ * Calls may come from a Binder thread; return promptly, never log payloads, and close
+ * cancels in-flight sends and releases all thread references. Late answers are discarded.
+ */
+interface PrivateCompanionRelay {
+    fun open(tab: PrivateCompanionTab, receive: (String) -> Unit): PrivateCompanionLiveSession?
+}
+
+interface PrivateCompanionLiveSession : AutoCloseable {
+    fun send(event: PrivateCompanionEvent): Boolean
+    /** Host-owned site policy, checked again immediately before a page/selection send. */
+    fun canReadPage(origin: String): Boolean = true
+    /** B50 hosts opt in and open their normal task setup, never enroll the originating tab. */
+    val canStartTask: Boolean get() = false
+    override fun close()
+}
 
 /** Owner settings and native host actions for a personal browser surface. */
 class CompanionHost @JvmOverloads constructor(
@@ -40,4 +62,6 @@ class CompanionHost @JvmOverloads constructor(
     /** Reopen in the original group, selecting the reopened tab. */
     val canReopenPersonalTab: ((CompanionTab) -> Boolean)? = null,
     val reopenPersonalTab: ((CompanionTab) -> Boolean)? = null,
+    /** Default off: only a host with an authenticated live-only relay enables Private Ask. */
+    val privateRelay: PrivateCompanionRelay? = null,
 )

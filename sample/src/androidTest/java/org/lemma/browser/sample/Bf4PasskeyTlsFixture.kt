@@ -70,6 +70,7 @@ internal class Bf4PasskeyTlsFixture : AutoCloseable {
     }
 
     val origin: URI = URI("https://$HOST:${listener.localPort}")
+    fun certificateEncoding(): ByteArray = certificate.encoded.copyOf()
     private val pages = ConcurrentHashMap<String, URI>()
     private val writes = ConcurrentHashMap<String, CopyOnWriteArrayList<Receipt>>()
     private val stages = ConcurrentHashMap<String, AtomicInteger>()

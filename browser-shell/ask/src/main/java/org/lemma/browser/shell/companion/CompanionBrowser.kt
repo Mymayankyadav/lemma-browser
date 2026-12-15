@@ -46,6 +46,7 @@ import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PersonalTabStore
+import org.lemma.browser.shell.PrivateCompanionService
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.AskProvider
 import org.lemma.browser.shell.ask.AskSayAnswer
@@ -126,6 +127,9 @@ class CompanionBrowser private constructor(
     private var sheetHeight = SheetHeight.HALF
     private var sideWidth = 360
     private var side = false
+    private val privateRelayRegistration = host.privateRelay?.let {
+        PrivateCompanionService.installRelay(activity, it, host.askOffForSite)
+    }
     private val subscription: AutoCloseable?
     private val address = browser.findViewById<View>(R.id.browser_address)
     private val omnibox = browser.findViewById<View>(R.id.omnibox_overlay)
@@ -1426,6 +1430,36 @@ class CompanionBrowser private constructor(
         else open(false)
     }
 
+    /** Read only decisions belonging to the tab being replaced, not its group peers. */
+    internal fun hasPendingDecision(tabId: String): Boolean? {
+        if (closed || Looper.myLooper() != Looper.getMainLooper()) return null
+        val now = Instant.now()
+        return threads.values.any { thread ->
+            thread.messages.any { message ->
+                message.page?.id == tabId && message.answer?.ask?.let {
+                    !it.expired(now) && it.id !in thread.answeredAsks
+                } == true
+            }
+        }
+    }
+
+    /** Called after the other browser has admitted the replacement, never on Stay. */
+    internal fun cancelPendingDecision(tabId: String) {
+        val now = Instant.now()
+        threads.values.forEach { thread ->
+            val cancelled = thread.messages.filter { message ->
+                message.page?.id == tabId && message.answer?.ask?.let {
+                    !it.expired(now) && it.id !in thread.answeredAsks
+                } == true
+            }
+            thread.answeringAsks.removeAll(cancelled.mapNotNull { it.answer?.ask?.id }.toSet())
+            thread.messages.removeAll(cancelled.toSet())
+            if (thread.liveReply?.page?.id == tabId) thread.liveReply = null
+        }
+        refreshMessages()
+        panelDraft()
+    }
+
     private fun canReply(message: CompanionMessage): Boolean {
         val current = tab ?: return false
         val ask = message.answer?.ask ?: return false
@@ -1856,6 +1890,7 @@ class CompanionBrowser private constructor(
         pageMarks = null
         deactivateAll()
         runCatching { subscription?.close() }
+        privateRelayRegistration?.close()
         activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
         toolbarAsk?.setOnLongClickListener(null)
         toolbarAsk?.companionEntry = null

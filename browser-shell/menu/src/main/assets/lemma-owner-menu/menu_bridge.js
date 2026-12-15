@@ -62,6 +62,15 @@
     try { target = JSON.parse(value); } catch { return; }
     if (target?.type === 'context' && target.targetType === 'image' && target.live) rememberImage(target.token);
   };
+  // A native profile switch needs only a boolean "unsaved input" signal.
+  // Never send a field name or value, and ignore untrusted/scripted edits.
+  addEventListener('input', event => {
+    if (event.isTrusted && (event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement ||
+        event.target?.isContentEditable)) {
+      globalThis.lemmaOwnerMenuPost?.('{"type":"dirty"}');
+    }
+  }, true);
   addEventListener('pageshow', () => { shown = true; });
   addEventListener('pagehide', () => {
     shown = false;

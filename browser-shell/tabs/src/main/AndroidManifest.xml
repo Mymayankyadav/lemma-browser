@@ -25,6 +25,9 @@
         </intent>
     </queries>
     <application>
+        <service
+            android:name="org.lemma.browser.shell.PrivateCompanionService"
+            android:exported="false" />
         <activity
             android:name="org.lemma.browser.shell.features.BrowserSystemActivity"
             android:exported="false"
@@ -43,6 +46,10 @@
             android:name="org.lemma.browser.shell.memory.MemorySignalJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name="org.lemma.browser.shell.PrivateTabsStopReceiver"
+            android:exported="false"
+            android:process=":lemma_private" />
         <activity
             android:name="org.lemma.browser.shell.PrivateTabsActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
