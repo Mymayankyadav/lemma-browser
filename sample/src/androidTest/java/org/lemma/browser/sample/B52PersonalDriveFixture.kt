@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.app.Instrumentation
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import org.lemma.browser.agent.BoundDriveStep
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.PauseReason
@@ -134,6 +141,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                 }
                 B49DeviceControls.visible(test, "Marked before Stop")
                 B49DeviceControls.click(test, "Edit Personal note")
+                tapPersonalNote(test, page)
                 b50Await(test, "ordinary Personal editor") {
                     page.view.hasFocus() && page.view.onCreateInputConnection(EditorInfo()) != null
                 }
@@ -153,6 +161,33 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
             }
             check(test.onUi { !session.isOpen && !page.syncCurrentState() })
         }
+    }
+
+    /** GeckoView requests Android focus on a native DOWN. A virtual button click alone skips that path. */
+    private fun tapPersonalNote(test: Instrumentation, page: BrowserPage) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) test.uiAutomation.clearCache()
+        val target = Rect()
+        check(PersonalTabsFixture.findMatchingControl(test, 15_000, EditText::class.java) { node ->
+            val labelled = listOf(node.hintText, node.text, node.contentDescription)
+                .any { it?.toString() == "Personal note" }
+            if (!node.isEditable || !labelled || node.packageName?.toString() != test.targetContext.packageName) {
+                return@findMatchingControl false
+            }
+            node.getBoundsInScreen(target)
+            !target.isEmpty
+        }) { "Missing the visible Personal note editor" }
+        test.onUi {
+            val visible = Rect()
+            check(page.view.getGlobalVisibleRect(visible) && visible.contains(target.centerX(), target.centerY()))
+        }
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                target.exactCenterX(), target.exactCenterY(), 0)
+            touch.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { test.sendPointerSync(touch) } finally { touch.recycle() }
+        }
+        test.waitForIdleSync()
     }
 
     fun testDeferredAdoptionReplaysTheCurrentDocumentAfterBinding() {
@@ -265,8 +300,8 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                                     <h1 id="marker">Second page</h1>
                                     <button onclick="markDocument()">Mark live document</button>
                                     <p><input id="draft" aria-label="Unsaved Personal draft" autocomplete="off"></p>
-                                    <p><button onclick="document.getElementById('note').focus()">Edit Personal note</button></p>
-                                    <input id="note" aria-label="Personal note" autocomplete="off">
+                                    <p><button onclick="document.getElementById('note').hidden=false">Edit Personal note</button></p>
+                                    <input id="note" aria-label="Personal note" autocomplete="off" hidden>
                                     <script>
                                       function markDocument() {
                                         document.getElementById('draft').value = 'Unsaved before Stop';
