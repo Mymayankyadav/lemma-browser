@@ -33,7 +33,7 @@ object WorkerCards {
         line("Can offer · ${join.canOffer.joinToString().ifBlank { "None" }}")
         line("Ends · ${timeLeft(now(), join.endsAt)}")
         if (join.waiting && now() < join.endsAt && available()) {
-            val actions = LinearLayout(context).apply { orientation = VERTICAL }
+            val actions = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             addView(actions)
             var sent = false
             fun press(allow: Boolean) {
