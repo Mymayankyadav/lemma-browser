@@ -25,6 +25,18 @@ class B50PeopleTest {
         assertTrue(RolePicker.resolve("Ari", participants, now.plusSeconds(60)).isEmpty())
     }
 
+    @Test fun onlyAnUnambiguousLiveMainOrWorkerCanReceiveAnAnswer() {
+        for (role in ParticipantRole.entries) {
+            val sender = ari.copy(role = role)
+            val author = RolePicker.questionAuthor(sender.ref, listOf(sender, sam), now)
+            if (role == ParticipantRole.MAIN || role == ParticipantRole.WORKER) assertEquals(sender, author)
+            else assertNull(author)
+        }
+        assertNull(RolePicker.questionAuthor(ari.ref, listOf(ari, ari), now))
+        assertNull(RolePicker.questionAuthor(ari.ref, listOf(ari.copy(active = false)), now))
+        assertNull(RolePicker.questionAuthor(ari.ref, listOf(ari), now.plusSeconds(60)))
+    }
+
     @Test fun privateEventsDisappearOnCloseEndAndStopAndCannotReplay() {
         val state = DriveTaskState()
         val personal = DriveTaskEvent.Message(DriveEventScope(task, 1), null, "Plan")

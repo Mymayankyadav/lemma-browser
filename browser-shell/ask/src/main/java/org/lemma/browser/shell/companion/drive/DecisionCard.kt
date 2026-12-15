@@ -54,15 +54,17 @@ object DecisionCard {
         addView(actions)
         val main = Handler(Looper.getMainLooper())
 
-        fun currentReceipt(): DriveTaskEvent.Receipt? {
-            val live = snapshot() ?: return null
+        fun currentReceipt(live: DriveTaskSnapshot?): DriveTaskEvent.Receipt? {
+            if (live == null) return null
             val all = live.events.filterIsInstance<DriveTaskEvent.Receipt>()
                 .filter { it.ref == request.ref && it.revision == request.revision }
             if (all.size == 1 && DecisionBinding.receiptMatches(request, all.single())) return all.single()
             return receipt?.takeIf { it in live.events && all.isEmpty() && DecisionBinding.receiptMatches(request, it) }
         }
-        fun presentation(): DecisionPresentation =
-            DecisionBinding.presentation(request, snapshot(), currentReceipt(), presses.pressed(request), now())
+        fun presentation(): DecisionPresentation {
+            val live = snapshot()
+            return DecisionBinding.presentation(request, live, currentReceipt(live), presses.pressed(request), now())
+        }
         var last: DecisionPresentation? = null
         fun actionLabel(): String = if (request.tier == DecisionTier.TAP_ONCE) "Allow" else when (request.effect) {
             DecisionEffect.EXPORT, DecisionEffect.SAVE -> "Unlock to save"
@@ -73,6 +75,7 @@ object DecisionCard {
         fun decide(allow: Boolean) {
             if (!presses.claim(request, snapshot(), now())) return
             actions.removeAllViews()
+            last = DecisionPresentation.AWAITING_RECEIPT
             stateLine.text = "Waiting for host"
             host.decide(request.ref, request.revision, allow) { outcome ->
                 main.post {
@@ -122,7 +125,7 @@ object DecisionCard {
                     }
                 }
                 DecisionPresentation.CONFIRMED -> {
-                    currentReceipt()?.let { result ->
+                    currentReceipt(snapshot())?.let { result ->
                         result.file?.let { actions.line("$it · version ${result.fileVersion}") }
                         actions.line(result.site)
                         actions.line("Approved by you")

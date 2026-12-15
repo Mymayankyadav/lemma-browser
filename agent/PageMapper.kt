@@ -315,6 +315,14 @@ class PageMapper(
         }
         val proof = originProof
         return send(active, "input-$operation", options, delivery).thenApply { reply ->
+            // Constant categories only. Never log an editor, a target, or a frame address.
+            when (operation) {
+                "prepare", "point-prepare", "validate", "hit", "prove" -> {
+                    val data = reply.optJSONObject("data")
+                    if (data == null || data.opt("eligible") == false) Log.w("B48", "Input proof refused at $operation")
+                }
+                "commit" -> if (reply.opt("data") != true) Log.w("B48", "Editor transaction refused")
+            }
             if (operation == "secure-prepare") {
                 reply.optJSONObject("data")?.let { data ->
                     val key = documentKey(data.opt("secureDocument"))

@@ -33,7 +33,10 @@ object ScreenshotMarks {
                 if (ref in externallyPlaced) {
                     val smallHeight = minOf(labelHeight, 20)
                     val left = rect.left.coerceIn(0, width - labelWidth)
-                    val top = rect.top - smallHeight
+                    // Projected masks include the native cover and resampling margins.
+                    // Start above their actual footprint, not above the unpadded control.
+                    val bottom = masked.filter(rect::overlaps).minOf { it.top }
+                    val top = bottom - smallHeight
                     val badge = Box(left, top, left + labelWidth, top + smallHeight)
                     if (top >= 0 && badge.bottom <= height && masked.none(badge::overlaps) &&
                         marks.none { it.rect.overlaps(badge) }) marks.add(Label(number, ref, badge))

@@ -6,6 +6,11 @@ import android.content.Context
 import java.time.Instant
 
 internal object RolePicker {
+    fun questionAuthor(from: ParticipantRef, participants: List<DriveParticipant>, now: Instant): DriveParticipant? =
+        participants.singleOrNull { it.ref == from }?.takeIf {
+            it.live(now) && (it.role == ParticipantRole.MAIN || it.role == ParticipantRole.WORKER)
+        }
+
     fun eligible(participants: List<DriveParticipant>, now: Instant): List<DriveParticipant> =
         participants.filter { it.live(now) }.groupBy { it.ref }.values.mapNotNull { it.singleOrNull() }
 
