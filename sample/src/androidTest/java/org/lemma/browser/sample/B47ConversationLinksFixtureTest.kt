@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
 import android.graphics.Rect
 import android.os.Build
@@ -43,6 +44,8 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
     }
 
     private fun exercise(owner: MainActivity, test: Instrumentation) {
+        // Start observing window changes before navigation, even when this fixture runs first.
+        val automation = test.uiAutomation
         // The fixture catalogue is the host's start page and its address is deliberately
         // omitted by PersonalTabStore. Give the tab to be reopened a distinct, stored URL.
         val book = CATALOGUE + "book.html"
@@ -56,7 +59,20 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
         await(test, "original group page") {
             owner.title.toString() == "Sample book record" && owner.tray.selectedPersonalTab()?.address == book
         }
-        B29TabFixtures.createGroup(owner, test)
+        // B29's first Add to group command is in a separate PopupWindow. Verify that
+        // Android sees the live book first, without activating its marker button.
+        val originalFlags = automation.serviceInfo.flags
+        try {
+            automation.serviceInfo = automation.serviceInfo.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            check(PersonalTabsFixture.findControl(test, "Set temporary tab marker", false, 15_000, null)) {
+                "The book page was not visible to Android before opening the group menu"
+            }
+            B29TabFixtures.createGroup(owner, test)
+        } finally {
+            automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
+        }
         onUi(test) { owner.onBackPressedDispatcher.onBackPressed() }
         val groupDb = Room.databaseBuilder(owner, TabDatabase::class.java,
             File(owner.noBackupFilesDir, "manual-personal-tabs.db").absolutePath)
