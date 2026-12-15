@@ -15,6 +15,8 @@ import android.os.Parcel
 import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
+import org.lemma.browser.shell.profiles.readTabOrigin
+import org.lemma.browser.shell.profiles.writeTabOrigin
 import org.lemma.browser.shell.webAddress
 import java.util.WeakHashMap
 
@@ -48,10 +50,11 @@ object PersonalHandoff {
         }
     }
 
-    internal fun open(activity: Activity, component: ComponentName?, url: String, onOpened: ((Boolean) -> Unit)? = null): Boolean {
+    internal fun open(activity: Activity, component: ComponentName?, url: String,
+        onOpened: ((Boolean) -> Unit)? = null, origin: TabTransferOrigin? = null): Boolean {
         if (component == null || !isHost(activity, component) || activity.isFinishing || activity.isDestroyed) return false
         val target = canonical(url) ?: return false
-        val capability = UrlCapability(target, onOpened)
+        val capability = UrlCapability(target, onOpened).apply { this.origin = origin }
         val intent = Intent(ACTION).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtras(Bundle().apply { putBinder(EXTRA, capability) })
         return try {
@@ -82,7 +85,8 @@ object PersonalHandoff {
             if (!endpoint.transact(READ, request, reply, 0)) return null
             reply.readException()
             val url = reply.readString()?.let(::canonical) ?: return null
-            ReceivedPersonalOpen(url) { opened -> report(endpoint, opened) }
+            val origin = reply.readTabOrigin()
+            ReceivedPersonalOpen(url, origin) { opened -> report(endpoint, opened) }
         } catch (_: RemoteException) {
             null
         } catch (_: RuntimeException) {
@@ -110,7 +114,9 @@ object PersonalHandoff {
         }
     }
 
-    class ReceivedPersonalOpen internal constructor(val url: String, private val report: (Boolean) -> Unit) {
+    class ReceivedPersonalOpen internal constructor(
+        val url: String, val origin: TabTransferOrigin?, private val report: (Boolean) -> Unit,
+    ) {
         private var completed = false
         fun complete(opened: Boolean) {
             if (completed) return
@@ -132,6 +138,7 @@ object PersonalHandoff {
         private val timeout = Runnable { clear() }
         private var callback = onOpened
         private var claimed = false
+        internal var origin: TabTransferOrigin? = null
 
         init { main.postDelayed(timeout, TIMEOUT_MS) }
 
@@ -157,6 +164,7 @@ object PersonalHandoff {
                 if (callback == null) finish(false)
                 reply.writeNoException()
                 reply.writeString(url)
+                reply.writeTabOrigin(origin)
             } else {
                 val opened = data.readInt()
                 if (data.dataAvail() != 0 || opened !in 0..1 || !claimed) return false

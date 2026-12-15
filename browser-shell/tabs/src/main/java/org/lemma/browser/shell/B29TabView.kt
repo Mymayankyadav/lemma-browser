@@ -64,6 +64,7 @@ import org.lemma.browser.shell.profiles.ProfileRules
 import org.lemma.browser.shell.profiles.ProfileSwitchHost
 import org.lemma.browser.shell.profiles.TabProfile
 import org.lemma.browser.shell.profiles.TabProfileKind
+import org.lemma.browser.shell.profiles.TabTransferOrigin
 import org.lemma.browser.shell.ask.AskChatTransport
 import org.lemma.browser.shell.ask.AskControls
 import org.lemma.browser.shell.ask.AttachedAskPanel
@@ -182,12 +183,15 @@ class ManualTabView private constructor(
         personalProfileRecords?.read(id) ?: newProfile().also { personalProfileRecords?.write(id, it) }
     }
 
-    private fun newProfile(opener: TabProfile? = null): TabProfile {
-        val ref = personalProfileRecords?.allocateRef() ?: "tab-${nextPrivateProfileRef}".also {
-            nextPrivateProfileRef += 2
-        }
+    private fun newProfile(opener: TabProfile? = null, incoming: TabTransferOrigin? = null): TabProfile {
+        val ref = if (incoming?.switching == true) incoming.ref else
+            personalProfileRecords?.allocateRef() ?: "tab-${nextPrivateProfileRef}".also {
+                nextPrivateProfileRef += 2
+            }
         val kind = if (privateMode) TabProfileKind.PRIVATE else TabProfileKind.PERSONAL
-        return TabProfile(ref, kind, 1, opener?.ref, opener?.version,
+        return TabProfile(ref, kind, if (incoming?.switching == true) incoming.version else 1,
+            if (incoming?.switching == true) incoming.openerRef else incoming?.ref ?: opener?.ref,
+            if (incoming?.switching == true) incoming.openerVersion else incoming?.version ?: opener?.version,
             if (privateMode) opener?.context ?: privateContexts.newRoot() else "personal")
     }
     private val downloadOwner = WeakReference(this)
@@ -616,7 +620,7 @@ class ManualTabView private constructor(
     }
 
     /** Native owner hand-off only; the receiving activity must authenticate its capability first. */
-    fun openPersonalAddress(location: String): Boolean {
+    fun openPersonalAddress(location: String, origin: TabTransferOrigin? = null): Boolean {
         if (closed || privateMode || (location == BLANK && popups.isNotEmpty())) return false
         val target = if (location == BLANK) NATIVE_NEW_TAB_ADDRESS else webAddress(location)?.toASCIIString() ?: return false
         if (tabs.snapshot.tabs.size >= MAX_TABS) {
@@ -629,7 +633,14 @@ class ManualTabView private constructor(
         dismissMenuSurfaces()
         omnibox.dismiss()
         popups.firstOrNull()?.let(::dismissPopup)
-        val accepted = change { tabs.openAddresses(listOf(target)) }
+        val before = tabs.snapshot.selected
+        val accepted = change {
+            tabs.openAddresses(listOf(target))
+            val tab = tabs.snapshot.tabs.firstOrNull { it.id == tabs.snapshot.selected && it.id != before }
+            if (tab != null && origin != null) {
+                pages[tab.id] = Page(tab.id, tabStartAddress(tab), profile = newProfile(incoming = origin))
+            }
+        }
         if (accepted) closeSwitcher()
         return accepted
     }
@@ -1177,7 +1188,7 @@ class ManualTabView private constructor(
         browserChrome.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
-    internal fun openPrivateAddresses(addresses: List<String>): Set<Int> {
+    internal fun openPrivateAddresses(addresses: List<String>, origin: TabTransferOrigin? = null): Set<Int> {
         if (!privateMode || closed || privateLocked) return emptySet()
         val valid = addresses.mapIndexedNotNull { index, address ->
             webAddress(address)?.toASCIIString()?.let { index to it }
@@ -1192,7 +1203,7 @@ class ManualTabView private constructor(
                 pages.remove(vacant.id)?.let(::closePage)
                 tabs.remember(vacant.id, address)
                 tabs.touch(vacant.id)
-                pages[vacant.id] = Page(vacant.id, address, checkInitialAttachment = true, profile = newProfile())
+                pages[vacant.id] = Page(vacant.id, address, checkInitialAttachment = true, profile = newProfile(incoming = origin))
                 accepted.add(index)
                 valid.drop(1)
             } else valid
@@ -1200,20 +1211,26 @@ class ManualTabView private constructor(
             val previousIds = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
             tabs.openAddresses(remaining.map { it.second }).mapTo(accepted) { remaining[it].first }
             tabs.snapshot.tabs.filterNot { it.id in previousIds }.forEach { tab ->
-                pages[tab.id] = Page(tab.id, tab.address, checkInitialAttachment = true)
+                pages[tab.id] = Page(tab.id, tab.address, checkInitialAttachment = true,
+                    profile = newProfile(incoming = origin.takeIf { addresses.size == 1 }))
             }
         }
         return accepted
     }
 
     /** A switch opens a new native home, not an address editor or an existing tab. */
-    internal fun openPrivateBlankForSwitch(reuseSeed: Boolean): Boolean {
+    internal fun openPrivateBlankForSwitch(reuseSeed: Boolean, origin: TabTransferOrigin): Boolean {
         if (closed || privateLocked || !privateMode || popups.isNotEmpty() || !canOpenTab()) return false
         val seed = vacantPrivateId.takeIf { reuseSeed }
         val previous = tabs.snapshot.selected
         val saved = change {
             if (seed != null) tabs.remember(seed, NATIVE_NEW_TAB_ADDRESS)
             else tabs.open(nativeHome = true)
+            val selected = tabs.snapshot.selected
+            if (selected != null && (seed != null || selected != previous)) {
+                pages.remove(selected)?.let(::closePage)
+                pages[selected] = Page(selected, profile = newProfile(incoming = origin))
+            }
         }
         if (!saved || (seed == null && previous == tabs.snapshot.selected)) return false
         vacantPrivateId = null
@@ -1748,9 +1765,10 @@ class ManualTabView private constructor(
             } else openBackgroundTab(target)
         } else if (!inGroup && source == OpenSource.OWNER_OVERRIDE) {
             if (kind == TabProfileKind.PRIVATE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                PrivateTabsActivity.open(activity, target)
+                PrivateTabsActivity.open(activity, target, origin = TabTransferOrigin.child(opener.profile))
             } else if (kind == TabProfileKind.PERSONAL && privateMode) {
-                (activity as? PrivateTabsActivity)?.openPersonal(target)
+                (activity as? PrivateTabsActivity)?.openPersonal(target,
+                    origin = TabTransferOrigin.child(opener.profile))
             }
         }
     }
@@ -2674,6 +2692,7 @@ class ManualTabView private constructor(
         var switchingProfile = false
             private set
         private var beforeUnloadPending = false
+        private var formEdited = false
         init {
             if (tabId != null) {
                 tabProfiles[tabId] = profile
@@ -2714,13 +2733,12 @@ class ManualTabView private constructor(
         override fun currentProfile(): TabProfileKind = profile.kind
 
         override fun hasPendingWork(): Boolean {
-            // Gecko only reports beforeunload when asked to leave. Its silence is not
-            // a clean-form signal for a live document; only a fresh native page is known clean.
-            val formPending = beforeUnloadPending || browser != null || !navigation.atNativeHome
-            val decisionPending = if (privateMode) false else tabId?.let { id ->
+            // The isolated content actor reports only that a trusted edit happened, not
+            // the field/value. A clean loaded document must switch without an extra dialog.
+            val decisionPending = !privateMode && tabId?.let { id ->
                 (parent as? CompanionBrowser)?.hasPendingDecision(id)
-            }
-            return formPending || decisionPending != false
+            } == true
+            return beforeUnloadPending || formEdited || decisionPending
         }
 
         override fun switchProfile() {
@@ -2764,8 +2782,9 @@ class ManualTabView private constructor(
                     updateToolbar()
                 }
             }
-            val launched = if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK, ::complete) == true
-                else PrivateTabsActivity.open(activity, BLANK, ::complete)
+            val origin = TabTransferOrigin.switch(previous)
+            val launched = if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK, ::complete, origin) == true
+                else PrivateTabsActivity.open(activity, BLANK, ::complete, origin)
             if (!launched) complete(false)
             else updateToolbar()
         }
@@ -3121,6 +3140,7 @@ class ManualTabView private constructor(
                                 val data = runCatching { JSONObject(text) }.getOrNull() ?: return
                                 when (data.optString("type")) {
                                     "context" -> updateMenuTarget(port, data, contextEvent = true)
+                                    "dirty" -> if (data.length() == 1) formEdited = true
                                     "reply" -> {
                                         val request = data.optLong("request", -1)
                                         val pending = menuRequests[request]?.takeIf { it.first === port } ?: return
@@ -3814,6 +3834,7 @@ class ManualTabView private constructor(
             if (attached === this) downloadSettings?.cancelDownload()
             if (location == GeckoChromeSession.ERROR_DOCUMENT || failure != null) return
             beforeUnloadPending = false
+            formEdited = false
             media.inlineVideo?.resetDocument()
             browserSettings?.apply()
             navigationRevision++

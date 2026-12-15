@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
         if (::companion.isInitialized) {
             companion.setOwnerVisible(true)
             PendingPersonalOpen.take()?.let { request ->
-                val opened = tray.openPersonalAddress(request.url)
+                val opened = tray.openPersonalAddress(request.url, request.origin)
                 request.complete(opened)
                 if (!opened) Toast.makeText(this, R.string.browser_link_unavailable, Toast.LENGTH_SHORT).show()
             }
