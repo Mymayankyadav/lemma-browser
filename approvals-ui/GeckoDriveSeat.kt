@@ -418,19 +418,22 @@ class GeckoDriveSeat @JvmOverloads constructor(
         scheduler.after(0) {
             if (closed || runner.state.mode == DriveMode.STOPPED ||
                 browser.taskTabBinding(binding.tabRef) != binding || browser.currentPersonalSite() != site) return@after
-            view.showPersonalReadAccess(site.value, if (screenLock == null) null else ({
-                runner.pause(PauseReason.TAKE_OVER)
-                screenLock?.invoke(site.value) {
-                    activity.runOnUiThread {
-                        if (!closed && runner.state.mode != DriveMode.STOPPED &&
-                            browser.taskTabBinding(binding.tabRef) == binding &&
-                            browser.currentPersonalSite() == site &&
-                            browser.allowPersonalReadAfterScreenLock(binding, site, verified = true)) {
-                            view.dismissSheet()
+            val unlock: (() -> Unit)? = screenLock?.let { authenticate ->
+                {
+                    runner.pause(PauseReason.TAKE_OVER)
+                    authenticate(site.value) {
+                        activity.runOnUiThread {
+                            if (!closed && runner.state.mode != DriveMode.STOPPED &&
+                                browser.taskTabBinding(binding.tabRef) == binding &&
+                                browser.currentPersonalSite() == site &&
+                                browser.allowPersonalReadAfterScreenLock(binding, site, verified = true)) {
+                                view.dismissSheet()
+                            }
                         }
                     }
                 }
-            }))
+            }
+            view.showPersonalReadAccess(site.value, unlock)
         }
     }
 

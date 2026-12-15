@@ -115,8 +115,9 @@ class DriveRulePolicy private constructor(
             val otherSite = context.target?.frameOrigin ?: context.frameOrigin
             if (otherSite != null && frame == null) return StepPermission.Block
             val sites = listOfNotNull(site, frame).distinct()
-            if (sites.any { !livePersonalRead(personal, it) }) {
-                if (context.step == DriveStep.ReadMap) readNeeded(personal, site)
+            val missing = sites.firstOrNull { !livePersonalRead(personal, it) }
+            if (missing != null) {
+                if (context.step == DriveStep.ReadMap) readNeeded(personal, missing)
                 return StepPermission.Block
             }
         }
