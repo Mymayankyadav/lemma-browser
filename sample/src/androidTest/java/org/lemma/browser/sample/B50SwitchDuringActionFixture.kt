@@ -19,7 +19,7 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             override fun finish() = CompletableFuture.completedFuture(true)
             override fun cancel() { cancelled = true }
         }
-        B48HardSitesFixture.Seat(activity, test, URI("http://127.0.0.1:8765/b48-react.html"), setOf(8765),
+        B48HardSitesFixture.Seat(activity, test, URI("http://127.0.0.1:8765/b50-stale-action.html"), setOf(8765),
             taskTabs = true, gate = { if (hold) { entered.complete(Unit); gate } else CompletableFuture.completedFuture(lease) }).use { seat ->
             seat.start()
             val old = test.onUi { checkNotNull(seat.browser.currentTabBinding()) }
@@ -37,10 +37,12 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
                     test.onUi { seat.browser.read(PageRead(PageScope.PAGE)) }.get(10, TimeUnit.SECONDS).data.toString()
                 }.fold({ it.take(3000) }, { "${it.javaClass.simpleName}: ${it.message}" })
                 throw AssertionError(
-                    "B50 task-bound React map missing Add one; binding=$binding mode=$mode last=${lastPage?.toString()?.take(3000)} direct=$direct",
+                    "B50 task-bound stale-action map missing Add one; binding=$binding mode=$mode last=${lastPage?.toString()?.take(3000)} direct=$direct",
                     failure,
                 )
             }
+            check(seat.entry(map, "Add one").optString("role") == "button")
+            check(seat.hasText(map, "Count 0"))
             val ref = seat.ref(map, "Add one")
             val screenshot = seat.screenshot()
             test.onUi { hold = true }
@@ -66,9 +68,19 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
                 .get(10, TimeUnit.SECONDS).single()
             check(stale.code == "stale_tab" && stale.outcome == StepOutcome.BLOCKED)
             check(stale.page?.profile == DriveTabProfile.PRIVATE)
+            // Prove the same target has a real effect with a *fresh* identity and guard.
+            // The earlier Count 0 check is meaningful only if authorized input can increment it.
+            test.onUi { hold = false }
+            val fresh = test.onUi { checkNotNull(seat.browser.currentTabBinding()) }
+            val live = seat.awaitMap { page -> seat.entries(page).any { it.optString("name") == "Add one" } }
+            val applied = test.onUi {
+                seat.runner.runBound(listOf(BoundDriveStep(DriveStep.Click(seat.ref(live, "Add one")), fresh)))
+            }.get(10, TimeUnit.SECONDS).single()
+            check(applied.outcome == StepOutcome.APPLIED)
+            check(seat.hasText(seat.awaitText("Count 1"), "Count 1"))
             test.onUi {
                 seat.runner.pause(PauseReason.TAKE_OVER)
-                check(seat.browser.openOwnerPrivateTab(URI("http://127.0.0.1:8765/b48-react.html")))
+                check(seat.browser.openOwnerPrivateTab(URI("http://127.0.0.1:8765/b50-stale-action.html")))
                 seat.runner.stop()
                 check(seat.browser.tabs().isEmpty())
             }
