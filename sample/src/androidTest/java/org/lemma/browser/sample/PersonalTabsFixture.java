@@ -71,10 +71,15 @@ final class PersonalTabsFixture {
     /** A dedicated B49 fixture opts in explicitly; B42/B47 and other hosts retain the legacy default. */
     static void withFreshB49Tabs(Instrumentation instrumentation, Supplier<MainActivity> getActivity, Check check)
             throws Exception {
+        withFreshProfileRouting(instrumentation, getActivity, true, check);
+    }
+
+    static void withFreshProfileRouting(Instrumentation instrumentation, Supplier<MainActivity> getActivity,
+            boolean enabled, Check check) throws Exception {
         var preferences = new BrowserChromePreferences(instrumentation.getTargetContext());
         boolean oldEnabled = preferences.getPrivateByDefault();
         try {
-            instrumentation.runOnMainSync(() -> preferences.setPrivateByDefault(true));
+            instrumentation.runOnMainSync(() -> preferences.setPrivateByDefault(enabled));
             withFreshV12Tabs(instrumentation, getActivity, check);
         } finally {
             instrumentation.runOnMainSync(() -> preferences.setPrivateByDefault(oldEnabled));

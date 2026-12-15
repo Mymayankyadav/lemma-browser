@@ -18,6 +18,37 @@ data class TabProfile(
     val context: String,
 )
 
+/** Personal allocates odd refs. Even refs stay in memory across Private tray lifetimes. */
+internal class PrivateProfileRefs {
+    private var next = 2L
+
+    @Synchronized
+    fun advanceTo(floor: Long) {
+        if (floor > next && floor % 2L == 0L) next = floor
+    }
+
+    @Synchronized
+    fun allocateRef(): String {
+        val current = next
+        next = Math.addExact(current, 2L)
+        return "tab-$current"
+    }
+
+    companion object {
+        val process = PrivateProfileRefs()
+
+        // A switched tab can survive in Personal, or only its child can survive.
+        // Neither a root ID nor a record of Private visits is needed for this bound.
+        fun floorAbove(retained: Sequence<TabProfile>): Long {
+            val highest = retained.flatMap { sequenceOf(it.ref, it.openerRef) }
+                .mapNotNull { it?.removePrefix("tab-")?.toLongOrNull() }
+                .filter { it > 0L && it % 2L == 0L }
+                .maxOrNull() ?: 0L
+            return Math.addExact(highest, 2L)
+        }
+    }
+}
+
 /** Native-only lineage, carried inside the one-use same-UID capability, never in an Intent extra. */
 data class TabTransferOrigin(
     val ref: String,
