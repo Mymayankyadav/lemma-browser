@@ -1502,6 +1502,12 @@ class GeckoDriveBrowser(
             trace("no-session")
             return done(false)
         }
+        val start = PointInput.ViewPoint(from.x, from.y)
+        val end = PointInput.ViewPoint(to.x, to.y)
+        val path = if (scroll == null) PointInput.dragPath(start, end) else {
+            if (view.width <= 0 || view.height <= 0) return done(false)
+            PointInput.scrollPath(start, end, scroll.x, scroll.y, view.width, view.height)
+        }
         val gesture = Touch(from, SystemClock.uptimeMillis())
         touch = gesture
         val pressed = try {
@@ -1516,12 +1522,9 @@ class GeckoDriveBrowser(
             trace("down-not-delivered")
             return done(false)
         }
-        val start = PointInput.ViewPoint(from.x, from.y)
-        val end = PointInput.ViewPoint(to.x, to.y)
-        val path = if (scroll == null) PointInput.dragPath(start, end)
-            else PointInput.scrollPath(start, end, scroll.x, scroll.y)
-        val interval = (durationMs / path.size).coerceAtLeast(1L)
         var index = 0
+        fun nextDelay() = if (scroll == null) (durationMs / path.size).coerceAtLeast(1L)
+            else PointInput.moveDelay(durationMs, path.size, index, SystemClock.uptimeMillis() - gesture.downAt)
         fun release(allowed: Boolean) {
             if (touch !== gesture) {
                 trace("revoked-before-release")
@@ -1562,9 +1565,9 @@ class GeckoDriveBrowser(
             }
             if (!moved) release(false)
             else if (index == path.size) release(authorized())
-            else scheduler.after(interval) { move() }
+            else scheduler.after(nextDelay()) { move() }
         }
-        scheduler.after(interval) { move() }
+        scheduler.after(nextDelay()) { move() }
         return result
     }
 
