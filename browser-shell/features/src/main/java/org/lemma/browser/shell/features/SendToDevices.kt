@@ -60,6 +60,14 @@ fun interface BrowserHandoffQr {
     fun show(activity: Activity, address: String)
 }
 
+/** A tab delivered by the host's established cross-device transport, never a local send target. */
+data class BrowserReceivedTab(
+    val address: String,
+    val title: String,
+    val sourceDevice: String,
+    val waitingDriveRequest: Boolean = false,
+)
+
 /**
  * Owner-facing page (v12) or sheet for the existing Continue on phone flow. The sender reports
  * acceptance through its result. Call from the activity's UI thread.
@@ -69,10 +77,12 @@ class SendToDevices(
     private val tabs: ManualTabView,
     private val sendToPhone: (deviceId: String, address: String) -> CompletionStage<Boolean>,
     private val qr: BrowserHandoffQr? = null,
+    private val reviewWaitingRequest: ((BrowserHandoffDevice) -> Unit)? = null,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
     private val snackbar = BrowserUndoSnackbar(activity)
     private var sheet: Sheet? = null
+    private var receivedPage: BrowserContentOverlay? = null
     private var closed = false
     private val attachment = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(view: View) = Unit
@@ -87,9 +97,93 @@ class SendToDevices(
         return menu.add(R.string.browser_send_to_devices).setOnMenuItemClickListener { show(knownDevices()) }
     }
 
+    /**
+     * A received-tab route does not use selectedPersonalTab(), since the destination may
+     * still be on its native new-tab page. The host owns opening the received URL.
+     */
+    fun showReceivedTab(
+        received: BrowserReceivedTab,
+        openBrowser: (String) -> Unit,
+        reviewRequest: (() -> Unit)? = null,
+    ): Boolean {
+        if (closed || sheet != null || receivedPage != null || activity.isFinishing || activity.isDestroyed ||
+            !tabs.canReceivePersonalTab() || !tabs.isAttachedToWindow ||
+            !BrowserChromePreferences(activity).v12Look || !BrowserSurfaceOptions.from(activity).enabled
+        ) return false
+        val parsed = webAddress(received.address) ?: return false
+        if (!parsed.scheme.equals("https", true) && !parsed.scheme.equals("http", true)) return false
+        val address = parsed.toASCIIString()
+        val viewport = browserContentViewport(activity) ?: return false
+        val palette = V12Tokens.palette(activity)
+        val scale = activity.resources.displayMetrics.density
+        fun px(value: Int) = (value * scale + 0.5f).toInt()
+        lateinit var content: BrowserContentOverlay
+        content = BrowserContentOverlay(activity, onBack = { content.dismiss() }, onDismiss = {
+            if (receivedPage === content) receivedPage = null
+        })
+        val wide = activity.resources.configuration.screenWidthDp > 700
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(if (wide) 32 else 16), px(24), px(if (wide) 32 else 16), px(24))
+            fun paragraph(value: CharSequence, size: Float = 15f, strong: Boolean = false) {
+                addView(TextView(activity).apply {
+                    text = value
+                    v12Text(if (strong) palette.text else palette.muted, size, if (strong) 650 else 400)
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) })
+            }
+            paragraph(activity.getText(R.string.b47j_continue_title), if (wide) 30f else 25f, true)
+            paragraph(activity.getText(R.string.b47j_received_description))
+            paragraph(activity.getText(R.string.b43_tab_to_continue), 18f, true)
+            paragraph(received.title.ifBlank { address }, 16f, true)
+            paragraph(address, 12f)
+            paragraph(activity.getText(R.string.b43_your_devices), 18f, true)
+            paragraph(received.sourceDevice, 16f, true)
+            addView(Button(activity).apply {
+                id = R.id.b47j_open_browser
+                setText(R.string.b47j_open_browser)
+                v12Button(palette, V12ButtonKind.PRIMARY)
+                setOnClickListener {
+                    if (receivedPage === content) {
+                        content.dismiss()
+                        openBrowser(address)
+                    }
+                }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, px(48)).apply { topMargin = px(16) })
+            if (received.waitingDriveRequest) {
+                paragraph(activity.getText(R.string.b47j_also_on_phone), 18f, true)
+                paragraph(activity.getText(R.string.browser_device_waiting))
+                addView(Button(activity).apply {
+                    id = R.id.b47j_review_request
+                    setText(R.string.b47j_review_request)
+                    v12Button(palette, V12ButtonKind.OUTLINED)
+                    isEnabled = reviewRequest != null
+                    setOnClickListener {
+                        if (receivedPage === content && reviewRequest != null) {
+                            content.dismiss()
+                            reviewRequest()
+                        }
+                    }
+                }, LinearLayout.LayoutParams(MATCH_PARENT, px(48)).apply { topMargin = px(12) })
+            }
+            addView(Button(activity).apply {
+                setText(R.string.b47j_back_to_browser)
+                v12Button(palette, V12ButtonKind.OUTLINED)
+                setOnClickListener { content.dismiss() }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, px(48)).apply { topMargin = px(16) })
+        }
+        content.addView(ScrollView(activity).apply {
+            isFillViewport = true
+            setBackgroundColor(palette.page)
+            addView(body)
+        }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        receivedPage = content
+        content.showIn(viewport)
+        return true
+    }
+
     /** Open directly from the existing device handoff action. */
     fun show(knownDevices: List<BrowserHandoffDevice>): Boolean {
-        if (sheet != null) return false
+        if (sheet != null || receivedPage != null) return false
         val tab = availableTab() ?: return false
         val origin = webAddress(tab.address)?.host ?: return false
         val colors = BrowserSurfaceOptions.from(activity).palette(activity)
@@ -105,6 +199,8 @@ class SendToDevices(
         val open = sheet
         sheet = null
         open?.close()
+        receivedPage?.dismiss()
+        receivedPage = null
         snackbar.dismiss()
     }
 
@@ -267,10 +363,21 @@ class SendToDevices(
                     columns.addView(deviceColumn, row(top = 24))
                 }
                 addView(columns, row(top = 28))
-                if (state.devices.any { it.hasWaitingDriveRequest }) {
+                val waitingDevice = state.devices.firstOrNull { it.hasWaitingDriveRequest }
+                if (waitingDevice != null) {
                     addView(card(16).apply {
                         addView(v12Heading(R.string.b47j_also_on_phone), row())
                         addView(copy(activity.getText(R.string.browser_device_waiting)), row(top = 8))
+                        addView(button(R.string.b47j_review_request, primary = false) {
+                            if (reviewWaitingRequest != null) {
+                                dismissSurface()
+                                reviewWaitingRequest(waitingDevice)
+                            }
+                        }.apply {
+                            id = R.id.b47j_review_request
+                            v12Button(palette, V12ButtonKind.OUTLINED)
+                            isEnabled = reviewWaitingRequest != null
+                        }, row(top = 12))
                         addView(backButton(), row(top = 12))
                     }, row(top = 24))
                 } else addView(backButton(), row(top = 16))

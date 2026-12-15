@@ -389,6 +389,9 @@ class ManualTabView private constructor(
 
     data class SelectedTab(val id: String, val address: String)
 
+    /** Incoming handoffs are Personal only; they do not require a currently loaded page. */
+    fun canReceivePersonalTab(): Boolean = !closed && !privateMode && !privateLocked
+
     /** Read the current selection on a user-initiated handoff. Pop-ups and private pages stay local. */
     fun selectedPersonalTab(): SelectedTab? {
         if (privateMode || switcherOpen) return null
