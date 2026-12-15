@@ -6,10 +6,61 @@ import android.content.Context
 import java.time.Instant
 
 internal object RolePicker {
+    private fun liveAuthor(from: ParticipantRef, participants: List<DriveParticipant>, now: Instant) =
+        participants.singleOrNull { it.ref == from }?.takeIf { it.ref.value.isNotBlank() && it.live(now) }
+
+    /** Without the authenticated task snapshot only the original two roles are available. */
     fun questionAuthor(from: ParticipantRef, participants: List<DriveParticipant>, now: Instant): DriveParticipant? =
-        participants.singleOrNull { it.ref == from }?.takeIf {
-            it.live(now) && (it.role == ParticipantRole.MAIN || it.role == ParticipantRole.WORKER)
+        liveAuthor(from, participants, now)?.takeIf {
+            it.role == ParticipantRole.MAIN || it.role == ParticipantRole.WORKER
         }
+
+    /** Compare this exact authority again on selection and send. A Security
+     * reply belongs to the question alone and has no chat destinations. */
+    data class QuestionRoute(
+        val author: DriveParticipant,
+        val session: String?,
+        val tab: DriveLiveTab?,
+        val security: DriveTaskEvent.SecurityStatus? = null,
+    ) {
+        val recipients get() = if (security == null) listOf(author.ref) else emptyList()
+    }
+
+    fun questionRoute(
+        question: DriveTaskEvent.Question,
+        snapshot: DriveTaskSnapshot,
+        state: DriveTaskState,
+        now: Instant,
+    ): QuestionRoute? {
+        val scope = question.scope
+        if (!state.currentEvent(question, snapshot, now) || question.ref.isBlank() || question.endsAt <= now ||
+            scope.sessionRef != snapshot.sessionRef || (scope.profile == null) != (scope.tabRef == null)) return null
+        val tab = scope.tabRef?.let { ref ->
+            if (scope.sessionRef.isNullOrBlank() || ref.isBlank()) return null
+            snapshot.liveTabs.singleOrNull { it.ref == ref }?.takeIf {
+                it.profile == scope.profile && it.version > 0
+            } ?: return null
+        }
+        val author = liveAuthor(question.from, snapshot.participants, now) ?: return null
+        when (author.role) {
+            ParticipantRole.MAIN, ParticipantRole.WORKER, ParticipantRole.WORKSPACE, ParticipantRole.REVIEWER -> {
+                if (question.securityNomination != null) return null
+                return QuestionRoute(author, snapshot.sessionRef, tab)
+            }
+            ParticipantRole.SECURITY -> Unit
+        }
+        val nomination = question.securityNomination ?: return null
+        if (nomination.value.isBlank() || !question.clarification || tab == null || question.allowText ||
+            question.choices != listOf("Yes", "No")) return null
+        val status = snapshot.events.filterIsInstance<DriveTaskEvent.SecurityStatus>().singleOrNull {
+            state.currentEvent(it, snapshot, now)
+        } ?: return null
+        val appointment = status.appointment ?: return null
+        if (status.participant != author || status.invitation != null || appointment.ref != nomination ||
+            appointment.waiting || now >= appointment.endsAt || status.scope.sessionRef != scope.sessionRef ||
+            status.scope.tabRef != scope.tabRef || status.scope.profile != scope.profile) return null
+        return QuestionRoute(author, snapshot.sessionRef, tab, status)
+    }
 
     fun eligible(participants: List<DriveParticipant>, now: Instant): List<DriveParticipant> =
         participants.filter { it.live(now) }.groupBy { it.ref }.values.mapNotNull { it.singleOrNull() }

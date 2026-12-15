@@ -63,6 +63,23 @@ internal class DriveTaskState {
         return visible
     }
 
+    fun currentEvent(event: DriveTaskEvent, live: DriveTaskSnapshot, now: Instant): Boolean {
+        if (task != live.task || session != live.sessionRef) return false
+        if (live.events.count { it.scope.sequence == event.scope.sequence } != 1 ||
+            event !in live.events || !accepts(event, live, now)) return false
+        // A newer event for the same interactive object retires its old controls.
+        return live.events.none { newer ->
+            newer.scope.task == event.scope.task && newer.scope.sequence > event.scope.sequence &&
+                when (event) {
+                    is DriveTaskEvent.Question -> newer is DriveTaskEvent.Question && newer.ref == event.ref
+                    is DriveTaskEvent.Participant -> newer is DriveTaskEvent.Participant && event.join != null && newer.join?.ref == event.join.ref
+                    is DriveTaskEvent.SecurityStatus -> newer is DriveTaskEvent.SecurityStatus
+                    is DriveTaskEvent.SecurityCase -> newer is DriveTaskEvent.SecurityCase && newer.preview.ref == event.preview.ref
+                    else -> false
+                }
+        }
+    }
+
     fun accepts(event: DriveTaskEvent, snapshot: DriveTaskSnapshot, now: Instant): Boolean {
         val scope = event.scope
         if (scope.task != snapshot.task || scope.sequence < 0 || scope.expiresAt?.let { now >= it } == true) return false
