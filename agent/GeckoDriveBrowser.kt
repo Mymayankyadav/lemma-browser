@@ -433,6 +433,17 @@ class GeckoDriveBrowser(
         }
     }
 
+    internal var onFileDocumentRetired: ((String) -> Unit)? = null
+
+    internal fun approvedFile(
+        binding: ReadBinding, operation: String, options: JSONObject, dispatch: (() -> Boolean)? = null,
+    ): CompletableFuture<JSONObject> {
+        val tab = checkNotNull(tabs[binding.context.tabId])
+        check(tab.mapper.documentEpoch == binding.documentEpoch)
+        if (operation != "retire") check(readBinding() == binding && mode == DriveMode.DRIVING)
+        return tab.mapper.approvedFile(operation, options, dispatch)
+    }
+
     /**
      * The unguarded read of fixtures and tools. A screenshot it takes is retained (the guarded seat path retains it only
      * after its guard check and audit record), so a fixture can aim a point step with it.
@@ -1942,6 +1953,7 @@ class GeckoDriveBrowser(
         val registry = taskTabs ?: return
         if (tabs[tab.id] !== tab) return
         registry.replace(tab.id)
+        onFileDocumentRetired?.invoke(tab.id)
         screenshotStore.clear()
         if (!intentional) {
             requestTransports.filterValues { it === tab }.keys.toList().forEach { runCatching { it.cancel() } }
@@ -1972,6 +1984,7 @@ class GeckoDriveBrowser(
     }
 
     private fun closeTab(tab: Tab) {
+        onFileDocumentRetired?.invoke(tab.id)
         tabs.remove(tab.id)
         val registry = taskTabs
         registry?.retire(tab.id)

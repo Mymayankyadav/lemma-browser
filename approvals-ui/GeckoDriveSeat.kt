@@ -2,6 +2,7 @@
 package org.lemma.browser.approvals
 
 import android.app.Activity
+import android.os.Looper
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -26,7 +27,6 @@ import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
-import org.lemma.browser.agent.tabs.DriveReadGate
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepResult
@@ -41,6 +41,7 @@ import org.lemma.browser.agent.payment.PaymentReadProof
 import org.lemma.browser.agent.payment.PaymentStatus
 import org.lemma.browser.agent.payment.PaymentStepAudit
 import org.lemma.browser.agent.payment.paymentBrowser
+import org.lemma.browser.agent.tabs.DriveReadGate
 import org.lemma.browser.guard.NetworkGuard
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -150,7 +151,8 @@ class GeckoDriveSeat @JvmOverloads constructor(
     }
 
     private var reading: Read? = null
-    private val reads = DriveReadGate(scheduler) { reading != null }
+    private var approvedFiles: ApprovedFiles? = null
+    private val reads = DriveReadGate(scheduler) { reading != null || approvedFiles?.busy == true }
     private var closed = false
     private val hadKeepScreenOn = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
     private val hadSecureWindow = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
@@ -393,6 +395,62 @@ class GeckoDriveSeat @JvmOverloads constructor(
         CompletableFuture<T>().apply { completeExceptionally(IllegalStateException(message)) }
 
     fun tabBadges(): List<Pair<String, View>> = runner.tabs().map { it.id to view.tabBadge(it) }
+
+    /** Main-thread snapshot for the Owner device before signing a task grant or decision. */
+    fun taskTabState(): TaskTabState? {
+        if (Looper.myLooper() != Looper.getMainLooper()) return null
+        val active = taskTabsEnabled && ready && started && scheduler.nowMillis() < endAt && payment?.canRead() != false
+        return currentTaskTabState(browser, closed, active, runner.state.mode) { browser.readBinding()?.context }
+    }
+
+    /** Install the enrolled device's live authority before task setup. No tool or page receives this capability. */
+    fun bindApprovedFiles(authority: ApprovedFileAuthority) {
+        check(Looper.myLooper() == Looper.getMainLooper() && taskTabsEnabled && !closed && !started && approvedFiles == null)
+        approvedFiles = ApprovedFiles(scheduler, authority)
+        browser.onFileDocumentRetired = { tab -> approvedFiles?.clear(tab) }
+    }
+
+    /** An inert pending proposal can request classification but has no assignment authority. */
+    fun classifyFileProposal(proposal: ApprovedFileProposal): CompletableFuture<ApprovedFilePolicy?> {
+        val port = filePort(proposal) ?: return CompletableFuture.completedFuture(null)
+        return checkNotNull(approvedFiles).classify(proposal, port)
+    }
+
+    /** Consumes and wipes [bytes], including on refusal. Only the native Owner claim path may supply them. */
+    fun assignApprovedFile(claim: ApprovedFileClaim, bytes: ByteArray): CompletableFuture<ApprovedFileResult> {
+        val replay = Looper.myLooper() == Looper.getMainLooper() && approvedFiles?.consumed(claim) == true
+        val port = if (replay) null else runCatching { filePort(claim.proposal) }.getOrNull()
+        if (port == null) {
+            bytes.fill(0)
+            val status = if (replay) ApprovedFileStatus.UNCERTAIN else ApprovedFileStatus.FAILED
+            return CompletableFuture.completedFuture(ApprovedFileResult(status))
+        }
+        return checkNotNull(approvedFiles).assign(claim, bytes, port)
+    }
+
+    /** Only an existing live claim can recheck an uncertain effect. This never supplies or dispatches bytes. */
+    fun reconcileApprovedFile(claim: ApprovedFileClaim): CompletableFuture<ApprovedFileResult> {
+        val port = runCatching { filePort(claim.proposal) }.getOrNull()
+            ?: return CompletableFuture.completedFuture(ApprovedFileResult(ApprovedFileStatus.UNCERTAIN))
+        return checkNotNull(approvedFiles).reconcile(claim, port)
+    }
+
+    internal val assignmentPending get() = approvedFiles?.assignmentPending == true
+
+    private fun filePort(proposal: ApprovedFileProposal): ApprovedFilePort? {
+        if (Looper.myLooper() != Looper.getMainLooper() || approvedFiles == null || reads.busy) return null
+        val binding = browser.readBinding() ?: return null
+        val state = runner.state
+        val context = binding.context.copy(frameOrigin = proposal.frame.takeUnless { it == "top" })
+        fun current(): Boolean {
+            val actual = taskTabState() ?: return false
+            return actual.current == proposal.tab && actual.origin == proposal.origin && state === runner.state &&
+                runner.canRead(context) && browser.readBinding() == binding
+        }
+        if (!current()) return null
+        return GeckoApprovedFilePort(browser, binding, guard, scheduler, payment, ::current)
+    }
+
     fun listTabs(): CompletableFuture<List<DriveTab>> {
         if (payment?.prompt != null) return failed(payment?.publishedStatus?.wireValue ?: "Drive cannot read the tab list")
         val binding = browser.readBinding() ?: return failed("Drive cannot read the tab list")
@@ -414,6 +472,10 @@ class GeckoDriveSeat @JvmOverloads constructor(
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
     private fun display(state: DriveState) {
+        if (state.mode == DriveMode.STOPPED) approvedFiles?.close()
+        else if (state.pauseReason in setOf(PauseReason.LEFT, PauseReason.LOCKED, PauseReason.ACTIVITY_STOP))
+            approvedFiles?.clear()
+        else if (state.mode != DriveMode.DRIVING) approvedFiles?.interrupt()
         if (state.mode == DriveMode.STOPPED) {
             payment?.stop()
             updatePaymentWindow()

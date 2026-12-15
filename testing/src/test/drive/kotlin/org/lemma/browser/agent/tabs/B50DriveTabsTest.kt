@@ -6,7 +6,10 @@ import org.lemma.browser.agent.classify.ClassifiedAction
 import org.lemma.browser.agent.classify.ClassifiedStepRunner
 import org.lemma.browser.agent.classify.IncompleteReview
 import org.lemma.browser.agent.classify.ReviewPage
+import org.lemma.browser.approvals.TaskTabState
+import org.lemma.browser.approvals.currentTaskTabState
 import java.io.File
+import java.lang.reflect.Modifier
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 
@@ -14,6 +17,7 @@ object B50DriveTabsTest {
     @JvmStatic fun main(args: Array<String>) {
         fixture()
         registry()
+        signingState()
         lateClick()
         classifiedBeforeInput()
         println("B50 shared profile rules, contexts and stale action passed")
@@ -81,6 +85,69 @@ object B50DriveTabsTest {
         check(tabs.closed("t2") == a.contextId)
         tabs.retire("t3")
         check(tabs.closed("t3") == b.contextId && tabs.contexts().isEmpty())
+    }
+
+    private fun signingState() {
+        val first = DriveTabBinding("t1", 3, DriveTabProfile.PRIVATE)
+        val second = DriveTabBinding("t2", 4, DriveTabProfile.PERSONAL)
+        val one = DriveTab("t1", "Private title", false, true, DriveTabIdentity(first, "private-context"))
+        val two = DriveTab("t2", "Other title", true, false, DriveTabIdentity(second, "personal"))
+        var current: DriveTabBinding? = first
+        var tabs = listOf(one, two)
+        val browser = object : DriveBrowser {
+            override val requiresTabBinding = true
+            override fun currentTabBinding() = current
+            override fun isAvailable() = true
+            override fun tabs() = tabs
+            override fun prepare(step: DriveStep) = error("Metadata must not read the page")
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean) =
+                error("Metadata must not dispatch a command")
+            override fun cancelInput() = Unit
+        }
+        fun state(
+            seat: DriveBrowser? = browser, closed: Boolean = false, active: Boolean = true,
+            mode: DriveMode = DriveMode.DRIVING, page: String? = "https://MiXeD.Example:443/private?q=secret#part",
+            ref: String = "t1",
+        ) = currentTaskTabState(seat, closed, active, mode) {
+            // Include malformed hosts that the actual mapper refuses before it can build a display origin.
+            page?.let { StepContext(DriveStep.ReadMap, ref, URI(it), displaySourceOrigin = null) }
+        }
+        check(state(seat = null) == null && state(closed = true) == null && state(active = false) == null)
+        check(state(mode = DriveMode.STOPPED) == null)
+        for (mode in listOf(DriveMode.YOUR_TURN, DriveMode.YOU_ARE_DRIVING)) {
+            check(state(mode = mode, active = false) == null)
+            check(state(mode = mode)?.current == first)
+        }
+        check(state(page = null) == null && state(ref = "t2") == null)
+        current = null
+        check(state() == null)
+        current = first
+        for (page in listOf("http://a.example", "HTTPS://a.example", "https://user@a.example",
+                "https:///missing", "https://localhost", "https://127.0.0.1", "https://a.example:0", "https://a.example:65536")) {
+            check(state(page = page) == null)
+        }
+        // Same canonical values as the signing device's SessionPage.origin.
+        val signed = checkNotNull(state())
+        check(signed.origin == "https://mixed.example" && signed.current == first)
+        check(state(mode = DriveMode.WAITING_FOR_YOU, page = "https://DOcs.Example:8443/a")?.origin ==
+            "https://docs.example:8443")
+        check(state(page = "https://other.mixed.example/")?.origin == "https://other.mixed.example")
+        check(signed.live == listOf(first, second))
+        check(runCatching { (signed.live as MutableList).clear() }.exceptionOrNull() is UnsupportedOperationException)
+        val fields = TaskTabState::class.java.declaredFields.filterNot { Modifier.isStatic(it.modifiers) }
+        check(fields.map { it.name }.toSet() == setOf("current", "origin", "live"))
+        check(fields.all { Modifier.isFinal(it.modifiers) })
+        for (invalid in listOf(one.copy(loading = true), one.copy(selected = false), one.copy(identity = null),
+                one.copy(identity = DriveTabIdentity(first.copy(tabVersion = 4), "replacement")))) {
+            tabs = listOf(invalid, two)
+            check(state() == null)
+        }
+        tabs = listOf(one, two.copy(selected = true))
+        check(state() == null)
+        tabs = listOf(two.copy(selected = true))
+        current = second
+        check(state(ref = "t2")?.live == listOf(second))
+        check(signed.current == first && signed.live == listOf(first, second))
     }
 
     private fun classifiedBeforeInput() {

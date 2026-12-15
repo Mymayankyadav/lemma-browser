@@ -2709,6 +2709,21 @@ const lemmaPageMap = (() => {
 
   function frameRoute(ref, id) { return snapshots.get(id)?.frameRoutes?.get(ref) ?? null; }
 
+  // Native-only. A fresh guarded read must still contain the same file control. No file details
+  // or private tickets are added to the public page map.
+  function fileTargets(id) {
+    const version = snapshots.get(id);
+    if (!version || version.semanticOnly || version.point || !validateRead(id)?.originVisible) return null;
+    const local = [];
+    for (const [ref, entry] of version.targets) {
+      if (!entry.frames.length && entry.node.matches?.('input[type="file" i]')) {
+        const item = currentTarget(ref, id);
+        if (item) local.push({ ref, item });
+      }
+    }
+    return { local, routes: version.frameRoutes };
+  }
+
   // B48 Part B · a point step resolves to the element under the point. That element joins a private, one-target
   // snapshot of this document so the ordinary prepare, fence and release proofs apply to it unchanged.
   function registerPointTarget(node, frames) {
@@ -2724,7 +2739,7 @@ const lemmaPageMap = (() => {
     return { snapshot: id, ref };
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
-    frameRoute, frameBoxes, frameContentBox, registerPointTarget, publicationRoutes, publishSnapshot, hasSnapshot,
+    frameRoute, frameBoxes, frameContentBox, registerPointTarget, publicationRoutes, publishSnapshot, hasSnapshot, fileTargets,
     viewport, viewportRect, hiddenAncestry, roleOf, liveNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };

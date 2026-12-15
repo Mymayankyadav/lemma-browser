@@ -109,6 +109,11 @@ public final class FixtureServerTest {
                 && wave.length - 44 > 3L * bytesPerSecond, "B9 media fixture can activate Gecko media controls");
             // A missing route would make the B50 stale-action device test read an untitled 404 page.
             requirePackagedFixture(client, port, "/b50-stale-action.html");
+            requirePackagedFixture(client, port, "/b50-approved-file.html");
+            var files = get(client, port, "/b50-approved-file.html");
+            require(files.body().contains("type=\"file\" name=\"transcript\"") &&
+                files.body().contains("type=\"file\" name=\"essay\"") &&
+                files.body().contains("Transcript attached"), "B50 real file inputs and field acknowledgement");
             var staleAction = get(client, port, "/b50-stale-action.html");
             require(staleAction.body().contains("<button id=\"add\" type=\"button\">Add one</button>") &&
                 staleAction.body().contains("Count 0"), "B50 stale-action page has a real click target");

@@ -38,6 +38,10 @@ import java.time.Instant
 
 /** Exercises the real native setup and header views with a synthetic trusted host. */
 class B50SetupFixture : GuardedBrowserFixtureTest() {
+    fun testApprovedFileOnBoundHttpsField() {
+        B50ApprovedFileFixture.exercise(getActivity(), instrumentation)
+    }
+
     fun testPreparationAndHeaderAtPhoneTabletAndLargeText() {
         for ((width, scale) in listOf(320 to 1f, 800 to 1f, 320 to 2f)) {
             val host = SetupHost()
