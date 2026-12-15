@@ -14,7 +14,10 @@ import java.net.ServerSocket
 import kotlin.concurrent.thread
 import junit.framework.Assert.assertTrue
 import junit.framework.Assert.assertFalse
+import junit.framework.Assert.assertEquals
+import junit.framework.Assert.assertNull
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.profiles.TabProfile
 
 /** Uses the actual dedicated Private process and Gecko storage, not a fake context. */
 @Suppress("DEPRECATION")
@@ -128,6 +131,69 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                 } finally {
                     test.runOnMainSync { PrivateTabsActivity.stop(context) }
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testClosingTheLastPrivateTabClearsItsRoot() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+            RootPage().use { page ->
+                try {
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/seed") }
+                    visible(test, "B49 seeded")
+                    click(test, "Read this root")
+                    visible(test, "B49 cookie=yes storage=yes")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    // Close the individual card, not Close all or the Stop receiver.
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_close_tab)
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus,
+                        "closing the last Private tab ends the tray after Undo expires")
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                    visible(test, "B49 cookie=no storage=no")
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testLivePopupAdmissionRejectsStaleOpenerVersion() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, _, _ ->
+            RootPage().use { page ->
+                test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/read")) }
+                visible(test, "B49 cookie=no storage=no")
+                test.runOnMainSync {
+                    val tray = activity.tray
+                    assertTrue(activity.hasWindowFocus())
+                    val selected = checkNotNull(tray.selectedPersonalTab())
+                    // Deliver a deliberately delayed request to the real native admission
+                    // path. Reflection keeps the synthetic stale request out of public APIs.
+                    val opener = checkNotNull(tray.javaClass.getDeclaredField("attached")
+                        .apply { isAccessible = true }.get(tray))
+                    val profile = opener.javaClass.getDeclaredField("profile")
+                        .apply { isAccessible = true }.get(opener) as TabProfile
+                    val admit = tray.javaClass.getDeclaredMethod("openPopup", opener.javaClass,
+                        Int::class.javaPrimitiveType!!, String::class.java, Function1::class.java)
+                        .apply { isAccessible = true }
+                    var factoryCalls = 0
+                    val factory: (Any) -> Nothing = {
+                        factoryCalls++
+                        // Stop before creating another Gecko session: the assertion is
+                        // whether admission reached the session factory at all.
+                        throw IllegalStateException("B49 admission probe")
+                    }
+                    assertNull(admit.invoke(tray, opener, profile.version + 1, page.address + "/read", factory))
+                    assertEquals("Stale opener must not reach session creation", 0, factoryCalls)
+                    assertEquals(selected, tray.selectedPersonalTab())
+                    // Positive control: the identical live opener and current version
+                    // must reach the factory, rather than an unrelated guard denying both.
+                    assertNull(admit.invoke(tray, opener, profile.version, page.address + "/read", factory))
+                    assertEquals("Current opener reaches session creation", 1, factoryCalls)
+                    assertEquals(selected, tray.selectedPersonalTab())
                 }
             }
         }
