@@ -78,6 +78,76 @@ async function collectFrameReports() {
   });
 }
 
+// Native delivery, never a raw read (including frame-boxes), decides which map to keep.
+// Port handlers run independently. Install this barrier before returning to the event loop
+// so the next map cannot start trimming a child while its publication is still in transit.
+let publishedMap = null;
+let framePublication = null;
+let candidate = null;
+const mapReads = new Set();
+function beginMapRead() {
+  let finish;
+  const read = new Promise(resolve => { finish = resolve; });
+  mapReads.add(read);
+  return () => { mapReads.delete(read); finish(); };
+}
+
+async function retainFrame(route, release = false) {
+  try {
+    return await browser.runtime.sendMessage({ type: 'lemma-frame-publication', ...route, release }) === true;
+  } catch { return false; }
+}
+
+function releaseDriveSnapshot() {
+  lemmaPageMap.publishSnapshot?.(null);
+  const previous = publishedMap;
+  publishedMap = null;
+  if (candidate) {
+    candidate.retired = true;
+    candidate.decide(false);
+  }
+  for (const route of previous?.routes ?? []) void retainFrame(route, true);
+}
+
+function stageDriveSnapshot(snapshot) {
+  const routes = lemmaPageMap.publicationRoutes(snapshot);
+  if (!routes || candidate) return false;
+  const previous = publishedMap;
+  const pending = { snapshot };
+  candidate = pending;
+  const decision = new Promise(resolve => { pending.decide = resolve; });
+  // Drain reads already collecting frame reports. A late ordinary read must never
+  // trim the previous publication while a child is holding a provisional pin.
+  const ready = Promise.all(mapReads).then(async () => {
+    if (pending.retired) return false;
+    const replies = await Promise.all(routes.map(route => retainFrame(route)));
+    return !pending.retired && replies.every(Boolean) && lemmaPageMap.publicationRoutes(snapshot) !== null;
+  });
+  // Native owns the deadline and sends an exact commit or abort. A second timer here
+  // could revoke a successfully claimed publication while its commit is in transit.
+  framePublication = ready.then(async acknowledged => {
+    const keep = acknowledged && await decision && !pending.retired;
+    if (keep && lemmaPageMap.publishSnapshot(snapshot)) {
+      publishedMap = { snapshot, routes };
+      // A child absent from the new map has no continuing publication.
+      await Promise.all((previous?.routes ?? []).filter(old => !routes.some(route =>
+        route.frameId === old.frameId && route.documentId === old.documentId)).map(old => retainFrame(old, true)));
+    } else {
+      // While this barrier is active, the provisional map trades places with the
+      // prior pin in the same bounded history. Restore only the exact old documents.
+      await Promise.all(routes.map(route => {
+        const old = !pending.retired && previous?.routes.find(item => item.frameId === route.frameId &&
+          item.origin === route.origin && item.documentId === route.documentId);
+        return old ? retainFrame(old) : retainFrame(route, true);
+      }));
+    }
+  }).finally(() => {
+    framePublication = null;
+    candidate = null;
+  });
+  return ready;
+}
+
 async function frameOriginOf(node) {
   let frameId = -1;
   try { frameId = browser.runtime.getFrameId(node); } catch { frameId = -1; }
@@ -108,7 +178,12 @@ const frameInput = typeof lemmaFrameInput === 'undefined' ? null : lemmaFrameInp
   },
 });
 const releaseFrameGesture = () => frameInput?.release();
-window.addEventListener('pagehide', event => { if (event.isTrusted) releaseFrameGesture(); });
+window.addEventListener('pagehide', event => {
+  if (event.isTrusted) {
+    releaseFrameGesture();
+    releaseDriveSnapshot();
+  }
+});
 
 browser.runtime.onMessage.addListener((message, sender) => {
   if (message?.type !== 'lemma-frame-event' || sender.id !== browser.runtime.id || sender.tab) return undefined;
@@ -161,6 +236,10 @@ async function answerFrameInput(operation, options, port, documentId) {
   }
   if (operation === 'input-prepare') {
     // A frame inside this frame has no independent origin proof here: only a direct control is routed.
+    if (lemmaPageMap.hasSnapshot?.(options.snapshot) === false) {
+      lemmaPageInput.retire();
+      return { code: 'stale_ref' };
+    }
     const item = lemmaPageMap.currentTarget(options.ref, options.snapshot);
     if (!item || item.frames.length) {
       console.warn('B48: frame input target missing or nested');
@@ -200,11 +279,16 @@ function connectFrame() {
     const documentId = lemmaFrameDocument ??= crypto.randomUUID();
     try {
       let data = null;
-      if (typeof lemmaFillFields !== 'undefined') {
+      if (op !== 'publication' && typeof lemmaFillFields !== 'undefined') {
         lemmaFillFields.enableDetection();
         if (!lemmaFillFields.hasProof()) throw new Error('redaction-unavailable');
       }
-      if (op === 'read') data = await lemmaPageMap.read({ scope: 'viewport', screenshotMarks: true });
+      if (op === 'publication') {
+        if (options?.documentId !== documentId) throw new Error('stale-document');
+        data = Boolean(options.release ? lemmaPageMap.publishSnapshot(null, options.snapshot)
+          : lemmaPageMap.publishSnapshot(options.snapshot));
+      }
+      else if (op === 'read') data = await lemmaPageMap.read({ scope: 'viewport', screenshotMarks: true });
       else if (op === 'describe') data = lemmaPageInput.handle('input-frame-describe', options);
       else if (op === 'settle') data = lemmaPageSettle.sample();
       else if (op === 'input') {
@@ -227,8 +311,18 @@ function connectFrame() {
     const port = browser.runtime.connect({ name: 'lemma-frame' });
     link = port;
     lemmaPageSettle.start();
-    port.onMessage.addListener(message => answer(message, port));
-    port.onDisconnect.addListener(() => { if (link === port) link = null; });
+    // A timed-out earlier frame read may still be computing its map.
+    let maps = Promise.resolve();
+    port.onMessage.addListener(message => {
+      if (message?.op === 'read' || message?.op === 'publication') {
+        maps = maps.then(() => answer(message, port));
+      } else void answer(message, port);
+    });
+    port.onDisconnect.addListener(() => {
+      if (link !== port) return;
+      lemmaPageMap.publishSnapshot?.(null);
+      link = null;
+    });
   };
   window.addEventListener('pagehide', event => {
     if (!event.isTrusted) return;
@@ -378,6 +472,7 @@ function connectLemmaPage() {
   const detached = () => {
     document.removeEventListener('input', refreshOrigin, true);
     if (lemmaNativePort !== port) return;
+    releaseDriveSnapshot();
     lemmaPageCapture.clear();
     lemmaPageInput.retire();
     // A verified sender can still screen an assembled form request until its document leaves.
@@ -396,10 +491,22 @@ function connectLemmaPage() {
       port.disconnect();
       return;
     }
+    if (message?.type === 'drive-snapshot') {
+      if (message.snapshot === null) releaseDriveSnapshot();
+      else if (candidate && message.snapshot === candidate.snapshot) candidate.decide(message.commit === true);
+      return;
+    }
     if (!Number.isSafeInteger(message?.request) || message.request < 1) return;
     const { request, operation, options } = message;
+    let endRead;
     try {
-      let data;
+      // A second publication must never queue behind the first and miss its own abort.
+      while (framePublication && ['read', 'read-review', 'media-info', 'frame-boxes', 'input-prepare'].includes(operation)) {
+        await framePublication;
+        if (!shown || lemmaNativePort !== port) return;
+      }
+      if (['read', 'read-review', 'media-info', 'frame-boxes'].includes(operation)) endRead = beginMapRead();
+      let data, frameRefusal;
       if (operation === 'read') {
         // B48 Part D: the privileged listener query is bound once per document, as the native editor is.
         if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeListeners !== 'function') {
@@ -417,16 +524,22 @@ function connectLemmaPage() {
         data = operation === 'media-info' ? await lemmaPageMap.mediaInfo() :
           await lemmaPageMap.mediaDownloadProof(options.destination);
       }
+      else if (operation === 'read-publish') data = await stageDriveSnapshot(options.snapshot);
       else if (operation === 'read-review') data = await lemmaPageMap.review();
       else if (operation === 'frame-boxes') data = lemmaPageMap.frameBoxes(await collectFrameReports());
       else if (operation === 'settle-start') data = lemmaPageSettle.start({ allowOpaque: true }) ? await settleSample() : null;
       else if (operation === 'settle-sample') data = await settleSample();
       else if (operation === 'settle-stop') { lemmaPageSettle.stop(); data = true; }
+      else if (operation === 'input-prepare' && lemmaPageMap.hasSnapshot?.(options.snapshot) === false) {
+        releaseFrameGesture();
+        lemmaPageInput.retire();
+        data = { code: 'stale_ref' };
+      }
       else if (operation === 'input-prepare' && lemmaPageMap.frameRoute?.(options.ref, options.snapshot)) {
         data = frameInput ? await frameInput.prepare(options) : null;
       }
       else if (operation.startsWith('input-') && frameInput?.owns(operation, options)) {
-        data = await frameInput.operate(operation, options);
+        data = await frameInput.operate(operation, options, stage => { frameRefusal = stage; });
       }
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
@@ -516,11 +629,13 @@ function connectLemmaPage() {
       if (operation === 'capture-end' && data === false) console.warn('B48: capture end proof rejected:', captureReason);
       if (['input-prepare', 'input-validate', 'input-hit', 'input-prove', 'input-commit', 'input-effect'].includes(operation) &&
           (data == null || data === false || data === 'sensitive')) console.warn('B48: input proof refused:', operation);
-      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, document: location.href });
+      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, frameRefusal, document: location.href });
       else console.warn('B48: native reply dropped: document hidden or port replaced');
     } catch {
       console.warn('B48: native request handler failed before reply');
       if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: false, document: location.href });
+    } finally {
+      endRead?.();
     }
   });
 }
@@ -724,7 +839,13 @@ function connectCompanion(retries = 8) {
           break;
         }
         case 'selection': data = lemmaPageMap.companionSelection(options.text); break;
-        case 'page': data = await lemmaPageMap.companionMap(options.visible === true); break;
+        case 'page': {
+          while (framePublication) await framePublication;
+          if (!shown || companionPort !== port || document.documentElement !== root || options.address !== location.href) return;
+          const endRead = beginMapRead();
+          try { data = await lemmaPageMap.companionMap(options.visible === true); } finally { endRead(); }
+          break;
+        }
         case 'picker': data = lemmaPageMap.companionPicker(options.kind, options.source); break;
         case 'target': data = lemmaPageMap.companionDetails(options.id, options.media); break;
         case 'begin': data = await beginCompanionCapture(options, refuse); break;

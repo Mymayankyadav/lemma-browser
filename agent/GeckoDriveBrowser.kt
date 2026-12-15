@@ -395,8 +395,21 @@ class GeckoDriveBrowser(
      * The unguarded read of fixtures and tools. A screenshot it takes is retained (the guarded seat path retains it only
      * after its guard check and audit record), so a fixture can aim a point step with it.
      */
-    fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> =
-        (readBinding()?.let { read(it, request, legacyThumbnail = true) } ?: unavailablePage()).thenApply { publishedPage(it) }
+    fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
+        val binding = readBinding() ?: return unavailablePage()
+        val result = read(binding, request, legacyThumbnail = true)
+        if (!request.publish) return result.thenApply(::publishedPage)
+        val reply = readReply(binding, request)
+        result.thenAccept { watchPublication(reply, it) }
+        return result.deliverTo(reply, ::publishedPage)
+    }
+
+    /** Only the final client reply can retain an explicitly published map. */
+    internal fun readReply(binding: ReadBinding, request: PageRead, authorized: () -> Boolean = { true }) = request.reply { page, claim ->
+        tabs.getValue(binding.context.tabId).mapper.publishSnapshot(page, claim) {
+            authorized() && mode != DriveMode.STOPPED && readBinding() == binding
+        }
+    }
 
     internal fun read(
         binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false, legacyThumbnail: Boolean = false,
@@ -417,9 +430,8 @@ class GeckoDriveBrowser(
         val legacy = request.screenshot && !reviewOnly && currentLegacyCapture()
         val read = when {
             reviewOnly -> tab.mapper.readReview()
-            legacy -> tab.mapper.read(request, view)
-            !request.screenshot -> tab.mapper.read(request, view)
-            !currentCapture() -> tab.mapper.read(request.copy(screenshot = false), view)
+            legacy || !request.screenshot -> tab.mapper.readStaged(request, view)
+            !currentCapture() -> tab.mapper.readStaged(request.copy(screenshot = false), view)
             else -> tab.mapper.readVisual(request, view, ::currentCapture) { bitmap, mask, data ->
                 val ref = screenshotStore.nextRef() ?: return@readVisual null
                 val sx = captureBinding.viewWidth.toDouble() / mask.viewportWidth
@@ -516,8 +528,9 @@ class GeckoDriveBrowser(
      * or the store retained it, otherwise a copy without it. Call only at that publication boundary.
      */
     internal fun publishedPage(page: MappedPage): MappedPage {
-        if (page.visual == null || publishScreenshot(page)) return page
-        discardUnpublishedScreenshot()
+        val image = page.visual ?: return page
+        if (runCatching { publishScreenshot(page) }.getOrDefault(false)) return page
+        screenshotStore.discardStaged(image)
         return MappedPage(page.data, page.screenshot).also {
             it.snapshotProof = page.snapshotProof
             it.sourceProof = page.sourceProof
@@ -526,6 +539,14 @@ class GeckoDriveBrowser(
 
     /** A staged screenshot whose read was refused, cancelled or replaced is never retained. */
     internal fun discardUnpublishedScreenshot() = screenshotStore.discardStaged()
+
+    /** A cancelled read may finish after another capture has replaced its provisional pixels. */
+    internal fun watchPublication(reply: CompletableFuture<MappedPage>, staged: MappedPage?) {
+        val image = staged?.visual ?: return
+        reply.whenComplete { delivered, _ ->
+            if (delivered?.visual !== image) scheduler.dispatch { screenshotStore.discardStaged(image) }
+        }
+    }
 
     /** Call only at the existing successful audited-read publication boundary. */
     internal fun publishScreenshot(page: MappedPage): Boolean {
@@ -647,6 +668,7 @@ class GeckoDriveBrowser(
 
     override fun onDriveModeChanged(mode: DriveMode) {
         this.mode = mode
+        if (mode == DriveMode.STOPPED) tabs.values.forEach { it.mapper.releaseSnapshot() }
         // A point step can wait for the Owner's approval, so WAITING_FOR_YOU keeps the screenshots (its
         // staleness checks still apply). Anything that hands the page back to the Owner, and the end
         // of Drive, drops every one of them.
@@ -721,6 +743,7 @@ class GeckoDriveBrowser(
         if (step is DriveStep.Check) options.put("checked", step.checked)
         return source.mapper.input("prepare", options).thenCompose { answer ->
             val data = answer.optJSONObject("data") ?: return@thenCompose done(null)
+            if (data.optString("code") == "stale_ref") return@thenCompose refused("stale_ref")
             val metadata = parseTarget(target, data) ?: return@thenCompose done(null)
             if (source.navigation != revision || initial.id != activeId ||
                 metadata.destination?.let { !allowsUri(it) } == true
@@ -1727,6 +1750,7 @@ class GeckoDriveBrowser(
                 hasUserGesture: Boolean,
             ) {
                 if (tab.id == activeId) seatEpoch++
+                tab.mapper.releaseSnapshot()
                 tab.location++
                 tab.uri = parseUri(url)
             }

@@ -27,6 +27,7 @@ import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.collect.CollectionPage
 import org.lemma.browser.agent.collect.captureCollectionPage
+import org.lemma.browser.agent.deliverRead
 import org.lemma.browser.agent.media.resolveMediaApp
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.DriveSetupRequest
@@ -103,8 +104,10 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     internal class GuardedNetwork(val owner: NetworkGuard, val scope: DriveScope, val watchSession: Boolean = true)
 
-    private class MapRead(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState, val mediaInfo: Boolean) {
-        val reply = CompletableFuture<MappedPage>()
+    private class MapRead(
+        val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState, val mediaInfo: Boolean,
+        val reply: CompletableFuture<MappedPage>,
+    ) {
         var pending: CompletableFuture<GuardedPage>? = null
         var deadline: AutoCloseable? = null
         var target: StepTarget? = null
@@ -131,6 +134,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private var session: Session? = null
     private var expiry: AutoCloseable? = null
     private var reading: MapRead? = null
+    private var publishing: CompletableFuture<MappedPage>? = null
+    private val readInProgress get() = reading != null || publishing?.isDone == false
     private val collectionSelections = linkedMapOf<String, CollectionPage>()
     private var paymentObservation: AutoCloseable? = null
     private var restoringGuard = false
@@ -179,14 +184,17 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> = when {
         session == null || runner.state.mode == DriveMode.STOPPED -> failed("Drive is not active")
-        reading != null -> failed("A page map is in progress")
+        readInProgress -> failed("A page map is in progress")
         else -> runner.run(steps)
     }
 
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
         val binding = browser.readBinding()
-        if (binding == null || reading != null || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
-        val job = MapRead(binding, runner.state, request.mediaInfo)
+        if (binding == null || readInProgress || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
+        val state = runner.state
+        val job = MapRead(binding, state, request.mediaInfo, browser.readReply(binding, request) {
+            state === runner.state && runner.canRead(binding.context)
+        })
         reading = job
         job.deadline = scheduler.after(15_000) { finishRead(job, null) }
         val beforeRead: (() -> CompletableFuture<Boolean>)? = if (request.scope == PageScope.ELEMENT) {
@@ -232,10 +240,13 @@ class ClassifiedGeckoDriveSeat internal constructor(
             return
         }
         reading = null
+        publishing = job.reply
+        job.reply.whenComplete { _, _ -> scheduler.dispatch { if (publishing === job.reply) publishing = null } }
         job.deadline?.close()
         job.pending?.cancel(false)
         if (job.target != null) runCatching { renderState(runner.state) }
         val publication = result?.publication?.takeIf { authorized(job) }
+        browser.watchPublication(job.reply, result?.page)
         val audited = CompletableFuture<MappedPage>()
         audited.whenComplete { page, failure ->
             if (failure != null) {
@@ -255,9 +266,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
                 // B48 Part A: the point-addressable store receives the screenshot only here, after the
                 // guard check and the audit record of this read. A screenshot that cannot be retained
                 // is not delivered at all.
-                val delivered = browser.publishedPage(page)
-                if (!job.reply.complete(delivered)) {
-                    delivered.screenshot?.recycle()
+                if (!job.reply.deliverRead(page, browser::publishedPage)) {
+                    page.screenshot?.recycle()
                     browser.discardUnpublishedScreenshot()
                 }
             }

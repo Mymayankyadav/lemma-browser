@@ -117,6 +117,7 @@
       }
       const answer = await relay(current, 'input-prepare', forward);
       const data = answer?.data;
+      if (data?.code === 'stale_ref') return { code: 'stale_ref' };
       if (!data || !Number.isSafeInteger(data.ticket) || data.ticket < 1) {
         console.warn('B48: frame input prepare has no valid ticket');
         return null;
@@ -164,7 +165,7 @@
 
     const refused = operation => SECRET_FREE_REPLY.includes(operation) ? 'sensitive' : null;
 
-    async function operate(operation, options) {
+    async function operate(operation, options, report = () => {}) {
       const current = gesture;
       if (!current || current.revoked || options?.ticket !== current.ticket) {
         console.warn('B48: frame input gesture absent, revoked or ticket mismatch');
@@ -177,12 +178,14 @@
         return null;
       }
       if (operation === 'input-validate') {
+        const reject = stage => { report(stage); return null; };
         const first = await relay(current, 'input-validate', options);
-        if (!first?.data || current.revoked || gesture !== current) return null;
-        if (first.data.already) return stitched(current, first.data);
+        if (!first?.data) return reject('child-proof');
+        if (current.revoked || gesture !== current) return reject('boundary');
+        if (first.data.already) return stitched(current, first.data) ?? reject('geometry');
         await paint();
         const gate = boundary();
-        if (current.revoked || gesture !== current || !gate) return null;
+        if (current.revoked || gesture !== current || !gate) return reject('boundary');
         // The top document admits no input of its own while the frame's gesture is armed.
         current.disarm = gate.arm(() => false, () => {
           current.revoked = true;
@@ -194,13 +197,14 @@
         if (locked !== true) current.token = null;
         if (locked !== true || current.revoked || gesture !== current) {
           console.warn('B48: frame input boundary lease failed or gesture changed');
-          return null;
+          return reject(locked === true ? 'boundary' : 'lease');
         }
         clearTimeout(current.timer);
         current.timer = setTimeout(() => { if (gesture === current) release(); }, ARMED_LIFETIME_MS);
         const hit = await relay(current, 'input-hit', { ...options, leased: true });
-        if (!hit?.data || current.revoked || gesture !== current) return null;
-        return stitched(current, hit.data);
+        if (!hit?.data) return reject('hit');
+        if (current.revoked || gesture !== current) return reject('boundary');
+        return stitched(current, hit.data) ?? reject('geometry');
       }
       if (current.focus && (operation === 'input-key-verify' || operation === 'input-key-arm') && !focusedFrame(current.node)) {
         // Focus left the frame: the recipient proved in the frame is no longer where the keys go.
