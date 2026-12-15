@@ -975,7 +975,18 @@ class GeckoDriveBrowser(
                 }
             }
         }
-        return press(0).whenComplete { applied, failure ->
+        // The native key event is queued. A form can replace the document
+        // before an outstanding baseline reply, or after the old page first
+        // reports quiet. Keep the original proof and let Gecko start the load.
+        val activation = request == null && data.optJSONObject("form") != null &&
+            (plan.key == DriveKey.ENTER || plan.key == DriveKey.SPACE)
+        val dispatch = prepared.baseline?.thenCompose { press(0) } ?: press(0)
+        return dispatch.thenCompose { delivered ->
+            if (!delivered || !activation) return@thenCompose done(delivered)
+            fun owns() = elementOperation === operation && !closed && activeId == tab.id && tabs[tab.id] === tab
+            poll(::owns) { done(tab.navigation != prepared.revision || tab.uri != prepared.context.page) }
+                .thenApply { owns() }
+        }.whenComplete { applied, failure ->
             if (applied == true && failure == null) onTrustedDispatch?.invoke(prepared.context.step, null)
             if (elementOperation === operation) {
                 if (request == null || applied != true || failure != null) {
@@ -1007,7 +1018,8 @@ class GeckoDriveBrowser(
         fun report(settled: Boolean, last: JSONObject?) {
             val tab = tabs[activeId]
             val before = prepared.baseline?.takeIf { it.isDone && !it.isCompletedExceptionally }?.getNow(null)
-            val urlChanged = tab == null || tab.id != prepared.source.id || tab.uri != prepared.context.page
+            val urlChanged = tab == null || tab.id != prepared.source.id || tab.uri != prepared.context.page ||
+                (before?.has("url") == true && last?.has("url") == true && before.optString("url") != last.optString("url"))
             val titleChanged = before != null && last != null && before.optString("title") != last.optString("title")
             val contentChanged = before != null && last != null && before.optString("digest") != last.optString("digest")
             runCatching { tab?.mapper?.settle("stop") }
@@ -1327,7 +1339,10 @@ class GeckoDriveBrowser(
                     done(false)
                 }
                 typing && proof.optBoolean("focusedEditor") -> done(view.isFocused && gestureCurrent())
-                typing && proof.optBoolean("switchingEditor") -> checkRelease().thenApply { checked ->
+                // A frame can be scaled to fit the outer page. Use the existing
+                // native precise-pointer focus path rather than touch adjustment,
+                // which can select a neighbour or zoom the frame during release.
+                typing && (proof.optBoolean("switchingEditor") || proof.optBoolean("frameInput")) -> checkRelease().thenApply { checked ->
                     checked && gestureCurrent(traceRefusal = true) && view.focusEditorAt(point)
                 }
                 plan != null && step is DriveStep.PointDrag -> checkRelease().thenCompose { checked ->
@@ -1337,11 +1352,8 @@ class GeckoDriveBrowser(
                 }
                 plan != null && step is DriveStep.PointScroll -> checkRelease().thenCompose { checked ->
                     if (!checked || !gestureCurrent(traceRefusal = true)) return@thenCompose done(false)
-                    val move = (step.dx / plan.scale).coerceIn(-view.width.toFloat(), view.width.toFloat())
-                    val moveY = (step.dy / plan.scale).coerceIn(-view.height.toFloat(), view.height.toFloat())
-                    // The finger travels opposite to the content: scrolling down by dy swipes up by dy.
-                    val end = PointF((point.x - move).coerceIn(1f, view.width - 1f), (point.y - moveY).coerceIn(1f, view.height - 1f))
-                    swipe(point, end, 300L, ::current, trace,
+                    val end = PointInput.scrollEnd(PointInput.ViewPoint(point.x, point.y), step.dx, step.dy, plan.scale)
+                    swipe(point, PointF(end.x, end.y), 300L, ::current, trace,
                         PointInput.ViewPoint(step.dx / plan.scale, step.dy / plan.scale))
                 }
                 else -> checkRelease().thenCompose { checked ->
@@ -1410,15 +1422,23 @@ class GeckoDriveBrowser(
         val ticket = args.getInt("ticket")
         val documentEpoch = tab.mapper.documentEpoch
         val revocation = tab.mapper.onEditorInvalidated(ticket) { revoked = true }
-        val editorArgs = JSONObject().put("ticket", ticket).put("traceEditor", tab.mapper.onProofResult != null)
+        val editorArgs = JSONObject().put("ticket", ticket).put("traceEditor", true)
+        var readiness = "unavailable"
         fun canInspect() = authorized() && view.isFocused && view.session === tab.session
         fun canCommit() = !revoked && !sensitivityRefused && canInspect()
         return poll(::canCommit, 4_000L) {
             tab.mapper.input("editor", editorArgs).thenApply {
                 if (it.opt("data") == "sensitive") sensitivityRefused = true
-                it.optJSONObject("data")?.optBoolean("focused") == true && hasPlainNativeEditor()
+                val data = it.optJSONObject("data")
+                val focused = data?.optBoolean("focused") == true
+                readiness = if (focused) "native" else when (val waiting = data?.optString("waiting").orEmpty()) {
+                    "pointer", "release", "settling", "revoked", "focus" -> waiting
+                    else -> "unavailable"
+                }
+                focused && hasPlainNativeEditor()
             }
         }.thenCompose { ready ->
+            if (!ready) android.util.Log.w("B48", "Editor not ready at $readiness")
             if (sensitivityRefused) throw SensitiveEditorRefusal()
             if (!canInspect()) return@thenCompose done(false)
             val proof = NativeEditorProof(ticket, documentEpoch)
