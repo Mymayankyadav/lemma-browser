@@ -53,6 +53,8 @@ object DriveTaskSetup {
         host: DriveTaskHost,
         pickFile: ((DriveTaskFile?) -> Unit) -> Unit,
         viewSettings: () -> Unit,
+        stillOpen: () -> Boolean = { true },
+        abandon: (DriveTaskRef) -> Unit = {},
         created: (DriveTaskRef, List<StagedFile>, Int) -> Unit,
     ): ScrollView {
         val palette = V12Tokens.palette(context)
@@ -65,6 +67,8 @@ object DriveTaskSetup {
             orientation = LinearLayout.VERTICAL
             setPadding(context.dp(16), context.dp(12), context.dp(16), context.dp(16))
             isSaveEnabled = false
+            isSaveFromParentEnabled = false
+            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
         fun label(value: String, heading: Boolean = false) = TextView(context).apply {
             text = value
@@ -152,7 +156,7 @@ object DriveTaskSetup {
         body.addView(status)
         create = button("Create task") {
             val value = draft()
-            if (!busy && !picking && !finished && value != null) {
+            if (!busy && !picking && !finished && value != null && stillOpen()) {
                 busy = true
                 val selected = files.toList()
                 status.text = "Creating task…"
@@ -166,11 +170,15 @@ object DriveTaskSetup {
                                 busy = false
                                 status.text = "Task not created."
                                 refresh()
+                            } else if (!stillOpen()) {
+                                abandon(task)
                             } else {
                                 val staged = mutableListOf<StagedFile>()
                                 var failed = 0
                                 fun stage(index: Int) {
-                                    if (index == selected.size) {
+                                    if (!stillOpen()) {
+                                        abandon(task)
+                                    } else if (index == selected.size) {
                                         finished = true
                                         busy = false
                                         files.clear()
@@ -211,6 +219,7 @@ object DriveTaskSetup {
         refresh()
         return ScrollView(context).apply {
             isSaveEnabled = false
+            isSaveFromParentEnabled = false
             addView(body)
         }
     }

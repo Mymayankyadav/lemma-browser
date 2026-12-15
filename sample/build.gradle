@@ -80,7 +80,8 @@ androidComponents.finalizeDsl { sample ->
     def arguments = sample.defaultConfig.testInstrumentationRunnerArguments
     arguments.put('class', arguments.get('class') + ',org.lemma.browser.sample.B28FixtureTest,org.lemma.browser.sample.B32FixtureTest' +
         ',org.lemma.browser.sample.Bf6WindowCleanupTest,org.lemma.browser.sample.B45WorkflowTest' +
-        ',org.lemma.browser.sample.B49ProfilesFixture,org.lemma.browser.sample.B49SwitchFixture,org.lemma.browser.sample.B49LinkFixture,org.lemma.browser.sample.B49SaveFixture')
+        ',org.lemma.browser.sample.B49ProfilesFixture,org.lemma.browser.sample.B49SwitchFixture,org.lemma.browser.sample.B49LinkFixture,org.lemma.browser.sample.B49SaveFixture' +
+        ',org.lemma.browser.sample.B50SetupFixture')
 }
 
 if (providers.gradleProperty('b2Shell').isPresent()) {
