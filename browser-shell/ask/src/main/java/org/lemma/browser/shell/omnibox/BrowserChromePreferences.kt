@@ -57,6 +57,11 @@ class BrowserChromePreferences internal constructor(private val store: SharedPre
         get() = store.getBoolean(KEY_V12_LOOK, false)
         set(enabled) { store.edit().putBoolean(KEY_V12_LOOK, enabled).apply() }
 
+    /** B49 is explicitly opted into by an embedding host; legacy tabs and chrome remain the default. */
+    var privateByDefault: Boolean
+        get() = store.getBoolean(KEY_B49_PRIVATE_BY_DEFAULT, false)
+        set(enabled) { store.edit().putBoolean(KEY_B49_PRIVATE_BY_DEFAULT, enabled).apply() }
+
     fun searchTerms(address: String): String? = searchEngine.searchTerms(address, customSearchUrl)
 
     internal fun searchAddress(query: String): String? = searchEngine.searchAddress(query, customSearchUrl)
@@ -74,7 +79,7 @@ class BrowserChromePreferences internal constructor(private val store: SharedPre
     internal fun observeChromeChanges(onChanged: () -> Unit): AutoCloseable {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == KEY_ADDRESS_BAR_POSITION || key == KEY_TOOLBAR_SHORTCUT || key == KEY_SEARCH_ENGINE ||
-                key == KEY_CUSTOM_SEARCH_URL || key == KEY_V12_LOOK
+                key == KEY_CUSTOM_SEARCH_URL || key == KEY_V12_LOOK || key == KEY_B49_PRIVATE_BY_DEFAULT
             ) onChanged()
         }
         store.registerOnSharedPreferenceChangeListener(listener)
@@ -89,5 +94,6 @@ class BrowserChromePreferences internal constructor(private val store: SharedPre
         const val KEY_SEARCH_ENGINE = "search_engine"
         const val KEY_CUSTOM_SEARCH_URL = "custom_search_url"
         const val KEY_V12_LOOK = "v12_look"
+        const val KEY_B49_PRIVATE_BY_DEFAULT = "b49_private_by_default"
     }
 }

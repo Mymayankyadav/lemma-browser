@@ -352,6 +352,7 @@ class ManualTabView private constructor(
     private var findBar: FindBar? = null
     private var attached: Page? = null
     private var boundProfileSwitch: Page? = null
+    private var boundProfileFlag: Boolean? = null
     private var lastForegroundTabId: String? = null
     private var closed = false
     private val pageTools = PageTools(
@@ -604,9 +605,14 @@ class ManualTabView private constructor(
 
     /** External VIEW intents are standalone, never an implicit Personal override. */
     override fun openExternalAddress(location: String) {
-        if (closed || privateMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (closed || privateMode) return
         val target = webAddress(location)?.toASCIIString() ?: return
-        PrivateTabsActivity.open(activity, target)
+        if (chromePreferences.privateByDefault && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            PrivateTabsActivity.open(activity, target)
+        } else {
+            // Android 8/9 have no isolated Strict runtime; keep B47's Personal VIEW behaviour.
+            openPersonalAddress(target)
+        }
     }
 
     /** Native owner hand-off only; the receiving activity must authenticate its capability first. */
@@ -1315,8 +1321,9 @@ class ManualTabView private constructor(
         reusePrivateSeed: Boolean = false,
     ) {
         if (closed || privateLocked) return
-        if (!privateMode && address == null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PrivateTabsActivity.openNewTab(activity)
+        if (!privateMode && address == null && chromePreferences.privateByDefault &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            PrivateTabsActivity.openNewTab(activity)
             return
         }
         if (!canOpenTab()) return
@@ -1570,12 +1577,17 @@ class ManualTabView private constructor(
             }
         }
         registerMenuAction(MenuIds.NewTab, { _, _ ->
-            if (privateMode) canOpenTab() else Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            if (privateMode || !chromePreferences.privateByDefault || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
+                canOpenTab() else true
         }) { _, _ -> openNewTab() }
         registerMenuAction(MenuIds.NewPrivateTab, { _, _ ->
-            if (privateMode) (activity as? PrivateTabsActivity)?.canOpenPersonal() == true else canOpenTab()
+            if (!chromePreferences.privateByDefault) !privateMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            else if (privateMode) (activity as? PrivateTabsActivity)?.canOpenPersonal() == true
+            else canOpenTab()
         }) { _, _ ->
-            if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK) else openPersonalAddress(BLANK)
+            if (!chromePreferences.privateByDefault) PrivateTabsActivity.openNewTab(activity)
+            else if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK)
+            else openPersonalAddress(BLANK)
         }
         if (history != null) {
             menuHost.clearData = { openLibrary(LibraryPage.DELETE_BROWSING_DATA) }
@@ -1613,7 +1625,32 @@ class ManualTabView private constructor(
         answers?.let { panel -> registerMenuAction(MenuIds.PinnedAnswers) { _, _ -> panel.showPins() } }
         memories?.let { controls -> registerMenuAction(MenuIds.BrowsingMemories) { _, _ -> controls.open() } }
 
-        ProfileLinkActions.register(this, this)
+        if (chromePreferences.privateByDefault) {
+            ProfileLinkActions.register(this, this)
+        } else {
+            // B47's existing link/image routes remain intact until the embedding host opts in.
+            registerMenuAction(MenuIds.OpenLinkNewTab, { _, _ -> canOpenTab() }) { _, context ->
+                context.linkUrl?.let { openBackgroundTab(it) }
+            }
+            registerMenuAction(MenuIds.OpenLinkInGroup, { _, _ -> canOpenTab() && preferences.tabGroupsEnabled }) { page, context ->
+                val url = context.linkUrl ?: return@registerMenuAction
+                val stamp = PageStamp(page)
+                switcher.chooseLinkGroup({ stamp.isCurrent() && canOpenTab() }) { group ->
+                    if (stamp.isCurrent()) openBackgroundTab(url, group)
+                }
+            }
+            registerMenuAction(MenuIds.OpenLinkPrivateTab, { _, _ ->
+                if (privateMode) canOpenTab() else Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            }) { _, context ->
+                context.linkUrl?.let { url ->
+                    if (privateMode) openNewTab(url, checkInitialAttachment = true)
+                    else PrivateTabsActivity.open(activity, url)
+                }
+            }
+            registerMenuAction(MenuIds.OpenImageNewTab, { _, _ -> canOpenTab() }) { _, context ->
+                context.imageUrl?.let { openNewTab(it, checkInitialAttachment = true) }
+            }
+        }
         registerMenuAction(MenuIds.CopyLink) { _, context -> context.linkUrl?.let(::copyText) }
         registerMenuAction(MenuIds.CopyLinkText) { _, context -> context.linkText?.let(::copyText) }
         registerMenuAction(MenuIds.ShareLink) { _, context -> context.linkUrl?.let(::share) }
@@ -2474,9 +2511,11 @@ class ManualTabView private constructor(
 
     private fun updateToolbar() {
         val page = attached
-        if (boundProfileSwitch !== page) {
+        val profilesEnabled = chromePreferences.privateByDefault
+        if (boundProfileSwitch !== page || boundProfileFlag != profilesEnabled) {
             boundProfileSwitch = page
-            toolbar.setProfileSwitch(page) {
+            boundProfileFlag = profilesEnabled
+            toolbar.setProfileSwitch(page.takeIf { profilesEnabled }) {
                 attached?.takeUnless { it.released || it.switchingProfile || closed || privateLocked || switcherOpen }
                     ?.profile?.let { "${it.ref}:${it.version}" }
             }
