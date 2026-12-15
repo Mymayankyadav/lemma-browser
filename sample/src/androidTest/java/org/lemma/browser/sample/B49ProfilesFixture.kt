@@ -118,14 +118,20 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             RootPage().use { page ->
                 try {
+                    test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/seed")) }
+                    visible(test, "B49 seeded")
+                    click(test, "Read this root")
+                    visible(test, "B49 cookie=yes storage=yes")
                     test.runOnMainSync { activity.tray.openTabSwitcher() }
                     test.runOnMainSync {
                         assertTrue(activity.findViewById<View>(R.id.tab_switcher_add).performClick())
                     }
-                    // Drive the just-opened address editor if present, then assert the
-                    // mode button once page navigation has exposed the toolbar.
-                    // Do not create another Private root by reopening the '+' action.
-                    B49DeviceControls.navigate(test, activity, page.address + "/seed")
+                    PersonalTabsFixture.awaitWindow(activity, { !activity.hasWindowFocus() },
+                        "Personal + hands focus to Private")
+                    B49DeviceControls.navigate(test, activity, page.address + "/read", editorAlreadyOpen = true)
+                    visible(test, "Private, switch to Personal")
+                    visible(test, "B49 cookie=no storage=no")
+                    click(test, "Seed this root")
                     visible(test, "B49 seeded")
                     visible(test, "Private, switch to Personal")
                     B49DeviceControls.longPress(test, "Read this root")
@@ -352,6 +358,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                             <!doctype html><meta name="viewport" content="width=device-width">
                             <title>B49 root</title><h1 id="label">Reading storage</h1>
                             <a href="/read">Read this root</a>
+                            <p><a href="/seed">Seed this root</a></p>
                             <script>const label = document.getElementById('label'); $script</script>
                         """.trimIndent().toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
