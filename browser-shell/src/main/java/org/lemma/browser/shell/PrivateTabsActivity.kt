@@ -293,6 +293,7 @@ class PrivateTabsActivity : Activity() {
             }
             else -> view.openTabSwitcher()
         }
+        if (!closed) PrivateTabsNotification.show(this)
     }
 
     internal fun canOpenPersonal(): Boolean = personalHost?.let { PersonalHandoff.isHost(this, it) } == true
@@ -332,7 +333,10 @@ class PrivateTabsActivity : Activity() {
     private fun closeTabs() {
         if (closed) return
         closed = true
-        if (activeHost?.get() === this) activeHost = null
+        if (activeHost?.get() === this) {
+            activeHost = null
+            PrivateTabsNotification.remove(this)
+        }
         pendingSystemRequest?.cancel()
         dropLaunch()
         if (::authenticator.isInitialized) authenticator.cancel()
@@ -369,15 +373,29 @@ class PrivateTabsActivity : Activity() {
          * Does not launch a browser window, and is delivered only to the dedicated same-app receiver. */
         @JvmStatic
         fun stop(context: Context) {
-            context.sendBroadcast(Intent(context, PrivateTabsStopReceiver::class.java).setAction(STOP))
+            context.sendBroadcast(stopIntent(context))
+        }
+
+        internal fun stopIntent(context: Context): Intent =
+            Intent(context, PrivateTabsStopReceiver::class.java).setAction(STOP)
+
+        /** Use only for the owner's explicit global Drive Stop, not Take over or ordinary Drive end.
+         * The existing Drive owner still stops its runner synchronously; the dedicated host
+         * receives its own Stop even if that runner reports an error. */
+        @JvmStatic
+        fun stopDrive(context: Context, stopRunner: () -> Unit) {
+            stopDriveAndPrivate(stopRunner) { stop(context) }
         }
 
         internal fun stopInPrivateProcess(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-            // If Android started the process just to deliver Stop, sweep stale storage too.
-            // A live host already prepared the profile; finish retires all its roots.
-            ProfileManager(context).preparePrivateProcess(context)
-            activeHost?.get()?.finish()
+            try {
+                // A receiver started after process death must sweep the old profile too.
+                ProfileManager(context).preparePrivateProcess(context)
+            } finally {
+                activeHost?.get()?.finish()
+                PrivateTabsNotification.remove(context)
+            }
         }
 
         private const val BLANK = "about:blank"
