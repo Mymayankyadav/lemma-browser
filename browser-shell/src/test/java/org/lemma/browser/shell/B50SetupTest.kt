@@ -6,6 +6,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import org.lemma.browser.shell.companion.DriveTaskHeaderState
+import org.lemma.browser.shell.companion.description
+import org.lemma.browser.shell.companion.drivePreparationTask
 import org.lemma.browser.shell.companion.drive.DriveTaskDraft
 import org.lemma.browser.shell.companion.drive.FileAccess
 
@@ -36,5 +39,24 @@ class B50SetupTest {
         assertEquals("read", FileAccess.MAIN_CAN_READ.wire)
         assertEquals("Upload only", FileAccess.UPLOAD_ONLY.label)
         assertEquals("upload", FileAccess.UPLOAD_ONLY.wire)
+    }
+    @Test fun driveRouteIsDefaultOffAndExplicitlyOptedIn() {
+        var opened = 0
+        assertNull(drivePreparationTask { opened++ })
+        val route = checkNotNull(drivePreparationTask(enabled = true) { opened++ })
+        assertEquals("drive", route.id)
+        assertEquals("Prepare a task or work in a tab", route.label)
+        assertEquals(0, opened)
+        route.run()
+        assertEquals(1, opened)
+    }
+
+    @Test fun headerRepresentsPlanningAndTrustedPausedCounts() {
+        assertEquals("Planning · No active Drive session", DriveTaskHeaderState.Planning.description())
+        assertEquals("Paused · 4 tabs · 3 private", DriveTaskHeaderState.PausedTabs(4, 3).description())
+        assertEquals("Paused · 1 decision waiting", DriveTaskHeaderState.PausedDecisions(1).description())
+        assertEquals("Paused · 2 decisions waiting", DriveTaskHeaderState.PausedDecisions(2).description())
+        assertThrows(IllegalArgumentException::class.java) { DriveTaskHeaderState.PausedTabs(1, 2) }
+        assertThrows(IllegalArgumentException::class.java) { DriveTaskHeaderState.PausedDecisions(0) }
     }
 }

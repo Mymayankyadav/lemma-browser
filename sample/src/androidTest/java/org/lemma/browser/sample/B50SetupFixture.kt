@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.content.Context
+import android.content.res.Configuration
+import android.net.Uri
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import org.lemma.browser.shell.companion.DriveTaskHeaderState
+import org.lemma.browser.shell.companion.driveTaskHeader
+import org.lemma.browser.shell.companion.drive.CaseRef
+import org.lemma.browser.shell.companion.drive.DecisionOutcome
+import org.lemma.browser.shell.companion.drive.DecisionRef
+import org.lemma.browser.shell.companion.drive.DriveTaskDraft
+import org.lemma.browser.shell.companion.drive.DriveTaskFile
+import org.lemma.browser.shell.companion.drive.DriveTaskHost
+import org.lemma.browser.shell.companion.drive.DriveTaskRef
+import org.lemma.browser.shell.companion.drive.DriveTaskSetup
+import org.lemma.browser.shell.companion.drive.FileAccess
+import org.lemma.browser.shell.companion.drive.JoinRef
+import org.lemma.browser.shell.companion.drive.NominationRef
+import org.lemma.browser.shell.companion.drive.ParticipantRef
+import org.lemma.browser.shell.companion.drive.ResearchReport
+import org.lemma.browser.shell.companion.drive.ResearchReportCard
+import org.lemma.browser.shell.companion.drive.StagedFile
+import org.lemma.browser.shell.companion.drive.TaskFilesList
+import java.time.Instant
+
+/** Exercises the real native setup and header views with a synthetic trusted host. */
+class B50SetupFixture : GuardedBrowserFixtureTest() {
+    fun testPreparationAndHeaderAtPhoneTabletAndLargeText() {
+        for ((width, scale) in listOf(320 to 1f, 800 to 1f, 320 to 2f)) {
+            val host = SetupHost()
+            val result = mutableListOf<StagedFile>()
+            lateinit var root: View
+            lateinit var context: Context
+            var created = 0
+            var settings = 0
+            instrumentation.runOnMainSync {
+                val base = instrumentation.targetContext
+                val config = Configuration(base.resources.configuration).apply {
+                    screenWidthDp = width
+                    smallestScreenWidthDp = width
+                    fontScale = scale
+                }
+                context = base.createConfigurationContext(config)
+                root = DriveTaskSetup.view(context, host, { callback ->
+                    callback(DriveTaskFile(Uri.parse("content://fixture/transcript.pdf"), "transcript.pdf", 42))
+                }, { settings++ }) { task, staged, failed ->
+                    check(task == host.task && failed == 0)
+                    result.addAll(staged)
+                    created++
+                }
+                val widthPx = (width * context.resources.displayMetrics.density).toInt()
+                root.measure(View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec((600 * context.resources.displayMetrics.density).toInt(), View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+                check(root.measuredWidth == widthPx)
+                check(labels(root).containsAll(listOf("New task", "TASK", "SHOW CLAUDE",
+                    "Research in chat · Public brief only", "TEMPORARY FILES",
+                    "Files expire in 24 hours. You decide what goes to each site.")))
+                check(!button(root, "Create task").isEnabled)
+                check(button(root, "View settings").performClick())
+                check(settings == 1)
+                descendants(root).filterIsInstance<EditText>().first().setText("a".repeat(501))
+                check(!button(root, "Create task").isEnabled)
+                descendants(root).filterIsInstance<EditText>().first().setText("Prepare application")
+                descendants(root).filterIsInstance<EditText>().last().setText("Public sources only")
+                check(button(root, "Add file or photo").performClick())
+                check(host.drafts.isEmpty() && host.stages.isEmpty())
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                check("transcript.pdf · 42 bytes" in labels(root))
+                check(button(root, "Upload only").performClick())
+                check(button(root, "Main can read").isEnabled)
+                check(host.drafts.isEmpty() && host.stages.isEmpty())
+                check(button(root, "Create task").performClick())
+                check(!button(root, "Create task").isEnabled)
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                check(host.drafts.single().goal == "Prepare application")
+                check(host.drafts.single().publicBrief == "Public sources only")
+                check(host.stages.single() == (host.task to FileAccess.MAIN_CAN_READ))
+                check(created == 1 && result.size == 1)
+                check(!button(root, "Create task").isEnabled)
+                var stops = 0
+                val header = driveTaskHeader(context, "Application", DriveTaskHeaderState.Planning) { stops++ }
+                check(labels(header).containsAll(listOf("Application", "Planning · No active Drive session")))
+                val stop = descendants(header).filterIsInstance<Button>().single()
+                check(stop.performClick() && stops == 1 && !stop.isEnabled)
+                val paused = driveTaskHeader(context, "Application", DriveTaskHeaderState.PausedTabs(4, 3)) { }
+                check("Paused · 4 tabs · 3 private" in labels(paused))
+                val decision = driveTaskHeader(context, "Application", DriveTaskHeaderState.PausedDecisions(1)) { }
+                check("Paused · 1 decision waiting" in labels(decision))
+                val report = ResearchReportCard.view(context, ResearchReport("Main", "Public brief", 20, 9))
+                check(labels(report).containsAll(listOf("Reported sources 20 pages, 9 sites", "Drive tabs opened 0",
+                    "Files sent to researcher None", "Source counts come from the chat. Lemma has not opened those pages.")))
+                check("Saved by you · 23 hours left" in labels(TaskFilesList.view(context, result, host.now)))
+                check(labels(TaskFilesList.view(context, result, host.now.plusSeconds(24 * 3600))).isEmpty())
+            }
+        }
+    }
+
+    private fun descendants(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
+    }
+    private fun labels(view: View) = descendants(view).filterIsInstance<TextView>().map { it.text.toString() }.toList()
+    private fun button(view: View, text: String) = descendants(view).filterIsInstance<Button>().single { it.text.toString() == text }
+
+    private class SetupHost : DriveTaskHost {
+        val now = Instant.parse("2026-12-14T00:00:00Z")
+        val task = DriveTaskRef("synthetic-task")
+        val drafts = mutableListOf<DriveTaskDraft>()
+        val stages = mutableListOf<Pair<DriveTaskRef, FileAccess>>()
+        override fun createTask(draft: DriveTaskDraft, done: (DriveTaskRef?) -> Unit) {
+            drafts.add(draft)
+            done(task)
+        }
+        override fun stageFile(task: DriveTaskRef, uri: Uri, access: FileAccess, done: (StagedFile?) -> Unit) {
+            check(uri == Uri.parse("content://fixture/transcript.pdf"))
+            stages.add(task to access)
+            done(StagedFile("file-1", "transcript.pdf", 1, 42, access, "you", now.plusSeconds(23 * 3600)))
+        }
+        override fun send(task: DriveTaskRef, text: String, to: List<ParticipantRef>, answerTo: String?) = error("Unexpected send")
+        override fun decide(request: DecisionRef, revision: Int, allow: Boolean, done: (DecisionOutcome) -> Unit) = error("Unexpected decision")
+        override fun confirmParticipant(join: JoinRef, allow: Boolean, done: (DecisionOutcome) -> Unit) = error("Unexpected join")
+        override fun revokeParticipant(participant: ParticipantRef) = error("Unexpected revoke")
+        override fun confirmAppointment(nomination: NominationRef, allow: Boolean, done: (DecisionOutcome) -> Unit) = error("Unexpected appointment")
+        override fun releaseCase(case: CaseRef, done: (DecisionOutcome) -> Unit) = error("Unexpected case")
+        override fun handleCaseMyself(case: CaseRef) = error("Unexpected case")
+        override fun openInInbox(request: DecisionRef) = error("Unexpected Inbox")
+    }
+}
