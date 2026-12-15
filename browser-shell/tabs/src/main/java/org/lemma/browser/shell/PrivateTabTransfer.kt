@@ -40,12 +40,12 @@ internal class PrivateTabTransfer(
 
         if (code == READ) {
             if (data.dataAvail() != 0) return false
-            val addresses = pending.orEmpty()
-            if (pending != null) claimed = true
+            val addresses = pending
+            if (addresses != null) claimed = true
             pending = null
             reply.writeNoException()
-            reply.writeStringList(addresses)
-            reply.writeTabOrigin(origin)
+            reply.writeStringList(addresses.orEmpty())
+            reply.writeTabOrigin(if (addresses != null) origin else null)
             if (callback == null) finish(emptySet())
         } else {
             val accepted = data.createIntArray() ?: return false

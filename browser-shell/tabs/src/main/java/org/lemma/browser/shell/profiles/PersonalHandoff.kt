@@ -162,7 +162,7 @@ object PersonalHandoff {
                 if (callback == null) finish(false)
                 reply.writeNoException()
                 reply.writeString(url)
-                reply.writeTabOrigin(origin)
+                reply.writeTabOrigin(if (url != null) origin else null)
             } else {
                 val opened = data.readInt()
                 if (data.dataAvail() != 0 || opened !in 0..1 || !claimed) return false

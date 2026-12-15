@@ -35,6 +35,8 @@ class PrivateTabsActivity : Activity() {
     // The private PID can outlive a tray. SharedPreferences caches are process-local.
     internal var launchLook: Boolean? = null
         private set
+    internal var launchPrivateByDefault: Boolean? = null
+        private set
     private lateinit var root: FrameLayout
     private lateinit var lockScreen: PrivateTabLockView
     private lateinit var preferences: TabPreferences
@@ -66,6 +68,9 @@ class PrivateTabsActivity : Activity() {
         }
         activeHost = WeakReference(this)
         if (intent.hasExtra(EXTRA_LOOK)) launchLook = intent.getBooleanExtra(EXTRA_LOOK, false)
+        if (intent.hasExtra(EXTRA_PRIVATE_DEFAULT)) {
+            launchPrivateByDefault = intent.getBooleanExtra(EXTRA_PRIVATE_DEFAULT, false)
+        }
         title = getText(R.string.private_tabs)
         root = FrameLayout(this).apply {
             isSaveFromParentEnabled = false
@@ -354,10 +359,6 @@ class PrivateTabsActivity : Activity() {
     private fun closeTabs() {
         if (closed) return
         closed = true
-        if (activeHost?.get() === this) {
-            activeHost = null
-            PrivateTabsNotification.remove(this)
-        }
         pendingSystemRequest?.cancel()
         dropLaunch()
         if (::authenticator.isInitialized) authenticator.cancel()
@@ -369,11 +370,21 @@ class PrivateTabsActivity : Activity() {
         tray = null
     }
 
+    // A new singleTask launch must not reach a closed host. Publish notification
+    // removal only once Android knows the old activity is finishing.
+    private fun releaseHost() {
+        if (activeHost?.get() === this) {
+            activeHost = null
+            PrivateTabsNotification.remove(this)
+        }
+    }
+
     override fun finish() {
         try {
             closeTabs()
         } finally {
             super.finish()
+            releaseHost()
         }
     }
 
@@ -382,6 +393,7 @@ class PrivateTabsActivity : Activity() {
             closeTabs()
         } finally {
             super.onDestroy()
+            releaseHost()
         }
     }
 
@@ -416,12 +428,12 @@ class PrivateTabsActivity : Activity() {
                 // A receiver started after process death must sweep the old profile too.
                 ProfileManager(context).preparePrivateProcess(context)
             } finally {
-                activeHost?.get()?.finish()
-                PrivateTabsNotification.remove(context)
+                activeHost?.get()?.finish() ?: PrivateTabsNotification.remove(context)
             }
         }
 
         private const val EXTRA_LOOK = "org.lemma.browser.shell.PRIVATE_V12_LOOK"
+        private const val EXTRA_PRIVATE_DEFAULT = "org.lemma.browser.shell.PRIVATE_BY_DEFAULT"
         private const val BLANK = "about:blank"
         private const val NEW_TAB = "org.lemma.browser.shell.NEW_PRIVATE_TAB"
         private const val SWITCH_TAB = "org.lemma.browser.shell.SWITCH_PRIVATE_TAB"
@@ -482,7 +494,9 @@ class PrivateTabsActivity : Activity() {
             val intent = Intent(activity, PrivateTabsActivity::class.java).setAction(action).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )
-            intent.putExtra(EXTRA_LOOK, BrowserChromePreferences(activity).v12Look)
+            val chrome = BrowserChromePreferences(activity)
+            intent.putExtra(EXTRA_LOOK, chrome.v12Look)
+            intent.putExtra(EXTRA_PRIVATE_DEFAULT, chrome.privateByDefault)
             if (request != null) intent.putExtras(Bundle().apply { putBinder(PrivateTabTransfer.EXTRA, request) })
             personalHost?.takeIf { PersonalHandoff.isHost(activity, it) }?.let { intent.putExtra(PERSONAL_HOST, it) }
             return try {

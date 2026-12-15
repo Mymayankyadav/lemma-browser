@@ -224,17 +224,18 @@ internal class BrowserToolbar(
         isHorizontalScrollBarEnabled = false
         addView(actionRow, FrameLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
     }
-    private val wideRow = ToolbarGestureRow(context, upwards = actions.openTray).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        // At 320 dp, two secondary chrome controls yield their width to the address,
-        // even with both site information and Reader in the pill.
-        addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
-            val compact = v12 && profileSwitch != null && right - left <= dp(352)
-            val visibility = if (compact) View.GONE else View.VISIBLE
-            if (close.visibility != visibility) close.visibility = visibility
-            if (tabs.visibility != visibility) tabs.visibility = visibility
-        }
+    private val wideRow = ToolbarGestureRow(context, upwards = actions.openTray, beforeMeasure = ::fitProfileRow)
+        .apply { gravity = Gravity.CENTER_VERTICAL }
+
+    // The weighted address needs the space in this measure pass, including when Reader
+    // appears or the host rebuilds the controls without changing the row's bounds.
+    private fun fitProfileRow(width: Int) {
+        val compact = v12 && profileSwitch != null && width <= dp(352)
+        val visibility = if (compact) View.GONE else View.VISIBLE
+        if (close.visibility != visibility) close.visibility = visibility
+        if (tabs.visibility != visibility) tabs.visibility = visibility
     }
+
     private val progress = object : View(context) {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -798,12 +799,14 @@ private class ToolbarGestureRow(
     private val sideways: ((Int) -> Unit)? = null,
     private val upwards: (() -> Unit)? = null,
     private val phoneActions: Boolean = false,
+    private val beforeMeasure: ((Int) -> Unit)? = null,
 ) : LinearLayout(context) {
     private var downX = 0f
     private var downY = 0f
     private val distance = dp(36)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        beforeMeasure?.invoke(MeasureSpec.getSize(widthMeasureSpec))
         if (phoneActions && childCount > 0) {
             val cell = (MeasureSpec.getSize(widthMeasureSpec) / childCount).coerceIn(dp(48), dp(64))
             for (index in 0 until childCount) getChildAt(index).layoutParams.width = cell
