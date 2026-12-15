@@ -1743,6 +1743,10 @@ class GeckoDriveBrowser(
         return result
     }
 
+    /** Pending owner approvals/transport must be disclosed before a native profile change. */
+    fun hasPendingRequests(): Boolean =
+        stagedRequest != null || requestTransports.isNotEmpty() || download != null
+
     override fun hasDownloadProgress(): Boolean = download?.let {
         it.authorized() && (it.received || it.checking && !it.finished && downloadActive(it))
     } == true

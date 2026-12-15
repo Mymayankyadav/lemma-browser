@@ -14,7 +14,7 @@ object DriveEndSheet {
             orientation = LinearLayout.VERTICAL
             isSaveFromParentEnabled = false
             addView(TextView(context).apply { text = context.getString(R.string.b50_end_disclosure) })
-            personalRows(context, personalTabs).forEach(::addView)
+            personalRows(context, personalTabs).forEach { addView(it) }
             var ended = false
             fun finish(open: Boolean) {
                 if (ended) return

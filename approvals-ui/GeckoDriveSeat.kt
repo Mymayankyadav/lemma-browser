@@ -413,14 +413,14 @@ class GeckoDriveSeat @JvmOverloads constructor(
     }
 
     private fun personalReadNeeded(binding: DriveTabBinding, site: Origin) {
-        if (verifyPersonalScreenLock == null) return
+        val screenLock = verifyPersonalScreenLock
         // Do not interrupt the runner while it is synchronously evaluating the denied read.
         scheduler.after(0) {
             if (closed || runner.state.mode == DriveMode.STOPPED ||
                 browser.taskTabBinding(binding.tabRef) != binding || browser.currentPersonalSite() != site) return@after
-            view.showPersonalReadAccess(site.value) {
+            view.showPersonalReadAccess(site.value, if (screenLock == null) null else ({
                 runner.pause(PauseReason.TAKE_OVER)
-                verifyPersonalScreenLock.invoke(site.value) {
+                screenLock?.invoke(site.value) {
                     activity.runOnUiThread {
                         if (!closed && runner.state.mode != DriveMode.STOPPED &&
                             browser.taskTabBinding(binding.tabRef) == binding &&
@@ -430,7 +430,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
                         }
                     }
                 }
-            }
+            }))
         }
     }
 

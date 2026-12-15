@@ -65,7 +65,8 @@ class DriveRulePolicy private constructor(
 
     /** The Drive host installs its trusted ports before constructing the seat. */
     fun withSecureFill(fill: SecureFill): DriveRulePolicy =
-        DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata, passkeyEnabled, classifyTarget, fill)
+        DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata, passkeyEnabled, classifyTarget, fill,
+            profileForTab, livePersonalRead, readNeeded)
 
     /**
      * Live authenticated host callback, not a profile-switch capability or a remembered B50

@@ -7,7 +7,7 @@ import org.lemma.browser.rules.Origin
  * In-memory, site-specific B52 read grants. Only the native screen-lock result can create one.
  * A changed tab version, origin, expired clock or Stop revokes the capability.
  */
-class PersonalDriveTabs(
+internal class PersonalDriveTabs(
     private val tabs: DriveTabs,
     private val nowMillis: () -> Long,
 ) {
