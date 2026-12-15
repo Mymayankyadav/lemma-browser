@@ -224,6 +224,14 @@ internal class BrowserToolbar(
     }
     private val wideRow = ToolbarGestureRow(context, upwards = actions.openTray).apply {
         gravity = Gravity.CENTER_VERTICAL
+        // At 320 dp, two secondary chrome controls yield their width to the address,
+        // even with both site information and Reader in the pill.
+        addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val compact = v12 && profileSwitch != null && right - left <= dp(352)
+            val visibility = if (compact) View.GONE else View.VISIBLE
+            if (close.visibility != visibility) close.visibility = visibility
+            if (tabs.visibility != visibility) tabs.visibility = visibility
+        }
     }
     private val progress = object : View(context) {
         override fun onDraw(canvas: Canvas) {
@@ -313,6 +321,8 @@ internal class BrowserToolbar(
             this.v12 = v12
             v12Wide = v12 && wide
             applyLook()
+            close.visibility = View.VISIBLE
+            tabs.visibility = View.VISIBLE
             if (v12) {
                 placeV12(V12ChromeLayout.of(wide, position == AddressBarPosition.TOP, profileSwitch != null))
             } else if (wide) {

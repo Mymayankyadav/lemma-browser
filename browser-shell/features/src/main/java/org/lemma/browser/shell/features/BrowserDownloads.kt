@@ -93,7 +93,10 @@ internal class BrowserDownloads(
                         }
                     }
                 }.isSuccess
-                Handler(Looper.getMainLooper()).post { downloadNotice(context, saved) }
+                Handler(Looper.getMainLooper()).post {
+                    if (saved) android.widget.Toast.makeText(context, R.string.b49_saved_to_downloads, android.widget.Toast.LENGTH_SHORT).show()
+                    else downloadNotice(context, false)
+                }
             }
         }
     }

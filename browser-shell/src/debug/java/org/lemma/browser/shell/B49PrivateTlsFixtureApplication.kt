@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.ResultReceiver
 import android.os.SystemClock
 import android.view.View
@@ -56,6 +57,15 @@ class B49PrivateTlsFixtureApplication : Application(), Application.ActivityLifec
         var resumed: WeakReference<PrivateTabsActivity>? = null
             private set
     }
+}
+
+/**
+ * Parcelable receipt class lives in the debug app, not the instrumentation APK, so the
+ * isolated Private process can unmarshall its framework ResultReceiver endpoint.
+ * The callback stays only on the originating test process's Binder instance.
+ */
+class B49PrivatePinReceipt(handler: Handler, private val onResult: (Int) -> Unit) : ResultReceiver(handler) {
+    override fun onReceiveResult(resultCode: Int, resultData: Bundle?) = onResult(resultCode)
 }
 
 /**

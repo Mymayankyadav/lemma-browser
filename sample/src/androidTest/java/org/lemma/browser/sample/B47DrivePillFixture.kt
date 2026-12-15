@@ -275,6 +275,14 @@ internal object B47DrivePillFixture {
                     check(starts == 0 && opens == 0)
                     check(list.descendants().filterIsInstance<Button>().single { it.text.toString() == "Start a task" }.performClick())
                     check(starts == 1 && opens == 0)
+                    chrome.setDriveTasksActions({ starts++ }, { opens++ })
+                    check(chrome.openV12DriveTasks())
+                    val mounted = checkNotNull(chrome.findViewById<View>(CoreR.id.b47c_detail_route))
+                    check(mounted.descendants().filterIsInstance<TextView>().any { it.text == "Drive tasks" })
+                    check(mounted.descendants().filterIsInstance<Button>().single { it.text == "Start a task" }.performClick())
+                    check(starts == 2 && opens == 0)
+                    check(chrome.dismissV12DriveDetail())
+                    check(chrome.findViewById<View>(CoreR.id.b47c_detail_route) == null)
                 }
                 // native-drive-nursery: only the kit's activity card, never the merchant page.
                 val log = DriveActivityLog(DriveAudit { })
@@ -311,6 +319,14 @@ internal object B47DrivePillFixture {
                     check(tasksOpened == 0 && returned == 0)
                     check(actions[0].performClick() && actions[1].performClick())
                     check(tasksOpened == 1 && returned == 1)
+                    // The running kit itself mounts the stopped route on the transition.
+                    val mounted = checkNotNull(chrome.findViewById<View>(CoreR.id.b47c_detail_route))
+                    check(mounted.descendants().filterIsInstance<TextView>().any { it.text == "Drive session stopped" })
+                    val viewTasks = mounted.descendants().filterIsInstance<Button>().single { it.text == "View Drive tasks" }
+                    check(viewTasks.performClick())
+                    check(chrome.findViewById<View>(CoreR.id.b47c_detail_route)?.descendants()
+                        ?.filterIsInstance<TextView>()?.any { it.text == "Drive tasks" } == true)
+                    check(chrome.dismissV12DriveDetail())
                 }
                 chrome.setDriveActivityLog(null)
                 chrome.setOrderConfirmation(DriveOrderConfirmation("Fixture merchant", listOf("Orchid"), "₹1,370"))

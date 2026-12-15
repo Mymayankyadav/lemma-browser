@@ -68,6 +68,19 @@ final class PersonalTabsFixture {
         }
     }
 
+    /** A dedicated B49 fixture opts in explicitly; B42/B47 and other hosts retain the legacy default. */
+    static void withFreshB49Tabs(Instrumentation instrumentation, Supplier<MainActivity> getActivity, Check check)
+            throws Exception {
+        var preferences = new BrowserChromePreferences(instrumentation.getTargetContext());
+        boolean oldEnabled = preferences.getPrivateByDefault();
+        try {
+            instrumentation.runOnMainSync(() -> preferences.setPrivateByDefault(true));
+            withFreshV12Tabs(instrumentation, getActivity, check);
+        } finally {
+            instrumentation.runOnMainSync(() -> preferences.setPrivateByDefault(oldEnabled));
+        }
+    }
+
     /** Called on the UI thread; section labels may be transformed to all caps. */
     static void assertVisibleText(View root, String label) {
         assertTrue("Missing visible section: " + label, hasVisibleText(root, label));

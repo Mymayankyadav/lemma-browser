@@ -20,13 +20,16 @@ import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.profiles.PersonalHandoff
+import org.lemma.browser.shell.profiles.TabTransferOrigin
+import org.lemma.browser.shell.profiles.TabProfile
+import org.lemma.browser.shell.profiles.TabProfileKind
 
 /** Real cross-process menu overrides and the production one-use Binder protocol. */
 @Suppress("DEPRECATION")
 class B49LinkFixture : GuardedBrowserFixtureTest() {
     fun testLinkOverridesUseTheBadgedDestination() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             B49ProfilesFixture.RootPage().use { page ->
                 try {
                     test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/seed")) }
@@ -49,6 +52,48 @@ class B49LinkFixture : GuardedBrowserFixtureTest() {
                 }
             }
         }
+    }
+
+    fun testNativeHandoffsCarryChildLineageAndIncrementedSwitchVersion() {
+        val opener = TabProfile("tab-17", TabProfileKind.PERSONAL, 7, null, null, "personal")
+        val child = TabTransferOrigin.child(opener)
+        val switched = TabTransferOrigin.switch(opener)
+        val capabilityType = Class.forName("org.lemma.browser.shell.profiles.PersonalHandoff\$UrlCapability")
+        val constructor = capabilityType.getDeclaredConstructor(String::class.java, Function1::class.java)
+            .apply { isAccessible = true }
+        val originField = capabilityType.getDeclaredField("origin").apply { isAccessible = true }
+        fun nativeRequest(origin: TabTransferOrigin): PersonalHandoff.ReceivedPersonalOpen {
+            val endpoint = constructor.newInstance("https://example.invalid/fixture", null) as IBinder
+            originField.set(endpoint, origin)
+            val intent = Intent(PersonalHandoff.ACTION).putExtras(Bundle().apply {
+                putBinder("org.lemma.browser.personalHandoff", endpoint)
+            })
+            return checkNotNull(PersonalHandoff.receiveRequest(intent)).also {
+                assertNull("Native Binder is one-use", PersonalHandoff.receiveRequest(intent))
+            }
+        }
+        val link = checkNotNull(nativeRequest(child).origin)
+        assertEquals("tab-17", link.ref)
+        assertEquals(7, link.version)
+        assertEquals(false, link.switching)
+        val replacement = checkNotNull(nativeRequest(switched).origin)
+        assertEquals("tab-17", replacement.ref)
+        assertEquals(8, replacement.version)
+        assertEquals(true, replacement.switching)
+
+        // The other destination uses the same native record format and one-use Binder.
+        val privateTransfer = Class.forName("org.lemma.browser.shell.PrivateTabTransfer")
+        val privateConstructor = privateTransfer.declaredConstructors.single { it.parameterTypes.size == 3 }
+            .apply { isAccessible = true }
+        val endpoint = privateConstructor.newInstance(listOf("https://example.invalid/fixture"), null, child) as IBinder
+        val companion = privateTransfer.getDeclaredField("Companion").get(null)
+        val read = companion.javaClass.declaredMethods.single { it.name.startsWith("receiveWithOrigin") }
+            .apply { isAccessible = true }
+        val pair = read.invoke(companion, endpoint) as Pair<*, *>
+        assertEquals(listOf("https://example.invalid/fixture"), pair.first)
+        assertEquals(child, pair.second)
+        val replay = read.invoke(companion, endpoint) as Pair<*, *>
+        assertEquals(emptyList<String>(), replay.first)
     }
 
     fun testPersonalHandoffBinderRefusesReplayAndExpiredRead() {
@@ -99,7 +144,7 @@ internal object B49DeviceControls {
         finally { touch(MotionEvent.ACTION_UP) }
     }
 
-    private fun byId(test: Instrumentation, activity: Activity, id: Int,
+    private fun byId(test: Instrumentation, activity: Activity, id: Int, timeoutMs: Long = 15_000,
         accept: (AccessibilityNodeInfo) -> Boolean): Boolean {
         val automation = test.uiAutomation
         val flags = automation.serviceInfo.flags
@@ -107,7 +152,7 @@ internal object B49DeviceControls {
             automation.serviceInfo = automation.serviceInfo.apply {
                 this.flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             }
-            val deadline = SystemClock.elapsedRealtime() + 15_000
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
             do {
                 val nodes = automation.rootInActiveWindow
                     ?.findAccessibilityNodeInfosByViewId(activity.resources.getResourceName(id)).orEmpty()
@@ -125,8 +170,14 @@ internal object B49DeviceControls {
         assertTrue("Missing clickable control " + activity.resources.getResourceName(id),
             byId(test, activity, id) { matches(it) && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) })
 
+    fun visibleId(test: Instrumentation, activity: Activity, id: Int): Boolean =
+        byId(test, activity, id, 250L) { true }
+
     fun navigate(test: Instrumentation, activity: Activity, url: String) {
-        clickId(test, activity, R.id.browser_omnibox)
+        // A fresh Private '+' can already have its address editor open. Drive it directly;
+        // clicking the obscured toolbar would otherwise select the wrong window.
+        if (!visibleId(test, activity, R.id.browser_address))
+            clickId(test, activity, R.id.browser_omnibox)
         assertTrue("Could not enter the address", byId(test, activity, R.id.browser_address) {
             it.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, url)

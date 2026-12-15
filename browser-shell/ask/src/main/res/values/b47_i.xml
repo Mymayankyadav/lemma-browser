@@ -18,4 +18,13 @@
     <string name="b47i_pins_no_match">No matching pinned answers.</string>
     <string name="b47i_unpin_named">Unpin %1$s</string>
     <string name="b47i_chatgpt_answer">ChatGPT answer</string>
+    <string name="b47i_chatgpt_pinned">ChatGPT answer pinned</string>
+    <string name="b47i_chatgpt_composer">Ask ChatGPT</string>
+    <string name="b47i_chatgpt_description">The current tab is ready to use as context.</string>
+    <string name="b47i_chatgpt_question">Your question</string>
+    <string name="b47i_chatgpt_continue">Use ChatGPT</string>
+    <string name="b47i_chatgpt_cancel">Back to Browser</string>
+    <item name="b47i_chatgpt_composer_page" type="id"/>
+    <item name="b47i_chatgpt_input" type="id"/>
+    <item name="b47i_chatgpt_send" type="id"/>
 </resources>
