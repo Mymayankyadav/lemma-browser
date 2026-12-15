@@ -66,6 +66,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
     onTabSession: (String, GeckoSession) -> Unit,
     private val network: GuardedNetwork? = null,
     approvalAuthority: ApprovalAuthority? = null,
+    private val taskTabsEnabled: Boolean = false,
     private val onStop: () -> Unit,
 ) : AutoCloseable {
     constructor(
@@ -142,6 +143,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
         browser::locateForDisplay, { browser.refreshApproval(runner.stepRunner, it) })
 
     init {
+        if (taskTabsEnabled) browser.enableTaskTabs()
         runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority)
         // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
@@ -181,6 +183,12 @@ class ClassifiedGeckoDriveSeat internal constructor(
         session == null || runner.state.mode == DriveMode.STOPPED -> failed("Drive is not active")
         reading != null -> failed("A page map is in progress")
         else -> runner.run(steps)
+    }
+
+    fun runBound(steps: List<org.lemma.browser.agent.BoundDriveStep>): CompletableFuture<List<StepResult>> = when {
+        session == null || runner.state.mode == DriveMode.STOPPED -> failed("Drive is not active")
+        reading != null -> failed("A page map is in progress")
+        else -> runner.runBound(steps)
     }
 
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
@@ -346,6 +354,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
             expiry = null
             try {
                 stopObservingPayments()
+                if (taskTabsEnabled) browser.close()
             } finally {
                 onStop()
             }
@@ -425,6 +434,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
             receiveDownload: (WebResponse) -> Boolean,
             onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
             approvalAuthority: ApprovalAuthority? = null,
+            taskTabsEnabled: Boolean = false,
             onStop: () -> Unit,
         ): GeckoResult<ClassifiedGeckoDriveSeat> {
             BrowserRuntime.requireUiThread()
@@ -474,7 +484,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
                         check(!activity.isFinishing && !activity.isDestroyed) { "The Drive activity has ended" }
                         val seat = ClassifiedGeckoDriveSeat(activity, runtime, extension, initialPage, theme, policy,
                             policy.classifier, guard, audit, allowsUri, receiveDownload, onTabSession,
-                            GuardedNetwork(owner, scope), approvalAuthority) {
+                            GuardedNetwork(owner, scope), approvalAuthority, taskTabsEnabled) {
                             if (published) {
                                 park()
                                 onStop()
