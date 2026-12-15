@@ -34,6 +34,7 @@ import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.core.DriveRuntimeFixture
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.GeckoSession
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URI
@@ -57,6 +58,8 @@ internal object B48HardSitesFixture {
     internal class Seat(
         val activity: MainActivity, val test: Instrumentation, page: URI, private val allowedPorts: Set<Int>,
         taskTabs: Boolean = false, private val gate: (() -> CompletableFuture<GuardLease>)? = null,
+        personalHandoff: ((String, GeckoSession, URI?) -> Unit)? = null,
+        onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
     ) : AutoCloseable {
         private val scheduler = AndroidDriveScheduler()
         lateinit var browser: GeckoDriveBrowser
@@ -76,7 +79,8 @@ internal object B48HardSitesFixture {
             test.onUi {
                 val view = DriveGeckoView(activity)
                 lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
-                browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, ::allows, { false })
+                browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, ::allows,
+                    { false }, false, onTabSession, personalHandoff)
                 if (taskTabs) browser.enableTaskTabs()
                 runner = StepRunner(browser, { context ->
                     // The seat's own site rules are not under test here. What is: a payment, sign-in or
