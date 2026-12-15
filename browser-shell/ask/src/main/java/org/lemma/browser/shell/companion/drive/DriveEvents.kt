@@ -149,6 +149,8 @@ sealed interface DriveTaskEvent {
         val clarification: Boolean,
         val endsAt: Instant,
         val state: QuestionState = QuestionState.WAITING,
+        /** The authenticated Security appointment for this clarification, never inferred from display text. */
+        val securityNomination: NominationRef? = null,
     ) : DriveTaskEvent
     data class Report(override val scope: DriveEventScope, val report: ResearchReport) : DriveTaskEvent
     data class Decision(override val scope: DriveEventScope, val request: DecisionRequest) : DriveTaskEvent

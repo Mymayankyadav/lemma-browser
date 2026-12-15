@@ -61,22 +61,8 @@ internal class DriveThread(
         if (!available()) null else runCatching { binding.snapshot() }.getOrNull()
             ?.takeIf { it.task == task && it.sessionRef == session }
 
-    private fun currentEvent(event: DriveTaskEvent): Boolean {
-        val live = current() ?: return false
-        if (live.events.count { it.scope.sequence == event.scope.sequence } != 1 ||
-            event !in live.events || !state.accepts(event, live, Instant.now())) return false
-        // A newer event for the same interactive object retires its old controls.
-        return live.events.none { newer ->
-            newer.scope.task == event.scope.task && newer.scope.sequence > event.scope.sequence &&
-                when (event) {
-                    is DriveTaskEvent.Question -> newer is DriveTaskEvent.Question && newer.ref == event.ref
-                    is DriveTaskEvent.Participant -> newer is DriveTaskEvent.Participant && event.join != null && newer.join?.ref == event.join.ref
-                    is DriveTaskEvent.SecurityStatus -> newer is DriveTaskEvent.SecurityStatus
-                    is DriveTaskEvent.SecurityCase -> newer is DriveTaskEvent.SecurityCase && newer.preview.ref == event.preview.ref
-                    else -> false
-                }
-        }
-    }
+    private fun currentEvent(event: DriveTaskEvent): Boolean =
+        current()?.let { state.currentEvent(event, it, Instant.now()) } == true
 
     private fun currentParticipants(): List<DriveParticipant> =
         current()?.let { RolePicker.eligible(it.participants, Instant.now()) }.orEmpty()
@@ -185,7 +171,22 @@ internal class DriveThread(
             clear(retire = false)
         }
         session = snapshot.sessionRef
-        val visible = state.update(snapshot, now)
+        val events = state.update(snapshot, now)
+        val routes = events.filterIsInstance<DriveTaskEvent.Question>().associateWith {
+            RolePicker.questionRoute(it, snapshot, state, now)
+        }
+        // Only an absent sender ref denotes the Owner. A retired or ambiguous
+        // Security ref must never turn into an Owner message on the next render.
+        val speakers = snapshot.participants.groupBy { it.ref }.mapValues { (_, matches) ->
+            matches.singleOrNull()?.takeUnless { it.role == ParticipantRole.SECURITY }
+        }
+        val visible = events.filter { event ->
+            when (event) {
+                is DriveTaskEvent.Question -> routes[event] != null
+                is DriveTaskEvent.Message -> event.from == null || speakers[event.from] != null
+                else -> true
+            }
+        }
         val participants = RolePicker.eligible(snapshot.participants, now)
         if (visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings) {
             sheet?.dismiss()
@@ -193,18 +194,23 @@ internal class DriveThread(
             visible.forEach { event ->
                 when (event) {
                     is DriveTaskEvent.Message -> {
-                        val author = snapshot.participants.singleOrNull { it.ref == event.from }?.name ?: "You"
+                        val author = if (event.from == null) "You" else speakers[event.from]?.name ?: return@forEach
                         cards.line(author, true)
                         cards.line(event.text)
                     }
                     is DriveTaskEvent.Report -> cards.addView(ResearchReportCard.view(context, event.report))
                     is DriveTaskEvent.Question -> {
-                        val author = RolePicker.questionAuthor(event.from, snapshot.participants, now)
-                        if (author != null) cards.addView(QuestionCard.view(context, event, author.name, Instant::now,
-                            available = { event.ref !in answered && currentEvent(event) && author in currentParticipants() },
-                            answer = { value ->
-                                if (currentEvent(event) && author in currentParticipants() && answered.add(event.ref))
-                                    binding.operations.send(snapshot.task, value, listOf(author.ref), event.ref)
+                        val route = routes[event] ?: return@forEach
+                        fun canAnswer(): Boolean {
+                            val live = current() ?: return false
+                            return event.ref !in answered &&
+                                RolePicker.questionRoute(event, live, state, Instant.now()) == route
+                        }
+                        cards.addView(QuestionCard.view(context, event, route.author.name, Instant::now,
+                            available = ::canAnswer, answer = { value ->
+                                if (canAnswer() && answered.add(event.ref)) {
+                                    binding.operations.send(snapshot.task, value, route.recipients, event.ref)
+                                }
                             }))
                     }
                     is DriveTaskEvent.Participant -> {
