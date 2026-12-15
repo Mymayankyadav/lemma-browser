@@ -167,9 +167,10 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
         val settings = awaitValue("Browser settings") {
             windows().flatMap { descendants(it) }.filterIsInstance<BrowserSettingsView>().firstOrNull { it.isShown }
         }
-        val title = activity.getString(R.string.b32_settings_address_bar)
+        junit.framework.Assert.assertTrue("The v12 settings catalogue is active", prefs.v12Look)
+        val title = activity.getString(R.string.b46_address_row)
         onMain { settings.searchFor(title) }
-        val row = awaitValue("Address bar setting") {
+        val row = awaitValue("Address row setting") {
             descendants(settings).filterIsInstance<TextView>().firstOrNull {
                 it !is EditText && it.isShown && it.text.toString() == title
             }

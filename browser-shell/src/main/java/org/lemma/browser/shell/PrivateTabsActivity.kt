@@ -27,6 +27,8 @@ import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.profiles.PersonalHandoff
+import org.lemma.browser.shell.profiles.PersonalProfileRecords
+import org.lemma.browser.shell.profiles.PrivateProfileRefs
 import org.lemma.browser.shell.profiles.TabTransferOrigin
 import java.lang.ref.WeakReference
 
@@ -102,6 +104,8 @@ class PrivateTabsActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun handleLaunch(intent: Intent) {
         dropLaunch()
+        // Apply the Personal allocation bound before constructing even the tray's seed tab.
+        PrivateProfileRefs.process.advanceTo(intent.getLongExtra(EXTRA_REF_FLOOR, 2L))
         val endpoint = intent.extras?.getBinder(PrivateTabTransfer.EXTRA)
         val host = intent.getParcelableExtra<ComponentName>(PERSONAL_HOST)
         if (host != null) personalHost = host.takeIf { PersonalHandoff.isHost(this, it) }
@@ -432,6 +436,7 @@ class PrivateTabsActivity : Activity() {
             }
         }
 
+        private const val EXTRA_REF_FLOOR = "org.lemma.browser.shell.PRIVATE_REF_FLOOR"
         private const val EXTRA_LOOK = "org.lemma.browser.shell.PRIVATE_V12_LOOK"
         private const val EXTRA_PRIVATE_DEFAULT = "org.lemma.browser.shell.PRIVATE_BY_DEFAULT"
         private const val BLANK = "about:blank"
@@ -497,6 +502,12 @@ class PrivateTabsActivity : Activity() {
             val chrome = BrowserChromePreferences(activity)
             intent.putExtra(EXTRA_LOOK, chrome.v12Look)
             intent.putExtra(EXTRA_PRIVATE_DEFAULT, chrome.privateByDefault)
+            if (chrome.profileRoutingEnabled() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                Application.getProcessName() == activity.applicationInfo.processName) {
+                // The Private process must not open the Personal store. Only a numeric
+                // allocation bound crosses here. Tab lineage still uses the one-use Binder.
+                intent.putExtra(EXTRA_REF_FLOOR, PersonalProfileRecords(activity).privateRefFloor())
+            }
             if (request != null) intent.putExtras(Bundle().apply { putBinder(PrivateTabTransfer.EXTRA, request) })
             personalHost?.takeIf { PersonalHandoff.isHost(activity, it) }?.let { intent.putExtra(PERSONAL_HOST, it) }
             return try {

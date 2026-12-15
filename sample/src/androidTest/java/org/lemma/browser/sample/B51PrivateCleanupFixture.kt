@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityManager
 import android.app.Instrumentation
 import android.app.KeyguardManager
@@ -9,10 +10,13 @@ import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import android.util.AtomicFile
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
 import android.widget.EditText
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -25,6 +29,9 @@ import org.lemma.browser.shell.PrivateCompanionTab
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.TabPreferences
+import org.lemma.browser.shell.ask.AskChatTransport
+import org.lemma.browser.shell.ask.AskOwnerMessage
+import org.lemma.browser.shell.ask.AskSayAnswer
 import org.lemma.browser.shell.companion.PrivateCompanionLiveSession
 import org.lemma.browser.shell.companion.PrivateCompanionRelay
 
@@ -38,6 +45,7 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         val setupRequests = AtomicInteger()
         val chatRequests = AtomicInteger()
         @Volatile var allowSetup = false
+        @Volatile var replyText = "B51 live reply"
         override fun open(tab: PrivateCompanionTab, receive: (String) -> Unit): PrivateCompanionLiveSession {
             active.incrementAndGet()
             return object : PrivateCompanionLiveSession {
@@ -52,7 +60,7 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
                     }
                     chatRequests.incrementAndGet()
                     sent.set(event)
-                    receive("B51 live reply")
+                    receive(replyText)
                     return true
                 }
                 override fun close() {
@@ -119,37 +127,74 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
     }
 
     fun testPageAndSelectionAreTransientOwnerActions() = fixture { test, activity, context, relay, open ->
-        relay.allowSetup = true
+        withObservedPersonalSinks(test, activity, context) { personalUnchanged ->
+            relay.allowSetup = true
+            open()
+            val messageQuestion = ask(test, activity, relay)
+            personalUnchanged()
+            assertFalse("web pages never offer task setup", PersonalTabsFixture.findControl(test, "New task", false, 500, null))
+            assertTrue("redacted page capture becomes available", PersonalTabsFixture.findControl(test,
+                "Ask about this page", 15_000, null) { it.isEnabled })
+            val firstCloses = relay.closed.get()
+            click(test, "Close Companion")
+            await("page context starts with a new thread after panel close") {
+                relay.closed.get() > firstCloses && relay.active.get() == 1
+            }
+            B49DeviceControls.clickId(test, activity, R.id.browser_menu)
+            click(test, "Ask about this page")
+            visible(test, "Page attached")
+            val pageQuestion = askInPanel(test, relay, PrivateCompanionEventKind.ASK_PAGE)
+            assertTrue("visible page text sent", relay.sent.get()?.context?.contains("B49 cookie=no storage=no") == true)
+            personalUnchanged()
+            val pageCloses = relay.closed.get()
+            click(test, "Close Companion")
+            await("page context is erased before the next selection") {
+                relay.closed.get() > pageCloses && relay.sent.get() == null && relay.active.get() == 1
+            }
+            B49DeviceControls.longPress(test, "B49 cookie=no storage=no")
+            clickSelectionAsk(test, context)
+            visible(test, "Selection attached")
+            val selectionQuestion = askInPanel(test, relay, PrivateCompanionEventKind.SELECTION)
+            personalUnchanged()
+            val pid = checkNotNull(privatePid(context))
+            click(test, "Stop")
+            await("Stop clears context and messages") { relay.active.get() == 0 && relay.sent.get() == null }
+            assertAbsent(test, context, messageQuestion, pid)
+            assertAbsent(test, context, pageQuestion, pid)
+            assertAbsent(test, context, selectionQuestion, pid)
+            personalUnchanged()
+        }
+    }
+
+    fun testClosingPrivateTaskClearsItsPopulatedThread() = fixture { test, activity, context, relay, open ->
+        relay.replyText = "B51-answer-" + UUID.randomUUID()
         open()
-        B49DeviceControls.clickId(test, activity, R.id.browser_ask)
-        visible(test, "Private · Not saved in Lemma")
-        assertFalse("web pages never offer task setup", PersonalTabsFixture.findControl(test, "New task", false, 500, null))
-        assertTrue("redacted page capture becomes available", PersonalTabsFixture.findControl(test,
-            "Ask about this page", 15_000, null) { it.isEnabled })
-        val firstCloses = relay.closed.get()
-        click(test, "Close Companion")
-        await("page context starts with a new thread after panel close") {
-            relay.closed.get() > firstCloses && relay.active.get() == 1
-        }
-        B49DeviceControls.clickId(test, activity, R.id.browser_menu)
-        click(test, "Ask about this page")
-        visible(test, "Page attached")
-        val pageQuestion = askInPanel(test, relay, PrivateCompanionEventKind.ASK_PAGE)
-        assertTrue("visible page text sent", relay.sent.get()?.context?.contains("B49 cookie=no storage=no") == true)
-        val pageCloses = relay.closed.get()
-        click(test, "Close Companion")
-        await("page context is erased before the next selection") {
-            relay.closed.get() > pageCloses && relay.sent.get() == null && relay.active.get() == 1
-        }
-        B49DeviceControls.longPress(test, "B49 cookie=no storage=no")
-        click(test, "Ask")
-        visible(test, "Selection attached")
-        val selectionQuestion = askInPanel(test, relay, PrivateCompanionEventKind.SELECTION)
+        val question = ask(test, activity, relay)
+        val answer = relay.replyText
         val pid = checkNotNull(privatePid(context))
-        click(test, "Stop")
-        await("Stop clears context and messages") { relay.active.get() == 0 && relay.sent.get() == null }
-        assertAbsent(test, context, pageQuestion, pid)
-        assertAbsent(test, context, selectionQuestion, pid)
+        val manager = context.getSystemService(ActivityManager::class.java)
+        val task = manager.appTasks.single {
+            it.taskInfo.baseActivity?.className == PrivateTabsActivity::class.java.name
+        }
+        val taskId = task.taskInfo.taskId
+        assertTrue("close the Private task, not the Personal host", taskId != activity.taskId)
+        assertTrue("the thread is populated when Android closes its tabs",
+            relay.active.get() == 1 && relay.sent.get()?.text == question)
+        visible(test, question)
+        visible(test, answer)
+        val closes = relay.closed.get()
+        // Finish the actual foreground tab host. No panel Close, Stop, switcher,
+        // background action or synthetic lease reset precedes this lifecycle event.
+        task.finishAndRemoveTask()
+        PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "return after closing the Private task")
+        await("Android removed the Private task and retired its live thread") {
+            manager.appTasks.none { it.taskInfo.taskId == taskId } &&
+                relay.closed.get() > closes && relay.active.get() == 0 && relay.sent.get() == null
+        }
+        assertAbsent(test, context, question, pid)
+        assertAbsent(test, context, answer, pid)
+        open()
+        emptyThread(test, activity, question, answer)
     }
 
     fun testPrivateProcessDeathClearsPrivateThread() = fixture { test, activity, context, relay, open ->
@@ -195,12 +240,7 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             assertAbsent(test, context, question, pid)
             // Unlock the actual platform credential prompt, then re-open a tab. No fake lock bypass.
             click(test, context.getString(R.string.private_tab_lock_unlock))
-            await("system credential prompt") {
-                test.uiAutomation.rootInActiveWindow?.packageName?.toString()?.let { it != context.packageName } == true
-            }
-            // API 35 may present biometric-first UI with a device-credential alternative.
-            // Use the real PIN surface when offered, never a synthetic lock bypass.
-            if (PersonalTabsFixture.findControl(test, "Use PIN", false, 200, null)) click(test, "Use PIN")
+            awaitFixturePinPrompt(test)
             shell(test, "input text " + pin)
             shell(test, "input keyevent 66")
             await("private tab is truly foreground and unlocked after platform credential") {
@@ -216,6 +256,56 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             prefs.setLockPrivateTabs(false)
             shell(test, "locksettings clear --old " + pin)
         }
+    }
+
+    // Both the browser toolbar and the selection bar expose "Ask". Only the latter
+    // owns the live Gecko selection. Keep this search inside the sample window.
+    private fun clickSelectionAsk(test: Instrumentation, context: Context) {
+        val automation = test.uiAutomation
+        val original = automation.serviceInfo.flags
+        val toolbar = context.resources.getResourceName(R.id.browser_selection_toolbar)
+        try {
+            automation.serviceInfo = automation.serviceInfo.apply {
+                flags = original or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            }
+            assertTrue("Ask in the selection toolbar", PersonalTabsFixture.findMatchingControl(test, 15_000, null) { node ->
+                node.viewIdResourceName == toolbar && node.findAccessibilityNodeInfosByText("Ask").any {
+                    it.packageName?.toString() == context.packageName && it.className?.toString() == Button::class.java.name &&
+                        it.text?.toString() == "Ask" && it.isVisibleToUser && it.isEnabled && it.isClickable &&
+                        it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+            })
+        } finally {
+            automation.serviceInfo = automation.serviceInfo.apply { flags = original }
+        }
+    }
+
+    // The API 35 emulator's BiometricPrompt is owned by SystemUI. Browser
+    // helpers deliberately reject that window. Accept only the native prompt.
+    private fun awaitFixturePinPrompt(test: Instrumentation) {
+        val systemUi = "com.android.systemui"
+        var switched = false
+        val deadline = SystemClock.elapsedRealtime() + 20_000
+        do {
+            val root = test.uiAutomation.rootInActiveWindow
+            if (root != null && root.packageName?.toString() == systemUi) {
+                val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                if (field != null && field.packageName?.toString() == systemUi && field.isVisibleToUser &&
+                    field.isEditable && field.isPassword) return
+                if (!switched) {
+                    val alternative = root.findAccessibilityNodeInfosByText("Use PIN").singleOrNull {
+                        it.packageName?.toString() == systemUi && it.text?.toString() == "Use PIN" &&
+                            it.isVisibleToUser && it.isEnabled && it.isClickable
+                    }
+                    if (alternative != null) {
+                        assertTrue("SystemUI PIN alternative", alternative.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                        switched = true
+                    }
+                }
+            }
+            SystemClock.sleep(100)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Expected the focused SystemUI credential field on the clean emulator")
     }
 
     private fun fixture(run: (Instrumentation, MainActivity, Context, Relay, () -> Unit) -> Unit) {
@@ -255,7 +345,7 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             })
         })
         click(test, "Send")
-        visible(test, "B51 live reply")
+        visible(test, relay.replyText)
         assertTrue("actual transient event reached the live relay", relay.sent.get()?.let {
             it.transient && it.text == question && it.kind == kind &&
                 (kind == PrivateCompanionEventKind.MESSAGE || (!it.context.isNullOrBlank() && !it.origin.isNullOrBlank()))
@@ -264,12 +354,71 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         return question
     }
 
-    private fun emptyThread(test: Instrumentation, activity: MainActivity, previous: String) {
+    private fun emptyThread(test: Instrumentation, activity: MainActivity, previous: String,
+                            previousAnswer: String = "B51 live reply") {
         B49DeviceControls.clickId(test, activity, R.id.browser_ask)
         visible(test, "Private · Not saved in Lemma")
         assertFalse("old question not restored", PersonalTabsFixture.findControl(test, previous, false, 500, null))
-        assertFalse("old answer not restored", PersonalTabsFixture.findControl(test, "B51 live reply", false, 500, null))
+        assertFalse("old answer not restored", PersonalTabsFixture.findControl(test, previousAnswer, false, 500, null))
     }
+
+    /** Exercise Personal's real pin action before observing its actual saved-list destination. */
+    private fun withObservedPersonalSinks(test: Instrumentation, activity: MainActivity, context: Context,
+                                         run: (() -> Unit) -> Unit) {
+        val store = AtomicFile(File(context.noBackupFilesDir, "lemma-pinned-answers.v1.json"))
+        val original = try { store.readFully() } catch (_: FileNotFoundException) { null }
+        val control = "B51 Personal saved control " + UUID.randomUUID()
+        val personalSends = AtomicInteger()
+        var personalReceive: ((AskSayAnswer) -> Unit)? = null
+        val chat = object : AskChatTransport {
+            override val sessionId = "b51-personal-saved-control"
+            override fun sendOwnerMessage(event: AskOwnerMessage, complete: (Boolean) -> Unit) {
+                personalSends.incrementAndGet()
+                complete(true)
+            }
+            override fun observeSay(receive: (AskSayAnswer) -> Unit): AutoCloseable {
+                personalReceive = receive
+                return AutoCloseable { personalReceive = null }
+            }
+        }
+        try {
+            test.runOnMainSync {
+                activity.tray.setAttachedAskChat(chat, "ChatGPT")
+                checkNotNull(personalReceive).invoke(AskSayAnswer(control, emptyList(), control,
+                    provider = "ChatGPT", question = "Personal saved-list control"))
+            }
+            visible(test, control)
+            click(test, context.getString(R.string.b47i_pin_answer))
+            await("the real Personal pin action writes its saved-list record") {
+                runCatching { String(store.readFully(), Charsets.UTF_8).contains(control) }.getOrDefault(false)
+            }
+            click(test, context.getString(R.string.ask_dismiss))
+            val saved = store.readFully()
+            val transport = personalTransportState(test, activity)
+            run {
+                test.waitForIdleSync()
+                assertTrue("Private events never reach the Personal saved list", store.readFully().contentEquals(saved))
+                assertTrue("Private events never use the Personal attached chat", personalSends.get() == 0)
+                assertTrue("Private messages, page text and selections never use the Personal transport",
+                    personalTransportState(test, activity) == transport)
+            }
+        } finally {
+            test.runOnMainSync { activity.tray.setAttachedAskChat(null) }
+            if (original == null) store.delete()
+            else {
+                val output = store.startWrite()
+                try { output.write(original); store.finishWrite(output) }
+                catch (failure: Exception) { store.failWrite(output); throw failure }
+            }
+        }
+    }
+
+    private fun personalTransportState(test: Instrumentation, activity: MainActivity): List<Any> =
+        B34CompanionFixture.onUi(test) {
+            val personal = checkNotNull(activity.companionFixture)
+            listOf(personal.authorizations, personal.captureRequests.toList(), personal.prompts.toList(),
+                personal.messages.mapValues { it.value.toString() }, personal.uploads.mapValues { it.value.toString() })
+        }
 
     private fun privatePid(context: Context): Int? =
         context.getSystemService(ActivityManager::class.java).runningAppProcesses?.singleOrNull {

@@ -15,6 +15,9 @@ import org.lemma.browser.shell.PrivateCompanionTab
 
 class B51PrivateThreadTest {
     @Test fun privateEventsOnlyEnterTheLiveThread() {
+        // This unit case covers lease admission and erasure. The actual Personal
+        // transport and saved-answer boundary is observed through production UI
+        // and Binder routing by B51PrivateCleanupFixture's page/selection case.
         val personal = CompanionThread()
         val tab = PrivateCompanionTab("tab-1", 1)
         val lease = PrivateCompanionLease(42, tab)

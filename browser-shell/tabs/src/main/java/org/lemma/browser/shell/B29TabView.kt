@@ -57,6 +57,7 @@ import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.shell.profiles.OpenSource
 import org.lemma.browser.shell.profiles.PersonalProfileRecords
 import org.lemma.browser.shell.profiles.PrivateContexts
+import org.lemma.browser.shell.profiles.PrivateProfileRefs
 import org.lemma.browser.shell.profiles.ProfileLinkActions
 import org.lemma.browser.shell.profiles.ProfileLinkTarget
 import org.lemma.browser.shell.profiles.ProfileOpenRequest
@@ -187,7 +188,6 @@ class ManualTabView private constructor(
     private val privateContexts = PrivateContexts { profiles.clearPrivateRoot(activity, it) }
     private val tabProfiles = mutableMapOf<String, TabProfile>()
     private val personalProfileRecords = if (privateMode) null else PersonalProfileRecords(activity)
-    private var nextPrivateProfileRef = 2L
 
     private fun profileForTab(id: String): TabProfile = tabProfiles.getOrPut(id) {
         personalProfileRecords?.read(id) ?: newProfile().also { personalProfileRecords?.write(id, it) }
@@ -195,9 +195,7 @@ class ManualTabView private constructor(
 
     private fun newProfile(opener: TabProfile? = null, incoming: TabTransferOrigin? = null): TabProfile {
         val ref = if (incoming?.switching == true) incoming.ref else
-            personalProfileRecords?.allocateRef() ?: "tab-${nextPrivateProfileRef}".also {
-                nextPrivateProfileRef += 2
-            }
+            personalProfileRecords?.allocateRef() ?: PrivateProfileRefs.process.allocateRef()
         val kind = if (privateMode) TabProfileKind.PRIVATE else TabProfileKind.PERSONAL
         return TabProfile(ref, kind, if (incoming?.switching == true) incoming.version else 1,
             if (incoming?.switching == true) incoming.openerRef else incoming?.ref ?: opener?.ref,
@@ -2752,15 +2750,17 @@ class ManualTabView private constructor(
 
     private fun openPopup(opener: Page, openerVersion: Int, location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? {
         if (closed || privateLocked || switcherOpen || !activity.hasWindowFocus()) return null
+        val profilesEnabled = chromePreferences.profileRoutingEnabled()
+        if (!profilesEnabled && attached !== opener) return null
         if (opener.released || opener.switchingProfile) {
-            showNotice(R.string.b49_popup_blocked)
+            if (profilesEnabled) showNotice(R.string.b49_popup_blocked)
             return null
         }
         val live = (pages.values.filter { it.tabId in tabs.snapshot.tabs.map(ManualTab::id) } + popups)
             .filterNot { it.released }.map { it.profile }
         val decision = ProfileRules.resolve(ProfileOpenRequest(OpenSource.POPUP, opener.profile.ref, openerVersion), live)
         if (decision !is ProfileResolution.Open || opener.navigation.atNativeHome || opener.failure != null) {
-            showNotice(R.string.b49_popup_blocked)
+            if (profilesEnabled) showNotice(R.string.b49_popup_blocked)
             return null
         }
         if (location.isNotEmpty() && location != BLANK && webAddress(location) == null) return null
@@ -2853,7 +2853,7 @@ class ManualTabView private constructor(
             toolbar.place(effectiveAddressPosition(), chromePreferences.toolbarShortcut, wide, tabStrip,
                 v12 = chromePreferences.v12Look)
         }
-        val opener = page?.takeIf { it.tabId == null && it.showPopupOrigin }?.profile?.openerRef
+        val opener = page?.takeIf { profilesEnabled && it.tabId == null && it.showPopupOrigin }?.profile?.openerRef
         popupOrigin.visibility = if (opener != null && fullscreenPage == null && !pictureInPicture) VISIBLE else GONE
         if (opener != null && page != null) {
             val number = opener.removePrefix("tab-")
