@@ -885,8 +885,11 @@ class GeckoDriveBrowser(
                 is DriveStep.PointDrag -> "drag"
                 else -> "scroll"
             }
-            val options = JSONObject().put("kind", kind).put("fx", points[0].x / width).put("fy", points[0].y / height)
-            if (step is DriveStep.PointDrag) options.put("toFx", points[1].x / width).put("toFy", points[1].y / height)
+            val options = JSONObject().put("kind", kind)
+                .put("fx", points[0].x.toDouble() / width).put("fy", points[0].y.toDouble() / height)
+            if (step is DriveStep.PointDrag) {
+                options.put("toFx", points[1].x.toDouble() / width).put("toFy", points[1].y.toDouble() / height)
+            }
             source.mapper.input("point-prepare", options).thenApply<PreparedBrowserStep?> { reply ->
                 val data = reply.optJSONObject("data")
                 if (!current() || data == null) return@thenApply null

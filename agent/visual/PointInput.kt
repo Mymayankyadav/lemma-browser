@@ -3,15 +3,20 @@ package org.lemma.browser.agent.visual
 
 import org.lemma.browser.agent.ScreenPoint
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.pow
 
 /** Geometry only. Native delivery must use the existing guarded input fence. */
 internal object PointInput {
     data class ViewPoint(val x: Float, val y: Float)
 
+    /** Gecko's Android HandleMotionEvent floors each surface coordinate to a
+     * ScreenIntPoint. Resolve and classify that same pixel before arming input.
+     * A fractional coordinate can select a different row across a nested list seam.
+     */
     fun map(point: ScreenPoint, scale: Float): ViewPoint {
         require(scale.isFinite() && scale > 0f && scale <= 1f)
-        return ViewPoint(point.x / scale, point.y / scale)
+        return ViewPoint(floor(point.x / scale), floor(point.y / scale))
     }
 
     /** Only DOWN has to be inside the image. A captured scroll can continue past
