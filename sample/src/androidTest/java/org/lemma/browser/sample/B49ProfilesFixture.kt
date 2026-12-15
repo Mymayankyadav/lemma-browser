@@ -16,6 +16,7 @@ import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import org.lemma.browser.shell.R
 import java.io.File
@@ -414,6 +415,9 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
     }
 
     internal class RootPage : AutoCloseable {
+        // Personal cookies span ports on 127.0.0.1. Keep one key for this server and
+        // all its tabs, independent of any other fixture's signed-in Personal page.
+        private val storageKey = "b49root-" + UUID.randomUUID()
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val address = "http://127.0.0.1:" + listener.localPort
         private val worker = thread(name = "B49 root fixture", isDaemon = true) {
@@ -427,12 +431,12 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                         val script = if (path == "/popup") """
                             label.textContent = 'B49 popup loaded';
                         """ else if (path == "/seed") """
-                            document.cookie = 'b49root=seed; path=/';
-                            localStorage.setItem('b49root', 'seed');
+                            document.cookie = '$storageKey=seed; path=/';
+                            localStorage.setItem('$storageKey', 'seed');
                             label.textContent = 'B49 seeded';
                         """ else """
-                            const cookie = document.cookie.split('; ').includes('b49root=seed') ? 'yes' : 'no';
-                            const storage = localStorage.getItem('b49root') === 'seed' ? 'yes' : 'no';
+                            const cookie = document.cookie.split('; ').includes('$storageKey=seed') ? 'yes' : 'no';
+                            const storage = localStorage.getItem('$storageKey') === 'seed' ? 'yes' : 'no';
                             label.textContent = 'B49 cookie=' + cookie + ' storage=' + storage;
                         """
                         val body = """
