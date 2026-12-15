@@ -15,8 +15,6 @@ import android.os.Parcel
 import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
-import org.lemma.browser.shell.profiles.readTabOrigin
-import org.lemma.browser.shell.profiles.writeTabOrigin
 import org.lemma.browser.shell.webAddress
 import java.util.WeakHashMap
 

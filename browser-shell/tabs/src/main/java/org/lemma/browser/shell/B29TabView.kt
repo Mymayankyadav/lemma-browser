@@ -2735,9 +2735,9 @@ class ManualTabView private constructor(
         override fun hasPendingWork(): Boolean {
             // The isolated content actor reports only that a trusted edit happened, not
             // the field/value. A clean loaded document must switch without an extra dialog.
-            val decisionPending = !privateMode && tabId?.let { id ->
-                (parent as? CompanionBrowser)?.hasPendingDecision(id)
-            } == true
+            val companion = (parent as? CompanionBrowser).takeUnless { privateMode }
+            val decisionPending = if (companion != null && tabId != null)
+                companion.hasPendingDecision(tabId) != false else false
             return beforeUnloadPending || formEdited || decisionPending
         }
 

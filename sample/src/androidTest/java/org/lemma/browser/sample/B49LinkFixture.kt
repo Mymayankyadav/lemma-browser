@@ -20,6 +20,9 @@ import junit.framework.Assert.assertTrue
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.profiles.PersonalHandoff
+import org.lemma.browser.shell.profiles.TabTransferOrigin
+import org.lemma.browser.shell.profiles.TabProfile
+import org.lemma.browser.shell.profiles.TabProfileKind
 
 /** Real cross-process menu overrides and the production one-use Binder protocol. */
 @Suppress("DEPRECATION")
@@ -49,6 +52,48 @@ class B49LinkFixture : GuardedBrowserFixtureTest() {
                 }
             }
         }
+    }
+
+    fun testNativeHandoffsCarryChildLineageAndIncrementedSwitchVersion() {
+        val opener = TabProfile("tab-17", TabProfileKind.PERSONAL, 7, null, null, "personal")
+        val child = TabTransferOrigin.child(opener)
+        val switched = TabTransferOrigin.switch(opener)
+        val capabilityType = Class.forName("org.lemma.browser.shell.profiles.PersonalHandoff\$UrlCapability")
+        val constructor = capabilityType.getDeclaredConstructor(String::class.java, Function1::class.java)
+            .apply { isAccessible = true }
+        val originField = capabilityType.getDeclaredField("origin").apply { isAccessible = true }
+        fun nativeRequest(origin: TabTransferOrigin): PersonalHandoff.ReceivedPersonalOpen {
+            val endpoint = constructor.newInstance("https://example.invalid/fixture", null) as IBinder
+            originField.set(endpoint, origin)
+            val intent = Intent(PersonalHandoff.ACTION).putExtras(Bundle().apply {
+                putBinder("org.lemma.browser.personalHandoff", endpoint)
+            })
+            return checkNotNull(PersonalHandoff.receiveRequest(intent)).also {
+                assertNull("Native Binder is one-use", PersonalHandoff.receiveRequest(intent))
+            }
+        }
+        val link = checkNotNull(nativeRequest(child).origin)
+        assertEquals("tab-17", link.ref)
+        assertEquals(7, link.version)
+        assertEquals(false, link.switching)
+        val replacement = checkNotNull(nativeRequest(switched).origin)
+        assertEquals("tab-17", replacement.ref)
+        assertEquals(8, replacement.version)
+        assertEquals(true, replacement.switching)
+
+        // The other destination uses the same native record format and one-use Binder.
+        val privateTransfer = Class.forName("org.lemma.browser.shell.PrivateTabTransfer")
+        val privateConstructor = privateTransfer.declaredConstructors.single { it.parameterTypes.size == 3 }
+            .apply { isAccessible = true }
+        val endpoint = privateConstructor.newInstance(listOf("https://example.invalid/fixture"), null, child) as IBinder
+        val companion = privateTransfer.getDeclaredField("Companion").get(null)
+        val read = companion.javaClass.declaredMethods.single { it.name.startsWith("receiveWithOrigin") }
+            .apply { isAccessible = true }
+        val pair = read.invoke(companion, endpoint) as Pair<*, *>
+        assertEquals(listOf("https://example.invalid/fixture"), pair.first)
+        assertEquals(child, pair.second)
+        val replay = read.invoke(companion, endpoint) as Pair<*, *>
+        assertEquals(emptyList<String>(), replay.first)
     }
 
     fun testPersonalHandoffBinderRefusesReplayAndExpiredRead() {
