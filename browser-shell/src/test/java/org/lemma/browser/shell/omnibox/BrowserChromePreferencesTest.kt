@@ -31,6 +31,20 @@ class BrowserChromePreferencesTest {
         assertTrue(BrowserChromePreferences(store).privateByDefault)
     }
 
+    @Test fun profileRoutingRequiresBothTheHostOptInAndAndroid10OrLater() {
+        val store = fakePreferences(mutableMapOf())
+        val preferences = BrowserChromePreferences(store)
+        for (api in listOf(26, 27, 28, 29, 35)) assertFalse(preferences.profileRoutingEnabled(api))
+        preferences.privateByDefault = true
+        for (api in 26..28) assertFalse(preferences.profileRoutingEnabled(api))
+        assertTrue(preferences.profileRoutingEnabled(29))
+        assertTrue(preferences.profileRoutingEnabled(35))
+        assertFalse(BrowserChromePreferences(store, launchPrivateByDefault = false).profileRoutingEnabled(35))
+        val optedInLaunch = BrowserChromePreferences(store, launchPrivateByDefault = true)
+        assertFalse(optedInLaunch.profileRoutingEnabled(28))
+        assertTrue(optedInLaunch.profileRoutingEnabled(29))
+    }
+
     @Test fun defaultsAndPersistedValuesAreTheSettingsContract() {
         val values = mutableMapOf<String, Any?>()
         val store = fakePreferences(values)
