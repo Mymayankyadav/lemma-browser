@@ -1365,11 +1365,13 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             var options = new org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity);
             boolean oldLook = options.getV12Look();
             options.setV12Look(true);
+            enableSwitcherViewIds();
             try (AutoCloseable cleanup = () -> closePrivateFixtureTabs(activity)) {
                 getInstrumentation().runOnMainSync(() ->
                         org.lemma.browser.shell.PrivateTabsActivity.Companion.openSwitcher(activity, CATALOGUE));
-                clickActiveSwitcherView("tab_switcher_add", 0);
-                assertPrivateNativeHome(activity);
+                awaitPrivateSwitcher();
+                clickActiveSwitcherView("b46_private_new_tab_tile", 0);
+                assertPrivateNativeHome(activity, true);
                 assertTrue("Search privately is not clickable",
                         actOnBrowserWindowView(org.lemma.browser.shell.R.id.new_tab_search, 15_000,
                                 node -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK)));
@@ -1392,11 +1394,16 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     private void assertPrivateNativeHome(MainActivity activity) {
+        assertPrivateNativeHome(activity, false);
+    }
+
+    private void assertPrivateNativeHome(MainActivity activity, boolean v12) {
         assertTrue("A new Private tab did not focus the address overlay",
                 actOnBrowserWindowView(org.lemma.browser.shell.R.id.omnibox_close, 15_000,
                         node -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK)));
         assertTrue("A new Private tab did not retain the Private home explanation",
-                tabControl(activity.getString(org.lemma.browser.shell.R.string.new_tab_private_title), false, 15_000));
+                tabControl(activity.getString(v12 ? org.lemma.browser.shell.R.string.b46_private_home_history
+                        : org.lemma.browser.shell.R.string.new_tab_private_title), false, 15_000));
         var keyguard = activity.getSystemService(android.app.KeyguardManager.class);
         boolean canLock = keyguard != null && keyguard.isDeviceSecure();
         assertTrue("The Private home omitted its labelled lock preference",
