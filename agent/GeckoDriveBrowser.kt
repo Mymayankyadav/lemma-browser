@@ -23,6 +23,7 @@ import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabIdentity
 import org.lemma.browser.agent.tabs.DriveTabProfile
 import org.lemma.browser.agent.tabs.PersonalDriveTabs
+import org.lemma.browser.agent.tabs.PersonalReadGate
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.agent.visual.DriveScreenshot
 import org.lemma.browser.agent.visual.DriveScreenshots
@@ -366,6 +367,12 @@ class GeckoDriveBrowser(
     fun allowPersonalReadAfterScreenLock(binding: DriveTabBinding, origin: Origin, verified: Boolean): Boolean =
         personalAccess?.allowAfterScreenLock(binding, origin, verified) == true
 
+    /** The classified seat wraps the whole policy, including its early review and provider branches. */
+    fun protectTaskPolicy(policy: DrivePolicy, readNeeded: (DriveTabBinding, Origin) -> Unit): DrivePolicy {
+        check(requiresTabBinding)
+        return PersonalReadGate(::taskTabBinding, ::personalReadAllowed, readNeeded).protect(policy)
+    }
+
     /** Native owner control; the step wire cannot call this. Cancel before rebinding or creating a page. */
     fun switchOwnerProfile(ref: String, target: DriveTabProfile): Boolean {
         val registry = taskTabs ?: return false
@@ -409,6 +416,24 @@ class GeckoDriveBrowser(
         if (uri != null && (!uri.isWebUri() || !allowsUri(uri))) return false
         val tab = createTab("t${tabSequence + 1}", false)
         uri?.let { tab.session.loadUri(it.toASCIIString()) }
+        return true
+    }
+
+    /** Owner override opens a new regular session. Only the eligible URL crosses profiles. */
+    fun openOwnerPersonalTab(source: DriveTabBinding): Boolean {
+        val registry = taskTabs ?: return false
+        if (closed || handoffPersonal == null || tabs.size >= StepRunner.MAX_TABS ||
+            mode != DriveMode.YOU_ARE_DRIVING && mode != DriveMode.YOUR_TURN) return false
+        val parent = tabs[source.tabRef] ?: return false
+        val uri = parent.uri ?: return false
+        if (parent.loading || !parent.loaded || !uri.isWebUri() || !allowsUri(uri)) return false
+        val ref = "t${tabSequence + 1}"
+        val identity = registry.openOwnerPersonal(ref, source) ?: return false
+        tabSequence++
+        val tab = attachTab(ref, false, parent, identity, nativePopup = false)
+        tabs[ref] = tab
+        select(tab)
+        tab.session.loadUri(uri.toASCIIString())
         return true
     }
 
@@ -766,6 +791,7 @@ class GeckoDriveBrowser(
         val source = when (step) {
             is DriveStep.CloseTab -> tabs[step.tabId]
             is DriveStep.SwitchTab -> tabs[step.tabId]
+            is DriveStep.OpenTab -> if (requiresTabBinding && step.openerRef != null) tabs[step.openerRef] else initial
             else -> initial
         } ?: return done(null)
         if (!canExpose(source)) return done(null)
@@ -797,6 +823,7 @@ class GeckoDriveBrowser(
             else -> null
         }
         val tabId = if (step is DriveStep.OpenTab) "t${tabSequence + 1}" else source.id
+        val openSource = if (step is DriveStep.OpenTab) taskTabBinding(source.id) else null
         val revision = source.navigation
         if (target == null) {
             val origins = JSONObject().put("destination", destination?.driveOrigin())
@@ -804,9 +831,15 @@ class GeckoDriveBrowser(
                 if (source.navigation != revision || source.uri != page || initial.id != activeId ||
                     (requiresTabBinding && seatEpoch != initialEpoch)) return@handle null
                 val proof = reply?.optJSONObject("data")
-                val context = StepContext(step, tabId, page, destination,
-                    displaySourceOrigin = page.screenedDriveOrigin(proof?.optBoolean("source") == true),
-                    displayDestinationOrigin = destination?.screenedDriveOrigin(proof?.optBoolean("destination") == true))
+                val showSource = proof?.optBoolean("source") == true
+                val showDestination = proof?.optBoolean("destination") == true
+                val context = if (step is DriveStep.OpenTab) {
+                    if (requiresTabBinding && (openSource == null || taskTabBinding(source.id) != openSource ||
+                            tabs[source.id] !== source)) return@handle null
+                    step.prepareOpenContext(tabId, page, openSource, showSource, showDestination)
+                } else StepContext(step, tabId, page, destination,
+                    displaySourceOrigin = page.screenedDriveOrigin(showSource),
+                    displayDestinationOrigin = destination?.screenedDriveOrigin(showDestination))
                 Prepared(context, source, initial.id, revision)
             }
         }
@@ -1058,6 +1091,20 @@ class GeckoDriveBrowser(
     override fun settle(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<StepSettlement> {
         val prepared = step as? Prepared ?: return done(StepSettlement())
         val result = CompletableFuture<StepSettlement>()
+        // An opened child can share cookies but never inherits its opener's read grant.
+        // Even settlement samples read the DOM, title and URL. Check before sampling and on delivery.
+        val selected = currentTabBinding()
+        fun maySample(): Boolean {
+            if (!requiresTabBinding) return true
+            if (selected == null || selected != currentTabBinding() || selected.tabRef != activeId) return false
+            if (selected.profile == DriveTabProfile.PRIVATE) return true
+            val site = currentPersonalSite() ?: return false
+            return personalReadAllowed(selected, site)
+        }
+        fun finishWithoutSampling() {
+            runCatching { prepared.source.mapper.settle("stop") }
+            result.complete(StepSettlement())
+        }
         val tracker = PageSettle(SystemClock.uptimeMillis())
         var startedEpoch = -1L
         var startedTab: Tab? = null
@@ -1072,8 +1119,8 @@ class GeckoDriveBrowser(
             result.complete(StepSettlement(StepChanges(urlChanged, titleChanged, contentChanged), settled))
         }
         fun sampleLoop() {
-            if (closed || !stillAuthorized()) {
-                result.complete(StepSettlement())
+            if (closed || !stillAuthorized() || !maySample()) {
+                finishWithoutSampling()
                 return
             }
             val tab = tabs[activeId]
@@ -1089,8 +1136,9 @@ class GeckoDriveBrowser(
             val operation = if (startedTab === tab && startedEpoch == epoch) "sample" else "start"
             tab.mapper.settle(operation).whenComplete { data, _ ->
                 scheduler.dispatch {
-                    if (closed || !stillAuthorized()) {
-                        result.complete(StepSettlement())
+                    if (closed || !stillAuthorized() || !maySample()) {
+                        if (tab !== prepared.source) runCatching { tab.mapper.settle("stop") }
+                        finishWithoutSampling()
                         return@dispatch
                     }
                     if (operation == "start" && data != null && tab.mapper.documentEpoch == epoch) {
@@ -1223,16 +1271,19 @@ class GeckoDriveBrowser(
                 if (tabs.size >= StepRunner.MAX_TABS || context.tabId != "t${tabSequence + 1}") return done(false)
                 if (requiresTabBinding && !validOpen(action)) return done(false)
                 val parent = if (requiresTabBinding) action.openerRef?.let(tabs::get) else null
-                val newTab = createTab(context.tabId, true, parent, nativePopup = false, intentional = true)
+                // Selecting bumps the opener's version. Keep it live for every policy poll during load.
+                val newTab = createTab(context.tabId, true, parent, nativePopup = false, deferSelection = requiresTabBinding)
                 val pending = Opening(newTab, tab)
                 opening = pending
-                load(newTab, stillAuthorized) { newTab.session.loadUri(action.uri.toASCIIString()) }
-                    .whenComplete { applied, _ ->
-                        if (opening === pending) {
-                            opening = null
-                            if (applied != true) discardOpening(pending)
-                        }
+                load(newTab, { opening === pending && tabs[newTab.id] === newTab && stillAuthorized() }) {
+                    newTab.session.loadUri(action.uri.toASCIIString())
+                }.whenComplete { applied, _ ->
+                    if (opening === pending) {
+                        opening = null
+                        if (applied != true) discardOpening(pending)
+                        else if (requiresTabBinding) select(newTab, intentional = true)
                     }
+                }
             }
             is DriveStep.SwitchTab -> {
                 select(tab, intentional = true)
@@ -1828,7 +1879,7 @@ class GeckoDriveBrowser(
     }
 
     private fun createTab(id: String, chat: Boolean, opener: Tab? = null, nativePopup: Boolean = opener != null,
-                          intentional: Boolean = false): Tab {
+                          deferSelection: Boolean = false): Tab {
         check(Looper.myLooper() == Looper.getMainLooper() && !closed && tabs.size < StepRunner.MAX_TABS)
         check(id == "t${++tabSequence}")
         val registry = taskTabs
@@ -1839,7 +1890,7 @@ class GeckoDriveBrowser(
         }
         val tab = attachTab(id, chat, opener, identity, nativePopup)
         tabs[id] = tab
-        select(tab, intentional)
+        if (!deferSelection) select(tab)
         return tab
     }
 

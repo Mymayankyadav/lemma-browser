@@ -26,10 +26,21 @@ internal class DriveTabs(private val newContext: () -> String = { "lemma-drive-$
     fun identity(ref: String): DriveTabIdentity? = live[ref]
     fun contexts(): Set<String> = physical.values.filterTo(mutableSetOf()) { it != DriveTabRules.PERSONAL_CONTEXT }
     fun binding(): DriveTabBinding? = selected?.let(live::get)?.binding
-    fun open(ref: String, source: DriveOpenSource, opener: String?, version: Long?): DriveTabIdentity? {
+    fun open(ref: String, source: DriveOpenSource, opener: String?, version: Long?): DriveTabIdentity? =
+        register(ref, source, opener, version, null)
+
+    /** Only a native long press can request this distinct, signed-in tab. */
+    fun openOwnerPersonal(ref: String, origin: DriveTabBinding): DriveTabIdentity? {
+        if (origin.profile != DriveTabProfile.PRIVATE || identity(origin.tabRef)?.binding != origin) return null
+        return register(ref, null, origin.tabRef, origin.tabVersion, DriveTabProfile.PERSONAL)
+    }
+
+    private fun register(ref: String, source: DriveOpenSource?, opener: String?, version: Long?,
+                         overrideProfile: DriveTabProfile?): DriveTabIdentity? {
         if (ref in live || ref in physical) return null
         val fresh = if (source == DriveOpenSource.STANDALONE) newContext() else ""
-        val resolved = DriveTabRules.resolve(source, opener, version, live.values, fresh) as? DriveTabRules.Resolution.Open
+        val resolved = DriveTabRules.resolve(source, opener, version, live.values, fresh, overrideProfile)
+            as? DriveTabRules.Resolution.Open
             ?: return null
         val context = resolved.context
         if (source == DriveOpenSource.STANDALONE && context in physical.values) return null

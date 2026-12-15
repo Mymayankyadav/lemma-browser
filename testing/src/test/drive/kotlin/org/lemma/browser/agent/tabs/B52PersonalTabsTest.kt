@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.tabs
 
+import org.lemma.browser.agent.BoundDriveStep
+import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.prepareOpenContext
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.agent.classify.ClassifiedDrivePolicy
@@ -19,11 +26,13 @@ import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
 import java.net.URI
+import java.util.concurrent.CompletableFuture
 
 /** B52: profile selection is a trusted owner operation, never a Drive step or an inherited grant. */
 object B52PersonalTabsTest {
     @JvmStatic fun main(args: Array<String>) {
         ownerSwitchAndInheritance()
+        preparedOpensReachBothTaskPolicies()
         siteGrantExpiresWithVersionAndClock()
         policyRequiresLiveGrant()
         guardedSeatRequiresLiveGrantBeforeClassification()
@@ -41,7 +50,13 @@ object B52PersonalTabsTest {
         // A site link cannot request a profile: its opener decides the profile and context.
         val privateChild = checkNotNull(tabs.open("t2", DriveOpenSource.LINK, "t1", before.tabVersion))
         check(privateChild.binding.profile == DriveTabProfile.PRIVATE && privateChild.contextId == root.contextId)
+        val ownerChild = checkNotNull(tabs.openOwnerPersonal("owner", before))
+        check(ownerChild.binding.profile == DriveTabProfile.PERSONAL && ownerChild.openerVersion == before.tabVersion)
+        check(ownerChild.contextId == DriveTabRules.PERSONAL_CONTEXT && ownerChild.openerRef == "t1")
+        check(tabs.binding() == before && tabs.identity("t1")?.contextId == root.contextId)
+        check(tabs.openOwnerPersonal("duplicate", ownerChild.binding) == null)
         val switched = checkNotNull(tabs.switchOwner("t1", DriveTabProfile.PERSONAL))
+        check(tabs.openOwnerPersonal("staleOwner", before) == null)
         check(switched.before.binding == before)
         check(switched.after.binding.profile == DriveTabProfile.PERSONAL)
         check(switched.after.binding.tabVersion > before.tabVersion)
@@ -61,6 +76,88 @@ object B52PersonalTabsTest {
         val back = checkNotNull(tabs.switchOwner("t1", DriveTabProfile.PRIVATE))
         check(back.after.binding.profile == DriveTabProfile.PRIVATE && back.after.contextId != root.contextId)
         check(back.after.binding.tabVersion > switched.after.binding.tabVersion)
+    }
+
+    /** Use the same preparation as GeckoDriveBrowser, including its not-yet-created child ref. */
+    private fun preparedOpensReachBothTaskPolicies() {
+        val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
+            .bufferedReader().use { RuleDefaults.parse(it.readText() + "  https://shop.test: general\n") }
+        val site = checkNotNull(Origin.parse("https://shop.test"))
+        val page = URI("https://shop.test/application")
+        fun rules(origin: Origin, action: ActionClass) = if (origin == site) DriveRuleInputs(
+            RuleRequest("owner", "fixture", "drive", defaults.revision, origin, action, Preset.STANDARD),
+            approvedInSetup = true,
+        ) else null
+        for (classified in listOf(false, true)) {
+            val tabs = DriveTabs()
+            checkNotNull(tabs.open("t1", DriveOpenSource.STANDALONE, null, null))
+            check(tabs.select("t1"))
+            val grants = PersonalDriveTabs(tabs) { 0L }
+            fun lookup(ref: String) = tabs.identity(ref)?.binding
+            val engine = RuleEngine(defaults)
+            val policy = if (classified) PersonalReadGate(::lookup, grants::permitsRead) { _, _ -> }
+                .protect(ClassifiedDrivePolicy(DriveClassifier(), engine, ::rules))
+            else DriveRulePolicy(engine, ::rules) { ActionClass.READ }
+                .withPersonalReadGate(::lookup, grants::permitsRead)
+            var child = "t2"
+            var dispatched = 0
+            val browser = object : DriveBrowser {
+                override val requiresTabBinding = true
+                override fun currentTabBinding() = tabs.binding()
+                override fun isAvailable() = true
+                override fun tabs() = emptyList<org.lemma.browser.agent.DriveTab>()
+                override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
+                    check(step is DriveStep.OpenTab && lookup(child) == null)
+                    val source = lookup(step.openerRef ?: checkNotNull(tabs.selected))
+                    return CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                        override val context = step.prepareOpenContext(child, page, source, true, true)
+                    })
+                }
+                override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                    val open = step.context.step as DriveStep.OpenTab
+                    check(stillAuthorized() && step.context.tabId == child)
+                    checkNotNull(tabs.open(child, open.sourceKind, open.openerRef, open.openerVersion))
+                    check(stillAuthorized()) // Gecko polls policy until the child's load completes.
+                    check(tabs.select(child))
+                    dispatched++
+                    return CompletableFuture.completedFuture(true)
+                }
+                override fun cancelInput() = Unit
+            }
+            val scheduler = object : DriveScheduler {
+                override fun nowMillis() = 0L
+                override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable {}
+                override fun dispatch(action: () -> Unit) = action()
+            }
+            val runner = StepRunner(browser, policy, { context ->
+                check(context.tabId == child && lookup(child) == null)
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                })
+            }, {}, scheduler, {}, {})
+            check(runner.giveBack())
+            fun open(step: DriveStep.OpenTab) = runner.runBound(listOf(BoundDriveStep(step,
+                checkNotNull(tabs.binding())))).join().single().outcome
+            val standalone = DriveStep.OpenTab(page)
+            check(open(standalone) == StepOutcome.APPLIED)
+            check(tabs.binding()?.profile == DriveTabProfile.PRIVATE && dispatched == 1)
+            child = "t3"
+            val prior = checkNotNull(tabs.binding())
+            val stale = standalone.prepareOpenContext(child, page, prior, true, true)
+            val source = checkNotNull(tabs.switchOwner("t2", DriveTabProfile.PERSONAL)).after.binding
+            check(policy.evaluate(stale) == StepPermission.Block)
+            check(policy.evaluate(stale.copy(openSource = null)) == StepPermission.Block)
+            val link = DriveStep.OpenTab(page, DriveOpenSource.LINK, source.tabRef, source.tabVersion)
+            check(open(link) == StepOutcome.BLOCKED)
+            check(grants.allowAfterScreenLock(source, site, true))
+            check(open(link.copy(openerVersion = prior.tabVersion)) == StepOutcome.BLOCKED)
+            check(open(link.copy(uri = URI("https://other.test/"))) == StepOutcome.BLOCKED)
+            check(open(link) == StepOutcome.APPLIED)
+            val inherited = checkNotNull(tabs.binding())
+            check(inherited.tabRef == child && inherited.profile == DriveTabProfile.PERSONAL && dispatched == 2)
+            check(!grants.permitsRead(inherited, site))
+        }
     }
 
     private fun siteGrantExpiresWithVersionAndClock() {

@@ -404,6 +404,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
         view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
             browser::closeOwnerTab, files, openTaskChat,
             switchMode = browser::switchOwnerProfile, canSwitch = { personalHandoff != null },
+            openPersonal = browser::openOwnerPersonalTab,
             pendingRequest = { runner.hasPendingWork() || browser.hasPendingRequests() })
     }
 

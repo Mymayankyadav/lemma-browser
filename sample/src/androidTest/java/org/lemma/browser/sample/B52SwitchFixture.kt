@@ -34,6 +34,7 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
             gate = { if (hold) { entered.complete(Unit); gate } else CompletableFuture.completedFuture(lease) },
             personalHandoff = { _, session, _ -> session.close() },
         ).use { seat ->
+            seat.useTaskControls()
             seat.start()
             val before = test.onUi { checkNotNull(seat.browser.currentTabBinding()) }
             val map = seat.awaitMap { snapshot -> seat.entries(snapshot).any { it.optString("name") == "Send file" } }
@@ -42,16 +43,16 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
             val pending = test.onUi { seat.runner.runBound(listOf(BoundDriveStep(click, before))) }
             entered.get(10, TimeUnit.SECONDS)
             check(!pending.isDone)
+            seat.tapPrivateMode()
             test.onUi {
-                seat.showModeSwitch()
                 check(seat.modeLabels().contains("Cancel the pending upload request."))
                 seat.chooseMode("Stay")
                 check(seat.browser.currentTabBinding() == before)
                 check(seat.runner.state.mode == DriveMode.DRIVING)
             }
             check(!pending.isDone && cancelled == 0 && guardReleased == 0 && site.uploads.get() == 0)
+            seat.tapPrivateMode()
             test.onUi {
-                seat.showModeSwitch()
                 seat.chooseMode("Switch")
                 check(seat.browser.currentTabBinding()?.profile == DriveTabProfile.PERSONAL)
                 check(seat.browser.currentTabBinding()?.tabVersion != before.tabVersion)
@@ -69,6 +70,23 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
                 check(stale.code == "stale_tab" && stale.outcome == StepOutcome.BLOCKED)
             }
         }
+        }
+    }
+
+    fun testModeButtonRequiresPersonalHandoff() {
+        val test = instrumentation
+        UploadSite().use { site ->
+            B48HardSitesFixture.Seat(getActivity(), test, site.uri, setOf(site.uri.port), taskTabs = true).use { seat ->
+                seat.useTaskControls()
+                seat.start()
+                seat.checkModeUnavailable()
+                test.onUi {
+                    val source = checkNotNull(seat.browser.currentTabBinding())
+                    seat.runner.pause(PauseReason.TAKE_OVER)
+                    check(!seat.browser.openOwnerPersonalTab(source))
+                    check(seat.browser.currentTabBinding() == source && seat.browser.tabs().size == 1)
+                }
+            }
         }
     }
 

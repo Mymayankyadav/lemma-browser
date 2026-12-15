@@ -3,9 +3,12 @@ package org.lemma.browser.sample
 
 import android.app.Instrumentation
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.ViewGroup
+import android.widget.Button
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import org.json.JSONObject
@@ -14,6 +17,7 @@ import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.DriveLifecycle
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GeckoDriveBrowser
@@ -30,6 +34,8 @@ import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.classify.ProviderOrigins
 import org.lemma.browser.agent.visual.DriveScreenshot
+import org.lemma.browser.approvals.BrowserSurfaceOptions
+import org.lemma.browser.approvals.BrowserSurfaceTheme
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.core.DriveRuntimeFixture
@@ -82,7 +88,7 @@ internal object B48HardSitesFixture {
                 browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, ::allows,
                     { false }, taskTabs, onTabSession, personalHandoff)
                 if (taskTabs) browser.enableTaskTabs()
-                runner = StepRunner(browser, { context ->
+                val fixturePolicy = DrivePolicy { context ->
                     // The seat's own site rules are not under test here. What is: a payment, sign-in or
                     // human-check frame is the Owner's, and so is anything private.
                     val frame = context.frameOrigin ?: context.target?.frameOrigin
@@ -96,7 +102,9 @@ internal object B48HardSitesFixture {
                             StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
                         else -> StepPermission.Allow
                     }
-                }, {
+                }
+                val policy = if (taskTabs) browser.protectTaskPolicy(fixturePolicy) { _, _ -> } else fixturePolicy
+                runner = StepRunner(browser, policy, {
                     gate?.invoke() ?: CompletableFuture.completedFuture(object : GuardLease {
                         override fun finish() = CompletableFuture.completedFuture(true)
                         override fun cancel() = Unit
@@ -112,6 +120,7 @@ internal object B48HardSitesFixture {
                 if (taskTabs) chrome.setTaskGroup(browser::tabs, browser::selectOwnerTab,
                     browser::openOwnerPrivateTab, browser::closeOwnerTab, { emptyList() }, {},
                     switchMode = browser::switchOwnerProfile, canSwitch = { personalHandoff != null },
+                    openPersonal = browser::openOwnerPersonalTab,
                     pendingRequest = { runner.hasPendingWork() || browser.hasPendingRequests() })
                 // The app draws edge to edge on Android 15. Anything tapped must sit inside the system bars,
                 // or a real tap can land on a system window.
@@ -137,10 +146,39 @@ internal object B48HardSitesFixture {
         private fun allows(uri: URI) = uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port in allowedPorts &&
             uri.rawUserInfo == null
 
-        /** B52: interact with the actual DriveChrome sheet, not a standalone test copy. */
-        fun showModeSwitch() {
-            chrome.showTaskProfileSwitch(checkNotNull(browser.currentTabBinding()).tabRef)
+        fun useTaskControls() = test.onUi {
+            chrome.setBrowserSurfaceOptions(BrowserSurfaceOptions(enabled = true, theme = BrowserSurfaceTheme.DAY, v12 = true))
         }
+
+        /** Exercise DriveInputFrame's ACTION_DOWN handling as well as the real mode button. */
+        fun tapPrivateMode() {
+            test.waitForIdleSync()
+            val rect = test.onUi {
+                val button = b50Button(chrome, "Private")
+                Rect().also { check(button.isEnabled && button.isShown && button.getGlobalVisibleRect(it)) }
+            }
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, rect.exactCenterX(), rect.exactCenterY(), 0)
+                try { test.sendPointerSync(event) } finally { event.recycle() }
+            }
+            test.waitForIdleSync()
+        }
+
+        fun checkModeUnavailable() = test.onUi {
+            check(!b50Button(chrome, "Private").isEnabled)
+        }
+
+        fun openGroupRowInPersonal(number: String) {
+            check(b50Button(chrome, "Drive tabs").performClick())
+            val row = b50Views(chrome).filterIsInstance<Button>().single { it.text.startsWith("Private $number ·") }
+            check(row.isShown && row.performLongClick())
+            val action = b50Views(chrome).filterIsInstance<Button>().single {
+                it.isShown && it.text == "Open in Personal tab"
+            }
+            check(action.performClick())
+        }
+
         fun modeLabels(): List<String> = b50Labels(chrome)
         fun chooseMode(label: String) { b50Button(chrome, label).performClick() }
 

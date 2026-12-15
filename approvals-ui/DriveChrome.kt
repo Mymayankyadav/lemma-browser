@@ -40,6 +40,7 @@ import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabProfile
 import org.lemma.browser.agent.approval.B48StepSummary
 import org.lemma.browser.agent.approval.isB48Point
@@ -70,6 +71,7 @@ class DriveChrome(
     private val page = FrameLayout(context)
     private val activityInput = DriveInputFrame(context, ownerInput, ::openActivityOnTouch, ::openActivityOnKey)
     private var activityToggle: View? = null
+    private var activityModeButton: Button? = null
     private val band = stack()
     private var bandStop: View? = null
     private val bandInput = DriveInputFrame(context, ownerInput, ::stopOnBandTouch, ::stopOnBandKey)
@@ -90,6 +92,7 @@ class DriveChrome(
         val close: (String) -> Boolean, val files: () -> List<DriveEndFile>, val taskChat: () -> Unit,
         val switchMode: (String, DriveTabProfile) -> Boolean, val canSwitch: () -> Boolean,
         val pendingRequest: () -> Boolean,
+        val openPersonal: ((DriveTabBinding) -> Boolean)?,
     )
     private var taskGroupHost: TaskGroupHost? = null
     private var taskGroupShowing = false
@@ -104,9 +107,10 @@ class DriveChrome(
                      taskChat: () -> Unit = {},
                      switchMode: (String, DriveTabProfile) -> Boolean = { _, _ -> false },
                      canSwitch: () -> Boolean = { false },
-                     pendingRequest: () -> Boolean = { false }) {
+                     pendingRequest: () -> Boolean = { false },
+                     openPersonal: ((DriveTabBinding) -> Boolean)? = null) {
         taskGroupHost = TaskGroupHost(tabs, select, open, close, files, taskChat,
-            switchMode, canSwitch, pendingRequest)
+            switchMode, canSwitch, pendingRequest, openPersonal)
         renderActivity()
     }
 
@@ -141,6 +145,16 @@ class DriveChrome(
                 setTabTray(null)
             }
         }
+        fun openPersonal(ref: String) {
+            val binding = tabs.singleOrNull { it.id == ref }?.identity?.binding ?: return
+            if (!taskGroupShowing || taskGroupEnded || taskGroupHost !== host || !host.canSwitch() ||
+                state.mode == DriveMode.STOPPED || binding.profile != DriveTabProfile.PRIVATE) return
+            takeOver()
+            if (host.openPersonal?.invoke(binding) == true) {
+                taskGroupShowing = false
+                setTabTray(null)
+            }
+        }
         setTabTray(DriveGroupView(context, model, ::inspect, {
             takeOver()
             if (host.open()) { taskGroupShowing = false; setTabTray(null) }
@@ -151,7 +165,8 @@ class DriveChrome(
             takeOver()
             if (host.select(ref)) { taskGroupShowing = false; setTabTray(null); giveBack() }
         }, { taskGroupShowing = false; setTabTray(null); takeOver() }, ::showTaskEnd,
-            if (host.canSwitch()) ::showTaskProfileSwitch else null))
+            if (host.canSwitch()) ::showTaskProfileSwitch else null,
+            if (host.canSwitch() && host.openPersonal != null) ::openPersonal else null))
     }
 
     private fun showTaskEnd() {
@@ -175,8 +190,8 @@ class DriveChrome(
     fun showTaskProfileSwitch(ref: String) {
         val host = taskGroupHost ?: return
         if (!host.canSwitch() || state.mode == DriveMode.STOPPED || personalSheetShowing) return
-        val tab = host.tabs().firstOrNull { it.id == ref } ?: return
-        val from = tab.identity?.binding?.profile ?: return
+        val binding = host.tabs().singleOrNull { it.selected && it.id == ref }?.identity?.binding ?: return
+        val from = binding.profile
         val target = if (from == DriveTabProfile.PRIVATE) DriveTabProfile.PERSONAL else DriveTabProfile.PRIVATE
         if (sheet != null) {
             // Overlay the existing upload approval without resolving it. Stay must restore it.
@@ -188,11 +203,14 @@ class DriveChrome(
             clearSheet() // Stay keeps the pending native request and its grant untouched.
             render()
         }, {
-            takeOver() // Only Switch cancels in-flight work and invalidates B50's binding.
-            if (host.switchMode(ref, target)) {
-                clearSheet()
-                if (taskGroupShowing) refreshTaskGroup()
-            } else clearSheet()
+            if (personalSheetShowing && taskGroupHost === host && host.canSwitch() &&
+                host.tabs().singleOrNull { it.selected }?.identity?.binding == binding) {
+                takeOver() // Only Switch cancels in-flight work and invalidates B50's binding.
+                if (host.tabs().singleOrNull { it.selected }?.identity?.binding == binding &&
+                    host.switchMode(ref, target) && taskGroupShowing) refreshTaskGroup()
+            }
+            clearSheet()
+            render()
         }), "Switch Drive tab profile")
     }
 
@@ -603,6 +621,11 @@ class DriveChrome(
 
     /** Call from the activity's Back handler while a native sheet is displayed. */
     fun dismissSheet(): Boolean {
+        if (personalSheetShowing) {
+            clearSheet()
+            if (state.approval != null) render()
+            return true
+        }
         passkey?.let {
             it.choose(PasskeyChoice.BLOCK)
             return true
@@ -617,10 +640,6 @@ class DriveChrome(
             return true
         }
         if (sessionActionsVisible) {
-            clearSheet()
-            return true
-        }
-        if (personalSheetShowing) {
             clearSheet()
             return true
         }
@@ -1054,22 +1073,31 @@ class DriveChrome(
         activityObservation = if (isAttachedToWindow) activity?.observe(::renderActivity) else null
     }
 
+    private fun taskModeButton(): Button? {
+        val host = taskGroupHost ?: return null
+        val binding = host.tabs().singleOrNull { it.selected }?.identity?.binding ?: return null
+        val text = context.getString(if (binding.profile == DriveTabProfile.PRIVATE)
+            R.string.b50_mode_private else R.string.b50_mode_personal)
+        return button(text, text) {
+            if (taskGroupHost === host && host.canSwitch()) showTaskProfileSwitch(binding.tabRef)
+        }.apply { isEnabled = host.canSwitch() }
+    }
+
     private fun renderActivity() {
         activityInput.removeAllViews()
         activityToggle = null
+        activityModeButton = null
         if (state.mode == DriveMode.STOPPED) activityExpanded = false
         val visible = usesV8Surfaces && sessionEnd > 0 && state.mode != DriveMode.STOPPED && paymentPrompt == null
         activityInput.visibility = if (visible) VISIBLE else GONE
         if (!visible) return
         val steps = if (activityExpanded) localizedActivity() else emptyList()
         val (card, toggle) = createActivityCard(activity?.summary ?: "No activity yet", steps, activityExpanded, ::toggleActivity)
-        taskGroupHost?.tabs?.invoke()?.singleOrNull { it.selected }?.identity?.binding?.profile?.let { profile ->
-            val container = card as? ViewGroup
-            val modeText = context.getString(if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE)
-                R.string.b50_mode_private else R.string.b50_mode_personal)
-            container?.addView(button(modeText, modeText) {}.apply { isEnabled = false })
+        taskModeButton()?.let { mode ->
+            activityModeButton = mode
+            card.addView(mode)
             val groupText = context.getString(R.string.b50_drive_group)
-            container?.addView(button(groupText, groupText, press = ::showTaskGroup))
+            card.addView(button(groupText, groupText, press = ::showTaskGroup))
         }
         card.id = R.id.b40_activity_card
         activityToggle = toggle
@@ -1089,11 +1117,14 @@ class DriveChrome(
     }
 
     private fun openActivityOnTouch(event: MotionEvent): Boolean {
+        // DriveInputFrame normally pauses on ACTION_DOWN. Stay must leave the pending request intact.
+        activityModeButton?.let { if (it.isEnabled && hit(activityInput, it, event)) return it.performClick() }
         val header = activityToggle ?: return false
         return hit(activityInput, header, event) && header.performClick()
     }
 
     private fun openActivityOnKey(event: KeyEvent): Boolean {
+        activityModeButton?.let { if (it.isEnabled && it.hasFocus() && isActivationKey(event)) return it.performClick() }
         val header = activityToggle ?: return false
         return header.hasFocus() && isActivationKey(event) && header.performClick()
     }
@@ -1323,6 +1354,8 @@ class DriveChrome(
         }
         if (usesV8Surfaces) approvalClock = countdownLabel()
         val header = approvalHeader(caption, approvalClock) { if (rev == version) stop() }
+        // The approval modal covers the activity card. Keep the same selected-tab control reachable.
+        if (taskGroupHost?.canSwitch?.invoke() == true) taskModeButton()?.let { header.addView(it) }
         modal(content, "Approve a step", header, surfaceId = R.id.b40_approval_sheet)
         if (first && approval.target?.requestMethod == null) {
             showApproval(approval, version, content)

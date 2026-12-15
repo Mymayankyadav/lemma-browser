@@ -28,7 +28,6 @@ import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.collect.CollectionPage
 import org.lemma.browser.agent.collect.captureCollectionPage
 import org.lemma.browser.agent.media.resolveMediaApp
-import org.lemma.browser.agent.tabs.PersonalReadGate
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.PersonalDriveNotice
 import org.lemma.browser.approvals.DriveSetupRequest
@@ -148,13 +147,11 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     init {
         if (taskTabsEnabled) browser.enableTaskTabs()
-        val taskPolicy = if (taskTabsEnabled) PersonalReadGate(
-            browser::taskTabBinding, browser::personalReadAllowed,
-        ) { binding, site ->
+        val taskPolicy = if (taskTabsEnabled) browser.protectTaskPolicy(policy) { binding, site ->
             PersonalDriveNotice.requestRead(view, browser, scheduler, binding, site, verifyPersonalScreenLock,
                 active = { !closed && runner.state.mode != DriveMode.STOPPED },
                 takeOver = { runner.pause(PauseReason.TAKE_OVER) })
-        }.protect(policy) else policy
+        } else policy
         runner = classifiedRunner(browser, taskPolicy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority)
         if (taskTabsEnabled) configureTaskGroup({ emptyList() }, {})
@@ -317,6 +314,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
         view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
             browser::closeOwnerTab, files, openTaskChat,
             switchMode = browser::switchOwnerProfile, canSwitch = { personalHandoff != null },
+            openPersonal = browser::openOwnerPersonalTab,
             pendingRequest = { runner.stepRunner.hasPendingWork() || browser.hasPendingRequests() })
     }
 

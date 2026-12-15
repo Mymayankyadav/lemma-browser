@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import org.lemma.browser.agent.BoundDriveStep
+import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepSettlement
+import org.lemma.browser.agent.tabs.DriveOpenSource
 import org.lemma.browser.agent.tabs.DriveTabProfile
 import org.lemma.browser.core.DriveRuntimeFixture
 import org.mozilla.geckoview.GeckoSession
@@ -12,6 +17,60 @@ import java.util.concurrent.TimeUnit
 
 /** Real Gecko sessions on one runtime: the Owner's Personal cookie is not a Drive capability. */
 class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
+    fun testPreparedOpenAndOwnerLongPressKeepSourcePage() {
+        val test = instrumentation
+        B49ProfilesFixture.RootPage().use { root ->
+            val address = URI(root.address + "/read")
+            val sessions = mutableMapOf<String, GeckoSession>()
+            B48HardSitesFixture.Seat(getActivity(), test, address, setOf(address.port), taskTabs = true,
+                personalHandoff = { _, session, _ -> session.close() },
+                onTabSession = { ref, session -> sessions[ref] = session },
+            ).use { seat ->
+                seat.useTaskControls()
+                seat.start()
+                fun boundOpen(step: DriveStep.OpenTab) = test.onUi {
+                    val source = checkNotNull(seat.browser.currentTabBinding())
+                    seat.runner.runBound(listOf(BoundDriveStep(step, source)))
+                }.get(30, TimeUnit.SECONDS).single().outcome
+                check(boundOpen(DriveStep.OpenTab(address)) == StepOutcome.APPLIED)
+                val opener = test.onUi { checkNotNull(seat.browser.currentTabBinding()) }
+                check(opener.tabRef == "t2" && opener.profile == DriveTabProfile.PRIVATE)
+                check(boundOpen(DriveStep.OpenTab(address, DriveOpenSource.LINK, opener.tabRef,
+                    opener.tabVersion)) == StepOutcome.APPLIED)
+                val prepared = checkNotNull(test.onUi { seat.browser.prepare(DriveStep.OpenTab(address)) }
+                    .get(10, TimeUnit.SECONDS))
+                test.onUi {
+                    val source = checkNotNull(seat.browser.currentTabBinding())
+                    check(source.tabRef == "t3" && source.profile == DriveTabProfile.PRIVATE)
+                    val original = sessions.getValue(source.tabRef)
+                    seat.openGroupRowInPersonal("3")
+                    val tabs = seat.browser.tabs()
+                    val retained = checkNotNull(tabs.single { it.id == source.tabRef }.identity)
+                    val child = checkNotNull(tabs.single { it.selected }.identity)
+                    check(tabs.size == 4 && child.binding.tabRef != source.tabRef)
+                    check(retained.binding.profile == DriveTabProfile.PRIVATE)
+                    check(original.isOpen && sessions.getValue(source.tabRef) === original)
+                    check(child.binding.profile == DriveTabProfile.PERSONAL && child.openerRef == source.tabRef)
+                    check(child.contextId != retained.contextId)
+                }
+                seat.awaitMap { it.optString("title") == "B49 root" }
+                test.onUi {
+                    // A completed opening can leave an ungranted child selected. Even while the
+                    // runner owns the step, the child must produce no URL, title or content signal.
+                    val settled = seat.browser.settle(prepared) { true }
+                    check(settled.isDone && settled.join() == StepSettlement())
+                    check(seat.runner.giveBack())
+                }
+                check(boundOpen(DriveStep.OpenTab(address)) == StepOutcome.BLOCKED) // no Personal read grant
+                test.onUi {
+                    seat.runner.pause(PauseReason.TAKE_OVER)
+                    check(seat.browser.selectOwnerTab("t3"))
+                }
+                seat.awaitMap { it.optString("title") == "B49 root" }
+            }
+        }
+    }
+
     fun testPersonalCookieIsSharedButPrivateIsolatedAndEndHandsOff() {
         val test = instrumentation
         val activity = getActivity()

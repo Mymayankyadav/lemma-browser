@@ -3,6 +3,7 @@ package org.lemma.browser.agent.tabs
 
 import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepPermission
@@ -50,8 +51,18 @@ internal class PersonalReadGate(
     private val readNeeded: (DriveTabBinding, Origin) -> Unit,
 ) {
     fun allows(context: StepContext): Boolean {
-        val binding = bindingFor(context.tabId) ?: return false
-        if (binding.tabRef != context.tabId) return false
+        val step = context.step
+        val binding = if (step is DriveStep.OpenTab) {
+            // Guards use the prospective child ref. Read authority stays with the prepared page.
+            val source = context.openSource ?: return false
+            if (source.tabRef == context.tabId || bindingFor(source.tabRef) != source) return false
+            if (step.sourceKind == DriveOpenSource.STANDALONE) {
+                if (step.openerRef != null || step.openerVersion != null) return false
+            } else if (step.openerRef != source.tabRef || step.openerVersion != source.tabVersion) return false
+            source
+        } else {
+            bindingFor(context.tabId)?.takeIf { it.tabRef == context.tabId } ?: return false
+        }
         if (binding.profile == DriveTabProfile.PRIVATE) return true
         val page = context.page.httpsDriveOrigin() ?: return false
         if (!allowed(binding, page)) {
