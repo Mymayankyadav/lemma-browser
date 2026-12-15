@@ -40,4 +40,6 @@ class CompanionHost @JvmOverloads constructor(
     /** Reopen in the original group, selecting the reopened tab. */
     val canReopenPersonalTab: ((CompanionTab) -> Boolean)? = null,
     val reopenPersonalTab: ((CompanionTab) -> Boolean)? = null,
+    /** B50: absent or disabled by default; the embedding host owns task authority and Stop. */
+    val driveTasks: org.lemma.browser.shell.companion.drive.DriveTaskCompanionHost? = null,
 )

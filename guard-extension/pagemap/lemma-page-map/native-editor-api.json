@@ -6,7 +6,7 @@
         "name": "bind",
         "type": "function",
         "async": true,
-        "parameters": [{ "name": "tabId", "type": "integer" }]
+        "parameters": [{ "name": "tabId", "type": "integer" }, { "name": "frameId", "type": "integer", "optional": true }]
       }
     ]
   }

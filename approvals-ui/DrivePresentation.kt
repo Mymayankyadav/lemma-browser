@@ -4,8 +4,10 @@ package org.lemma.browser.approvals
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.approval.b48ActionLabel
 
 internal enum class DriveBandAction { TAKE_OVER, GIVE_BACK }
 
@@ -89,7 +91,10 @@ internal class ApprovalCountdown(remainingMillis: Long) {
     fun announcement(label: String): String = "$label, ${seconds / 60} minutes ${seconds % 60} seconds"
 }
 
-internal data class DriveActivityEntry(val kind: StepKind, val origin: String?, val outcome: StepOutcome) {
+internal data class DriveActivityEntry(
+    val kind: StepKind, val origin: String?, val outcome: StepOutcome,
+    val key: DriveKey? = null, val localizedLabel: String? = null,
+) {
     val label: String get() = when (kind) {
         StepKind.NAVIGATE -> "Open page"
         StepKind.BACK -> "Go back"
@@ -105,6 +110,8 @@ internal data class DriveActivityEntry(val kind: StepKind, val origin: String?, 
         StepKind.SCROLL -> "Scroll page"
         StepKind.DOWNLOAD -> "Download file"
         StepKind.READ_MAP -> "Read page"
+        StepKind.KEY, StepKind.TYPE_FOCUSED, StepKind.POINT_TAP, StepKind.POINT_DRAG,
+        StepKind.POINT_SCROLL, StepKind.WAIT -> localizedLabel ?: checkNotNull(b48ActionLabel(kind, key))
     }
 
     val detail: String get() = listOfNotNull(origin, when (outcome) {
@@ -136,7 +143,11 @@ class DriveActivityLog(private val audit: DriveAudit) : DriveAudit {
         if (entries.isEmpty()) "No activity yet" else "${entries.size} ${if (entries.size == 1) "step" else "steps"}"
     }
 
-    override fun record(event: DriveAuditEvent) {
+    override fun record(event: DriveAuditEvent) = record(event, event.key)
+
+    /** Only the trusted runner may associate a typed key with its own audit event. */
+    internal fun record(event: DriveAuditEvent, key: DriveKey?) {
+        require(key == null || event.kind == StepKind.KEY)
         audit.record(event)
         if (event.outcome == StepOutcome.APPLIED) when (event.kind) {
             StepKind.TAB_OPEN -> opened++
@@ -144,7 +155,7 @@ class DriveActivityLog(private val audit: DriveAudit) : DriveAudit {
             StepKind.TYPE -> typed++
             else -> Unit
         }
-        entries += DriveActivityEntry(event.kind, event.origin, event.outcome)
+        entries += DriveActivityEntry(event.kind, event.origin, event.outcome, key)
         // Presentation failure cannot replace any result from the underlying audit.
         listeners.toList().forEach { listener -> runCatching(listener) }
     }
@@ -173,4 +184,38 @@ data class DriveOrderConfirmation(
         "Total" to total,
         delivery?.let { "Delivery" to it },
     )
+}
+
+/** Native group inventory. Private titles and previews are never exposed by this presentation. */
+data class DriveGroupRow(
+    val ref: String, val number: String, val profile: org.lemma.browser.agent.tabs.DriveTabProfile,
+    val selected: Boolean, val loading: Boolean, val opener: String?, val activity: String?,
+) {
+    val badge: String get() = "${if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) "Private" else "Personal"} $number"
+    val preview: String get() = if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) "Preview hidden" else ""
+    val state: String get() = listOfNotNull(if (selected) "Selected" else null,
+        activity?.takeIf { it.isNotBlank() } ?: if (loading) "Loading" else "Ready").joinToString(" · ")
+}
+data class DriveGroupPresentation(val task: String, val rows: List<DriveGroupRow>) {
+    val privateCount get() = rows.count { it.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE }
+    val personalCount get() = rows.size - privateCount
+    val heading get() = "$task · ${rows.size} ${if (rows.size == 1) "tab" else "tabs"} · $privateCount Private · $personalCount Personal"
+
+    companion object {
+        fun from(task: String, tabs: List<org.lemma.browser.agent.DriveTab>, activity: Map<String, String> = emptyMap()) =
+            DriveGroupPresentation(task, tabs.mapIndexedNotNull { index, tab ->
+                val identity = tab.identity ?: return@mapIndexedNotNull null
+                DriveGroupRow(tab.id, tab.id.removePrefix("t").takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
+                    ?: (index + 1).toString(), identity.binding.profile, tab.selected, tab.loading,
+                    identity.openerRef, activity[tab.id])
+            })
+    }
+}
+
+data class DriveEndFile(val name: String, val expiresAtMillis: Long) {
+    fun remaining(now: Long): String? {
+        if (expiresAtMillis <= now) return null
+        val minutes = (expiresAtMillis - now - 1) / 60_000 + 1
+        return if (minutes >= 60) "${minutes / 60} hours left" else "$minutes min left"
+    }
 }

@@ -56,7 +56,141 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
     this.releaseCompanionCover?.();
   }
 
+  // The two native input gates. They are bound in the top document and, since B48 Part E, in a cross-origin frame
+  // that is itself the route of a gesture. Each actor child belongs to one window, so the release-event proof, the
+  // fence and its listeners live in the frame that receives the event, never in another window's actor.
+  exportInput(window, document, isolated, sandbox) {
+    Cu.exportFunction((route, expected, usable, reject) => {
+      try {
+        if (typeof usable !== 'function' || typeof reject !== 'function') return null;
+        const path = inputRoute(route, expected, document);
+        const stamp = 'lemma-native-input-fence';
+        const live = () => path && capturesInput(path, isolated, stamp, true);
+        if (!live()) return null;
+        const roots = path.docs.map(doc => doc.defaultView?.windowRoot);
+        if (!roots.every((root, index) => root && attestRoot(root, path.nodes[index], path.docs[index])) || !live()) {
+          return null;
+        }
+        const targets = new Set(roots);
+        const filter = event => {
+          if (!event.isTrusted) return;
+          try {
+            // A closed tree retargets composedPath() outside the tree. Attest
+            // only this exact trusted event for the armed button, never its
+            // host, a different descendant, or another frame's document.
+            const exact = event.originalTarget === path.node && path.node.localName === 'button' &&
+              path.node.getRootNode().mode === 'closed';
+            if (event.type !== 'contextmenu' && event.originalTarget?.ownerDocument === path.owner &&
+                usable(event.type, exact ? event : null) === true && live()) return;
+          } catch { /* A changed route cannot receive native input. */ }
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          reject();
+        };
+        const release = () => {
+          if (this.releaseInputFence !== release) return;
+          for (const root of targets) {
+            for (const type of POINTER_EVENTS) root.removeEventListener(type, filter, INPUT_CAPTURE);
+          }
+          this.releaseInputFence = null;
+        };
+        this.releaseInputFence?.();
+        this.releaseInputFence = release;
+        // The ordinary capture group runs before the page. The chrome target
+        // survives document.open(), which removes the proved Window listeners.
+        try {
+          for (const root of targets) {
+            for (const type of POINTER_EVENTS) root.addEventListener(type, filter, INPUT_CAPTURE);
+          }
+          return Cu.exportFunction(release, sandbox);
+        } catch (error) {
+          release();
+          throw error;
+        }
+      } catch {
+        return null;
+      }
+    }, sandbox, { defineAs: 'lemmaNativeInputFence' });
+
+    Cu.exportFunction((route, expected, nonce, text, usable) => {
+      try {
+        const path = inputRoute(route, expected, document);
+        if (!path) return 'sensitive';
+        const { node, owner } = path;
+        const root = owner.defaultView?.windowRoot;
+        if (!root) return 'sensitive';
+        const live = () => capturesInput(path, isolated, nonce);
+        if (!live()) return 'sensitive';
+
+        // A legacy event inside a shadow root takes the non-composed route to
+        // Gecko's chrome event target. Require that route before the native edit.
+        const probe = new owner.defaultView.Event('lemma-native-editor-' + nonce, { bubbles: true });
+        let seen = false;
+        const attest = event => { seen = event === probe && event.originalTarget === node; };
+        root.addEventListener(probe.type, attest, SYSTEM_CAPTURE, true);
+        try {
+          node.dispatchEvent(probe);
+        } finally {
+          root.removeEventListener(probe.type, attest, SYSTEM_CAPTURE);
+        }
+        if (!seen || !live()) return 'sensitive';
+        if (text === undefined) return nonce;
+
+        const stillUsable = () => live() ? usable() : 'sensitive';
+        const ready = stillUsable();
+        if (ready !== true) return ready;
+        let refusal;
+        const finish = event => {
+          if (!event.isTrusted) return;
+          let allowed;
+          try {
+            allowed = event.originalTarget === node && event.data === text && event.cancelable
+              ? stillUsable() : 'sensitive';
+          } catch {
+            allowed = 'sensitive';
+          }
+          if (allowed === true) return;
+          if (refusal !== 'sensitive') refusal = allowed === false ? false : 'sensitive';
+          event.preventDefault();
+        };
+        // The chrome target outlives document.open(). Its system capture runs
+        // after content handlers, including passive ones that stop propagation.
+        try {
+          for (const type of EDIT_EVENTS) root.addEventListener(type, finish, SYSTEM_CAPTURE);
+          const applied = owner.defaultView.Document.prototype.execCommand.call(owner, 'insertText', false, text);
+          return refusal ?? applied;
+        } finally {
+          for (const type of EDIT_EVENTS) root.removeEventListener(type, finish, SYSTEM_CAPTURE);
+        }
+      } catch {
+        return 'sensitive';
+      }
+    }, sandbox, { defineAs: 'lemmaNativeEditor' });
+  }
+
+  // B48 Part E · a frame. The parent names the frame by the id the browser gave it, and this child answers only if it
+  // belongs to exactly that frame of a live document. A frame gets the two input gates and nothing else: no capture
+  // cover, media, listener, worker, widget-bounds or autofill access.
+  bindFrame(data) {
+    const extension = ExtensionProcessScript.getExtensionChild(EXTENSION_ID);
+    const window = this.contentWindow;
+    if (!extension || !window || window === window.top) return false;
+    const document = window.document;
+    if (data.extension !== EXTENSION_ID || !Number.isSafeInteger(data.frame) || data.frame <= 0 ||
+        window.browsingContext?.id !== data.frame || window.document !== document || document.nodePrincipal?.isNullPrincipal) {
+      return false;
+    }
+    const isolated = doc => Cu.waiveXrays(extension.getContext(doc.defaultView).sandbox);
+    const frameSandbox = isolated(document);
+    if (Object.hasOwn(frameSandbox, 'lemmaNativeEditor')) {
+      return typeof frameSandbox.lemmaNativeEditor === 'function' && typeof frameSandbox.lemmaNativeInputFence === 'function';
+    }
+    this.exportInput(window, document, isolated, frameSandbox);
+    return true;
+  }
+
   receiveMessage({ name, data }) {
+    if (name === 'Bind' && typeof data === 'object' && data !== null && data.frame !== undefined) return this.bindFrame(data);
     if (name !== 'Bind' || data !== EXTENSION_ID) return false;
     const extension = ExtensionProcessScript.getExtensionChild(EXTENSION_ID);
     const window = this.contentWindow;
@@ -209,6 +343,20 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
       } catch { reply(false); }
     }, sandbox, { defineAs: 'lemmaNativeMediaDownloadCheck' });
 
+    // B48 Part D · privileged listener evidence. The answer comes from the event listener service of this very
+    // process, so a page cannot supply or forge it. Only click-like listeners of the page's own (not the system's)
+    // count, on an element of this top document. The page map bounds the number of questions per map.
+    const CLICK_LISTENERS = new Set(['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend']);
+    Cu.exportFunction(candidate => {
+      try {
+        if (window.document !== document) return false;
+        const node = Cu.unwaiveXrays(candidate);
+        if (!node || node.nodeType !== 1 || node.ownerDocument?.defaultView?.top !== window) return false;
+        return Services.els.getListenerInfoFor(node).some(info =>
+          CLICK_LISTENERS.has(info.type) && !info.inSystemEventGroup && info.listenerObject !== null);
+      } catch { return false; }
+    }, sandbox, { defineAs: 'lemmaNativeListeners' });
+
     // Use the current PresShell's visual transform, including the initial zoom
     // on pages without a mobile viewport. Return only widget pixel coordinates.
     Cu.exportFunction((left, top, right, bottom) => {
@@ -237,107 +385,7 @@ export class LemmaNativeEditorChild extends JSWindowActorChild {
       }
     }, sandbox, { defineAs: 'lemmaNativeWorkerController' });
 
-    Cu.exportFunction((route, expected, usable, reject) => {
-      try {
-        if (typeof usable !== 'function' || typeof reject !== 'function') return null;
-        const path = inputRoute(route, expected, document);
-        const stamp = 'lemma-native-input-fence';
-        const live = () => path && capturesInput(path, isolated, stamp, true);
-        if (!live()) return null;
-        const roots = path.docs.map(doc => doc.defaultView?.windowRoot);
-        if (!roots.every((root, index) => root && attestRoot(root, path.nodes[index], path.docs[index])) || !live()) {
-          return null;
-        }
-        const targets = new Set(roots);
-        const filter = event => {
-          if (!event.isTrusted) return;
-          try {
-            if (event.type !== 'contextmenu' && event.originalTarget?.ownerDocument === path.owner &&
-                usable(event.type) === true && live()) return;
-          } catch { /* A changed route cannot receive native input. */ }
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          reject();
-        };
-        const release = () => {
-          if (this.releaseInputFence !== release) return;
-          for (const root of targets) {
-            for (const type of POINTER_EVENTS) root.removeEventListener(type, filter, INPUT_CAPTURE);
-          }
-          this.releaseInputFence = null;
-        };
-        this.releaseInputFence?.();
-        this.releaseInputFence = release;
-        // The ordinary capture group runs before the page. The chrome target
-        // survives document.open(), which removes the proved Window listeners.
-        try {
-          for (const root of targets) {
-            for (const type of POINTER_EVENTS) root.addEventListener(type, filter, INPUT_CAPTURE);
-          }
-          return Cu.exportFunction(release, sandbox);
-        } catch (error) {
-          release();
-          throw error;
-        }
-      } catch {
-        return null;
-      }
-    }, sandbox, { defineAs: 'lemmaNativeInputFence' });
-
-    Cu.exportFunction((route, expected, nonce, text, usable) => {
-      try {
-        const path = inputRoute(route, expected, document);
-        if (!path) return 'sensitive';
-        const { node, owner } = path;
-        const root = owner.defaultView?.windowRoot;
-        if (!root) return 'sensitive';
-        const live = () => capturesInput(path, isolated, nonce);
-        if (!live()) return 'sensitive';
-
-        // A legacy event inside a shadow root takes the non-composed route to
-        // Gecko's chrome event target. Require that route before the native edit.
-        const probe = new owner.defaultView.Event('lemma-native-editor-' + nonce, { bubbles: true });
-        let seen = false;
-        const attest = event => { seen = event === probe && event.originalTarget === node; };
-        root.addEventListener(probe.type, attest, SYSTEM_CAPTURE, true);
-        try {
-          node.dispatchEvent(probe);
-        } finally {
-          root.removeEventListener(probe.type, attest, SYSTEM_CAPTURE);
-        }
-        if (!seen || !live()) return 'sensitive';
-        if (text === undefined) return nonce;
-
-        const stillUsable = () => live() ? usable() : 'sensitive';
-        const ready = stillUsable();
-        if (ready !== true) return ready;
-        let refusal;
-        const finish = event => {
-          if (!event.isTrusted) return;
-          let allowed;
-          try {
-            allowed = event.originalTarget === node && event.data === text && event.cancelable
-              ? stillUsable() : 'sensitive';
-          } catch {
-            allowed = 'sensitive';
-          }
-          if (allowed === true) return;
-          if (refusal !== 'sensitive') refusal = allowed === false ? false : 'sensitive';
-          event.preventDefault();
-        };
-        // The chrome target outlives document.open(). Its system capture runs
-        // after content handlers, including passive ones that stop propagation.
-        try {
-          for (const type of EDIT_EVENTS) root.addEventListener(type, finish, SYSTEM_CAPTURE);
-          const applied = owner.defaultView.Document.prototype.execCommand.call(owner, 'insertText', false, text);
-          return refusal ?? applied;
-        } finally {
-          for (const type of EDIT_EVENTS) root.removeEventListener(type, finish, SYSTEM_CAPTURE);
-        }
-      } catch {
-        return 'sensitive';
-      }
-    }, sandbox, { defineAs: 'lemmaNativeEditor' });
+    this.exportInput(window, document, isolated, sandbox);
     return true;
   }
 }

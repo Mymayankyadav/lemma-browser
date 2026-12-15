@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B48 infinite list</title>
+<style>body { margin: 12px; font: 18px system-ui; } li { padding: 22px 8px; border-bottom: 1px solid #ccc; list-style: none; } p { margin: 8px 0; position: sticky; top: 0; background: #fff; }</style>
+<p id="count">Items loaded 20</p>
+<ul id="list"></ul>
+<script>
+  const list = document.getElementById('list');
+  let loaded = 0;
+  function more() {
+    for (let i = 0; i < 20 && loaded < 120; i++) list.insertAdjacentHTML('beforeend', '<li>Item ' + (++loaded) + '</li>');
+    document.getElementById('count').textContent = 'Items loaded ' + loaded;
+  }
+  more();
+  // The list grows as the reader nears its end, the way every feed does.
+  addEventListener('scroll', () => {
+    if (innerHeight + scrollY > document.body.scrollHeight - 400) setTimeout(more, 150);
+  });
+</script>

@@ -5,6 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.lemma.browser.shell.profiles.OpenSource
+import org.lemma.browser.shell.profiles.ProfileLinkActions
+import org.lemma.browser.shell.profiles.ProfileLinkTarget
+import org.lemma.browser.shell.profiles.TabProfileKind
 
 class B30MenuRegistryTest {
     private val page = MenuContext(MenuTarget.PAGE, isPrivate = false, url = "https://example.invalid/lesson", title = "Lesson")
@@ -390,6 +394,41 @@ class B30MenuRegistryTest {
         assertTrue(registry.perform(MenuIds.OpenLinkInMiniBrowser, link))
         assertTrue(registry.perform(MenuIds.PreviewLink, link))
         assertEquals(listOf(MenuMiniBrowserRequest(link, false), MenuMiniBrowserRequest(link, true)), previews)
+    }
+
+    @Test fun privateProfileRowsRetainRestrictionsAndDispatchGroupAndImageToTheOpener() {
+        val registry = fullRegistry()
+        val calls = mutableListOf<Triple<String, Boolean, TabProfileKind>>()
+        ProfileLinkActions.register(registry, object : ProfileLinkTarget {
+            override fun openLink(url: String, inGroup: Boolean, kind: TabProfileKind, source: OpenSource) {
+                assertEquals(OpenSource.LINK, source)
+                calls += Triple(url, inGroup, kind)
+            }
+        }) { _, _ -> true }
+        for (privateMode in listOf(false, true)) {
+            val kind = if (privateMode) TabProfileKind.PRIVATE else TabProfileKind.PERSONAL
+            val context = link.copy(isPrivate = privateMode)
+            val rows = registry.actions(context)
+            assertEquals(kind, rows.single { it.id == MenuIds.OpenLinkNewTab }.destination)
+            assertEquals(kind, rows.single { it.id == MenuIds.OpenLinkInGroup }.destination)
+            val imageContext = image.copy(isPrivate = privateMode)
+            assertEquals(kind, registry.actions(imageContext).single { it.id == MenuIds.OpenImageNewTab }.destination)
+            assertTrue(registry.perform(MenuIds.OpenLinkInGroup, context))
+            assertTrue(registry.perform(MenuIds.OpenImageNewTab, imageContext))
+            if (privateMode) {
+                for (id in listOf(MenuIds.OpenLinkInMiniBrowser, MenuIds.PreviewLink, MenuIds.AskAboutLink, MenuIds.OpenLinkPrivateTab)) {
+                    assertFalse(registry.isAvailable(id, context))
+                    assertFalse(registry.perform(id, context))
+                }
+                assertFalse(registry.isAvailable(MenuIds.AskAboutImage, imageContext))
+            }
+        }
+        assertEquals(listOf(
+            Triple(checkNotNull(link.linkUrl), true, TabProfileKind.PERSONAL),
+            Triple(checkNotNull(image.imageUrl), false, TabProfileKind.PERSONAL),
+            Triple(checkNotNull(link.linkUrl), true, TabProfileKind.PRIVATE),
+            Triple(checkNotNull(image.imageUrl), false, TabProfileKind.PRIVATE),
+        ), calls)
     }
 
     private fun MenuRegistry.ids(context: MenuContext): List<String> = actions(context).map(MenuAction::id)

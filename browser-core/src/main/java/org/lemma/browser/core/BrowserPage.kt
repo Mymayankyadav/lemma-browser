@@ -21,7 +21,52 @@ class BrowserPage private constructor(
     private val profile: BrowserProfile,
     private val events: Events,
     initialLocation: String?,
+    transferred: GeckoSession? = null,
+    private val adoptedState: PersonalState? = null,
 ) : AutoCloseable {
+    /** Only ordinary chrome metadata. A parked window can still navigate while the host resumes. */
+    internal class PersonalState : GeckoSession.NavigationDelegate, GeckoSession.ContentDelegate, GeckoSession.ProgressDelegate {
+        private var address = "about:blank"
+        private var title = ""
+        private var back = false
+        private var forward = false
+
+        override fun onLocationChange(
+            session: GeckoSession,
+            url: String?,
+            permissions: List<GeckoSession.PermissionDelegate.ContentPermission>,
+            hasUserGesture: Boolean,
+        ) { address = url ?: "about:blank" }
+
+        override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { back = canGoBack }
+        override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { forward = canGoForward }
+        override fun onTitleChange(session: GeckoSession, title: String?) { this.title = title.orEmpty() }
+        override fun onPageStart(session: GeckoSession, url: String) { title = "" }
+        override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+            // No download owner while the ordinary view is parked.
+            runCatching { response.body?.close() }
+        }
+
+        fun replay(session: GeckoSession, events: Events, bound: () -> Boolean): Boolean {
+            if (!bound()) return false
+            events.onLocation(address)
+            if (!bound()) return false
+            events.onTitle(title)
+            if (!bound()) return false
+            val navigation = session.navigationDelegate ?: return false
+            navigation.onCanGoBack(session, back)
+            if (!bound() || session.navigationDelegate !== navigation) return false
+            navigation.onCanGoForward(session, forward)
+            return bound() && session.navigationDelegate === navigation
+        }
+
+        fun observeWhileReleased(session: GeckoSession) {
+            session.navigationDelegate = this
+            session.contentDelegate = this
+            session.progressDelegate = this
+        }
+    }
+
     interface Events {
         val promptDelegate: GeckoSession.PromptDelegate? get() = null
         val permissionDelegate: GeckoSession.PermissionDelegate? get() = null
@@ -57,7 +102,7 @@ class BrowserPage private constructor(
     internal constructor(context: Context, profile: BrowserProfile, uri: String, events: Events) :
         this(context, profile, events, uri)
 
-    private val session = BrowserRuntime.newSession(context, profile)
+    private val session = transferred ?: BrowserRuntime.newSession(context, profile)
     private val geckoView = GeckoView(context).apply {
         val personal = profile === BrowserProfile.Personal
         importantForAutofill = if (personal) View.IMPORTANT_FOR_AUTOFILL_YES
@@ -77,7 +122,9 @@ class BrowserPage private constructor(
             events.mediaSessionDelegate?.let(session::setMediaSessionDelegate)
             session.contentDelegate = object : GeckoSession.ContentDelegate {
                 override fun onTitleChange(session: GeckoSession, title: String?) {
-                    if (!closed) title?.let(events::onTitle)
+                    if (closed) return
+                    adoptedState?.onTitleChange(session, title)
+                    title?.let(events::onTitle)
                 }
 
                 override fun onCloseRequest(session: GeckoSession) {
@@ -114,7 +161,17 @@ class BrowserPage private constructor(
                     permissions: List<GeckoSession.PermissionDelegate.ContentPermission>,
                     hasUserGesture: Boolean,
                 ) {
-                    if (!closed) url?.let(events::onLocation)
+                    if (closed) return
+                    adoptedState?.onLocationChange(session, url, permissions, hasUserGesture)
+                    url?.let(events::onLocation)
+                }
+
+                override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                    adoptedState?.onCanGoBack(session, canGoBack)
+                }
+
+                override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                    adoptedState?.onCanGoForward(session, canGoForward)
                 }
 
                 override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
@@ -234,7 +291,36 @@ class BrowserPage private constructor(
 
     internal fun loadFixture(uri: String) = navigate(uri)
 
-    private companion object {
-        val ui = Handler(Looper.getMainLooper())
+    /**
+     * Call on the UI thread after binding the adopted page to the ordinary tab and its chrome.
+     * Replay the latest live metadata through that binding, without issuing a navigation.
+     */
+    fun syncCurrentState(): Boolean {
+        BrowserRuntime.requireUiThread()
+        val state = adoptedState ?: return false
+        fun bound() = !closed && session.isOpen && geckoView.session === session
+        return state.replay(session, events, ::bound)
+    }
+
+    companion object {
+        private val ui = Handler(Looper.getMainLooper())
+
+        internal fun adoptPersonal(context: Context, session: GeckoSession, events: Events): BrowserPage? {
+            val state = BrowserRuntime.takePersonalDriveSession(context, session) ?: return null
+            // No initial address: the existing window, document and history are already live.
+            return try {
+                val ordinary = object : Events by events {
+                    override fun onPageStart(location: String) {
+                        state.onPageStart(session, location)
+                        events.onPageStart(location)
+                    }
+                }
+                BrowserPage(context, BrowserProfile.Personal, ordinary, initialLocation = null,
+                    transferred = session, adoptedState = state)
+            } catch (failure: RuntimeException) {
+                if (session.isOpen) session.close()
+                throw failure
+            }
+        }
     }
 }

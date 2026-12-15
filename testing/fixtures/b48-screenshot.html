@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B48 screenshot</title>
+<style>
+body { margin: 0; font: 22px system-ui; background: #fff; color: #000; }
+button { display: block; width: 70%; height: 72px; margin: 16px 12px; font: 700 28px system-ui; background: #fff; color: #000; border: 3px solid #000; }
+input { display: block; width: 70%; height: 72px; margin: 16px 12px; font: 28px system-ui; box-sizing: border-box; }
+p { margin: 4px 12px; font-size: 14px; }
+</style>
+<p id="width">Width 0</p>
+<input id="pass" type="password" aria-label="Account password" value="FixtureSecretValue">
+<button id="a">Alpha</button>
+<button id="b">Beta</button>
+<button id="c">Gamma</button>
+<script>
+  document.getElementById('width').textContent = 'Width ' + innerWidth;
+  for (const id of ['a', 'b', 'c', 'pass']) {
+    const box = document.getElementById(id).getBoundingClientRect();
+    const note = document.createElement('p');
+    note.className = 'geometry';
+    note.textContent = 'Box ' + id + ' ' + [box.left, box.top, box.right, box.bottom].map(Math.round).join(' ');
+    document.body.append(note);
+  }
+</script>

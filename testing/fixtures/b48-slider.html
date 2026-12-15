@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B48 range slider</title>
+<style>
+body { margin: 12px; font: 18px system-ui; }
+input[type=range] { width: 100%; height: 64px; margin: 24px 0; }
+p { margin: 8px 0; }
+</style>
+<label for="vol">Volume</label>
+<input id="vol" type="range" min="0" max="100" value="10">
+<p id="out">Volume 10</p>
+<script>
+  const slider = document.getElementById('vol');
+  slider.addEventListener('input', () => { document.getElementById('out').textContent = 'Volume ' + slider.value; });
+</script>

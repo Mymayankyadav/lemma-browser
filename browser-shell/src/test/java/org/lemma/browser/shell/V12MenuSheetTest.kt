@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.profiles.TabProfileKind
 
 /** B43 · the browser menus in the v12 look (frames v9-b05 menu, v9-b06 link menu, v9-b07 image menu). */
 class V12MenuSheetTest {
@@ -32,6 +33,14 @@ class V12MenuSheetTest {
             MenuIds.BackToWorkspace to V12Icon.EXTERNAL,
         )
         frame.forEach { (id, icon) -> assertEquals(id, icon, v12MenuIcon(id)) }
+    }
+
+    @Test fun theProfileAwareRowsUseTheDestinationInsteadOfTheLegacyPrivateIcon() {
+        assertEquals(V12Icon.PLUS, v12MenuIcon(MenuIds.NewTab, TabProfileKind.PRIVATE))
+        assertEquals(V12Icon.PLUS, v12MenuIcon(MenuIds.NewPrivateTab, TabProfileKind.PERSONAL))
+        assertEquals(V12Icon.PRIVATE, v12MenuIcon(MenuIds.NewPrivateTab, TabProfileKind.PRIVATE))
+        assertEquals(V12Icon.PLUS, v12MenuIcon(MenuIds.OpenLinkPersonalTab, TabProfileKind.PERSONAL))
+        assertEquals(V12Icon.PRIVATE, v12MenuIcon(MenuIds.OpenLinkPrivateTab, TabProfileKind.PRIVATE))
     }
 
     @Test fun theLinkAndImageMenuRowsDrawTheFramesIcons() {

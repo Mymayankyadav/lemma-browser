@@ -109,3 +109,7 @@ internal fun companionAddMenu(
         activity.getString(R.string.b45_close), list, secure = false)
     return dialog
 }
+
+/** Opt-in host route through the existing + menu. The host owns the setup sheet and its lifecycle. */
+fun drivePreparationTask(enabled: Boolean = false, openSetup: () -> Unit): CompanionTask? =
+    if (enabled) CompanionTask("drive", "Prepare a task or work in a tab", openSetup) else null

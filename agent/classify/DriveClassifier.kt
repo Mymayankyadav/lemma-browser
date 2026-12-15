@@ -15,13 +15,14 @@ enum class ClassifiedAction(val wireName: String) {
     READ("read"), NAVIGATE("navigate"), UI("ui"), EDIT("field.edit"), SUBMIT("form.submit"),
     CART("cart"), ORDER("order"), PAYMENT("payment"), CREDENTIALS("credentials"), SIGN_IN("account.sign_in"),
     EXTERNAL("external"), SEND("send"), ACCOUNT_CREATE("account.create"), ACCOUNT_CHANGE("account.change"),
-    DELETE("delete"), UPLOAD("upload"), DOWNLOAD("download"),
+    DELETE("delete"), UPLOAD("upload"), DOWNLOAD("download"), HUMAN_CHECK("human_check"),
     ;
 
     fun handoff(): StepPermission.YourTurn? = when (this) {
         ORDER -> StepPermission.YourTurn("Place the order yourself", "Drive is paused at checkout.")
         PAYMENT -> StepPermission.YourTurn("Complete the payment yourself", "Drive is paused at payment.")
         SIGN_IN -> StepPermission.YourTurn("Sign in yourself", "Drive is paused at sign-in.")
+        HUMAN_CHECK -> StepPermission.YourTurn("Complete the check yourself", "Drive is paused at a human check.")
         CREDENTIALS -> StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
         else -> null
     }
@@ -47,6 +48,16 @@ class DriveClassifier(
 
     fun classify(context: StepContext): ClassifiedAction {
         val target = context.target
+        // B48 Safety 5: every step on a payment, sign-in or human-check frame pauses with that frame's
+        // hand-off, whatever the step is. The origin is the browser-identified one, never iframe.src.
+        (target?.frameOrigin ?: context.frameOrigin)?.let { origin ->
+            when (ProviderOrigins.kind(origin)) {
+                ProviderOrigins.Kind.PAYMENT -> return ClassifiedAction.PAYMENT
+                ProviderOrigins.Kind.SIGN_IN -> return ClassifiedAction.SIGN_IN
+                ProviderOrigins.Kind.HUMAN_CHECK -> return ClassifiedAction.HUMAN_CHECK
+                null -> Unit
+            }
+        }
         val destination = target?.destination ?: context.destination
         if (destination != null && !destination.isWebUri()) return ClassifiedAction.EXTERNAL
         if (context.step.kind in readSteps) return ClassifiedAction.READ
@@ -92,8 +103,27 @@ class DriveClassifier(
         return when {
             target?.downloadTarget == true -> ClassifiedAction.DOWNLOAD
             context.step.kind in editSteps -> ClassifiedAction.EDIT
+            // B48 Part C: a key is a submit only where the same key would submit on that control (Enter in a
+            // form, Enter or Space on a submit control). Every other key is a UI action on the recipient.
+            context.step.kind == StepKind.KEY -> keyAction(context, target, destination)
+            // B48 Part B: a drag moves something on the page. It never submits or navigates.
+            context.step.kind == StepKind.POINT_DRAG -> if (target?.editsFieldOnClick() == true) ClassifiedAction.EDIT else ClassifiedAction.UI
             target?.formMethod != null -> ClassifiedAction.SUBMIT
             destination != null || target == null -> ClassifiedAction.NAVIGATE
+            else -> ClassifiedAction.UI
+        }
+    }
+
+    private fun keyAction(context: StepContext, target: StepTarget?, destination: URI?): ClassifiedAction {
+        val key = (context.step as? org.lemma.browser.agent.DriveStep.Key)?.key ?: return ClassifiedAction.UI
+        target ?: return ClassifiedAction.UI
+        val submitControl = target.role.equals("button", ignoreCase = true) &&
+            target.type.lowercase(Locale.ROOT) in setOf("submit", "image", "")
+        return when {
+            key == org.lemma.browser.agent.DriveKey.ENTER && target.formMethod != null -> ClassifiedAction.SUBMIT
+            key == org.lemma.browser.agent.DriveKey.SPACE && target.formMethod != null && submitControl -> ClassifiedAction.SUBMIT
+            key == org.lemma.browser.agent.DriveKey.ENTER && destination != null -> ClassifiedAction.NAVIGATE
+            key == org.lemma.browser.agent.DriveKey.SPACE && target.editsFieldOnClick() -> ClassifiedAction.EDIT
             else -> ClassifiedAction.UI
         }
     }
@@ -133,8 +163,10 @@ class DriveClassifier(
     private companion object {
         val actionableRoles = setOf("button", "link", "menuitem", "img", "tab", "switch", "checkbox")
         val editableRoles = setOf("textbox", "searchbox", "spinbutton", "combobox")
-        val readSteps = setOf(StepKind.READ_MAP, StepKind.SCROLL, StepKind.TAB_CLOSE, StepKind.TAB_SWITCH)
-        val editSteps = setOf(StepKind.TYPE, StepKind.SELECT, StepKind.CHECK)
+        // B48: scrolling at a point and waiting read the page like a scroll does; they act on nothing.
+        val readSteps = setOf(StepKind.READ_MAP, StepKind.SCROLL, StepKind.TAB_CLOSE, StepKind.TAB_SWITCH,
+            StepKind.POINT_SCROLL, StepKind.WAIT)
+        val editSteps = setOf(StepKind.TYPE, StepKind.SELECT, StepKind.CHECK, StepKind.TYPE_FOCUSED)
         val mailRecipients = setOf("to", "recipient", "recipients", "cc", "bcc")
         val mailContent = setOf("subject", "body", "message")
 

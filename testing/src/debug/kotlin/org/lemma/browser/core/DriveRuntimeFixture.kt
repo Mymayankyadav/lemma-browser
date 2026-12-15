@@ -27,6 +27,7 @@ import org.lemma.browser.agent.payment.PaymentHandover
 import org.lemma.browser.agent.payment.PaymentStatus
 import org.lemma.browser.agent.payment.PaymentStepAudit
 import org.lemma.browser.agent.payment.paymentBrowser
+import org.lemma.browser.agent.visual.DriveScreenshot
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.approvals.completeMapRead
@@ -49,6 +50,9 @@ import java.util.concurrent.Executor
 /** Gives Drive instrumentation the runtime already owned by the debug browser activity. */
 object DriveRuntimeFixture {
     fun runtime(context: Context): GeckoRuntime = BrowserRuntime.personalFixtureRuntime(context)
+
+    fun hasScreenshot(browser: GeckoDriveBrowser, ref: org.lemma.browser.agent.ScreenshotRef): Boolean =
+        browser.screenshots.get(ref) != null
 
     /** Use the real payment and network boundaries with a policy limited to the loopback fixture. */
     fun gatewayCheckout(
@@ -330,20 +334,43 @@ object DriveRuntimeFixture {
         }
     }
 
+    /** Cancel in the UI turn after audit, before the map port can acknowledge the publication. */
+    fun cancelPublishingCapture(browser: GeckoDriveBrowser, previous: DriveScreenshot): CompletableFuture<Boolean> {
+        val binding = checkNotNull(browser.readBinding())
+        val result = CompletableFuture<Boolean>()
+        var captured: DriveScreenshot? = null
+        lateinit var read: CompletableFuture<MappedPage>
+        read = guardedRead(browser, binding, PageRead(screenshot = true, publish = true), allowRead, {}, {
+            AndroidDriveScheduler().after(0) {
+                val next = captured
+                val cancelled = read.cancel(false)
+                result.complete(cancelled && next != null && next !== previous && next.pixels.isRecycled &&
+                    browser.screenshots.get(next.ref) == null && browser.screenshots.latest(binding.context.tabId) === previous &&
+                    !previous.pixels.isRecycled)
+            }
+        }, { captured = it.visual }) { true }
+        return result
+    }
+
     private fun guardedRead(
         browser: GeckoDriveBrowser, binding: GeckoDriveBrowser.ReadBinding, request: PageRead, guard: DriveGuard,
-        screenshot: (Bitmap?) -> Unit, audit: DriveAudit, authorized: () -> Boolean,
+        screenshot: (Bitmap?) -> Unit, audit: DriveAudit, captured: (MappedPage) -> Unit = {}, authorized: () -> Boolean,
     ): CompletableFuture<MappedPage> {
         val scheduler = AndroidDriveScheduler()
         val ui = Executor { task -> scheduler.dispatch(task::run) }
-        val reply = CompletableFuture<MappedPage>()
+        val reply = browser.readReply(binding, request, authorized)
         var lease: GuardLease? = null
         var page: MappedPage? = null
         fun current() = browser.readBinding() == binding && authorized()
         fun publish(publication: PageMapper.ReadPublication?) {
             val verified = publication?.takeIf { current() }
             if (verified == null) runCatching { lease?.cancel() }
-            runCatching { audit.completeMapRead(binding.context, page, verified, reply) }
+            runCatching {
+                if (request.publish) {
+                    browser.watchPublication(reply, page)
+                    audit.completeMapRead(binding.context, page, verified, reply, publish = browser::publishedPage)
+                } else audit.completeMapRead(binding.context, page, verified, reply)
+            }
         }
         try {
             guard.arm(binding.context).thenComposeAsync<PageMapper.ReadPublication?>({ armed ->
@@ -351,6 +378,7 @@ object DriveRuntimeFixture {
                 if (armed == null || !current()) CompletableFuture.completedFuture(null)
                 else browser.read(binding, request).thenCompose { loaded ->
                     page = loaded
+                    captured(loaded)
                     screenshot(loaded.screenshot)
                     browser.validateReadAfterGuard(binding, loaded, armed, ::current)
                 }

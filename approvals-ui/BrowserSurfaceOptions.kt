@@ -10,6 +10,8 @@ data class BrowserSurfaceOptions(
     val enabled: Boolean = false,
     val theme: BrowserSurfaceTheme = BrowserSurfaceTheme.SYSTEM,
     val v12: Boolean = false,
+    /** The host's v12 token colours for point surfaces, if supplied. */
+    val pointLook: B48V12Look? = null,
 ) {
     fun palette(systemNight: Boolean): LemmaColors = LemmaTokens.v8Palette(theme, systemNight)
 
