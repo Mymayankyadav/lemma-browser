@@ -663,7 +663,7 @@ class ManualTabView private constructor(
     override fun openExternalAddress(location: String) {
         if (closed || privateMode) return
         val target = webAddress(location)?.toASCIIString() ?: return
-        if (chromePreferences.privateByDefault && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (chromePreferences.profileRoutingEnabled()) {
             PrivateTabsActivity.open(activity, target)
         } else {
             // Android 8/9 have no isolated Strict runtime; keep B47's Personal VIEW behaviour.
@@ -1617,8 +1617,7 @@ class ManualTabView private constructor(
         reusePrivateSeed: Boolean = false,
     ) {
         if (closed || privateLocked) return
-        if (!privateMode && address == null && chromePreferences.privateByDefault &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (!privateMode && address == null && chromePreferences.profileRoutingEnabled()) {
             PrivateTabsActivity.openNewTab(activity)
             return
         }
@@ -1892,15 +1891,14 @@ class ManualTabView private constructor(
             }
         }
         registerMenuAction(MenuIds.NewTab, { _, _ ->
-            if (privateMode || !chromePreferences.privateByDefault || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
-                canOpenTab() else true
+            if (!privateMode && chromePreferences.profileRoutingEnabled()) true else canOpenTab()
         }) { _, _ -> openNewTab() }
         registerMenuAction(MenuIds.NewPrivateTab, { _, _ ->
-            if (!chromePreferences.privateByDefault) !privateMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            if (!chromePreferences.profileRoutingEnabled()) !privateMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
             else if (privateMode) (activity as? PrivateTabsActivity)?.canOpenPersonal() == true
             else canOpenTab()
         }) { _, _ ->
-            if (!chromePreferences.privateByDefault) PrivateTabsActivity.openNewTab(activity)
+            if (!chromePreferences.profileRoutingEnabled()) PrivateTabsActivity.openNewTab(activity)
             else if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK)
             else openPersonalAddress(BLANK)
         }
@@ -1943,7 +1941,7 @@ class ManualTabView private constructor(
         answers?.let { panel -> registerMenuAction(MenuIds.PinnedAnswers) { _, _ -> panel.showPins() } }
         memories?.let { controls -> registerMenuAction(MenuIds.BrowsingMemories) { _, _ -> controls.open() } }
 
-        if (chromePreferences.privateByDefault) {
+        if (chromePreferences.profileRoutingEnabled()) {
             ProfileLinkActions.register(this, this)
         } else {
             // B47's existing link/image routes remain intact until the embedding host opts in.
@@ -2844,7 +2842,7 @@ class ManualTabView private constructor(
 
     private fun updateToolbar() {
         val page = attached
-        val profilesEnabled = chromePreferences.privateByDefault
+        val profilesEnabled = chromePreferences.profileRoutingEnabled()
         if (boundProfileSwitch !== page || boundProfileFlag != profilesEnabled) {
             boundProfileSwitch = page
             boundProfileFlag = profilesEnabled
