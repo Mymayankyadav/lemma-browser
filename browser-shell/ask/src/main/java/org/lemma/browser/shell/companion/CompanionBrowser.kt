@@ -795,6 +795,21 @@ class CompanionBrowser private constructor(
      * nothing selected guides to selecting text or adding the whole page; the rest offer Try again.
      */
     private fun prepareFailed(failure: Throwable, chip: CompanionChip, page: CompanionTab, retry: () -> Unit) {
+        // Area can wrap an inner proof refusal in "end". Report only a known
+        // stage in debug builds. No messages, paint counters or page data.
+        if (chip == CompanionChip.AREA &&
+            activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        ) {
+            val stage = generateSequence(failure) { it.cause }.take(10)
+                .filterIsInstance<CaptureRefused>().mapNotNull { it.stage }.lastOrNull()
+            val category = when (stage) {
+                "document", "classifier", "cover-unavailable", "plan", "viewport", "node-limit", "cover-insert",
+                "event", "layout", "mutated", "timeout", "paint-pending", "seal", "transaction", "retired",
+                "capture-error", "begin", "end", "mask-coverage", "not-ready", "too-large" -> stage
+                else -> "unavailable"
+            }
+            android.util.Log.w("B48", "Area capture refused at $category")
+        }
         val reason = refusedOf(failure)?.refusal
         if (reason == CaptureRefusal.NEVER_ASK || reason == CaptureRefusal.LIMIT || reason == CaptureRefusal.PRIVATE) {
             return status(failure, R.string.companion_pick_failed)

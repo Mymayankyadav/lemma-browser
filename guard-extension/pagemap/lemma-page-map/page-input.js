@@ -19,9 +19,11 @@ const lemmaPageInput = (() => {
     active.textInput?.preventDefault();
   }
 
-  function revokeGesture(active) {
+  function revokeGesture(active, stage = 'revoked') {
     cancelNativeEdit(active);
     active.gestureRevoked = true;
+    // The deadline must not overwrite an earlier rejected event.
+    active.revocationStage ??= stage;
   }
 
   function clear() {
@@ -244,7 +246,7 @@ const lemmaPageInput = (() => {
     const docs = [document];
     for (const frame of active.item.frames) docs.push(frame.contentDocument);
     if (!document.lemmaInputBoundary || docs.some(doc => !doc)) return false;
-    const reject = () => revokeGesture(active);
+    const reject = () => revokeGesture(active, 'boundary');
     // Embedded documents get their own event path. Only the verified route may
     // receive input while the gesture is armed, including during frame creation.
     const removeGuards = [];
@@ -291,7 +293,8 @@ const lemmaPageInput = (() => {
           // The page moved under the finger. Only the capture and the node's privacy are rechecked.
           if (!embeddedCaptureReady(active) || pagePrivacy.sensitive(item.node)) return false;
         } else {
-          const fresh = inspect(item, active.options, { confirmChoice: active.options.action === 'select' });
+          const fresh = inspect(item, active.options, { confirmChoice: active.options.action === 'select',
+            confirmEditor: active.options.action === 'type' && editorFocused(active) && Boolean(proof.name) });
           if (!embeddedCaptureReady(active) || !fresh?.description.eligible || fresh.proof !== active.proof) return false;
         }
       }
@@ -316,7 +319,7 @@ const lemmaPageInput = (() => {
       return false;
     }, reject, active.options.action === 'type' ? (event, path, doc) => checkEdit(active, event, path, owner, doc) : null);
     const deadline = setTimeout(() => {
-      reject();
+      revokeGesture(active, 'deadline');
       // An Android release can already be queued. Keep the chrome fence
       // rejecting it until the host clears this ticket or the actor retires.
       if (!active.releaseNativeFence) active.disarm();
@@ -344,7 +347,7 @@ const lemmaPageInput = (() => {
       active.closedEvent = exactEvent;
       return preparation === active && !active.gestureRevoked && embeddedCaptureReady(active) &&
         (!RELEASE_EVENTS.includes(eventType) || active.pointer !== null);
-    }, () => revokeGesture(active));
+    }, () => revokeGesture(active, 'capture'));
     return typeof active.releaseNativeFence === 'function';
   }
 
@@ -528,7 +531,7 @@ const lemmaPageInput = (() => {
     return true;
   }
 
-  function inspect(item, options, { screenTypeText = false, currentSecrets, confirmChoice = false } = {}) {
+  function inspect(item, options, { screenTypeText = false, currentSecrets, confirmChoice = false, confirmEditor = false } = {}) {
     if (!item) return null;
     const { node, frames } = item;
     if (node.matches(':disabled,[aria-disabled="true"]')) return null;
@@ -548,8 +551,9 @@ const lemmaPageInput = (() => {
     const role = custom ? 'button' : liveRole;
     const secrets = currentSecrets ?? (screenTypeText ? typingSecrets() : map.redactionSecrets());
     if (!secrets && !screenTypeText) return null;
-    const name = confirmChoice ? map.confirmedChoiceName(node, liveRole, initial, secrets) :
+    let name = confirmChoice ? map.confirmedChoiceName(node, liveRole, initial, secrets) :
       secrets ? map.liveNames(secrets)(node, liveRole, initial) : 'Sensitive field';
+    if (confirmEditor && name === '' && !initial && secrets) name = map.confirmedEditorName(node, liveRole, secrets);
     if (name === null) return null;
     // Implicit Enter submissions belong in the same fingerprint as a submit
     // button. A change of action, method or fields invalidates the key proof.
@@ -1251,7 +1255,7 @@ const lemmaPageInput = (() => {
       const settledFrom = active.releasedAt ?? active.focusedAt;
       if (active.options.action !== 'type' || active.committed) return null;
       const pending = waiting => options.traceEditor ? { focused: false, waiting } : null;
-      if (active.gestureRevoked || active.editorRevoked) return pending('revoked');
+      if (active.gestureRevoked || active.editorRevoked) return pending(active.revocationStage ?? 'revoked');
       if (!Number.isFinite(settledFrom)) return pending(active.pointer === null ? 'pointer' : 'release');
       if (performance.now() - settledFrom < EDITOR_SETTLE_MS) return pending('settling');
       if (!editorFocused(active)) return pending('focus');

@@ -12,6 +12,7 @@ import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.RequestApprovalLease
 import org.lemma.browser.agent.ScreenPoint
 import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.StepChanges
@@ -277,5 +278,54 @@ object B48PolicyCheck {
             !it.changed.title && it.code == null }) { "settlement reported: $results" }
         val quiet = runner(Browser()).run(listOf(DriveStep.Wait(100))).get().single()
         check(quiet.outcome == StepOutcome.APPLIED && !quiet.settled) { "no evidence of quiet is not settled: $quiet" }
+        heldFormSettlement("GET")
+        heldFormSettlement("POST")
+    }
+
+    private fun heldFormSettlement(method: String) {
+        val search = page.resolve("/results")
+        val recipient = target("textbox", "Search", "search", form = method, destination = search)
+        val submitted = if (method == "GET") page.resolve("/results?q=pune") else search
+        var settling = false
+        lateinit var gate: RequestApprovalLease
+        lateinit var released: CompletableFuture<Boolean>
+        var checked = false
+        val browser = object : DriveBrowser by Browser() {
+            override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
+                CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                    override val context = StepContext(step, "t1", page, search, recipient)
+                })
+
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+                released = gate.hold("t1", method, submitted, body = emptyList()).toCompletableFuture()
+                check(!released.isDone) { "The search must wait for the gate" }
+                return CompletableFuture.completedFuture(stillAuthorized())
+            }
+
+            override fun settle(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<StepSettlement> {
+                settling = true
+                check(checked && released.getNow(false) && stillAuthorized()) { "Settle only after guarded release" }
+                return CompletableFuture.completedFuture(StepSettlement(StepChanges(url = true, content = true), true))
+            }
+        }
+        val runner = StepRunner(browser, { StepPermission.Allow }, { context ->
+            gate = RequestApprovalLease(context, object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true).also { checked = true }
+                override fun cancel() = Unit
+            })
+            CompletableFuture.completedFuture(gate)
+        }, {}, scheduler)
+        check(runner.giveBack()) { "The search runner must start" }
+        val result = runner.run(listOf(DriveStep.Key(DriveKey.ENTER))).get().single()
+        check(checked && released.getNow(false)) { "The $method must pass the gate and post-check" }
+        if (method == "POST") {
+            check(result.outcome == StepOutcome.APPLIED && !result.settled && !settling) {
+                "The approved write receipt must not wait for the response: $result"
+            }
+            return
+        }
+        check(result.outcome == StepOutcome.APPLIED && settling && result.settled && result.changed.url && result.changed.content) {
+            "A held GET must report the observed change after release: $result"
+        }
     }
 }
