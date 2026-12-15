@@ -233,7 +233,11 @@ class B47MediaFixture : InstrumentationTestCase() {
                         (if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO)
                     activity.resources.updateConfiguration(config, activity.resources.displayMetrics)
                 }
-                val tabs = onMain { activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ManualTabView }
+                val tabs = onMain {
+                    // The debug host can wrap the real tray in the Companion container.
+                    descendants(activity.findViewById<ViewGroup>(android.R.id.content))
+                        .filterIsInstance<ManualTabView>().single { it.isShown }
+                }
                 await("the synthetic media page") {
                     activity.hasWindowFocus() && activity.title.toString() == "Fixture browser media" &&
                         tabs.selectedPersonalTab()?.address == "http://127.0.0.1:8765/b9-media.html" &&

@@ -25,12 +25,16 @@ import android.window.OnBackInvokedDispatcher
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.profiles.PersonalHandoff
 import org.lemma.browser.shell.profiles.TabTransferOrigin
 import java.lang.ref.WeakReference
 
 /** Owns Private sessions in their dedicated task and retains them in memory when the owner leaves it. */
 class PrivateTabsActivity : Activity() {
+    // The private PID can outlive a tray. SharedPreferences caches are process-local.
+    internal var launchLook: Boolean? = null
+        private set
     private lateinit var root: FrameLayout
     private lateinit var lockScreen: PrivateTabLockView
     private lateinit var preferences: TabPreferences
@@ -61,6 +65,7 @@ class PrivateTabsActivity : Activity() {
             }
         }
         activeHost = WeakReference(this)
+        if (intent.hasExtra(EXTRA_LOOK)) launchLook = intent.getBooleanExtra(EXTRA_LOOK, false)
         title = getText(R.string.private_tabs)
         root = FrameLayout(this).apply {
             isSaveFromParentEnabled = false
@@ -416,6 +421,7 @@ class PrivateTabsActivity : Activity() {
             }
         }
 
+        private const val EXTRA_LOOK = "org.lemma.browser.shell.PRIVATE_V12_LOOK"
         private const val BLANK = "about:blank"
         private const val NEW_TAB = "org.lemma.browser.shell.NEW_PRIVATE_TAB"
         private const val SWITCH_TAB = "org.lemma.browser.shell.SWITCH_PRIVATE_TAB"
@@ -476,6 +482,7 @@ class PrivateTabsActivity : Activity() {
             val intent = Intent(activity, PrivateTabsActivity::class.java).setAction(action).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )
+            intent.putExtra(EXTRA_LOOK, BrowserChromePreferences(activity).v12Look)
             if (request != null) intent.putExtras(Bundle().apply { putBinder(PrivateTabTransfer.EXTRA, request) })
             personalHost?.takeIf { PersonalHandoff.isHost(activity, it) }?.let { intent.putExtra(PERSONAL_HOST, it) }
             return try {
