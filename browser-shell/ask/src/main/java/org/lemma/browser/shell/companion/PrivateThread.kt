@@ -11,6 +11,8 @@ internal class PrivateThread {
     fun append(event: PrivateCompanionEvent): Boolean {
         if (!event.transient || event.text.isBlank() || event.text.length > MAX_TEXT ||
             event.text.length + (event.context?.length ?: 0) > MAX_TEXT || live.size >= MAX_EVENTS) return false
+        // Opening setup carries no page, draft or chat data into the new task.
+        if (event.kind == PrivateCompanionEventKind.NEW_TASK && event.text != NEW_TASK) return false
         val withPage = event.kind == PrivateCompanionEventKind.ASK_PAGE || event.kind == PrivateCompanionEventKind.SELECTION
         if (withPage != (!event.context.isNullOrBlank() && !event.origin.isNullOrBlank())) return false
         if (!withPage && (event.context != null || event.origin != null)) return false
@@ -23,6 +25,7 @@ internal class PrivateThread {
     fun clear() = live.clear()
 
     companion object {
+        const val NEW_TASK = "New task"
         const val MAX_TEXT = 8192
         const val MAX_EVENTS = 32
     }

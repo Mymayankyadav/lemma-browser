@@ -54,6 +54,20 @@ class B51PrivateThreadTest {
             PrivateCompanionHeader.DISCLOSURE)
     }
 
+    @Test fun newTaskCarriesOnlyTheTransientSetupAction() {
+        val thread = PrivateThread()
+        val setup = PrivateCompanionEventKind.NEW_TASK
+        assertFalse(thread.append(PrivateCompanionEvent(setup, "unsent private draft", true)))
+        assertFalse(thread.append(PrivateCompanionEvent(setup, "New task", false)))
+        assertFalse(thread.append(PrivateCompanionEvent(setup, "New task", true, "page", "https://example.test")))
+        assertTrue(thread.snapshot().isEmpty())
+        val action = PrivateCompanionEvent(setup, "New task", true)
+        assertTrue(thread.append(action))
+        assertEquals(listOf(action), thread.snapshot())
+        thread.clear()
+        assertTrue(thread.snapshot().isEmpty())
+    }
+
     @Test fun onlyExplicitPrivateAskActionsAreAdmitted() {
         val host = MenuHost()
         val registry = MenuRegistry(host)

@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
 import java.io.File
@@ -34,12 +35,22 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         val active = AtomicInteger()
         val closed = AtomicInteger()
         val sent = AtomicReference<PrivateCompanionEvent?>()
+        val setupRequests = AtomicInteger()
+        val chatRequests = AtomicInteger()
+        @Volatile var allowSetup = false
         override fun open(tab: PrivateCompanionTab, receive: (String) -> Unit): PrivateCompanionLiveSession {
             active.incrementAndGet()
             return object : PrivateCompanionLiveSession {
                 private var open = true
+                override val canStartTask: Boolean get() = allowSetup
                 override fun send(event: PrivateCompanionEvent): Boolean {
                     if (!open || !event.transient) return false
+                    if (event.kind == PrivateCompanionEventKind.NEW_TASK) {
+                        if (!canStartTask || event.text != "New task" || event.origin != null || event.context != null) return false
+                        setupRequests.incrementAndGet()
+                        return true
+                    }
+                    chatRequests.incrementAndGet()
                     sent.set(event)
                     receive("B51 live reply")
                     return true
@@ -53,6 +64,31 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
                 }
             }
         }
+    }
+
+    fun testNewTaskFromPrivateHomeSendsOnlySetupAndClearsTheDraft() = fixture { test, activity, context, relay, _ ->
+        relay.allowSetup = true
+        test.runOnMainSync { activity.tray.openTabSwitcher() }
+        test.runOnMainSync { assertTrue(activity.findViewById<View>(R.id.tab_switcher_add).performClick()) }
+        B49DeviceControls.clickId(test, activity, R.id.omnibox_close)
+        visible(test, "Private, switch to Personal")
+        B49DeviceControls.clickId(test, activity, R.id.browser_ask)
+        visible(test, "Private · Not saved in Lemma")
+        val draft = "B51-draft-" + UUID.randomUUID()
+        assertTrue("set unsent private draft", PersonalTabsFixture.findControl(test, "Message Claude", 15_000, EditText::class.java) { node ->
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, draft)
+            })
+        })
+        val closes = relay.closed.get()
+        click(test, "New task")
+        await("a single setup request closes the previous thread") {
+            relay.setupRequests.get() == 1 && relay.closed.get() > closes && relay.active.get() == 1
+        }
+        assertTrue("setup never sent a chat message", relay.chatRequests.get() == 0 && relay.sent.get() == null)
+        emptyThread(test, activity, draft)
+        assertTrue(relay.setupRequests.get() == 1)
+        assertAbsent(test, context, draft, checkNotNull(privatePid(context)))
     }
 
     fun testCloseAndStopClearPrivateThread() = fixture { test, activity, context, relay, open ->
@@ -83,9 +119,11 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
     }
 
     fun testPageAndSelectionAreTransientOwnerActions() = fixture { test, activity, context, relay, open ->
+        relay.allowSetup = true
         open()
         B49DeviceControls.clickId(test, activity, R.id.browser_ask)
         visible(test, "Private · Not saved in Lemma")
+        assertFalse("web pages never offer task setup", PersonalTabsFixture.findControl(test, "New task", false, 500, null))
         assertTrue("redacted page capture becomes available", PersonalTabsFixture.findControl(test,
             "Ask about this page", 15_000, null) { it.isEnabled })
         val firstCloses = relay.closed.get()

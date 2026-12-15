@@ -80,8 +80,8 @@ internal class PrivateCompanionPanel(
             addView(pageButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             addView(sendButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         })
-        if (canStartTask) addView(button("New task") {
-            if (send(PrivateCompanionEventKind.NEW_TASK, "New task", null, null)) hide()
+        if (canStartTask) addView(button(PrivateThread.NEW_TASK) {
+            if (send(PrivateCompanionEventKind.NEW_TASK, PrivateThread.NEW_TASK, null, null)) hide()
             else status.text = "Could not start task"
         })
     }
