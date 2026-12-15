@@ -35,6 +35,29 @@ object PointInputTest {
         check(runCatching { PointInput.scrollEnd(origin, 0, 4097, 1f) }.isFailure)
         nestedRowBoundary()
         longScroll()
+        delayedScrollSamples()
+    }
+
+    private fun delayedScrollSamples() {
+        // Simulate a busy UI thread after each point in turn, including the
+        // final MOVE. The dispatch time can slip, the sampled speed must not.
+        val down = 4_000L
+        for (stallAfter in 0..12) {
+            var now = down
+            var last = PointInput.scrollEventTime(down, 300, 12, 0, now)
+            check(last == down)
+            for (index in 1..12) {
+                now += 16L + if (index - 1 == stallAfter) 96L else 0L
+                now += PointInput.moveDelay(300, 12, index - 1, now - down)
+                val time = PointInput.scrollEventTime(down, 300, 12, index, now)
+                check(time <= now && time - last == 25L) { "Sample $index at $time, previous $last" }
+                last = time
+            }
+            if (stallAfter == 12) now += 96L
+            val up = PointInput.scrollEventTime(down, 300, 12, 12, now)
+            check(up == last && up == down + 300)
+        }
+        check(PointInput.scrollEventTime(down, 300, 12, 1, down + 24) == down + 24)
     }
 
     private fun nestedRowBoundary() {

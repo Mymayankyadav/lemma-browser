@@ -46,11 +46,21 @@ internal object PointInput {
         }
     }
 
+    private fun scrollOffset(durationMs: Long, moves: Int, sample: Int): Long =
+        durationMs * sample / moves
+
+    /** Stamp the planned path in Android uptime. A delayed UI turn must not
+     * turn the end of a swipe into a pause or compress the remaining samples.
+     * DOWN is sample zero. UP releases the last MOVE at its own position.
+     */
+    fun scrollEventTime(downAt: Long, durationMs: Long, moves: Int, sample: Int, now: Long): Long =
+        minOf(now, downAt + scrollOffset(durationMs, moves, sample))
+
     /** Each deadline is relative to DOWN. A slow callback cannot shift the
      * remaining deadlines, and overdue moves still use separate UI turns.
      */
     fun moveDelay(durationMs: Long, moves: Int, delivered: Int, elapsedMs: Long): Long =
-        (durationMs * (delivered + 1) / moves - elapsedMs).coerceAtLeast(1L)
+        (scrollOffset(durationMs, moves, delivered + 1) - elapsedMs).coerceAtLeast(1L)
 
     /** Twelve equally spaced move positions, including the release position. */
     fun dragPath(from: ViewPoint, to: ViewPoint): List<ViewPoint> = (1..12).map { step ->
