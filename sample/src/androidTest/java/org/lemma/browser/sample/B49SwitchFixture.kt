@@ -83,6 +83,16 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                         }
                     }
                     await("The real form loads") { onMain(test) { activity.title.toString() == "B49 unsaved form" } }
+                    await("The 320dp form article is Reader-eligible") {
+                        onMain(test) { activity.findViewById<View>(R.id.page_reader_button)?.isShown == true }
+                    }
+                    onMain(test) {
+                        val address = activity.findViewById<View>(R.id.browser_omnibox)
+                        val measured = Rect()
+                        assertTrue("Reader must leave address visible", address.getGlobalVisibleRect(measured))
+                        assertTrue("Reader must leave 48dp of address", measured.width() >=
+                            (48 * resourcesDensity(activity)).roundToInt())
+                    }
                     assertTrue(PersonalTabsFixture.findControl(test, "Unsaved draft", 15_000, EditText::class.java) { node ->
                         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep this draft")
@@ -154,17 +164,22 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                         socket.soTimeout = 2_000
                         val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
                         while (reader.readLine()?.isNotEmpty() == true) Unit
-                        val body = """
+                        val body = ("""
                             <!doctype html><meta name="viewport" content="width=device-width">
                             <title>B49 unsaved form</title>
                             <label for="draft">Unsaved draft</label><input id="draft" name="draft">
+                            <article><h1>Garden notebook</h1>
+                            <p>The gardener writes about soil, sunlight and watering in a notebook every day.</p>
+                            </article>
                             <script>
                               const draft = document.getElementById('draft');
                               addEventListener('beforeunload', event => {
                                 if (draft.value) { event.preventDefault(); event.returnValue = ''; }
                               });
                             </script>
-                        """.trimIndent().toByteArray(Charsets.UTF_8)
+                        """.trimIndent() + "<article>" +
+                            "<p>The gardener writes about soil, sunlight and watering in a notebook every day.</p>".repeat(80) +
+                            "</article>").toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
                             write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
                                 "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
