@@ -35,6 +35,52 @@ const fraction = async (browser, selector, dx = 0.5, dy = 0.5) => browser.evalua
   return { fx: (box.left + box.width * ${dx}) / view.width, fy: (box.top + box.height * ${dy}) / view.height };
 })()`, true);
 
+test('published targets and frame routes outlive eight other reads without expanding ordinary history', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, { '/': page, '/frame': '<!doctype html><button>Inside</button>' }, scripts);
+  await browser.load('/');
+  const state = await browser.evaluate(`(async () => {
+    const node = document.querySelector('#opaque');
+    const frameReports = [{ node, frameId: 7, origin: 'https://booking.example', documentId: 'doc-1',
+      reply: { id: '111-222-333:1', elements: [
+        { ref: 'e1', role: 'button', name: 'Book now', rect: [10, 20, 90, 50] },
+        { ref: 'e2', role: 'button', name: 'Cancel', rect: [10, 55, 90, 80] },
+      ] } }];
+    const map = await lemmaPageMap.read({ scope: 'page', frameReports });
+    const ref = map.elements.find(e => e.name === 'Details').ref;
+    const book = map.elements.find(e => e.name === 'Book now').ref;
+    const routes = lemmaPageMap.publishSnapshot?.(map.id);
+    const point = lemmaPageMap.registerPointTarget(document.querySelector('#plain'), []);
+    const ordinary = [];
+    for (let i = 0; i < 9; i++) ordinary.push((await lemmaPageMap.read({ scope: 'page' })).id);
+    const failed = lemmaPageMap.publishSnapshot?.(ordinary[0]);
+    return { id: map.id, ref, routes, failed, book, ordinary,
+      live: !!lemmaPageMap.currentTarget(ref, map.id),
+      route: lemmaPageMap.frameRoute(book, map.id)?.snapshot,
+      point: !!lemmaPageMap.currentTarget(point.ref, point.snapshot),
+      history: ordinary.map(id => !!lemmaPageMap.currentTarget(ref, id)) };
+  })()`, true);
+  assert.equal(state.live, true, 'the exact published target must survive');
+  assert.equal(state.point, true);
+  assert.equal(state.route, '111-222-333:1');
+  assert.deepEqual(state.routes, [{ frameId: 7, origin: 'https://booking.example', documentId: 'doc-1', snapshot: state.route }]);
+  assert.equal(state.failed, null);
+  assert.deepEqual(state.history, [false, ...Array(8).fill(true)]);
+  const prepared = await call(browser, 'input-prepare', { action: 'click', snapshot: state.id, ref: state.ref });
+  assert.ok(prepared.ticket, 'the original ref reaches real input preparation');
+  const later = await browser.evaluate(`(async () => {
+    const { id, ref, book, ordinary } = ${JSON.stringify(state)};
+    const next = ordinary.at(-1);
+    const routes = lemmaPageMap.publishSnapshot(next);
+    for (let i = 0; i < 9; i++) await lemmaPageMap.mediaInfo();
+    const obsolete = !!lemmaPageMap.currentTarget(ref, id) || !!lemmaPageMap.frameRoute(book, id);
+    lemmaPageMap.publishSnapshot(null, id);
+    const retained = !!lemmaPageMap.currentTarget(ref, next);
+    lemmaPageMap.publishSnapshot(null, next);
+    return { routes, obsolete, retained, released: !lemmaPageMap.currentTarget(ref, next) };
+  })()`, true);
+  assert.deepEqual(later, { routes: [], obsolete: false, retained: true, released: true });
+});
+
 test('a point step resolves the element under the point into the ordinary prepare path', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, { '/': page, '/frame': '<!doctype html><button>Inside</button>' }, scripts);
   await browser.load('/');
@@ -233,6 +279,20 @@ test('a frame that did not answer is listed as not readable with no children', {
   const unknown = await browser.evaluate(`lemmaPageMap.read({ scope: 'page', screenshotMarks: true, frameReports: [] })`, true);
   assert.equal(unknown.frames[0].origin, null);
   assert.equal(unknown.elements.find(entry => entry.role === 'frame').name, 'Frame (not readable)');
+});
+
+test('editor zoom changes settlement even without a DOM mutation and settles only on stable geometry', async t => {
+  const browser = await fixtureBrowser(t, { '/': '<!doctype html><input><button>Apply</button>' }, scripts);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width:390, height:844, deviceScaleFactor:2, mobile:true });
+  await browser.load('/');
+  const before = await browser.evaluate('lemmaPageSettle.start().mutationRevision', true);
+  const scale = await browser.evaluate('visualViewport.scale');
+  await browser.command('Emulation.setPageScaleFactor', { pageScaleFactor:1.5 });
+  assert.notEqual(await browser.evaluate('visualViewport.scale'), scale);
+  const zoomed = await browser.evaluate('lemmaPageSettle.sample().mutationRevision', true);
+  assert.ok(zoomed > before, 'viewport movement must reset the quiet window');
+  assert.equal(await browser.evaluate('lemmaPageSettle.sample().mutationRevision', true), zoomed);
+  await browser.evaluate('lemmaPageSettle.stop()', true);
 });
 
 test('the settle witness counts DOM change and treats an opaque frame as unproved unless its own witness is supplied', { timeout: 30_000 }, async t => {

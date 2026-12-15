@@ -119,10 +119,32 @@ function installFrameHub(api) {
       return Promise.all(ids.map(async id => {
         const frame = frames(tab).get(id);
         if (!frame) return { frameId: id, url: null, origin: null, reply: null };
-        const reply = message.op === 'none' ? null : await ask(frame, message.op ?? 'read', message.options ?? {});
+        const reply = ['none', 'publication', 'approved-file'].includes(message.op) ? null : await ask(frame, message.op ?? 'read', message.options ?? {});
         return { frameId: id, url: frame.url, origin: frame.origin, documentId: reply?.documentId ?? null,
           reply: reply?.ok === true ? reply.data : null };
       })).then(list => ({ frames: list }));
+    }
+    if (message.type === 'lemma-frame-publication') {
+      const { frameId, origin, documentId, snapshot, release } = message;
+      const frame = Number.isInteger(frameId) && frameId > 0 ? frames(tab).get(frameId) : null;
+      if (!frame || !frame.origin || frame.origin !== origin || typeof documentId !== 'string' ||
+          typeof snapshot !== 'string' || typeof release !== 'boolean') return Promise.resolve(false);
+      return ask(frame, 'publication', { documentId, snapshot, release }).then(reply =>
+        reply?.ok === true && reply.documentId === documentId && reply.data === true && frames(tab).get(frameId) === frame);
+    }
+    if (message.type === 'lemma-frame-file') {
+      const { frameId, documentId, origin, operation, options } = message;
+      const frame = Number.isInteger(frameId) && frameId > 0 ? frames(tab).get(frameId) : null;
+      // A proposal names a child origin, not a caller-chosen frame id. Include siblings with no file fields.
+      // Retiring the exact old ticket must remain possible if another frame appeared during the operation.
+      const unique = () => operation === 'retire' || ![...frames(tab).values()].some(other =>
+        other !== frame && other.origin === origin);
+      if (!frame || frame.origin !== origin || !origin?.startsWith('https://') || !unique() ||
+          typeof documentId !== 'string' || !documentId ||
+          !['probe', 'chunk', 'commit', 'verify', 'retire'].includes(operation)) return Promise.resolve({ ok: false });
+      return ask(frame, 'approved-file', { operation, documentId, options }, INPUT_DEADLINE_MS).then(reply =>
+        reply?.ok === true && reply.documentId === documentId && frames(tab).get(frameId) === frame && unique()
+          ? { ok: true, data: reply.data, origin, documentId } : { ok: false });
     }
     if (message.type === 'lemma-frame-input') {
       // Input into a cross-origin frame is the frame's own script's work. It is accepted only for the exact frame,

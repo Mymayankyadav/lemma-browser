@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.widget.Button
+import android.widget.EditText
 import android.widget.TextView
 import org.lemma.browser.shell.companion.DriveTaskHeaderState
 import org.lemma.browser.shell.companion.drive.*
@@ -48,6 +49,53 @@ class B50DecisionFixture : GuardedBrowserFixtureTest() {
                     snapshot = snapshot.copy(liveTabs = emptyList(), events = listOf(event))
                     check(b50Views(DecisionCard.view(context, request, host, { snapshot }, { now })).none { it is Button })
                 }
+            }
+        }
+    }
+
+    fun testOrdinaryYesDoesNotDecideAWaitingRequest() {
+        val test = instrumentation
+        val host = B50FixtureHost()
+        val main = DriveParticipant(ParticipantRef("main"), "Claude", ParticipantRole.MAIN, listOf("Task brief"), null)
+        val tab = DriveLiveTab("t6", TabProfileKind.PRIVATE, 3, "https://fixture.invalid", "Upload", mapOf("file" to 1))
+        val scope = DriveEventScope(host.task, 1, true, tab.ref, tab.profile, "session")
+        val request = DecisionRequest(host.task, DecisionRef("waiting-request"), 1, "c".repeat(64), DecisionTier.TAP_ONCE,
+            "Send this transcript?", tab.ref, tab.profile, tab.version, tab.site, tab.field, "transcript.pdf",
+            1, null, Instant.now().plusSeconds(120), "Share this transcript", true,
+            fileRef = "file", sessionRef = scope.sessionRef)
+        val decision = DriveTaskEvent.Decision(scope, request)
+        var snapshot = DriveTaskSnapshot(host.task, "Application", DriveTaskHeaderState.PausedDecisions(1),
+            sessionRef = scope.sessionRef, participants = listOf(main), liveTabs = listOf(tab), events = listOf(decision))
+        b50WithTask(test, activity, host, { snapshot }) { wrapper ->
+            fun waiting(): Boolean {
+                val labels = b50Labels(wrapper)
+                return request.title in labels && "Waiting" in labels && listOf("Allow", "Deny").all { action ->
+                    b50Views(wrapper).filterIsInstance<Button>().any { it.isShown && it.isEnabled && it.text.toString() == action }
+                }
+            }
+            b50Await(test, "waiting request beside the ordinary composer") {
+                waiting() && "Your reply goes to Main." in b50Labels(wrapper)
+            }
+            B34CompanionFixture.onUi(test) {
+                val input = b50Views(wrapper).filterIsInstance<EditText>().single {
+                    it.isShown && it.hint?.toString() == "Message task"
+                }
+                input.setText("yes")
+                val send = b50Views(wrapper).filterIsInstance<Button>().single { it.isShown && it.text.toString() == "Send" }
+                check(send.isEnabled && send.performClick())
+                val sent = host.messages.single()
+                check(sent == Triple("yes", listOf(main.ref), null))
+                check(input.text.isEmpty() && host.decisions.isEmpty() && waiting())
+                // Echo the actual host message. Re-rendering chat must also leave the request waiting.
+                val echo = DriveTaskEvent.Message(scope.copy(sequence = 2), null, sent.first)
+                snapshot = snapshot.copy(events = listOf(decision, echo))
+            }
+            b50Await(test, "ordinary message alongside the still-actionable request") {
+                "yes" in b50Labels(wrapper) && waiting()
+            }
+            B34CompanionFixture.onUi(test) {
+                check(host.messages.size == 1 && host.decisions.isEmpty() && host.inbox.isEmpty())
+                check(waiting() && "Upload confirmed" !in b50Labels(wrapper))
             }
         }
     }

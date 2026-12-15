@@ -283,6 +283,48 @@ internal object B48HardSitesFixture {
 
     // ---------------------------------------------------------------------------------------------------- sites
 
+    /** Reuse a delivered snapshot across ordinary map churn and a real post-action read. */
+    @JvmStatic
+    fun publishedRefs(activity: MainActivity, test: Instrumentation) = seat(activity, test, "/b48-react.html") { s ->
+        s.at("a guarded published map survives default reads and unsuccessful publications")
+        s.awaitText("Count 0")
+        fun audited(publish: Boolean) = test.onUi {
+            DriveRuntimeFixture.auditedRead(s.browser, PageRead(PageScope.PAGE, publish = publish)) {}
+        }.get(8, TimeUnit.SECONDS).data
+        val published = audited(true)
+        val click = DriveStep.Click(s.ref(published, "Add one"))
+        val previous = s.screenshot()
+        val cancelledCapture = test.onUi { DriveRuntimeFixture.cancelPublishingCapture(s.browser, previous) }
+        s.expect(cancelledCapture.get(10, TimeUnit.SECONDS)) {
+            "a cancelled screenshot publication must recycle only its provisional pixels and preserve the prior image"
+        }
+        val failed = test.onUi {
+            DriveRuntimeFixture.auditedRead(s.browser, PageRead(publish = true)) { error("fixture audit refused") }
+        }
+        val failure = runCatching { failed.get(8, TimeUnit.SECONDS) }.exceptionOrNull()
+        s.expect(failure?.cause?.message == "fixture audit refused") { "an audit failure must interrupt publication" }
+        val cancelledAudit = CompletableFuture<Unit>()
+        test.onUi {
+            val cancelled = DriveRuntimeFixture.auditedRead(s.browser, PageRead(publish = true)) { cancelledAudit.complete(Unit) }
+            check(cancelled.cancel(false))
+        }
+        cancelledAudit.get(8, TimeUnit.SECONDS)
+        repeat(9) { checkNotNull(s.read()) }
+        s.applied(click)
+        s.awaitText("Count 1")
+        s.at("a guarded post-action map and pagination reads do not replace the published map")
+        s.expect(s.hasText(audited(false), "Count 1")) { "the post-action read must see the increment" }
+        repeat(9) { checkNotNull(s.read()) }
+        s.applied(click)
+        s.awaitText("Count 2")
+        s.at("a new document at the same address rejects the old ref")
+        s.applied(DriveStep.Reload)
+        s.awaitText("Count 0")
+        val stale = s.refused(click)
+        s.expect(stale.code == "stale_ref") { "the former document must return stale_ref, got ${stale.code}" }
+        s.expect(s.hasText(checkNotNull(s.read()), "Count 0")) { "the new document was touched" }
+    }
+
     /** 1 · A React-style page: div buttons with no role and one delegated listener on the root. */
     @JvmStatic
     fun react(activity: MainActivity, test: Instrumentation) = seat(activity, test, "/b48-react.html") { s ->

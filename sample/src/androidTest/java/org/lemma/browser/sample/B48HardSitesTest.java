@@ -34,6 +34,7 @@ public final class B48HardSitesTest extends GuardedBrowserFixtureTest {
     }
 
     public void testReactStyleDivButtons() throws Exception { drive(B48HardSitesFixture::react); }
+    public void testPublishedRefsSurviveRepeatedReads() throws Exception { drive(B48HardSitesFixture::publishedRefs); }
     public void testClosedShadowRootWidget() throws Exception { drive(B48HardSitesFixture::shadow); }
     public void testCrossOriginBookingFrame() throws Exception { drive(B48HardSitesFixture::booking); }
     public void testCanvasButton() throws Exception { drive(B48HardSitesFixture::canvas); }

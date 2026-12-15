@@ -4,6 +4,7 @@ package org.lemma.browser.agent
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONException
@@ -18,6 +19,7 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicReference
 
 /** The extension sends JSON text so GeckoBundle preserves nested arrays and mixed field types. */
 internal fun decodeGeckoPortMessage(message: Any): JSONObject? {
@@ -40,6 +42,8 @@ data class PageRead(
     val screenshot: Boolean = false,
     /** B48 Part A: draw numbered marks on the mapped controls in the screenshot. */
     val marks: Boolean = false,
+    /** Retain this map for subsequent actions only if the caller receives it successfully. */
+    val publish: Boolean = false,
 ) {
     internal var mediaInfo = false
         private set
@@ -47,6 +51,65 @@ data class PageRead(
     internal companion object {
         fun mediaInfo() = PageRead(PageScope.PAGE).apply { mediaInfo = true }
     }
+}
+
+// A client can cancel while child frames acknowledge their maps. The final check and
+// commit must claim delivery before a synchronous completion callback can request another map.
+internal typealias PinRead = (MappedPage, () -> Boolean) -> CompletableFuture<Unit>
+
+private class PublishingRead(pin: PinRead) : CompletableFuture<MappedPage>() {
+    private enum class Owner { OPEN, CALLER, DELIVERY }
+    private val pending = AtomicReference(pin)
+    private val owner = AtomicReference(Owner.OPEN)
+    private fun claim(by: Owner): Boolean {
+        pending.set(null)
+        return owner.compareAndSet(Owner.OPEN, by)
+    }
+
+    // Completing a caller-owned future is never evidence of an audited read.
+    override fun complete(value: MappedPage): Boolean = claim(Owner.CALLER) && super.complete(value)
+    override fun completeExceptionally(ex: Throwable): Boolean = claim(Owner.CALLER) && super.completeExceptionally(ex)
+    override fun cancel(mayInterruptIfRunning: Boolean): Boolean =
+        if (claim(Owner.CALLER)) super.cancel(mayInterruptIfRunning) else isCancelled
+
+    private fun refuse(failure: Throwable) {
+        // A concurrent cancel may have claimed the reply just before super.cancel runs.
+        if (claim(Owner.DELIVERY) || owner.get() == Owner.DELIVERY) super.completeExceptionally(failure)
+    }
+
+    fun deliver(value: MappedPage, publish: (MappedPage) -> MappedPage): Boolean {
+        val pin = pending.getAndSet(null) ?: return false
+        if (isDone) return false
+        try {
+            pin(value) { claim(Owner.DELIVERY) }.thenApply { publish(value) }.whenComplete { delivered, failure ->
+                if (failure == null) super.complete(delivered)
+                else {
+                    value.screenshot?.recycle()
+                    refuse(failure)
+                }
+            }
+        } catch (failure: RuntimeException) {
+            refuse(failure)
+            return false
+        }
+        return true
+    }
+}
+
+internal fun PageRead.reply(pin: PinRead): CompletableFuture<MappedPage> =
+    if (publish && !mediaInfo) PublishingRead(pin) else CompletableFuture()
+
+internal fun CompletableFuture<MappedPage>.deliverRead(page: MappedPage, publish: (MappedPage) -> MappedPage = { it }): Boolean =
+    if (this is PublishingRead) deliver(page, publish) else complete(publish(page))
+
+internal fun CompletableFuture<MappedPage>.deliverTo(
+    reply: CompletableFuture<MappedPage>, publish: (MappedPage) -> MappedPage = { it },
+): CompletableFuture<MappedPage> {
+    whenComplete { page, failure ->
+        if (failure != null) reply.completeExceptionally(failure)
+        else if (!reply.deliverRead(page, publish)) page.screenshot?.recycle()
+    }
+    return reply
 }
 
 /** The JSON is untrusted page data. The optional bitmap contains only the redacted thumbnail. */
@@ -139,7 +202,41 @@ class PageMapper(
         session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
     }
 
-    fun read(request: PageRead = PageRead(), view: GeckoView? = null): CompletableFuture<MappedPage> = read(request, view, false)
+    fun read(request: PageRead = PageRead(), view: GeckoView? = null): CompletableFuture<MappedPage> {
+        val staged = readStaged(request, view)
+        return if (request.publish) staged.deliverTo(request.reply { page, claim -> publishSnapshot(page, claim) { true } }) else staged
+    }
+
+    // Guarded seats must finish the lease, audit and any payment checks before delivering a map.
+    internal fun readStaged(request: PageRead, view: GeckoView?) = read(request, view, false)
+
+    private var publicationEpoch = 0L
+
+    internal fun publishSnapshot(page: MappedPage, claim: () -> Boolean, authorized: () -> Boolean): CompletableFuture<Unit> {
+        val proof = checkNotNull(page.snapshotProof)
+        val active = checkNotNull(port)
+        val generation = publicationEpoch
+        fun current() = !closed && active === port && generation == publicationEpoch &&
+            proof.mapper === mapperIdentity && proof.epoch == documentEpoch && proof.snapshot == page.data.opt("id") &&
+            (currentDocument == null || currentDocument.invoke() == URI(proof.document))
+        check(current() && authorized())
+        // Child and top provisional pins are acknowledged together. A false result, timeout,
+        // cancellation or revoked read restores the previous publication in this same document.
+        val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
+        return send(active, "read-publish", JSONObject().put("snapshot", proof.snapshot)).handle { reply, failure ->
+            val commit = failure == null && reply?.opt("data") == true &&
+                runCatching { authorized() && current() }.getOrDefault(false) && SystemClock.elapsedRealtime() < deadline && claim()
+            if (active === port && generation == publicationEpoch) {
+                active.postMessage(JSONObject().put("type", "drive-snapshot").put("snapshot", proof.snapshot).put("commit", commit))
+            }
+            check(commit) { "Page map publication refused" }
+        }
+    }
+
+    internal fun releaseSnapshot() {
+        publicationEpoch++
+        runCatching { port?.postMessage(JSONObject().put("type", "drive-snapshot").put("snapshot", JSONObject.NULL)) }
+    }
 
     internal fun readReview(): CompletableFuture<MappedPage> = read(PageRead(PageScope.PAGE), null, true)
 
@@ -303,6 +400,15 @@ class PageMapper(
         return originProof
     }
 
+    /** Only a native, approved claim can invoke the isolated file transaction. */
+    internal fun approvedFile(operation: String, options: JSONObject, dispatch: (() -> Boolean)?): CompletableFuture<JSONObject> {
+        require(operation in setOf("probe", "chunk", "commit", "verify", "retire"))
+        require((operation == "commit") == (dispatch != null))
+        val active = port ?: return failed("No active page map")
+        return send(active, "approved-file-$operation", options, beforePost = dispatch)
+            .thenApply { it.getJSONObject("data") }
+    }
+
     internal fun input(
         operation: String, options: JSONObject, delivery: SecureDelivery? = null,
     ): CompletableFuture<JSONObject> {
@@ -319,7 +425,13 @@ class PageMapper(
             when (operation) {
                 "prepare", "point-prepare", "validate", "hit", "prove" -> {
                     val data = reply.optJSONObject("data")
-                    if (data == null || data.opt("eligible") == false) Log.w("B48", "Input proof refused at $operation")
+                    if (data == null || data.opt("eligible") == false) {
+                        val stage = when (val reason = reply.optString("frameRefusal")) {
+                            "child-proof", "boundary", "lease", "hit", "geometry" -> " (frame $reason)"
+                            else -> ""
+                        }
+                        Log.w("B48", "Input proof refused at $operation$stage")
+                    }
                 }
                 "commit" -> if (reply.opt("data") != true) Log.w("B48", "Editor transaction refused")
             }
@@ -633,6 +745,7 @@ class PageMapper(
     }
 
     private fun detach(keepRecoveryPort: Boolean = false) {
+        releaseSnapshot()
         documentEpoch++
         updateOrigin(null)
         if (!keepRecoveryPort) {
@@ -655,6 +768,7 @@ class PageMapper(
         operation: String,
         options: JSONObject = JSONObject(),
         delivery: SecureDelivery? = null,
+        beforePost: (() -> Boolean)? = null,
     ): CompletableFuture<JSONObject> {
         if (closed || port !== active || pending.size >= 8) {
             // The local preflight refused the commit before it could reach Gecko.
@@ -700,6 +814,9 @@ class PageMapper(
         pending[id] = Pending(future, deadline)
         handler.postDelayed(deadline, TIMEOUT_MS)
         try {
+            if (beforePost != null) check(beforePost() && port === active && !closed && pending.containsKey(id)) {
+                "The assignment is no longer authorized"
+            }
             active.postMessage(JSONObject().put("request", id).put("operation", operation).put("options", options))
         } catch (error: RuntimeException) {
             handler.removeCallbacks(deadline)

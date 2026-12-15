@@ -381,6 +381,7 @@ class GeckoDriveBrowser(
         if (registry.identity(ref)?.binding?.profile == target) return false
         cancelInput()
         tabBoundary(true) // revoke B50 approvals and any paused work before changing the native session
+        onFileDocumentRetired?.invoke(ref)
         personalAccess?.revokeTab(ref)
         val changed = registry.switchOwner(ref, target) ?: return false
         // A new blank GeckoSession is mandatory: never retarget the old document's cookies.
@@ -504,12 +505,36 @@ class GeckoDriveBrowser(
         }
     }
 
+    internal var onFileDocumentRetired: ((String) -> Unit)? = null
+
+    internal fun approvedFile(
+        binding: ReadBinding, operation: String, options: JSONObject, dispatch: (() -> Boolean)? = null,
+    ): CompletableFuture<JSONObject> {
+        val tab = checkNotNull(tabs[binding.context.tabId])
+        check(tab.mapper.documentEpoch == binding.documentEpoch)
+        if (operation != "retire") check(readBinding() == binding && mode == DriveMode.DRIVING)
+        return tab.mapper.approvedFile(operation, options, dispatch)
+    }
+
     /**
      * The unguarded read of fixtures and tools. A screenshot it takes is retained (the guarded seat path retains it only
      * after its guard check and audit record), so a fixture can aim a point step with it.
      */
-    fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> =
-        (readBinding()?.let { read(it, request, legacyThumbnail = true) } ?: unavailablePage()).thenApply { publishedPage(it) }
+    fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
+        val binding = readBinding() ?: return unavailablePage()
+        val result = read(binding, request, legacyThumbnail = true)
+        if (!request.publish) return result.thenApply(::publishedPage)
+        val reply = readReply(binding, request)
+        result.thenAccept { watchPublication(reply, it) }
+        return result.deliverTo(reply, ::publishedPage)
+    }
+
+    /** Only the final client reply can retain an explicitly published map. */
+    internal fun readReply(binding: ReadBinding, request: PageRead, authorized: () -> Boolean = { true }) = request.reply { page, claim ->
+        tabs.getValue(binding.context.tabId).mapper.publishSnapshot(page, claim) {
+            authorized() && mode != DriveMode.STOPPED && readBinding() == binding
+        }
+    }
 
     internal fun read(
         binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false, legacyThumbnail: Boolean = false,
@@ -530,9 +555,8 @@ class GeckoDriveBrowser(
         val legacy = request.screenshot && !reviewOnly && currentLegacyCapture()
         val read = when {
             reviewOnly -> tab.mapper.readReview()
-            legacy -> tab.mapper.read(request, view)
-            !request.screenshot -> tab.mapper.read(request, view)
-            !currentCapture() -> tab.mapper.read(request.copy(screenshot = false), view)
+            legacy || !request.screenshot -> tab.mapper.readStaged(request, view)
+            !currentCapture() -> tab.mapper.readStaged(request.copy(screenshot = false), view)
             else -> tab.mapper.readVisual(request, view, ::currentCapture) { bitmap, mask, data ->
                 val ref = screenshotStore.nextRef() ?: return@readVisual null
                 val sx = captureBinding.viewWidth.toDouble() / mask.viewportWidth
@@ -632,8 +656,9 @@ class GeckoDriveBrowser(
         if (page.data.optString("id").isNotBlank()) currentTabBinding()?.let {
             page.data.put("profile", it.profile.wireName).put("tab_ref", it.tabRef).put("tab_version", it.tabVersion)
         }
-        if (page.visual == null || publishScreenshot(page)) return page
-        discardUnpublishedScreenshot()
+        val image = page.visual ?: return page
+        if (runCatching { publishScreenshot(page) }.getOrDefault(false)) return page
+        screenshotStore.discardStaged(image)
         return MappedPage(page.data, page.screenshot).also {
             it.snapshotProof = page.snapshotProof
             it.sourceProof = page.sourceProof
@@ -642,6 +667,14 @@ class GeckoDriveBrowser(
 
     /** A staged screenshot whose read was refused, cancelled or replaced is never retained. */
     internal fun discardUnpublishedScreenshot() = screenshotStore.discardStaged()
+
+    /** A cancelled read may finish after another capture has replaced its provisional pixels. */
+    internal fun watchPublication(reply: CompletableFuture<MappedPage>, staged: MappedPage?) {
+        val image = staged?.visual ?: return
+        reply.whenComplete { delivered, _ ->
+            if (delivered?.visual !== image) scheduler.dispatch { screenshotStore.discardStaged(image) }
+        }
+    }
 
     /** Call only at the existing successful audited-read publication boundary. */
     internal fun publishScreenshot(page: MappedPage): Boolean {
@@ -765,6 +798,7 @@ class GeckoDriveBrowser(
 
     override fun onDriveModeChanged(mode: DriveMode) {
         this.mode = mode
+        if (mode == DriveMode.STOPPED) tabs.values.forEach { it.mapper.releaseSnapshot() }
         // A point step can wait for the Owner's approval, so WAITING_FOR_YOU keeps the screenshots (its
         // staleness checks still apply). Anything that hands the page back to the Owner, and the end
         // of Drive, drops every one of them.
@@ -850,6 +884,7 @@ class GeckoDriveBrowser(
         if (step is DriveStep.Check) options.put("checked", step.checked)
         return source.mapper.input("prepare", options).thenCompose { answer ->
             val data = answer.optJSONObject("data") ?: return@thenCompose done(null)
+            if (data.optString("code") == "stale_ref") return@thenCompose refused("stale_ref")
             val metadata = parseTarget(target, data) ?: return@thenCompose done(null)
             if (source.navigation != revision || initial.id != activeId ||
                 (requiresTabBinding && seatEpoch != initialEpoch) ||
@@ -1659,6 +1694,12 @@ class GeckoDriveBrowser(
             trace("no-session")
             return done(false)
         }
+        val start = PointInput.ViewPoint(from.x, from.y)
+        val end = PointInput.ViewPoint(to.x, to.y)
+        val path = if (scroll == null) PointInput.dragPath(start, end) else {
+            if (view.width <= 0 || view.height <= 0) return done(false)
+            PointInput.scrollPath(start, end, scroll.x, scroll.y, view.width, view.height)
+        }
         val gesture = Touch(from, SystemClock.uptimeMillis())
         touch = gesture
         val pressed = try {
@@ -1673,12 +1714,9 @@ class GeckoDriveBrowser(
             trace("down-not-delivered")
             return done(false)
         }
-        val start = PointInput.ViewPoint(from.x, from.y)
-        val end = PointInput.ViewPoint(to.x, to.y)
-        val path = if (scroll == null) PointInput.dragPath(start, end)
-            else PointInput.scrollPath(start, end, scroll.x, scroll.y)
-        val interval = (durationMs / path.size).coerceAtLeast(1L)
         var index = 0
+        fun nextDelay() = if (scroll == null) (durationMs / path.size).coerceAtLeast(1L)
+            else PointInput.moveDelay(durationMs, path.size, index, SystemClock.uptimeMillis() - gesture.downAt)
         fun release(allowed: Boolean) {
             if (touch !== gesture) {
                 trace("revoked-before-release")
@@ -1719,9 +1757,9 @@ class GeckoDriveBrowser(
             }
             if (!moved) release(false)
             else if (index == path.size) release(authorized())
-            else scheduler.after(interval) { move() }
+            else scheduler.after(nextDelay()) { move() }
         }
-        scheduler.after(interval) { move() }
+        scheduler.after(nextDelay()) { move() }
         return result
     }
 
@@ -1914,6 +1952,7 @@ class GeckoDriveBrowser(
             ) {
                 if (tab.id == activeId) seatEpoch++
                 val previous = tab.uri
+                tab.mapper.releaseSnapshot()
                 tab.location++
                 tab.uri = parseUri(url)
                 if (previous != tab.uri && !tab.loading) replaceTaskDocument(tab, agentLoad === session)
@@ -2026,6 +2065,7 @@ class GeckoDriveBrowser(
         val registry = taskTabs ?: return
         if (tabs[tab.id] !== tab) return
         registry.replace(tab.id)
+        onFileDocumentRetired?.invoke(tab.id)
         screenshotStore.clear()
         if (!intentional) {
             requestTransports.filterValues { it === tab }.keys.toList().forEach { runCatching { it.cancel() } }
@@ -2056,6 +2096,7 @@ class GeckoDriveBrowser(
     }
 
     private fun closeTab(tab: Tab) {
+        onFileDocumentRetired?.invoke(tab.id)
         tabs.remove(tab.id)
         val registry = taskTabs
         registry?.retire(tab.id)

@@ -184,6 +184,21 @@ test('a ticket of another gesture is refused and never relayed', async () => {
   assert.equal(frameMessages(log).length, before);
 });
 
+test('a refused validation reports only its fixed stage and never the input or frame details', async () => {
+  for (const expected of ['child-proof', 'lease', 'hit', 'geometry']) {
+    const { api, state } = harness();
+    const prepared = await api.prepare({ action:'type', ref:'e9', snapshot:'top:1', text:'fixture-only' });
+    if (expected === 'geometry') state.box = [10, 140, 310, 390];
+    if (expected === 'lease') state.locked = false;
+    state.answer = ({ operation }) =>
+      (expected === 'child-proof' && operation === 'input-validate' || expected === 'hit' && operation === 'input-hit') ? false : null;
+    const stages = [];
+    assert.equal(await api.operate('input-validate', { ticket:prepared.ticket }, stage => stages.push(stage)), null);
+    assert.deepEqual(stages, [expected]);
+    api.release();
+  }
+});
+
 test('the iframe moving between proof and hit refuses the hit', async () => {
   const { api, state } = harness();
   const prepared = await api.prepare({ action: 'click', ref: 'e9', snapshot: 'top:1' });
@@ -315,6 +330,28 @@ test('the hub relays input only to the exact frame, origin and document the top 
   const learned = await answerOnce({ ticket: 5 }, { operation: 'input-key-prepare', origin: null, documentId: null });
   assert.deepEqual(plain(learned), { ok: true, data: { ticket: 5 }, origin: ORIGIN, documentId: DOC });
   assert.deepEqual(plain(await ask({ operation: 'input-validate', origin: null, documentId: null })), { ok: false });
+});
+
+test('only the verified top can retain or retire a map in the exact child origin and document', async () => {
+  const { port, message } = await background('frame-hub.js');
+  const frame = port('lemma-frame', 1, 7, `${ORIGIN}/`);
+  const top = { tab: { id: 1 }, frameId: 0 };
+  const request = { type: 'lemma-frame-publication', frameId: 7, origin: ORIGIN, documentId: DOC, snapshot: 'f:1', release: false };
+  assert.equal(message(request, { ...top, frameId: 7 }), undefined);
+  for (const changes of [{ frameId:8 }, { origin:'https://another.example' }, { documentId:null }, { snapshot:null }]) {
+    assert.equal(await message({ ...request, ...changes }, top), false);
+  }
+  await message({ type:'lemma-frame-read', op:'publication', frames:[7] }, top);
+  assert.equal(frame.posted.length, 0);
+  assert.equal(await message(request, top), false, 'a child that never responds cannot confirm publication');
+  for (const [release, documentId] of [[false, DOC], [true, DOC], [false, 'different-document']]) {
+    const result = message({ ...request, release }, top);
+    const posted = frame.posted.at(-1);
+    assert.equal(posted.op, 'publication');
+    assert.deepEqual(plain(posted.options), { documentId:DOC, snapshot:'f:1', release });
+    frame.deliver({ request:posted.request, ok:true, documentId, data:true });
+    assert.equal(await result, documentId === DOC);
+  }
 });
 
 test('a frame that answers with another document is refused, and a lost reply times out', async () => {
@@ -606,4 +643,44 @@ test('the top document\'s boundary keeps its relay', async () => {
   await loadBoundary(world);
   assert.ok(world.document.lemmaInputBoundary);
   assert.equal(world.document.lemmaInputBoundary.canRelay, false, 'no exportFunction here, so no relay in this stand-in');
+});
+
+test('approved file routing requires one authenticated HTTPS child, even when a new sibling has no file input', async () => {
+  const { port, message } = await background('frame-hub.js');
+  const top = { tab: { id: 1 }, frameId: 0 };
+  const origin = 'https://admissions.example';
+  const frame = port('lemma-frame', 1, 7, origin + '/apply');
+  port('lemma-frame', 1, 9, 'https://other.example/');
+  port('lemma-frame', 2, 7, origin + '/apply');
+  const request = { type:'lemma-frame-file', frameId:7, origin, documentId:DOC, operation:'probe', options:{ ticket:'native' } };
+  const ask = changes => message({ ...request, ...changes }, top);
+  assert.equal(message(request, { ...top, frameId:7 }), undefined);
+  assert.equal(message(request, { ...top, id:'other' }), undefined);
+  for (const changes of [{ frameId:8 }, { documentId:null }, { origin:'https://other.example' }, { operation:'input' }]) {
+    assert.equal((await ask(changes)).ok, false);
+  }
+  await message({ type:'lemma-frame-read', frames:[7], op:'approved-file' }, top);
+  assert.equal(frame.posted.length, 0);
+  const answer = documentId => {
+    const posted = frame.posted.at(-1);
+    assert.equal(posted.op, 'approved-file');
+    assert.equal(posted.options.documentId, DOC);
+    assert.deepEqual(plain(posted.options.options), { ticket:'native' });
+    frame.deliver({ request:posted.request, ok:true, documentId, data:{ ticket:'native' } });
+  };
+  for (const documentId of [DOC, 'different']) {
+    const pending = ask({});
+    answer(documentId);
+    assert.equal((await pending).ok, documentId === DOC);
+  }
+  const inFlight = ask({ operation:'chunk' });
+  const sibling = port('lemma-frame', 1, 10, origin + '/empty');
+  answer(DOC);
+  assert.equal((await inFlight).ok, false);
+  for (const operation of ['probe', 'chunk', 'commit', 'verify']) assert.equal((await ask({ operation })).ok, false);
+  assert.equal(frame.posted.length, 3);
+  assert.equal(sibling.posted.length, 0);
+  const retire = ask({ operation:'retire' });
+  answer(DOC);
+  assert.equal((await retire).ok, true);
 });

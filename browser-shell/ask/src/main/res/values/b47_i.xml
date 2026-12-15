@@ -20,7 +20,8 @@
     <string name="b47i_chatgpt_answer">ChatGPT answer</string>
     <string name="b47i_chatgpt_pinned">ChatGPT answer pinned</string>
     <string name="b47i_chatgpt_composer">Ask ChatGPT</string>
-    <string name="b47i_chatgpt_description">The current tab is ready to use as context.</string>
+    <string name="b47i_chatgpt_description">Only your question opens in ChatGPT. Page content and attachments stay here.</string>
+    <item name="b47i_chatgpt_provider" type="id"/>
     <string name="b47i_chatgpt_question">Your question</string>
     <string name="b47i_chatgpt_continue">Use ChatGPT</string>
     <string name="b47i_chatgpt_cancel">Back to Browser</string>

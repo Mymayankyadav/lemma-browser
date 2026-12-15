@@ -39,8 +39,13 @@ object SecurityCards {
             is DriveTaskEvent.SecurityStatus -> {
                 body.line("Security · Review status", true)
                 event.participant?.let { participant ->
-                    body.line(if (participant.live(now())) "Active · ${participant.endsAt?.let { timeLeft(now(), it) } ?: "Until Stop"}"
-                        else "Not active")
+                    body.timedLine(now, participant.endsAt?.takeIf { participant.active }) { instant ->
+                        when {
+                            !participant.live(instant) -> "Not active"
+                            participant.endsAt == null -> "Active · Until Stop"
+                            else -> "Active · ${remaining(instant, participant.endsAt)}"
+                        }
+                    }
                     body.line("Manage in Participants")
                 }
                 event.invitation?.let { invite ->
@@ -64,7 +69,7 @@ object SecurityCards {
                     body.line("Reason · ${appointment.reason}")
                     body.line("Scope · ${appointment.scope.joinToString()}")
                     body.line("Evidence allowed · ${appointment.evidence.joinToString()}")
-                    body.line("Ends · ${timeLeft(now(), appointment.endsAt)}")
+                    body.timedLine(now, appointment.endsAt) { "Ends · ${remaining(it, appointment.endsAt)}" }
                     body.line("At most 15 minutes; assessment only.")
                     if (appointment.waiting && now() < appointment.endsAt && current()) {
                         val actions = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -107,17 +112,40 @@ object SecurityCards {
         return body
     }
 
+    private fun remaining(now: Instant, endsAt: Instant): String =
+        if (now < endsAt && now.plusSeconds(1) > endsAt) "Less than a second left" else timeLeft(now, endsAt)
+
+    // The host can keep exactly the same snapshot for the entire appointment.
+    // Update only the attached label, preserving the composer, sheets and controls.
+    private fun LinearLayout.timedLine(now: () -> Instant, endsAt: Instant?, label: (Instant) -> String) {
+        val initial = now()
+        val status = line(label(initial))
+        if (endsAt == null || initial >= endsAt) return
+        whileAttached(status) {
+            val instant = now()
+            val text = label(instant)
+            if (status.text.toString() != text) status.text = text
+            instant < endsAt
+        }
+    }
+
     private fun retireControls(actions: LinearLayout, now: () -> Instant, endsAt: Instant, current: () -> Boolean) {
+        whileAttached(actions) {
+            val live = now() < endsAt && current()
+            if (!live) actions.removeAllViews()
+            live
+        }
+    }
+
+    private fun whileAttached(view: View, refresh: () -> Boolean) {
         val tick = object : Runnable {
             override fun run() {
-                if (!actions.isAttachedToWindow) return
-                if (now() >= endsAt || !current()) actions.removeAllViews()
-                else actions.postDelayed(this, 1000)
+                if (view.isAttachedToWindow && refresh()) view.postDelayed(this, 1000)
             }
         }
-        actions.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) { actions.post(tick) }
-            override fun onViewDetachedFromWindow(v: View) { actions.removeCallbacks(tick) }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { view.post(tick) }
+            override fun onViewDetachedFromWindow(v: View) { view.removeCallbacks(tick) }
         })
     }
 }

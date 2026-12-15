@@ -23,16 +23,29 @@ internal object PointInput {
         return ViewPoint(from.x - dx / scale, from.y - dy / scale)
     }
 
-    /** Retain the requested release speed when the viewport clips a long swipe. */
-    fun scrollPath(from: ViewPoint, to: ViewPoint, dx: Float, dy: Float): List<ViewPoint> {
+    /** Keep the full displacement. For a swipe longer than the viewport, build
+     * speed along the same line so native scrolling carries through release.
+     */
+    fun scrollPath(
+        from: ViewPoint, to: ViewPoint, dx: Float, dy: Float,
+        viewWidth: Int = Int.MAX_VALUE, viewHeight: Int = Int.MAX_VALUE,
+    ): List<ViewPoint> {
         val distance = maxOf(abs(to.x - from.x), abs(to.y - from.y))
         val requested = maxOf(abs(dx), abs(dy))
-        val acceleration = (requested / distance.coerceAtLeast(1f)).coerceIn(1f, 3f)
+        require(viewWidth > 0 && viewHeight > 0)
+        val acceleration = maxOf(requested / distance.coerceAtLeast(1f),
+            abs(dx) / viewWidth, abs(dy) / viewHeight).coerceIn(1f, 3f)
         return (1..12).map { step ->
             val fraction = (step / 12f).pow(acceleration)
             ViewPoint(from.x + (to.x - from.x) * fraction, from.y + (to.y - from.y) * fraction)
         }
     }
+
+    /** Each deadline is relative to DOWN. A slow callback cannot shift the
+     * remaining deadlines, and overdue moves still use separate UI turns.
+     */
+    fun moveDelay(durationMs: Long, moves: Int, delivered: Int, elapsedMs: Long): Long =
+        (durationMs * (delivered + 1) / moves - elapsedMs).coerceAtLeast(1L)
 
     /** Twelve equally spaced move positions, including the release position. */
     fun dragPath(from: ViewPoint, to: ViewPoint): List<ViewPoint> = (1..12).map { step ->

@@ -144,7 +144,8 @@ class CompanionBrowser private constructor(
     private val toolbarAsk = browser.findViewById<View>(R.id.browser_ask)
     private val askEntry = CompanionEntry(host.transport != null, ::open) {
         syncPage()
-        access.refusal(tab) != CaptureRefusal.NEVER_ASK
+        if (v12Look) ownerCanListen() && access.refusal(tab) == null
+        else access.refusal(tab) != CaptureRefusal.NEVER_ASK
     }
     private val entry = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
         id = R.id.companion_action
@@ -174,6 +175,18 @@ class CompanionBrowser private constructor(
             panelDraft()
         }
         override fun send() = sendQuestion()
+        override fun canAskChatGpt(text: String): Boolean =
+            host.transport == null && !localDrafts.handOff && browser.canOfferChatGpt(text)
+
+        override fun askChatGpt(text: String) {
+            val page = tab ?: return
+            syncPage(refreshGroups = true)
+            if (page != tab || !canCompose() || !ownerCanListen() || !canAskChatGpt(text)) return
+            val current = thread(page)
+            if (current.draft != text || current.pendingAsk(Instant.now()) != null) return
+            // Only the owner's question is copied. The native page lives under this sheet.
+            if (browser.openChatGptComposer(text)) this@CompanionBrowser.hide()
+        }
         override fun draw() = drawOnPage()
         override fun drawingSize(expanded: Boolean) {
             if (!canCompose()) return

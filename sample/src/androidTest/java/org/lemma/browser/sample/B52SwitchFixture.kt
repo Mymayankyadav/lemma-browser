@@ -3,7 +3,13 @@ package org.lemma.browser.sample
 
 import org.lemma.browser.agent.*
 import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.approvals.ApprovedFileClaim
+import org.lemma.browser.approvals.ApprovedFileProposal
+import org.lemma.browser.approvals.ApprovedFileStatus
+import org.lemma.browser.approvals.BrowserSurfaceOptions
+import org.lemma.browser.approvals.BrowserSurfaceTheme
 import org.lemma.browser.approvals.PersonalDriveNotice
+import java.security.MessageDigest
 import java.net.URI
 import java.net.ServerSocket
 import java.net.InetAddress
@@ -70,6 +76,102 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
                 check(stale.code == "stale_tab" && stale.outcome == StepOutcome.BLOCKED)
             }
         }
+        }
+    }
+
+    /** The approved-file path runs outside StepRunner. Hold its guarded read before it can send any bytes. */
+    fun testNativeFileClaimStaysPendingUntilOwnerSwitches() {
+        val test = instrumentation
+        val gate = CompletableFuture<GuardLease>()
+        val entered = CompletableFuture<Unit>()
+        val cancelled = CompletableFuture<Unit>()
+        val releases = AtomicInteger()
+        val reads = AtomicInteger()
+        var hold = false
+        val guard = DriveGuard {
+            reads.incrementAndGet()
+            if (hold) {
+                entered.complete(Unit)
+                gate
+            } else CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }
+        B50ApprovedFileFixture.withSeat(getActivity(), test, guard,
+            personalHandoff = { _, session, _ -> session.close() },
+        ) { seat, device ->
+            val before = test.onUi {
+                seat.view.setBrowserSurfaceOptions(BrowserSurfaceOptions(enabled = true, theme = BrowserSurfaceTheme.DAY, v12 = true))
+                checkNotNull(seat.taskTabState())
+            }
+            check(before.current.profile == DriveTabProfile.PRIVATE)
+            val bytes = "Application fixture".toByteArray()
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            val transcript = ApprovedFileProposal(
+                "task", "fixture-drive", 1, "first-document", 1, "a".repeat(64), before.current, before.origin,
+                "top", "transcript", "admissions", "document", 1, hash, "academic.txt", bytes.size.toLong(),
+                "text/plain", System.currentTimeMillis() + 120_000,
+            )
+            fun approved(proposal: ApprovedFileProposal): ApprovedFileClaim {
+                val policy = test.onUi {
+                    device.claim = null
+                    device.request = proposal
+                    seat.classifyFileProposal(proposal)
+                }.get(35, TimeUnit.SECONDS)
+                check(policy != null && policy.policyFacts.isEmpty() && policy.digest == proposal.digest)
+                return ApprovedFileClaim("claim-" + proposal.requestRef, proposal).also { claim ->
+                    test.onUi {
+                        device.request = null
+                        device.claim = claim
+                    }
+                }
+            }
+            val previous = approved(transcript)
+            val assigned = test.onUi { seat.assignApprovedFile(previous, bytes.copyOf()) }.get(35, TimeUnit.SECONDS)
+            check(assigned.status == ApprovedFileStatus.CONFIRMED)
+            val verified = test.onUi { seat.reconcileApprovedFile(previous) }.get(35, TimeUnit.SECONDS)
+            check(verified.status == ApprovedFileStatus.CONFIRMED)
+            val claim = approved(transcript.copy(requestRef = "pending-switch", digest = "b".repeat(64), field = "essay"))
+            val pending = test.onUi {
+                hold = true
+                seat.assignApprovedFile(claim, bytes)
+            }
+            entered.get(10, TimeUnit.SECONDS)
+            check(!pending.isDone && bytes.all { it == 0.toByte() })
+            fun press(label: String) = test.onUi {
+                val button = b50Button(seat.view, label)
+                check(button.isShown && button.isEnabled && button.performClick())
+            }
+            fun confirmSwitch() {
+                press("Private")
+                test.onUi { check("Cancel the pending upload request." in b50Labels(seat.view)) }
+            }
+            confirmSwitch()
+            press("Stay")
+            check(!pending.isDone && test.onUi { seat.taskTabState()?.current } == before.current)
+            confirmSwitch()
+            press("Switch")
+            check(pending.get(10, TimeUnit.SECONDS).status == ApprovedFileStatus.FAILED)
+            gate.complete(object : GuardLease {
+                override fun finish(): CompletableFuture<Boolean> {
+                    releases.incrementAndGet()
+                    return CompletableFuture.completedFuture(true)
+                }
+                override fun cancel() { cancelled.complete(Unit) }
+            })
+            cancelled.get(10, TimeUnit.SECONDS)
+            check(releases.get() == 0)
+            b50Await(test, "the new blank Personal tab") {
+                "Personal" in b50Labels(seat.view) && seat.taskTabState() == null
+            }
+            val beforeRecheck = reads.get()
+            val stale = test.onUi {
+                device.claim = previous
+                seat.reconcileApprovedFile(previous)
+            }.get(10, TimeUnit.SECONDS)
+            check(stale.status == ApprovedFileStatus.UNCERTAIN && stale.acknowledgement == null)
+            check(reads.get() == beforeRecheck) { "The old claim started a guard read on the new profile" }
         }
     }
 

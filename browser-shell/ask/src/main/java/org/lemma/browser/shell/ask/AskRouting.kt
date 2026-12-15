@@ -22,6 +22,12 @@ internal fun askAction(input: AddressBarInput.Ask, attached: Boolean, installed:
     else -> AskAction.PROVIDERS
 }
 
+/** The Companion may offer an external draft only for the same text that qualifies for a provider choice. */
+internal fun providerQuestion(raw: String, attached: Boolean, canSend: Boolean): String? {
+    val input = addressBarInput(raw) as? AddressBarInput.Ask ?: return null
+    return input.question.takeIf { askAction(input, attached, installed = true, canSend = canSend) == AskAction.PROVIDERS }
+}
+
 internal fun addressBarInput(
     raw: String,
     navigateSingleLabel: Boolean = false,

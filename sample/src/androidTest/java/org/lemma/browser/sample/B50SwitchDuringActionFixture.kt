@@ -3,7 +3,12 @@ package org.lemma.browser.sample
 
 import org.lemma.browser.agent.*
 import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.core.DriveRuntimeFixture
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -44,7 +49,11 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             check(seat.entry(map, "Add one").optString("role") == "button")
             check(seat.hasText(map, "Count 0"))
             val ref = seat.ref(map, "Add one")
+            val storage = PrivateImageStorage(activity)
             val screenshot = seat.screenshot()
+            check(old.profile == DriveTabProfile.PRIVATE && screenshot.jpeg.isNotEmpty())
+            check(test.onUi { DriveRuntimeFixture.hasScreenshot(seat.browser, screenshot.ref) })
+            storage.assertUnchanged("initial Private capture")
             test.onUi { hold = true }
             val pending = test.onUi { seat.runner.runBound(listOf(BoundDriveStep(DriveStep.Click(ref), old))) }
             // Wait for preparation to reach the queued guard. The incomplete gate cannot dispatch input.
@@ -63,6 +72,7 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             val returned = seat.awaitText("Count 0")
             check(seat.hasText(returned, "Count 0"))
             check(test.onUi { !org.lemma.browser.core.DriveRuntimeFixture.hasScreenshot(seat.browser, screenshot.ref) })
+            storage.assertUnchanged("interrupted Private step")
             test.onUi { check(seat.runner.giveBack()) }
             val stale = test.onUi { seat.runner.runBound(listOf(BoundDriveStep(DriveStep.Click(ref), old))) }
                 .get(10, TimeUnit.SECONDS).single()
@@ -72,11 +82,19 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             // The earlier Count 0 check is meaningful only if authorized input can increment it.
             test.onUi { hold = false }
             val fresh = test.onUi { checkNotNull(seat.browser.currentTabBinding()) }
+            val active = seat.screenshot()
+            check(fresh.profile == DriveTabProfile.PRIVATE && active.jpeg.isNotEmpty())
+            storage.assertUnchanged("fresh Private capture")
             val live = seat.awaitMap { page -> seat.entries(page).any { it.optString("name") == "Add one" } }
             val applied = test.onUi {
+                check(DriveRuntimeFixture.hasScreenshot(seat.browser, active.ref) && !active.pixels.isRecycled)
                 seat.runner.runBound(listOf(BoundDriveStep(DriveStep.Click(seat.ref(live, "Add one")), fresh)))
             }.get(10, TimeUnit.SECONDS).single()
             check(applied.outcome == StepOutcome.APPLIED)
+            check(applied.page?.profile == DriveTabProfile.PRIVATE)
+            check(test.onUi { !DriveRuntimeFixture.hasScreenshot(seat.browser, active.ref) && active.pixels.isRecycled })
+            // Check the completed step before any other owner action can clear the seat.
+            storage.assertUnchanged("completed Private step before Stop")
             check(seat.hasText(seat.awaitText("Count 1"), "Count 1"))
             test.onUi {
                 seat.runner.pause(PauseReason.TAKE_OVER)
@@ -87,6 +105,52 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             // The capture is in memory only: there must not be a screenshot file with its opaque reference.
             check(activity.cacheDir.walkTopDown().none { it.isFile && it.name.contains(screenshot.ref.id) &&
                 it.extension.lowercase() in setOf("jpg", "jpeg", "png") })
+        }
+    }
+
+    /** The image-free fixture must not add or overwrite a stored image, even
+     * under an unrelated or extensionless name. Never print file names or data.
+     */
+    private class PrivateImageStorage(activity: MainActivity) {
+        private val roots = (listOf(activity.cacheDir, activity.filesDir, activity.noBackupFilesDir, activity.codeCacheDir) +
+            activity.externalCacheDirs.filterNotNull() + activity.getExternalFilesDirs(null).filterNotNull()).distinct()
+        private val before = images()
+
+        fun assertUnchanged(stage: String) {
+            check(images().all { (file, digest) -> before[file] == digest }) { "Image persisted during $stage" }
+        }
+
+        private fun images() = buildMap<File, List<Byte>> {
+            for (root in roots) for (file in root.walkTopDown().onFail { directory, _ ->
+                if (directory.exists()) error("Could not inspect app capture directory")
+            }) {
+                if (!file.isFile) continue
+                try {
+                    file.inputStream().buffered().use { stream ->
+                        stream.mark(12)
+                        val header = ByteArray(12)
+                        val count = stream.read(header)
+                        val image = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp") ||
+                            (count >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() && header[2] == 0xff.toByte()) ||
+                            (count >= 4 && header[0] == 0x89.toByte() && String(header, 1, 3, Charsets.US_ASCII) == "PNG") ||
+                            (count == 12 && String(header, 8, 4, Charsets.US_ASCII) == "WEBP")
+                        if (image) {
+                            stream.reset()
+                            val hash = MessageDigest.getInstance("SHA-256")
+                            val bytes = ByteArray(8192)
+                            while (true) {
+                                val length = stream.read(bytes)
+                                if (length < 0) break
+                                hash.update(bytes, 0, length)
+                            }
+                            put(file, hash.digest().toList())
+                        }
+                    }
+                } catch (failure: IOException) {
+                    // Gecko can delete temporary cache entries between listing and opening them.
+                    if (failure !is FileNotFoundException || file.exists()) error("Could not inspect app capture storage")
+                }
+            }
         }
     }
 }

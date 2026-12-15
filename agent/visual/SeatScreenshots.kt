@@ -31,6 +31,10 @@ class SeatScreenshots : DriveScreenshots, AutoCloseable {
         staged = null
     }
 
+    internal fun discardStaged(image: DriveScreenshot) {
+        if (staged === image) discardStaged()
+    }
+
     /** Adopt pixels only after the guarded read is authorized for publication. */
     fun retain(screenshot: DriveScreenshot): Boolean {
         if (closed || screenshot.pixels.isRecycled ||

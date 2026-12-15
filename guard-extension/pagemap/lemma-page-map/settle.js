@@ -7,6 +7,7 @@ const lemmaPageSettle = (() => {
   let available = false;
   let observed = new Set();
   let rootDocument = null;
+  let viewport = null;
   // Cross-origin frames this document cannot observe. Their quiet is witnessed by their own scripts
   // (reported through the background); with no such witness, quiet is unproved.
   let opaqueFrames = [];
@@ -82,6 +83,14 @@ const lemmaPageSettle = (() => {
   function sample() {
     if (observer.takeRecords().length) revision++;
     refresh();
+    // Focusing an editor can zoom or pan the visual viewport with no DOM mutation.
+    // Give the next gesture the same quiet window for the geometry it must prove.
+    const view = window.visualViewport;
+    if (available && view) {
+      const current = [view.pageLeft, view.pageTop, view.offsetLeft, view.offsetTop, view.width, view.height, view.scale];
+      if (viewport && current.some((value, index) => value !== viewport[index])) revision++;
+      viewport = current;
+    }
     return available ? { mutationRevision: revision, opaqueFrames: opaqueFrames.slice() } : null;
   }
 
@@ -89,6 +98,7 @@ const lemmaPageSettle = (() => {
     observer.disconnect();
     observed.clear();
     rootDocument = null;
+    viewport = null;
     revision++;
     available = false;
     opaqueFrames = [];
