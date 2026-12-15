@@ -1345,7 +1345,7 @@ class ManualTabView private constructor(
             uiHandler.post {
                 if (privateCompanionPanel !== panel || !current()) return@post
                 val text = draft?.text?.takeIf { it.isNotBlank() }
-                if (failure != null || text == null) panel.unavailable()
+                if (failure != null || draft == null || text == null) panel.unavailable()
                 else {
                     val context = listOf(draft.safeTitle, draft.safeUrl, text).filter { it.isNotBlank() }.joinToString("\n").take(6000)
                     panel.stage(kind, context, origin, current)

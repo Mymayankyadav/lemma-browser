@@ -57,7 +57,7 @@ internal class PrivateCompanionPanel(
     init {
         orientation = VERTICAL
         setBackgroundColor(palette.surface)
-        setPadding(activity.dp(16), activity.dp(12), activity.dp(16), activity.dp(12))
+        setPadding(dp(16), dp(12), dp(16), dp(12))
         isSaveEnabled = false
         isSaveFromParentEnabled = false
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
