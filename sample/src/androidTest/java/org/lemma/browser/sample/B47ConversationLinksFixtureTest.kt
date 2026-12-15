@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
 import android.graphics.Rect
 import android.os.Build
@@ -43,6 +44,8 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
     }
 
     private fun exercise(owner: MainActivity, test: Instrumentation) {
+        // Start observing window changes before navigation, even when this fixture runs first.
+        val automation = test.uiAutomation
         // The fixture catalogue is the host's start page and its address is deliberately
         // omitted by PersonalTabStore. Give the tab to be reopened a distinct, stored URL.
         val book = CATALOGUE + "book.html"
@@ -56,13 +59,27 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
         await(test, "original group page") {
             owner.title.toString() == "Sample book record" && owner.tray.selectedPersonalTab()?.address == book
         }
-        B29TabFixtures.createGroup(owner, test)
+        // B29's first Add to group command is in a separate PopupWindow. Verify that
+        // Android sees the live book first, without activating its marker button.
+        val originalFlags = automation.serviceInfo.flags
+        try {
+            automation.serviceInfo = automation.serviceInfo.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            check(PersonalTabsFixture.findControl(test, "Set temporary tab marker", false, 15_000, null)) {
+                "The book page was not visible to Android before opening the group menu"
+            }
+            B29TabFixtures.createGroup(owner, test)
+        } finally {
+            automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
+        }
         onUi(test) { owner.onBackPressedDispatcher.onBackPressed() }
         val groupDb = Room.databaseBuilder(owner, TabDatabase::class.java,
             File(owner.noBackupFilesDir, "manual-personal-tabs.db").absolutePath)
             .addMigrations(TabDatabase.MIGRATION_1_2).build()
         try {
-            val group = groupDb.snapshot().groups().single { it.name == "Fixture study" }.id
+            val namedGroup = groupDb.snapshot().groups().single { it.name == "Fixture study" }
+            val group = namedGroup.id
             fun members(): Set<String> = groupDb.openHelper.readableDatabase.query(
                 "SELECT id FROM tab_details WHERE groupId = ?", arrayOf(group),
             ).use { cursor ->
@@ -132,7 +149,16 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
                 onUi(test) {
                     owner.companion.hide()
                     owner.tray.openTabSwitcher()
+                    // A new group starts collapsed. Its tab controls mount only after expansion.
+                    val header = descendants(owner.tray).single {
+                        it.id == R.id.tab_switcher_group && it.tag == group && it.isShown
+                    }
+                    val expand = owner.getString(R.string.switcher_expand_group, namedGroup.name)
+                    check(descendants(header.parent as ViewGroup).single {
+                        it.isShown && it.isClickable && it.contentDescription == expand
+                    }.performClick())
                 }
+                check(!groupDb.snapshot().groups().single { it.id == group }.collapsed)
                 await(test, "named group close control") {
                     descendants(owner.tray).any { it.id == R.id.tab_switcher_close_tab && it.tag == closedTab && it.isShown }
                 }

@@ -16,6 +16,7 @@ import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import org.lemma.browser.shell.R
 import java.io.File
@@ -106,6 +107,61 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close Private through the switcher")
                     open("/read")
                     visible(test, "B49 cookie=no storage=no")
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testFlagOffPrivateTabsShareStateAndCloseAllPreservesLiveUndo() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshProfileRouting(test, this::getActivity, false) { activity, context, _ ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                test.uiAutomation.grantRuntimePermission(context.packageName, POST_NOTIFICATIONS)
+            }
+            val manager = context.getSystemService(NotificationManager::class.java)
+            assertTrue("An opt-out host could post notifications", manager.areNotificationsEnabled())
+            fun assertNoStopNotification() {
+                assertFalse("The Private Stop notification requires opt-in",
+                    manager.activeNotifications.any { it.tag == "lemma-private-tabs" })
+            }
+            fun closeAll() {
+                B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                B49DeviceControls.clickId(test, activity, R.id.tab_switcher_overflow)
+                click(test, "Close all tabs")
+            }
+            RootPage().use { page ->
+                try {
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/seed") }
+                    visible(test, "B49 seeded")
+                    assertNoStopNotification()
+                    focusPersonal(test, activity)
+                    // A second standalone launch must share the first tab's temporary Strict profile.
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/shared") }
+                    visible(test, "B49 cookie=yes storage=yes")
+                    assertNoStopNotification()
+                    click(test, "Mark this page")
+                    visible(test, "B49 live document")
+                    closeAll()
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_undo)
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_tab) { it.isSelected }
+                    // A reload or URL-only restore loses this in-memory edit.
+                    visible(test, "B49 live document")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_tab) { !it.isSelected }
+                    visible(test, "B49 seeded")
+                    click(test, "Read this root")
+                    visible(test, "B49 cookie=yes storage=yes")
+                    assertNoStopNotification()
+                    closeAll()
+                    visible(test, "Undo")
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus,
+                        "end the legacy Private tray only after Undo expires")
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                    visible(test, "B49 cookie=no storage=no")
+                    assertNoStopNotification()
                 } finally {
                     test.runOnMainSync { PrivateTabsActivity.stop(context) }
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
@@ -250,6 +306,26 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     val number = switched.last().ref.removePrefix("tab-")
                     click(test, activity.getString(R.string.b49_popup_origin, number, number))
                     visible(test, "B49 cookie=no storage=no")
+                    // The opening gesture leaves the banner available. A later tap in the
+                    // popup navigates that document and removes the banner, keeping the popup.
+                    fun followPopupLink(open: String, loaded: String, link: String, destination: String) {
+                        click(test, open)
+                        visible(test, loaded)
+                        visible(test, activity.getString(R.string.b49_popup_origin, number, number))
+                        click(test, link)
+                        visible(test, destination)
+                        visible(test, "Close pop-up")
+                        test.runOnMainSync {
+                            val tray = activity.tray
+                            val banner = tray.javaClass.getDeclaredField("popupOrigin")
+                                .apply { isAccessible = true }.get(tray) as View
+                            assertEquals("Navigation in the popup ends the opener banner", View.GONE, banner.visibility)
+                        }
+                        click(test, "Close pop-up")
+                        visible(test, "B49 cookie=no storage=no")
+                    }
+                    followPopupLink("Open B49 popup", "B49 popup loaded", "Read this root", "B49 cookie=no storage=no")
+                    followPopupLink("Open blank B49 popup", "B49 blank popup", "Follow the blank link", "B49 followed blank link")
                 } finally {
                     test.runOnMainSync { PrivateTabsActivity.stop(context) }
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
@@ -414,6 +490,9 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
     }
 
     internal class RootPage : AutoCloseable {
+        // Personal cookies span ports on 127.0.0.1. Keep one key for this server and
+        // all its tabs, independent of any other fixture's signed-in Personal page.
+        private val storageKey = "b49root-" + UUID.randomUUID()
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val address = "http://127.0.0.1:" + listener.localPort
         private val worker = thread(name = "B49 root fixture", isDaemon = true) {
@@ -426,22 +505,44 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                         while (reader.readLine()?.isNotEmpty() == true) Unit
                         val script = if (path == "/popup") """
                             label.textContent = 'B49 popup loaded';
+                        """ else if (path == "/from-blank") """
+                            label.textContent = 'B49 followed blank link';
                         """ else if (path == "/seed") """
-                            document.cookie = 'b49root=seed; path=/';
-                            localStorage.setItem('b49root', 'seed');
+                            document.cookie = '$storageKey=seed; path=/';
+                            localStorage.setItem('$storageKey', 'seed');
                             label.textContent = 'B49 seeded';
                         """ else """
-                            const cookie = document.cookie.split('; ').includes('b49root=seed') ? 'yes' : 'no';
-                            const storage = localStorage.getItem('b49root') === 'seed' ? 'yes' : 'no';
+                            const cookie = document.cookie.split('; ').includes('$storageKey=seed') ? 'yes' : 'no';
+                            const storage = localStorage.getItem('$storageKey') === 'seed' ? 'yes' : 'no';
                             label.textContent = 'B49 cookie=' + cookie + ' storage=' + storage;
                         """
+                        val marker = if (path == "/shared") """
+                            <button type="button" onclick="document.getElementById('label').textContent='B49 live document'">Mark this page</button>
+                        """ else ""
                         val body = """
                             <!doctype html><meta name="viewport" content="width=device-width">
                             <title>B49 root</title><h1 id="label">Reading storage</h1>
                             <a href="/read">Read this root</a>
                             <p><a href="/seed">Seed this root</a></p>
                             <p><button type="button" onclick="window.open('/popup','','popup,width=420,height=560')">Open B49 popup</button></p>
-                            <script>const label = document.getElementById('label'); $script</script>
+                            $marker
+                            <p><button type="button" onclick="openBlankPopup()">Open blank B49 popup</button></p>
+                            <script>
+                              function openBlankPopup() {
+                                // The native link policy admits about:blank explicitly. Gecko replaces
+                                // the provisional document when the real blank page loads.
+                                const child = window.open('about:blank', '', 'popup,width=420,height=560');
+                                function populate() {
+                                  if (child.location.href !== 'about:blank') return;
+                                  child.document.body.innerHTML = '<h1>B49 blank popup</h1>' +
+                                    '<a href="' + location.origin + '/from-blank">Follow the blank link</a>';
+                                }
+                                if (child.document.readyState === 'complete') populate();
+                                else child.addEventListener('load', populate, { once: true });
+                              }
+                              const label = document.getElementById('label');
+                              $script
+                            </script>
                         """.trimIndent().toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
                             write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +

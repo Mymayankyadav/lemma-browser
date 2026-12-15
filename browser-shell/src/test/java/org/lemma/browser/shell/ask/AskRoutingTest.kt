@@ -19,6 +19,16 @@ class AskRoutingTest {
         assertNull(askAction(explicit, attached = false, installed = false, canSend = false))
     }
 
+    @Test fun companionProviderChoiceIsOnlyForEligibleOwnerQuestions() {
+        val question = "Which orchid works in indirect light?"
+        assertEquals(question, providerQuestion(" $question ", attached = false, canSend = false))
+        assertNull(providerQuestion(question, attached = true, canSend = false))
+        assertNull(providerQuestion(question, attached = false, canSend = true))
+        for (input in listOf("", "@ask $question", "https://example.invalid/", "name:secret@example.invalid", "x".repeat(2001))) {
+            assertNull(providerQuestion(input, attached = false, canSend = false))
+        }
+    }
+
     @Test fun explicitAtAskIsReservedForTheCompanion() {
         val question = "@ask What does this say?"
         val route = AddressBarInput.Ask(question, companion = true)
