@@ -25,10 +25,12 @@ enum class ToolbarShortcut(val value: String) {
 class BrowserChromePreferences internal constructor(
     private val store: SharedPreferences,
     private val launchLook: Boolean? = null,
+    private val launchPrivateByDefault: Boolean? = null,
 ) {
     constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE),
         (context as? PrivateTabsActivity)?.launchLook,
+        (context as? PrivateTabsActivity)?.launchPrivateByDefault,
     )
 
     var addressBarPosition: AddressBarPosition
@@ -66,7 +68,7 @@ class BrowserChromePreferences internal constructor(
 
     /** B49 is explicitly opted into by an embedding host; legacy tabs and chrome remain the default. */
     var privateByDefault: Boolean
-        get() = store.getBoolean(KEY_B49_PRIVATE_BY_DEFAULT, false)
+        get() = launchPrivateByDefault ?: store.getBoolean(KEY_B49_PRIVATE_BY_DEFAULT, false)
         set(enabled) { store.edit().putBoolean(KEY_B49_PRIVATE_BY_DEFAULT, enabled).apply() }
 
     fun searchTerms(address: String): String? = searchEngine.searchTerms(address, customSearchUrl)

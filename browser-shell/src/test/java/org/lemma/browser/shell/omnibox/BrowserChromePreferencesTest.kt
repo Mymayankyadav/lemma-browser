@@ -20,6 +20,17 @@ class BrowserChromePreferencesTest {
         assertTrue(BrowserChromePreferences(store).v12Look)
     }
 
+    @Test fun privateLaunchUsesTheCurrentHostOptInEvenWhenThePrivateProcessHasCachedTheOpposite() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        assertFalse(BrowserChromePreferences(store).privateByDefault)
+        assertTrue(BrowserChromePreferences(store, launchPrivateByDefault = true).privateByDefault)
+        assertTrue(values.isEmpty())
+        BrowserChromePreferences(store).privateByDefault = true
+        assertFalse(BrowserChromePreferences(store, launchPrivateByDefault = false).privateByDefault)
+        assertTrue(BrowserChromePreferences(store).privateByDefault)
+    }
+
     @Test fun defaultsAndPersistedValuesAreTheSettingsContract() {
         val values = mutableMapOf<String, Any?>()
         val store = fakePreferences(values)

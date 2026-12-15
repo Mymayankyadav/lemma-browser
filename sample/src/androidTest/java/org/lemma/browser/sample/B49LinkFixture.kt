@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
@@ -13,6 +14,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.concurrent.atomic.AtomicReference
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertNull
@@ -83,17 +85,22 @@ class B49LinkFixture : GuardedBrowserFixtureTest() {
 
         // The other destination uses the same native record format and one-use Binder.
         val privateTransfer = Class.forName("org.lemma.browser.shell.PrivateTabTransfer")
-        val privateConstructor = privateTransfer.declaredConstructors.single { it.parameterTypes.size == 3 }
-            .apply { isAccessible = true }
-        val endpoint = privateConstructor.newInstance(listOf("https://example.invalid/fixture"), null, child) as IBinder
+        val privateConstructor = privateTransfer.getDeclaredConstructor(
+            List::class.java, Function1::class.java, TabTransferOrigin::class.java,
+        ).apply { isAccessible = true }
         val companion = privateTransfer.getDeclaredField("Companion").get(null)
-        val read = companion.javaClass.declaredMethods.single { it.name.startsWith("receiveWithOrigin") }
+        val read = companion.javaClass.getDeclaredMethod("receiveWithOrigin", IBinder::class.java)
             .apply { isAccessible = true }
-        val pair = read.invoke(companion, endpoint) as Pair<*, *>
-        assertEquals(listOf("https://example.invalid/fixture"), pair.first)
-        assertEquals(child, pair.second)
-        val replay = read.invoke(companion, endpoint) as Pair<*, *>
-        assertEquals(emptyList<String>(), replay.first)
+        for (origin in listOf(child, switched)) {
+            val urls = listOf("https://example.invalid/fixture")
+            val endpoint = privateConstructor.newInstance(urls, null, origin) as IBinder
+            val pair = read.invoke(companion, endpoint) as Pair<*, *>
+            assertEquals(urls, pair.first)
+            assertEquals(origin, pair.second)
+            val replay = read.invoke(companion, endpoint) as Pair<*, *>
+            assertEquals(emptyList<String>(), replay.first)
+            assertNull("A consumed request must also retire its origin", replay.second)
+        }
     }
 
     fun testPersonalHandoffBinderRefusesReplayAndExpiredRead() {
@@ -150,13 +157,33 @@ internal object B49DeviceControls {
         val flags = automation.serviceInfo.flags
         try {
             automation.serviceInfo = automation.serviceInfo.apply {
-                this.flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                this.flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             }
             val deadline = SystemClock.elapsedRealtime() + timeoutMs
             do {
-                val nodes = automation.rootInActiveWindow
-                    ?.findAccessibilityNodeInfosByViewId(activity.resources.getResourceName(id)).orEmpty()
-                if (nodes.any { it.isVisibleToUser && accept(it) }) return true
+                // The keyboard may own the active window while the Private address editor is open.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
+                val windows = automation.windows
+                try {
+                    for (window in windows) {
+                        if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                        val root = window.root ?: continue
+                        try {
+                            if (root.packageName?.toString() != activity.packageName) continue
+                            val nodes = root.findAccessibilityNodeInfosByViewId(activity.resources.getResourceName(id))
+                            try {
+                                if (nodes.any { it.isVisibleToUser && accept(it) }) return true
+                            } finally {
+                                nodes.forEach { it.recycle() }
+                            }
+                        } finally {
+                            root.recycle()
+                        }
+                    }
+                } finally {
+                    windows.forEach { it.recycle() }
+                }
                 SystemClock.sleep(50)
             } while (SystemClock.elapsedRealtime() < deadline)
             return false
@@ -173,16 +200,19 @@ internal object B49DeviceControls {
     fun visibleId(test: Instrumentation, activity: Activity, id: Int): Boolean =
         byId(test, activity, id, 250L) { true }
 
-    fun navigate(test: Instrumentation, activity: Activity, url: String) {
-        // A fresh Private '+' can already have its address editor open. Drive it directly;
-        // clicking the obscured toolbar would otherwise select the wrong window.
-        if (!visibleId(test, activity, R.id.browser_address))
+    fun navigate(test: Instrumentation, activity: Activity, url: String, editorAlreadyOpen: Boolean = false) {
+        if (!editorAlreadyOpen && !visibleId(test, activity, R.id.browser_address))
             clickId(test, activity, R.id.browser_omnibox)
         assertTrue("Could not enter the address", byId(test, activity, R.id.browser_address) {
-            it.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            if (!it.isEditable || !it.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, url)
-            })
+            })) return@byId false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                !it.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                test.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+            }
+            test.waitForIdleSync()
+            true
         })
-        test.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
     }
 }
