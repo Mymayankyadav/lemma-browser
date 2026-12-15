@@ -220,7 +220,7 @@ internal class BrowserMenuSheet(
             fun addAction(action: MenuAction) {
                 val checked = switchStates[action.id]
                 if (checked != null) addSwitch(action, checked, clicked)
-                else addV12Row(action.label, v12MenuIcon(action.id), claude = false, destination = action.destination) { clicked(action) }
+                else addV12Row(action.label, v12MenuIcon(action.id, action.destination), claude = false, destination = action.destination) { clicked(action) }
             }
             renderOverflow = { secondPage ->
                 morePage = secondPage
@@ -329,7 +329,7 @@ internal class BrowserMenuSheet(
                     if (checked != null) addSwitch(action, checked, clicked)
                     else if (contextOptions && action.id == MenuIds.SearchImage && imageSearch != null) {
                         addImageProviders(imageSearch!!)
-                    } else addV12Row(action.label, v12MenuIcon(action.id), claude = group == MenuGroup.WITH_CLAUDE ||
+                    } else addV12Row(action.label, v12MenuIcon(action.id, action.destination), claude = group == MenuGroup.WITH_CLAUDE ||
                         action.id in v12ClaudeMenuIds, destination = action.destination) { clicked(action) }
                 }
             } else {
@@ -337,7 +337,7 @@ internal class BrowserMenuSheet(
                 rows.forEach { action ->
                     val checked = switchStates[action.id]
                     if (checked != null) addSwitch(action, checked, clicked)
-                    else if (action.destination != null) addV12Row(action.label, v12MenuIcon(action.id), claude = false, destination = action.destination) { clicked(action) }
+                    else if (action.destination != null) addV12Row(action.label, v12MenuIcon(action.id, action.destination), claude = false, destination = action.destination) { clicked(action) }
                     else addButton(action.label) { clicked(action) }
                 }
             }
@@ -501,7 +501,7 @@ internal class BrowserMenuSheet(
                 minHeight = activity.v12Px(V12Sheet.ROW)
                 gravity = Gravity.CENTER_VERTICAL
                 compoundDrawablePadding = activity.v12Px(V12Sheet.ROW_ICON_GAP)
-                v12MenuIcon(action.id)?.let { icon ->
+                v12MenuIcon(action.id, action.destination)?.let { icon ->
                     val glyph = V12IconDrawable(activity, icon, palette.text, activity.v12Px(V12Sheet.ROW_ICON))
                     glyph.setBounds(0, 0, glyph.intrinsicWidth, glyph.intrinsicHeight)
                     setCompoundDrawablesRelative(glyph, null, null, null)
@@ -669,7 +669,7 @@ internal class BrowserMenuSheet(
                 contentDescription = action.label
                 background = v12SlotBackground(palette)
                 scaleType = android.widget.ImageView.ScaleType.CENTER
-                setImageDrawable(v12IconTile(v12MenuIcon(action.id) ?: V12Icon.MORE, v12IconLabel(action),
+                setImageDrawable(v12IconTile(v12MenuIcon(action.id, action.destination) ?: V12Icon.MORE, v12IconLabel(action),
                     if (enabled) palette.text else palette.tertiary, if (enabled) palette.muted else palette.tertiary))
                 minimumWidth = activity.v12Px(V12Sheet.SLOT)
                 minimumHeight = activity.v12Px(64)
@@ -824,7 +824,9 @@ internal val v12ClaudeMenuIds = setOf(MenuIds.AskAboutPage, MenuIds.AskAboutLink
     MenuIds.FindImageSource)
 
 /** B43: each menu row's 22 icon, as the frames draw it (v12 set plus the sheet content icons). */
-internal fun v12MenuIcon(id: String): V12Icon? = when (id) {
+internal fun v12MenuIcon(id: String): V12Icon? = v12MenuIcon(id, null)
+
+internal fun v12MenuIcon(id: String, destination: TabProfileKind?): V12Icon? = when (id) {
     MenuIds.Forward -> V12Icon.ARROW_RIGHT
     MenuIds.Bookmark, MenuIds.Bookmarks -> V12Icon.STAR
     MenuIds.DownloadPage, MenuIds.Downloads, MenuIds.DownloadLink, MenuIds.DownloadImage, MenuIds.Print,
@@ -833,7 +835,8 @@ internal fun v12MenuIcon(id: String): V12Icon? = when (id) {
     MenuIds.Reload, MenuIds.MediaLoop -> V12Icon.RELOAD
     MenuIds.NewTab, MenuIds.OpenLinkNewTab, MenuIds.OpenImageNewTab, MenuIds.AddToHomeScreen, MenuIds.MakeCard -> V12Icon.PLUS
     MenuIds.OpenLinkPrivateTab -> V12Icon.PRIVATE
-    MenuIds.NewPrivateTab, MenuIds.OpenLinkPersonalTab -> V12Icon.PLUS
+    MenuIds.NewPrivateTab -> if (destination == TabProfileKind.PERSONAL) V12Icon.PLUS else V12Icon.PRIVATE
+    MenuIds.OpenLinkPersonalTab -> V12Icon.PLUS
     MenuIds.OpenPageInMiniBrowser, MenuIds.OpenLinkInMiniBrowser, MenuIds.PagePictureInPicture, MenuIds.MediaPictureInPicture -> V12Icon.MINI
     MenuIds.History -> V12Icon.HISTORY
     MenuIds.ReadingList, MenuIds.AddToReadingList -> V12Icon.READING
