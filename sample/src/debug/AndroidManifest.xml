@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+    <application android:name="org.lemma.browser.shell.B49PrivateTlsFixtureApplication">
+        <!-- Synthetic loopback certificate pin: only this debug sample, never the shipping host. -->
+        <receiver android:name="org.lemma.browser.shell.B49PrivateTlsFixtureReceiver"
+            android:exported="false" android:process=":lemma_private" />
         <activity android:name=".B31PageToolsHostActivity" android:exported="false" />
         <activity
             android:name="org.lemma.browser.shell.features.B40BrowserFixtureActivity"

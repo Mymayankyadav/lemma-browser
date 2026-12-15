@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.companion.drive
+
+import org.lemma.browser.shell.profiles.TabProfileKind
+import java.time.Instant
+
+enum class DecisionPresentation {
+    WAITING, AWAITING_RECEIPT, CONFIRMED, FAILED, UNCERTAIN, REPLACED, CANCELLED, CHANGED, EXPIRED, DENIED
+}
+
+/** Binding is checked against the trusted host's current task and tab, never against message text. */
+object DecisionBinding {
+    private val digestPattern = Regex("[0-9a-f]{64}")
+
+    fun matches(request: DecisionRequest, snapshot: DriveTaskSnapshot, now: Instant): Boolean {
+        if (request.task != snapshot.task || request.revision <= 0 || !digestPattern.matches(request.digest) ||
+            request.tabVersion < 0 || request.endsAt <= now ||
+            request.transient != (request.profile == TabProfileKind.PRIVATE) ||
+            request.sessionRef == null || request.sessionRef != snapshot.sessionRef) return false
+        if (request.effect == DecisionEffect.READ_ACCESS && request.profile != TabProfileKind.PERSONAL) return false
+        if (request.effect in setOf(DecisionEffect.EXPORT, DecisionEffect.READ_ACCESS) && request.tier != DecisionTier.SCREEN_LOCK) return false
+        val tab = snapshot.liveTabs.singleOrNull { it.ref == request.tabRef } ?: return false
+        if (tab.profile != request.profile || tab.version != request.tabVersion ||
+            tab.site != request.site || tab.field != request.field) return false
+        if (request.file != null || request.fileVersion != null || request.fileRef != null) {
+            val file = request.fileRef ?: return false
+            val version = request.fileVersion ?: return false
+            if (request.file.isNullOrBlank() || version <= 0 || tab.fileVersions[file] != version) return false
+        }
+        return true
+    }
+
+    fun receiptMatches(request: DecisionRequest, receipt: DriveTaskEvent.Receipt): Boolean =
+        receipt.scope.task == request.task && receipt.scope.tabRef == request.tabRef &&
+            receipt.scope.profile == request.profile && receipt.scope.transient == request.transient &&
+            receipt.scope.sessionRef == request.sessionRef && receipt.ref == request.ref &&
+            receipt.revision == request.revision && receipt.digest == request.digest &&
+            receipt.file == request.file && receipt.fileVersion == request.fileVersion && receipt.site == request.site &&
+            receipt.receiptRef.isNotBlank()
+
+    /** Supersession is checked across the task, even if both revisions are still in the thread. */
+    fun current(request: DecisionRequest, snapshot: DriveTaskSnapshot): Boolean {
+        val candidates = snapshot.events.filterIsInstance<DriveTaskEvent.Decision>()
+            .filter { it.scope.task == request.task && it.request.ref == request.ref }
+        val latest = candidates.maxOfOrNull { it.request.revision } ?: return false
+        val revision = candidates.filter { it.request.revision == latest }
+        return revision.size == 1 && revision.single().request == request
+    }
+
+    fun presentation(request: DecisionRequest, snapshot: DriveTaskSnapshot?, receipt: DriveTaskEvent.Receipt?,
+                     pressed: Boolean, now: Instant): DecisionPresentation {
+        if (request.transient && (snapshot == null || request.sessionRef != snapshot.sessionRef ||
+            snapshot.liveTabs.singleOrNull { it.ref == request.tabRef }?.profile != TabProfileKind.PRIVATE))
+            return DecisionPresentation.CHANGED
+        when (request.state) {
+            DecisionState.REPLACED -> return DecisionPresentation.REPLACED
+            DecisionState.CANCELLED -> return DecisionPresentation.CANCELLED
+            DecisionState.CHANGED -> return DecisionPresentation.CHANGED
+            DecisionState.EXPIRED -> return DecisionPresentation.EXPIRED
+            DecisionState.DENIED -> return DecisionPresentation.DENIED
+            else -> Unit
+        }
+        if (receipt != null && receiptMatches(request, receipt)) return when (receipt.state) {
+            ReceiptState.CONFIRMED -> DecisionPresentation.CONFIRMED
+            ReceiptState.FAILED -> DecisionPresentation.FAILED
+            ReceiptState.UNCERTAIN -> DecisionPresentation.UNCERTAIN
+        }
+        if (request.state == DecisionState.UNCERTAIN) return DecisionPresentation.UNCERTAIN
+        if (request.state != DecisionState.WAITING || pressed) return DecisionPresentation.AWAITING_RECEIPT
+        if (now >= request.endsAt) return DecisionPresentation.EXPIRED
+        if (snapshot == null || !matches(request, snapshot, now)) return DecisionPresentation.CHANGED
+        if (!current(request, snapshot)) {
+            if (snapshot.events.filterIsInstance<DriveTaskEvent.Decision>()
+                    .any { it.request.ref == request.ref && it.request.revision > request.revision })
+                return DecisionPresentation.REPLACED
+            return DecisionPresentation.CHANGED
+        }
+        return DecisionPresentation.WAITING
+    }
+}
+
+/** UI-side one-shot latch. The device host must independently validate revision and digest. */
+class DecisionPresses {
+    private data class Key(val task: DriveTaskRef, val ref: DecisionRef, val revision: Int)
+    private val pressed = mutableSetOf<Key>()
+    private fun key(request: DecisionRequest) = Key(request.task, request.ref, request.revision)
+
+    fun pressed(request: DecisionRequest): Boolean = key(request) in pressed
+
+    fun claim(request: DecisionRequest, snapshot: DriveTaskSnapshot?, now: Instant): Boolean {
+        val receipts = snapshot?.events?.filterIsInstance<DriveTaskEvent.Receipt>()
+            ?.filter { it.ref == request.ref && it.revision == request.revision }.orEmpty()
+        if (receipts.isNotEmpty() || DecisionBinding.presentation(request, snapshot, null, pressed(request), now)
+            != DecisionPresentation.WAITING) return false
+        return pressed.add(key(request))
+    }
+
+    fun retain(requests: List<DecisionRequest>) {
+        pressed.retainAll(requests.map(::key).toSet())
+    }
+
+    fun clear() { pressed.clear() }
+}

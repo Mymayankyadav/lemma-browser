@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.Manifest.permission.POST_NOTIFICATIONS
 import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationManager
 import android.app.Instrumentation
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.view.View
+import android.view.MotionEvent
+import org.lemma.browser.agent.AndroidDriveScheduler
+import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveState
+import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.LemmaTokens
+import java.util.concurrent.CompletableFuture
 import org.lemma.browser.shell.R
 import java.io.File
 import java.io.IOException
@@ -14,7 +25,10 @@ import java.net.ServerSocket
 import kotlin.concurrent.thread
 import junit.framework.Assert.assertTrue
 import junit.framework.Assert.assertFalse
+import junit.framework.Assert.assertEquals
+import junit.framework.Assert.assertNull
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.profiles.TabProfile
 
 /** Uses the actual dedicated Private process and Gecko storage, not a fake context. */
 @Suppress("DEPRECATION")
@@ -131,6 +145,173 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                 }
             }
         }
+    }
+
+    fun testClosingTheLastPrivateTabClearsItsRoot() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+            RootPage().use { page ->
+                try {
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/seed") }
+                    visible(test, "B49 seeded")
+                    click(test, "Read this root")
+                    visible(test, "B49 cookie=yes storage=yes")
+                    B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
+                    // Close the individual card, not Close all or the Stop receiver.
+                    B49DeviceControls.clickId(test, activity, R.id.tab_switcher_close_tab)
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus,
+                        "closing the last Private tab ends the tray after Undo expires")
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                    visible(test, "B49 cookie=no storage=no")
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testLivePopupAdmissionRejectsStaleOpenerVersion() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, _, _ ->
+            RootPage().use { page ->
+                test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/read")) }
+                visible(test, "B49 cookie=no storage=no")
+                test.runOnMainSync {
+                    val tray = activity.tray
+                    assertTrue(activity.hasWindowFocus())
+                    val selected = checkNotNull(tray.selectedPersonalTab())
+                    // Deliver a deliberately delayed request to the real native admission
+                    // path. Reflection keeps the synthetic stale request out of public APIs.
+                    val opener = checkNotNull(tray.javaClass.getDeclaredField("attached")
+                        .apply { isAccessible = true }.get(tray))
+                    val profile = opener.javaClass.getDeclaredField("profile")
+                        .apply { isAccessible = true }.get(opener) as TabProfile
+                    val admit = tray.javaClass.getDeclaredMethod("openPopup", opener.javaClass,
+                        Int::class.javaPrimitiveType!!, String::class.java, Function1::class.java)
+                        .apply { isAccessible = true }
+                    var factoryCalls = 0
+                    val factory: (Any) -> Nothing = {
+                        factoryCalls++
+                        // Stop before creating another Gecko session: the assertion is
+                        // whether admission reached the session factory at all.
+                        throw IllegalStateException("B49 admission probe")
+                    }
+                    assertNull(admit.invoke(tray, opener, profile.version + 1, page.address + "/read", factory))
+                    assertEquals("Stale opener must not reach session creation", 0, factoryCalls)
+                    assertEquals(selected, tray.selectedPersonalTab())
+                    // Positive control: the identical live opener and current version
+                    // must reach the factory, rather than an unrelated guard denying both.
+                    assertNull(admit.invoke(tray, opener, profile.version, page.address + "/read", factory))
+                    assertEquals("Current opener reaches session creation", 1, factoryCalls)
+                    assertEquals(selected, tray.selectedPersonalTab())
+                }
+            }
+        }
+    }
+
+    fun testPrivateNotificationActionClosesBackgroundTabs() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                test.uiAutomation.grantRuntimePermission(context.packageName, POST_NOTIFICATIONS)
+            }
+            val manager = context.getSystemService(NotificationManager::class.java)
+            fun notification() = manager.activeNotifications.singleOrNull { it.tag == "lemma-private-tabs" }?.notification
+            RootPage().use { page ->
+                try {
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/seed") }
+                    visible(test, "B49 seeded")
+                    click(test, "Read this root")
+                    visible(test, "B49 cookie=yes storage=yes")
+                    await("Private notification exists") { notification() != null }
+                    val notice = checkNotNull(notification())
+                    assertEquals(Notification.VISIBILITY_SECRET, notice.visibility)
+                    assertEquals("Private tabs", notice.extras.getString(Notification.EXTRA_TITLE))
+                    assertNull(notice.extras.getCharSequence(Notification.EXTRA_TEXT))
+                    val action = notice.actions.single()
+                    assertEquals("Close private tabs", action.title.toString())
+                    focusPersonal(test, activity)
+                    // Invoke the actual immutable notification action, not the helper API.
+                    action.actionIntent.send()
+                    await("Stop removes its notification") { notification() == null }
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                    visible(test, "B49 cookie=no storage=no")
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testDriveOwnerStopClosesBackgroundPrivateTabs() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshV12Tabs(test, this::getActivity) { activity, context, _ ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                test.uiAutomation.grantRuntimePermission(context.packageName, POST_NOTIFICATIONS)
+            }
+            RootPage().use { page ->
+                var stopped = false
+                lateinit var chrome: DriveChrome
+                try {
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/seed") }
+                    visible(test, "B49 seeded")
+                    click(test, "Read this root")
+                    visible(test, "B49 cookie=yes storage=yes")
+                    val manager = context.getSystemService(NotificationManager::class.java)
+                    await("Private notification exists before Drive Stop") {
+                        manager.activeNotifications.any { it.tag == "lemma-private-tabs" }
+                    }
+                    focusPersonal(test, activity)
+                    test.runOnMainSync {
+                        val scheduler = AndroidDriveScheduler()
+                        chrome = DriveChrome(activity, LemmaTokens.warmPaper, scheduler, {}, {},
+                            { PrivateTabsActivity.stopDrive(activity) {
+                                stopped = true
+                                chrome.update(DriveState(DriveMode.STOPPED), "Claude", "Fixture", 0L)
+                            } }, { _, _ -> false }, { CompletableFuture.completedFuture(null) },
+                            { CompletableFuture.completedFuture(null) })
+                        chrome.setBrowserView(View(activity))
+                        activity.setContentView(chrome)
+                        chrome.update(DriveState(DriveMode.DRIVING), "Claude", "Fixture", SystemClock.elapsedRealtime() + 60_000)
+                    }
+                    test.waitForIdleSync()
+                    test.runOnMainSync {
+                        val matches = arrayListOf<View>()
+                        chrome.findViewsWithText(matches, "Stop Claude's drive session", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                        val target = matches.single()
+                        val origin = IntArray(2).also(chrome::getLocationOnScreen)
+                        val position = IntArray(2).also(target::getLocationOnScreen)
+                        val time = SystemClock.uptimeMillis()
+                        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
+                            val event = MotionEvent.obtain(time, time, action,
+                                position[0] - origin[0] + target.width / 2f,
+                                position[1] - origin[1] + target.height / 2f, 0)
+                            try { chrome.dispatchTouchEvent(event) } finally { event.recycle() }
+                        }
+                        assertTrue("The actual Drive Stop control stops the Drive owner", stopped)
+                    }
+                    // The original tray must finish before another Private launch is admitted.
+                    await("Drive Stop removes Private notification") {
+                        manager.activeNotifications.none { it.tag == "lemma-private-tabs" }
+                    }
+                    test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/read") }
+                    visible(test, "B49 cookie=no storage=no")
+                } finally {
+                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                    test.runOnMainSync { activity.setContentView(activity.companion) }
+                }
+            }
+        }
+    }
+
+    private fun focusPersonal(test: Instrumentation, activity: MainActivity) {
+        test.uiAutomation.executeShellCommand("am task focus " + activity.taskId).use { descriptor ->
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+        }
+        PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "return to Personal")
     }
 
     private fun visible(test: Instrumentation, label: String) =

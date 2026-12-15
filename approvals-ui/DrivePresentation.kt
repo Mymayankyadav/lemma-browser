@@ -185,3 +185,37 @@ data class DriveOrderConfirmation(
         delivery?.let { "Delivery" to it },
     )
 }
+
+/** Native group inventory. Private titles and previews are never exposed by this presentation. */
+data class DriveGroupRow(
+    val ref: String, val number: String, val profile: org.lemma.browser.agent.tabs.DriveTabProfile,
+    val selected: Boolean, val loading: Boolean, val opener: String?, val activity: String?,
+) {
+    val badge: String get() = "${if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) "Private" else "Personal"} $number"
+    val preview: String get() = if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) "Preview hidden" else ""
+    val state: String get() = listOfNotNull(if (selected) "Selected" else null,
+        activity?.takeIf { it.isNotBlank() } ?: if (loading) "Loading" else "Ready").joinToString(" · ")
+}
+data class DriveGroupPresentation(val task: String, val rows: List<DriveGroupRow>) {
+    val privateCount get() = rows.count { it.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE }
+    val personalCount get() = rows.size - privateCount
+    val heading get() = "$task · ${rows.size} ${if (rows.size == 1) "tab" else "tabs"} · $privateCount Private · $personalCount Personal"
+
+    companion object {
+        fun from(task: String, tabs: List<org.lemma.browser.agent.DriveTab>, activity: Map<String, String> = emptyMap()) =
+            DriveGroupPresentation(task, tabs.mapIndexedNotNull { index, tab ->
+                val identity = tab.identity ?: return@mapIndexedNotNull null
+                DriveGroupRow(tab.id, tab.id.removePrefix("t").takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
+                    ?: (index + 1).toString(), identity.binding.profile, tab.selected, tab.loading,
+                    identity.openerRef, activity[tab.id])
+            })
+    }
+}
+
+data class DriveEndFile(val name: String, val expiresAtMillis: Long) {
+    fun remaining(now: Long): String? {
+        if (expiresAtMillis <= now) return null
+        val minutes = (expiresAtMillis - now - 1) / 60_000 + 1
+        return if (minutes >= 60) "${minutes / 60} hours left" else "$minutes min left"
+    }
+}

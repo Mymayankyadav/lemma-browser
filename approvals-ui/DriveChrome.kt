@@ -84,6 +84,80 @@ class DriveChrome(
     private val trayColumn = stack()
     private val trayStatus = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
     private val trayContent = FrameLayout(context)
+    private class TaskGroupHost(
+        val tabs: () -> List<DriveTab>, val select: (String) -> Boolean, val open: () -> Boolean,
+        val close: (String) -> Boolean, val files: () -> List<DriveEndFile>, val taskChat: () -> Unit,
+    )
+    private var taskGroupHost: TaskGroupHost? = null
+    private var taskGroupShowing = false
+    private var taskGroupEnded = false
+    private var taskActivity: Map<String, String> = emptyMap()
+    private var taskEndFiles: List<DriveEndFile> = emptyList()
+
+    fun setTaskGroup(tabs: () -> List<DriveTab>, select: (String) -> Boolean, open: () -> Boolean,
+                     close: (String) -> Boolean, files: () -> List<DriveEndFile> = { emptyList() },
+                     taskChat: () -> Unit = {}) {
+        taskGroupHost = TaskGroupHost(tabs, select, open, close, files, taskChat)
+        renderActivity()
+    }
+
+    /** Only trusted task-host status is supplied here, never a page's preview or a grant. */
+    fun setTaskTabActivity(activity: Map<String, String>) {
+        taskActivity = activity.filterKeys { ref -> taskGroupHost?.tabs?.invoke()?.any { it.id == ref } == true }
+        if (taskGroupShowing) refreshTaskGroup()
+    }
+
+    fun showTaskGroup() {
+        if (taskGroupHost == null || state.mode == DriveMode.STOPPED || state.approval != null || passkey != null) return
+        takeOver()
+        if (state.mode == DriveMode.STOPPED || state.approval != null || passkey != null) return
+        taskGroupShowing = true
+        refreshTaskGroup()
+    }
+
+    private fun refreshTaskGroup() {
+        val host = taskGroupHost ?: return
+        if (taskGroupEnded) {
+            setTabTray(DriveEndSheet.finished(context, taskEndFiles, System.currentTimeMillis(), host.taskChat))
+            return
+        }
+        if (!taskGroupShowing || state.mode == DriveMode.STOPPED) return
+        val tabs = host.tabs()
+        taskActivity = taskActivity.filterKeys { ref -> tabs.any { it.id == ref } }
+        val model = DriveGroupPresentation.from(task, tabs, taskActivity)
+        fun inspect(ref: String) {
+            takeOver()
+            if (host.select(ref)) {
+                taskGroupShowing = false
+                setTabTray(null)
+            }
+        }
+        setTabTray(DriveGroupView(context, model, ::inspect, {
+            takeOver()
+            if (host.open()) { taskGroupShowing = false; setTabTray(null) }
+        }, { ref ->
+            takeOver()
+            if (host.close(ref)) { taskGroupShowing = false; setTabTray(null) }
+        }, { ref ->
+            takeOver()
+            if (host.select(ref)) { taskGroupShowing = false; setTabTray(null); giveBack() }
+        }, { taskGroupShowing = false; setTabTray(null); takeOver() }, ::showTaskEnd))
+    }
+
+    private fun showTaskEnd() {
+        val host = taskGroupHost ?: return
+        takeOver()
+        if (state.mode == DriveMode.STOPPED) return
+        val count = DriveGroupPresentation.from(task, host.tabs()).privateCount
+        val content = DriveEndSheet.view(context, count, {
+            taskEndFiles = host.files().toList()
+            taskGroupShowing = true
+            taskGroupEnded = true
+            stop()
+            refreshTaskGroup()
+        }, host.taskChat)
+        modal(content, context.getString(R.string.b50_end_drive))
+    }
     private var browserView: View? = null
     private var browserAccessibility: Int? = null
     private val toastLayer = FrameLayout(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
@@ -142,6 +216,7 @@ class DriveChrome(
     private var optionsOverride: BrowserSurfaceOptions? = null
     private var surfaceOptions = BrowserSurfaceOptions.from(context)
     internal val usesV8Surfaces: Boolean get() = surfaceOptions.enabled
+
     internal val usesV12DrivePresentation: Boolean get() = surfaceOptions.v12 || b48Look != null
     internal val b48Look: B48V12Look? get() = surfaceOptions.pointLook
     private val b48Colors: B48SurfaceColors get() = B48SurfaceLook.resolve(palette, b48Look)
@@ -436,6 +511,15 @@ class DriveChrome(
             clearSheet()
             return true
         }
+        if (taskGroupShowing && sheet != null) {
+            clearSheet()
+            return true
+        }
+        if (taskGroupShowing && !taskGroupEnded) {
+            taskGroupShowing = false
+            setTabTray(null)
+            return true
+        }
         if (setup == null) return false
         if (setup?.panel?.dismissKeyboard() == true) return true
         setup = null
@@ -587,6 +671,11 @@ class DriveChrome(
         renderActivity()
         renderOrderConfirmation()
         renderTrayStatus()
+        if (taskGroupHost != null && state.mode == DriveMode.STOPPED && !taskGroupEnded) {
+            taskActivity = emptyMap()
+            if (taskGroupShowing) { taskGroupShowing = false; setTabTray(null) }
+        }
+        if (taskGroupShowing) refreshTaskGroup()
         if (visible) {
             val payment = paymentPrompt
             if (payment != null) {
@@ -765,6 +854,12 @@ class DriveChrome(
             addView(button(stopText, stopText, danger = true) { choose(watch?.stop ?: stop) },
                 LinearLayout.LayoutParams(MATCH, dp(48)))
         }
+        if (watch == null && taskGroupHost != null) {
+            val groupText = context.getString(R.string.b50_drive_group)
+            body.addView(button(groupText, groupText) { choose(::showTaskGroup) })
+            val endText = context.getString(R.string.b50_end_drive)
+            body.addView(button(endText, endText) { choose(::showTaskEnd) })
+        }
         sessionActionsVisible = true
         val title = context.getString(if (watch != null) R.string.b47c_watch_title else R.string.b47c_drive_title)
         modal(body, title, surfaceId = R.id.b47c_session_sheet)
@@ -853,6 +948,14 @@ class DriveChrome(
         if (!visible) return
         val steps = if (activityExpanded) localizedActivity() else emptyList()
         val (card, toggle) = createActivityCard(activity?.summary ?: "No activity yet", steps, activityExpanded, ::toggleActivity)
+        taskGroupHost?.tabs?.invoke()?.singleOrNull { it.selected }?.identity?.binding?.profile?.let { profile ->
+            val container = card as? ViewGroup
+            val modeText = context.getString(if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE)
+                R.string.b50_mode_private else R.string.b50_mode_personal)
+            container?.addView(button(modeText, modeText) {}.apply { isEnabled = false })
+            val groupText = context.getString(R.string.b50_drive_group)
+            container?.addView(button(groupText, groupText, press = ::showTaskGroup))
+        }
         card.id = R.id.b40_activity_card
         activityToggle = toggle
         activityInput.addView(card, LayoutParams(MATCH, WRAP).apply {

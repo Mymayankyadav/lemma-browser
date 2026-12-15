@@ -73,7 +73,7 @@ internal fun DriveAudit.completeMapRead(
 }
 
 /** Owns the native browser plane. Pass a payment handover callback to enable it on a Drive-owned runtime. */
-class GeckoDriveSeat(
+class GeckoDriveSeat @JvmOverloads constructor(
     private val activity: Activity,
     runtime: GeckoRuntime,
     extension: WebExtension,
@@ -88,6 +88,7 @@ class GeckoDriveSeat(
     approvalAuthority: ApprovalAuthority?,
     private val onStop: () -> Unit,
     paymentHandover: PaymentHandover?,
+    private val taskTabsEnabled: Boolean = false,
 ) : AutoCloseable {
     constructor(
         activity: Activity, runtime: GeckoRuntime, extension: WebExtension, initialPage: URI, theme: LemmaColors,
@@ -173,6 +174,7 @@ class GeckoDriveSeat(
     private val b48Kinds = setOf(StepKind.POINT_TAP, StepKind.POINT_DRAG, StepKind.POINT_SCROLL, StepKind.KEY, StepKind.TYPE_FOCUSED)
 
     init {
+        if (taskTabsEnabled) browser.enableTaskTabs()
         // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
         browser.onTrustedDispatch = { step, screenshot -> view.showDispatchedB48Step(step, gecko, screenshot) }
         view.setDriveActivityLog(activityLog)
@@ -192,6 +194,7 @@ class GeckoDriveSeat(
         }
         runner = StepRunner(checked, stepPolicy, guard, stepAudit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority = approvalAuthority)
+        if (taskTabsEnabled) configureTaskGroup({ emptyList() }, {})
         if (paymentHandover == null) {
             view.setBrowserView(gecko)
             browser.openOwnerPage(initialPage)
@@ -258,6 +261,18 @@ class GeckoDriveSeat(
             else paymentAudit.track { runner.run(steps.map(PaymentLink::forRunner)) }.thenApply { outcomes ->
                 val last = outcomes.last()
                 if (boundary.publishedStatus != null && last.outcome != StepOutcome.APPLIED) {
+                    outcomes.dropLast(1) + last.copy(outcome = StepOutcome.YOUR_TURN)
+                } else outcomes
+            }
+        }
+
+    fun runBound(steps: List<org.lemma.browser.agent.BoundDriveStep>): CompletableFuture<List<StepResult>> =
+        if (reading != null) failed("A page map is in progress") else {
+            val boundary = payment
+            if (boundary == null) runner.runBound(steps)
+            else paymentAudit.track { runner.runBound(steps.map { it.copy(step = PaymentLink.forRunner(it.step)) }) }.thenApply { outcomes ->
+                val last = outcomes.last()
+                if (boundary.publishedStatus != null && last.outcome != StepOutcome.APPLIED && last.code != "stale_tab") {
                     outcomes.dropLast(1) + last.copy(outcome = StepOutcome.YOUR_TURN)
                 } else outcomes
             }
@@ -376,6 +391,14 @@ class GeckoDriveSeat(
         }
     }
 
+    fun configureTaskGroup(files: () -> List<org.lemma.browser.approvals.DriveEndFile>, openTaskChat: () -> Unit) {
+        check(taskTabsEnabled)
+        view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
+            browser::closeOwnerTab, files, openTaskChat)
+    }
+
+    fun setTaskTabActivity(activity: Map<String, String>) = view.setTaskTabActivity(activity)
+    fun showTaskGroup() = view.showTaskGroup()
     fun setTabTray(tray: View?) = view.setTabTray(tray)
 
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
@@ -393,6 +416,7 @@ class GeckoDriveSeat(
         if (state.mode == DriveMode.STOPPED) {
             expiry?.close()
             expiry = null
+            if (taskTabsEnabled) browser.close()
             onStop()
         }
     }

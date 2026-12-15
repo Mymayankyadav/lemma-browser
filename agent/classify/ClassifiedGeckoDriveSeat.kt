@@ -66,6 +66,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
     onTabSession: (String, GeckoSession) -> Unit,
     private val network: GuardedNetwork? = null,
     approvalAuthority: ApprovalAuthority? = null,
+    private val taskTabsEnabled: Boolean = false,
     private val onStop: () -> Unit,
 ) : AutoCloseable {
     constructor(
@@ -142,8 +143,10 @@ class ClassifiedGeckoDriveSeat internal constructor(
         browser::locateForDisplay, { browser.refreshApproval(runner.stepRunner, it) })
 
     init {
+        if (taskTabsEnabled) browser.enableTaskTabs()
         runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority)
+        if (taskTabsEnabled) configureTaskGroup({ emptyList() }, {})
         // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
         browser.onTrustedDispatch = { step, screenshot -> view.showDispatchedB48Step(step, gecko, screenshot) }
         try {
@@ -181,6 +184,12 @@ class ClassifiedGeckoDriveSeat internal constructor(
         session == null || runner.state.mode == DriveMode.STOPPED -> failed("Drive is not active")
         reading != null -> failed("A page map is in progress")
         else -> runner.run(steps)
+    }
+
+    fun runBound(steps: List<org.lemma.browser.agent.BoundDriveStep>): CompletableFuture<List<StepResult>> = when {
+        session == null || runner.state.mode == DriveMode.STOPPED -> failed("Drive is not active")
+        reading != null -> failed("A page map is in progress")
+        else -> runner.runBound(steps)
     }
 
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
@@ -292,6 +301,14 @@ class ClassifiedGeckoDriveSeat internal constructor(
         val current = browser.readBinding()?.takeIf { runner.canRead(it.context) }?.let(::CollectionPage) ?: return null
         return if (snapshotId == null) current else collectionSelections[snapshotId]?.takeIf { it == current }
     }
+    fun configureTaskGroup(files: () -> List<org.lemma.browser.approvals.DriveEndFile>, openTaskChat: () -> Unit) {
+        check(taskTabsEnabled)
+        view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
+            browser::closeOwnerTab, files, openTaskChat)
+    }
+
+    fun setTaskTabActivity(activity: Map<String, String>) = view.setTaskTabActivity(activity)
+    fun showTaskGroup() = view.showTaskGroup()
     fun setTabTray(tray: View?) = view.setTabTray(tray)
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
@@ -346,6 +363,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
             expiry = null
             try {
                 stopObservingPayments()
+                if (taskTabsEnabled) browser.close()
             } finally {
                 onStop()
             }
@@ -425,6 +443,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
             receiveDownload: (WebResponse) -> Boolean,
             onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
             approvalAuthority: ApprovalAuthority? = null,
+            taskTabsEnabled: Boolean = false,
             onStop: () -> Unit,
         ): GeckoResult<ClassifiedGeckoDriveSeat> {
             BrowserRuntime.requireUiThread()
@@ -474,7 +493,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
                         check(!activity.isFinishing && !activity.isDestroyed) { "The Drive activity has ended" }
                         val seat = ClassifiedGeckoDriveSeat(activity, runtime, extension, initialPage, theme, policy,
                             policy.classifier, guard, audit, allowsUri, receiveDownload, onTabSession,
-                            GuardedNetwork(owner, scope), approvalAuthority) {
+                            GuardedNetwork(owner, scope), approvalAuthority, taskTabsEnabled) {
                             if (published) {
                                 park()
                                 onStop()

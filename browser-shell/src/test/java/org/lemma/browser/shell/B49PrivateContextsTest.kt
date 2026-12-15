@@ -8,6 +8,19 @@ import org.junit.Test
 import org.lemma.browser.shell.profiles.PrivateContexts
 
 class B49PrivateContextsTest {
+    @Test fun ownerDriveStopAlwaysReachesPrivateEvenIfRunnerFails() {
+        val calls = mutableListOf<String>()
+        stopDriveAndPrivate({ calls.add("drive") }, { calls.add("private") })
+        assertEquals(listOf("drive", "private"), calls)
+        calls.clear()
+        val failure = IllegalStateException("fixture runner failure")
+        val result = runCatching {
+            stopDriveAndPrivate({ calls.add("drive"); throw failure }, { calls.add("private") })
+        }
+        assertEquals(failure, result.exceptionOrNull())
+        assertEquals(listOf("drive", "private"), calls)
+    }
+
     @Test fun standaloneRootsAreDifferentAndChildrenKeepTheirRootUntilLastClose() {
         val cleared = mutableListOf<String>()
         val contexts = PrivateContexts { cleared.add(it) }

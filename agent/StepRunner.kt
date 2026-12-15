@@ -78,7 +78,9 @@ class StepRunner(
         var proof: ApprovalAuthority.DispatchProof? = null
     }
 
-    private class Batch(val steps: List<DriveStep>) {
+    private class Batch(val steps: List<DriveStep>, val bindings: List<org.lemma.browser.agent.tabs.DriveTabBinding?>) {
+        val binding get() = bindings[outcomes.size]
+        var dispatchStarted = false
         val result = CompletableFuture<List<StepResult>>()
         val outcomes = mutableListOf<StepResult>()
         val step get() = steps[outcomes.size]
@@ -119,6 +121,13 @@ class StepRunner(
     init {
         if (securePolicy != null) browser.enableSecureFill()
         browser.observeSecurePromptFocus { active?.secureFill?.ownsPromptFocus() == true }
+        browser.observeTabBoundary { external ->
+            sessionApprovals.clear()
+            if (external && state.mode != DriveMode.STOPPED) {
+                active?.code = "stale_tab"
+                interrupt(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = PauseReason.TAKE_OVER), StepOutcome.BLOCKED)
+            }
+        }
     }
 
     fun tabs(): List<DriveTab> = browser.tabs().map { it.copy(title = "") }
@@ -189,6 +198,11 @@ class StepRunner(
         val approval = state.approval ?: return false
         val batch = active ?: return false
         if (id != approval.id) return false
+        if (!bindingCurrent(batch.binding)) {
+            batch.code = "stale_tab"
+            interrupt(DriveState(DriveMode.YOU_ARE_DRIVING, pauseReason = PauseReason.TAKE_OVER), StepOutcome.BLOCKED)
+            return false
+        }
         val now = scheduler.nowMillis()
         if (now >= approval.expiresAt || !browser.isAvailable()) {
             expire(batch, approval)
@@ -285,19 +299,33 @@ class StepRunner(
         return result
     }
 
-    fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
+    fun bindingCurrent(binding: org.lemma.browser.agent.tabs.DriveTabBinding?): Boolean =
+        if (browser.requiresTabBinding || binding != null) binding != null && binding == browser.currentTabBinding() else true
+
+    fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> = runInternal(steps, steps.map { null })
+
+    fun runBound(steps: List<BoundDriveStep>): CompletableFuture<List<StepResult>> =
+        runInternal(steps.map { it.step }, steps.map { it.binding })
+
+    private fun runInternal(steps: List<DriveStep>, bindings: List<org.lemma.browser.agent.tabs.DriveTabBinding?>): CompletableFuture<List<StepResult>> {
         require(validBatch(steps)) { "A batch has 1 to $MAX_BATCH steps, at most one point step, and only key, type_focused and wait after it" }
         if (active != null || uncheckedWrite != null) return CompletableFuture<List<StepResult>>().apply {
             val reason = if (active != null) "A drive batch is already active" else "A confirmed write requires a successful guard check"
             completeExceptionally(IllegalStateException(reason))
         }
-        val batch = Batch(steps.toList())
+        val batch = Batch(steps.toList(), bindings.toList())
         active = batch
         next(batch)
         return batch.result
     }
 
     private fun next(batch: Batch) {
+        batch.dispatchStarted = false
+        if (!bindingCurrent(batch.binding)) {
+            batch.code = "stale_tab"
+            finish(batch, StepOutcome.BLOCKED)
+            return
+        }
         if (!canRun(batch)) {
             finishUnpreparedStep(batch, StepOutcome.PAUSED)
             return
@@ -318,7 +346,10 @@ class StepRunner(
         try {
             browser.prepare(step).deliver { prepared, error ->
                 if (active !== batch || batch.step !== step) return@deliver
-                if (!canRun(batch)) {
+                if (!bindingCurrent(batch.binding)) {
+                    batch.code = "stale_tab"
+                    finish(batch, StepOutcome.BLOCKED)
+                } else if (!canRun(batch)) {
                     finishUnpreparedStep(batch, StepOutcome.PAUSED)
                 } else if (step is DriveStep.SecureFill) {
                     val configured = prepared?.context?.let(::securePolicyFor)
@@ -421,6 +452,10 @@ class StepRunner(
     }
 
     private fun permission(context: StepContext, batch: Batch? = null): StepPermission {
+        if (batch != null && !batch.dispatchStarted && !bindingCurrent(batch.binding)) {
+            batch.code = "stale_tab"
+            return StepPermission.Block
+        }
         val typed = context.step as? DriveStep.Type
         val typedFocused = context.step as? DriveStep.TypeFocused
         if (context.target?.sensitive == true || typed?.text?.containsCardNumber() == true ||
@@ -567,7 +602,7 @@ class StepRunner(
             state.mode == DriveMode.WAITING_FOR_YOU && state.passkeyApproval === attempt.prompt
 
     private fun canReviewPasskey(batch: Batch, prepared: PreparedBrowserStep, attempt: PasskeyAttempt): Boolean =
-        ownsPasskeyReview(batch, prepared, attempt) && browser.isAvailable() && ownsPasskeyReview(batch, prepared, attempt)
+        ownsPasskeyReview(batch, prepared, attempt) && bindingCurrent(batch.binding) && browser.isAvailable() && ownsPasskeyReview(batch, prepared, attempt)
 
     private fun askPrepared(batch: Batch, prepared: PreparedBrowserStep, offered: StepPermission.Ask) {
         if (prepared.context.target == null) {
@@ -820,6 +855,12 @@ class StepRunner(
         authorized: () -> Boolean,
     ) {
         try {
+            if (!bindingCurrent(batch.binding)) {
+                batch.code = "stale_tab"
+                finish(batch, StepOutcome.BLOCKED)
+                return
+            }
+            batch.dispatchStarted = true
             browser.perform(prepared, authorized).deliver effect@{ applied, failure ->
                 if (active !== batch || batch.prepared !== prepared) return@effect
                 val succeeded = applied == true && failure == null
@@ -905,6 +946,11 @@ class StepRunner(
         remember: Boolean = false,
     ) {
         timeout(batch)
+        if (!bindingCurrent(batch.binding)) {
+            batch.code = "stale_tab"
+            finish(batch, StepOutcome.BLOCKED)
+            return
+        }
         val released = canRun(batch) && if (approved is StepPermission.Passkey) {
             releasePasskeyRequest(batch, prepared, lease, held)
         } else {
@@ -971,7 +1017,7 @@ class StepRunner(
                         val request = (lease as? RequestApprovalLease)?.takeIf { batch.requiresHeldSource }
                         val includesSource = approved.sessionOrigins.isEmpty() || prepared.context.page.driveOrigin() in approved.sessionOrigins
                         if (request == null || !includesSource || heldSourceOrigin(prepared, request.hasVisibleSource()) != null) {
-                            approved.sessionKey?.let(sessionApprovals::add)
+                            if (bindingCurrent(batch.binding)) approved.sessionKey?.let(sessionApprovals::add)
                         }
                     }
                     batch.appliedAndChecked = true
@@ -1121,7 +1167,9 @@ class StepRunner(
         val refusal = batch.code.takeIf { reported != StepOutcome.APPLIED && reported != StepOutcome.FILLED }
         batch.settlement = StepSettlement()
         batch.code = null
-        batch.outcomes.add(StepResult(step.kind, reported, step.action, settlement.changed, settlement.settled, refusal))
+        browser.clearStepVisuals()
+        batch.outcomes.add(StepResult(step.kind, reported, step.action, settlement.changed, settlement.settled, refusal,
+            browser.currentTabBinding()))
         val hasNext = completed && batch.outcomes.size < batch.steps.size
         if (hasNext) {
             active = batch

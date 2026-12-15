@@ -16,6 +16,7 @@ import org.lemma.browser.agent.*
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.core.DriveRuntimeFixture
+import org.lemma.browser.shell.PrivateTabsActivity
 import org.mozilla.geckoview.WebExtension
 import java.net.HttpURLConnection
 import java.net.URI
@@ -101,7 +102,7 @@ internal object Bf2DriveFixture {
                 chrome.update(it, "Claude", "Catalogue fixture", SystemClock.elapsedRealtime() + 600_000)
             })
             chrome = DriveChrome(activity, palette, scheduler, { runner.pause(PauseReason.TAKE_OVER) },
-                { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
+                { runner.giveBack() }, { PrivateTabsActivity.stopDrive(activity) { runner.stop() } }, { id, choice -> runner.decide(id, choice) },
                 browser::crop, browser::locate, runner::pause, browser::locateForDisplay, { browser.refreshApproval(runner, it) })
             toolbar = Button(activity).apply {
                 text = "Fixture toolbar"
