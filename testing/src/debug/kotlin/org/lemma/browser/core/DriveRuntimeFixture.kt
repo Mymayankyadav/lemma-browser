@@ -50,6 +50,9 @@ import java.util.concurrent.Executor
 object DriveRuntimeFixture {
     fun runtime(context: Context): GeckoRuntime = BrowserRuntime.personalFixtureRuntime(context)
 
+    fun hasScreenshot(browser: GeckoDriveBrowser, ref: org.lemma.browser.agent.ScreenshotRef): Boolean =
+        browser.screenshots.get(ref) != null
+
     /** Use the real payment and network boundaries with a policy limited to the loopback fixture. */
     fun gatewayCheckout(
         activity: Activity, runtime: GeckoRuntime, extension: WebExtension, merchant: URI, allowHosted: Boolean,

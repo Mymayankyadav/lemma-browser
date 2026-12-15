@@ -34,7 +34,7 @@ internal open class B50FixtureHost : DriveTaskHost {
     val local = mutableListOf<CaseRef>()
     val inbox = mutableListOf<DecisionRef>()
     val messages = mutableListOf<Triple<String, List<ParticipantRef>, String?>>()
-    override fun createTask(draft: DriveTaskDraft, done: (DriveTaskRef?) -> Unit) = error("Unexpected create")
+    override fun createTask(draft: DriveTaskDraft, done: (DriveTaskRef?) -> Unit): Unit = error("Unexpected create")
     override fun stageFile(task: DriveTaskRef, uri: Uri, access: FileAccess, done: (StagedFile?) -> Unit) = error("Unexpected stage")
     override fun send(task: DriveTaskRef, text: String, to: List<ParticipantRef>, answerTo: String?) {
         check(task == this.task); messages += Triple(text, to, answerTo)

@@ -43,7 +43,7 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             test.onUi { check(cancelled) }
             val returned = seat.awaitText("Count 0")
             check(seat.hasText(returned, "Count 0"))
-            check(test.onUi { seat.browser.screenshots.get(screenshot.ref) == null })
+            check(test.onUi { !org.lemma.browser.core.DriveRuntimeFixture.hasScreenshot(seat.browser, screenshot.ref) })
             test.onUi { check(seat.runner.giveBack()) }
             val stale = test.onUi { seat.runner.runBound(listOf(BoundDriveStep(DriveStep.Click(ref), old))) }
                 .get(10, TimeUnit.SECONDS).single()
