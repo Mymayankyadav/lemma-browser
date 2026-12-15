@@ -77,6 +77,30 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         emptyThread(test, activity, second)
     }
 
+    fun testPageAndSelectionAreTransientOwnerActions() = fixture { test, activity, context, relay, open ->
+        open()
+        B49DeviceControls.clickId(test, activity, R.id.browser_ask)
+        visible(test, "Private · Not saved in Lemma")
+        assertTrue("redacted page capture becomes available", PersonalTabsFixture.findControl(test,
+            "Ask about this page", 15_000, null) { it.isEnabled })
+        click(test, "Close Companion")
+        B49DeviceControls.clickId(test, activity, R.id.browser_menu)
+        click(test, "Ask about this page")
+        visible(test, "Page attached")
+        val pageQuestion = askInPanel(test, relay, PrivateCompanionEventKind.ASK_PAGE)
+        assertTrue("visible page text sent", relay.sent.get()?.context?.contains("B49 cookie=no storage=no") == true)
+        click(test, "Close Companion")
+        B49DeviceControls.longPress(test, "B49 cookie=no storage=no")
+        click(test, "Ask")
+        visible(test, "Selection attached")
+        val selectionQuestion = askInPanel(test, relay, PrivateCompanionEventKind.SELECTION)
+        val pid = checkNotNull(privatePid(context))
+        click(test, "Stop")
+        await("Stop clears context and messages") { relay.active.get() == 0 && relay.sent.get() == null }
+        assertAbsent(test, context, pageQuestion, pid)
+        assertAbsent(test, context, selectionQuestion, pid)
+    }
+
     fun testPrivateProcessDeathClearsPrivateThread() = fixture { test, activity, context, relay, open ->
         open()
         val question = ask(test, activity, relay)
@@ -107,10 +131,14 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             val question = ask(test, activity, relay)
             val pid = checkNotNull(privatePid(context))
             val closes = relay.closed.get()
+            val manager = context.getSystemService(ActivityManager::class.java)
+            val privateTask = manager.appTasks.single {
+                it.taskInfo.baseActivity?.className == PrivateTabsActivity::class.java.name
+            }.taskInfo.taskId
             shell(test, "am task focus " + activity.taskId)
             PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "leave private to lock it")
             await("lock clears the live binder") { relay.closed.get() > closes && relay.active.get() == 0 }
-            test.runOnMainSync { PrivateTabsActivity.openSwitcher(activity, "about:blank") }
+            shell(test, "am task focus " + privateTask)
             visible(test, context.getString(R.string.private_tab_lock_title))
             assertFalse(PersonalTabsFixture.findControl(test, question, false, 500, null))
             assertAbsent(test, context, question, pid)
@@ -162,7 +190,8 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         return askInPanel(test, relay)
     }
 
-    private fun askInPanel(test: Instrumentation, relay: Relay): String {
+    private fun askInPanel(test: Instrumentation, relay: Relay,
+                           kind: PrivateCompanionEventKind = PrivateCompanionEventKind.MESSAGE): String {
         val question = "B51-" + UUID.randomUUID().toString()
         assertTrue("set private composer text", PersonalTabsFixture.findControl(test, "Message Claude", 15_000, EditText::class.java) { node ->
             node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
@@ -172,7 +201,8 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         click(test, "Send")
         visible(test, "B51 live reply")
         assertTrue("actual transient event reached the live relay", relay.sent.get()?.let {
-            it.transient && it.text == question && it.kind == PrivateCompanionEventKind.MESSAGE
+            it.transient && it.text == question && it.kind == kind &&
+                (kind == PrivateCompanionEventKind.MESSAGE || (!it.context.isNullOrBlank() && !it.origin.isNullOrBlank()))
         } == true)
         assertTrue("question visible only in the live thread", PersonalTabsFixture.findControl(test, question, false, 15_000, null))
         return question

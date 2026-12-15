@@ -66,7 +66,7 @@ internal class CompanionGecko(
         val sender = port.sender
         if (closed || !session.isOpen || sender.session !== session || sender.webExtension.id != EXTENSION_ID ||
             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT || !sender.isTopLevel ||
-            webUri(sender.url.orEmpty()) == null || (session.settings.usePrivateMode && privateTextAllowed?.invoke() != true)
+            webUri(sender.url.orEmpty()) == null || (session.settings.usePrivateMode && privateTextAllowed == null)
         ) {
             port.disconnect()
             return
@@ -86,6 +86,7 @@ internal class CompanionGecko(
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
         if (this.port !== port || message !is String) return
+        if (session.settings.usePrivateMode && privateTextAllowed?.invoke() != true) return
         if (message.length > MAX_PORT_MESSAGE) {
             // B45: a reply too large to read used to be dropped and then timed out ("Could not prepare this attachment").
             // Fail its own request at once with the reason, so the owner is told this page is too large to share whole.
@@ -395,10 +396,20 @@ internal class CompanionGecko(
         return future
     }
 
+    /** Discard all private requests immediately, retaining only the local document's empty port.
+     * Gecko's bounded reconnect loop must not be exhausted by a long lock/background interval. */
+    fun suspendPrivateText() {
+        if (session.settings.usePrivateMode) discardPending()
+    }
+
     private fun retire(closePeer: Boolean = false) {
         val previous = port
         port = null
         if (closePeer && previous != null) runCatching { previous.postMessage(JSONObject().put("type", "close-port")) }
+        discardPending()
+    }
+
+    private fun discardPending() {
         drawingPage.retireDocument()
         val retired = pending.values.toList()
         pending.clear()

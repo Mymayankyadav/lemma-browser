@@ -58,7 +58,7 @@ class B51PrivateThreadTest {
         val host = MenuHost()
         val registry = MenuRegistry(host)
         var personal = 0
-        var private = 0
+        var privateCount = 0
         host.askAbout = { personal++ }
         host.watchWithClaude = {}
         host.saveToLemma = {}
@@ -68,15 +68,15 @@ class B51PrivateThreadTest {
         assertFalse(registry.isAvailable(MenuIds.AskAboutPage, page))
         assertFalse(registry.isAvailable(MenuIds.SelectionAsk, selection))
         host.privateCompanionCanAsk = { true }
-        host.privateCompanionAsk = { private++ }
+        host.privateCompanionAsk = { privateCount++ }
         assertTrue(registry.perform(MenuIds.AskAboutPage, page))
         assertTrue(registry.perform(MenuIds.SelectionAsk, selection))
-        assertEquals(2, private)
+        assertEquals(2, privateCount)
         assertEquals(0, personal)
         assertFalse(registry.isAvailable(MenuIds.WatchWithClaude, page))
         assertFalse(registry.isAvailable(MenuIds.ReadingList, page))
         host.privateCompanionCanAsk = { false }
         assertFalse(registry.perform(MenuIds.SelectionAsk, selection))
-        assertEquals(2, private)
+        assertEquals(2, privateCount)
     }
 }

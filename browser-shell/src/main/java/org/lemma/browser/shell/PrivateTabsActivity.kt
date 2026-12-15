@@ -223,6 +223,7 @@ class PrivateTabsActivity : Activity() {
     }
 
     private fun leavePrivate() {
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) lock.leave(preferences.lockPrivateTabs)
         dropLaunch()
         if (!moveTaskToBack(true)) finish()
@@ -346,6 +347,7 @@ class PrivateTabsActivity : Activity() {
         dropLaunch()
         if (::authenticator.isInitialized) authenticator.cancel()
         tray?.let {
+            it.setPrivateCompanionVisible(false)
             it.visibility = View.INVISIBLE
             it.close()
         }

@@ -1220,7 +1220,7 @@ class ManualTabView private constructor(
 
     private fun retirePrivateCompanion() {
         hidePrivateCompanion()
-        privateCapture?.close()
+        privateCapture?.suspendPrivateText()
         privateCapture = null
         privateCompanionBinding.clear()
         privateOpenOnReady = false
@@ -1231,18 +1231,21 @@ class ManualTabView private constructor(
     private fun syncPrivateCapture() {
         val tab = currentPrivateCompanionTab()
         val bridge = privateCompanionBinding.current
-        val session = attached?.session?.takeIf { attached?.hasWebDocument == true && it.isOpen }
-        if (tab == null || bridge?.ready != true || bridge.tab != tab || session == null) {
-            privateCapture?.close()
+        val page = attached
+        val session = page?.session?.takeIf { page.hasWebDocument && it.isOpen }
+        if (tab == null || bridge?.ready != true || bridge.tab != tab || page == null || session == null) {
+            privateCapture?.suspendPrivateText()
             privateCapture = null
             return
         }
         if (privateCapture?.session === session) return
-        privateCapture?.close()
-        privateCapture = CompanionGecko(session, uiHandler, privateAccess, java.util.concurrent.Executor { it.run() }) {
-            currentPrivateCompanionTab() == tab && privateCompanionBinding.current === bridge &&
-                bridge.ready && attached?.session === session
-        }
+        privateCapture?.suspendPrivateText()
+        privateCapture = page.privateTextCapture?.takeIf { it.session === session }
+            ?: CompanionGecko(session, uiHandler, privateAccess, java.util.concurrent.Executor { it.run() }) {
+                val current = currentPrivateCompanionTab()
+                current != null && attached === page && page.session === session &&
+                    privateCompanionBinding.current?.let { it.ready && it.tab == current } == true
+            }.also { page.privateTextCapture = it }
     }
 
     private fun syncPrivateCompanion() {
@@ -1256,7 +1259,7 @@ class ManualTabView private constructor(
                 PrivateCompanionBridge(activity, tab, onLost = {
                     if (privateCompanionBinding.tab == tab) {
                         hidePrivateCompanion()
-                        privateCapture?.close()
+                        privateCapture?.suspendPrivateText()
                         privateCapture = null
                         toolbar.setPrivateCompanionAvailable(false)
                     }
@@ -3017,6 +3020,7 @@ class ManualTabView private constructor(
                     else R.string.browser_connection_insecure
             }
 
+        var privateTextCapture: CompanionGecko? = null
         val session: GeckoSession? get() = (browser?.view as? GeckoView)?.session
         val hasWebDocument get() = !navigation.atNativeHome && failure == null && session?.isOpen == true
         var documentRevision = 0L
@@ -3442,7 +3446,10 @@ class ManualTabView private constructor(
 
         fun invalidateMenuActions() {
             documentRevision++
-            if (attached === this) privateCompanionPanel?.clearStage()
+            if (attached === this) {
+                privateCompanionPanel?.clearStage()
+                privateCapture?.suspendPrivateText()
+            }
             releaseMenuTargets()
             if (attached === this) {
                 dismissMenuSurfaces()
@@ -3910,6 +3917,9 @@ class ManualTabView private constructor(
         }
 
         fun closeBrowser() {
+            if (privateCapture === privateTextCapture) privateCapture = null
+            privateTextCapture?.close()
+            privateTextCapture = null
             tabId?.let(::returnMiniTab)
             removeMenuDelegates()
             menuInstalling = false
