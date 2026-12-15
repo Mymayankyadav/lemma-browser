@@ -31,5 +31,31 @@ object PointInputTest {
         check(full.y == -1500f)
         check(PointInput.scrollPath(origin, full, -80f / 0.75f, 2400f).last() == full)
         check(runCatching { PointInput.scrollEnd(origin, 0, 4097, 1f) }.isFailure)
+        longScroll()
+    }
+
+    private fun longScroll() {
+        // Dispatch takes part of the interval. It must not extend every subsequent move.
+        var elapsed = 0L
+        val moves = (0 until 12).map { delivered ->
+            elapsed += 16
+            elapsed += PointInput.moveDelay(300, 12, delivered, elapsed)
+            elapsed
+        }
+        check(moves == (1..12).map { it * 25L }) { "Scroll timings: $moves" }
+        check(PointInput.moveDelay(300, 12, 0, 40) > 0)
+        check(PointInput.moveDelay(300, 12, 11, 310) > 0)
+
+        val start = PointInput.ViewPoint(540f, 814f)
+        val end = PointInput.scrollEnd(start, 0, 1800, 0.8f)
+        val path = PointInput.scrollPath(start, end, 0f, 2250f, 1080, 1628)
+        check(path.size == 12 && path.last() == end && end.y == -1436f)
+        check(path.all { it.x == start.x } && path.zipWithNext().all { (a, b) -> b.y < a.y })
+        val lastMove = path[10].y - end.y
+        check(lastMove > (start.y - end.y) / path.size) { "Long scroll lost release speed: $lastMove" }
+        val horizontal = PointInput.scrollPath(start, PointInput.ViewPoint(2340f, 814f), -1800f, 0f, 1080, 1628)
+        check(horizontal.last().x - horizontal[10].x > 1800f / horizontal.size)
+        val short = PointInput.scrollEnd(start, 0, 400, 0.8f)
+        check(PointInput.scrollPath(start, short, 0f, 500f, 1080, 1628) == PointInput.dragPath(start, short))
     }
 }

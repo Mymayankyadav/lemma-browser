@@ -40,6 +40,7 @@ const lemmaPageMap = (() => {
   const encoder = new TextEncoder();
   const nodeRefs = new WeakMap();
   const snapshots = new Map();
+  let publishedSnapshot = null;
   const paintColors = new Map();
   const documentId = crypto.getRandomValues(new Uint32Array(3)).join('-');
   let colorContext;
@@ -2464,6 +2465,7 @@ const lemmaPageMap = (() => {
   }
 
   function retire() {
+    publishedSnapshot = null;
     snapshots.clear();
     companionRefs.clear();
     recentCompanionSelection = null;
@@ -2667,11 +2669,42 @@ const lemmaPageMap = (() => {
     return found;
   }
 
-  // Input uses a single private target beside the bounded read history.
-  // It must survive even when all read slots are in use.
+  // One delivered Drive map and one private point target sit beside the ordinary read history.
   function trimReadSnapshots() {
-    const reads = [...snapshots.entries()].filter(([, version]) => !version.point);
+    const reads = [...snapshots.entries()].filter(([id, version]) => !version.point && id !== publishedSnapshot);
     if (reads.length > MAX_SNAPSHOTS) snapshots.delete(reads[0][0]);
+  }
+
+  // Retention grants no input authority. The live node and all normal input proofs still apply.
+  // A delayed frame release must not clear a subsequent publication in that frame.
+  function publishSnapshot(id, expected = publishedSnapshot) {
+    if (id === null) {
+      if (expected !== publishedSnapshot) return null;
+      snapshots.delete(publishedSnapshot);
+      publishedSnapshot = null;
+      return [];
+    }
+    const routes = publicationRoutes(id);
+    if (!routes) return null;
+    publishedSnapshot = id;
+    trimReadSnapshots();
+    return routes;
+  }
+
+  function publicationRoutes(id) {
+    const version = snapshots.get(id);
+    if (!version?.frameRoutes || version.semanticOnly ||
+        version.root !== document.documentElement || version.url !== location.href) return null;
+    const frames = new Map();
+    for (const { frameId, origin, documentId, snapshot } of version.frameRoutes.values()) {
+      frames.set(frameId, { frameId, origin, documentId, snapshot });
+    }
+    return [...frames.values()];
+  }
+
+  function hasSnapshot(id) {
+    const version = snapshots.get(id);
+    return version?.root === document.documentElement && version.url === location.href;
   }
 
   function frameRoute(ref, id) { return snapshots.get(id)?.frameRoutes?.get(ref) ?? null; }
@@ -2691,7 +2724,7 @@ const lemmaPageMap = (() => {
     return { snapshot: id, ref };
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
-    frameRoute, frameBoxes, frameContentBox, registerPointTarget,
+    frameRoute, frameBoxes, frameContentBox, registerPointTarget, publicationRoutes, publishSnapshot, hasSnapshot,
     viewport, viewportRect, hiddenAncestry, roleOf, liveNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };

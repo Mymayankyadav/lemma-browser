@@ -29,7 +29,10 @@ import java.util.concurrent.TimeUnit
 
 /** Synthetic cross-origin fixture. Select B48FramesFixture#testCrossOriginForm. */
 class B48FramesFixture : GuardedBrowserFixtureTest() {
-    fun testCrossOriginForm() {
+    fun testCrossOriginForm() = crossOriginForm(publish = false)
+    fun testPublishedFrameRefsSurviveRepeatedReads() = crossOriginForm(publish = true)
+
+    private fun crossOriginForm(publish: Boolean) {
         val childOrigin = "http://127.0.0.1:8766"
         val childHtml = """
             <!doctype html><title>Child form</title>
@@ -44,12 +47,12 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                 <button>Top control</button>
                 <iframe title="Fixture child" src="$childOrigin/" width="300" height="250"></iframe>
             """.trimIndent()).use { top ->
-                exercise(URI("http://127.0.0.1:${top.port}/"), childOrigin)
+                exercise(URI("http://127.0.0.1:${top.port}/"), childOrigin, publish)
             }
         }
     }
 
-    private fun exercise(top: URI, childOrigin: String) {
+    private fun exercise(top: URI, childOrigin: String, publish: Boolean) {
         val activity = activity
         val instrumentation = instrumentation
         val installed = CompletableFuture<WebExtension>()
@@ -116,7 +119,10 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
             }
             awaitMap { it.optString("title") == "Cross origin frame fixture" }
             check(instrumentation.onUi(runner::giveBack))
-            val mapped = awaitMap { map -> entries(map).any { it.optString("name") == "Apply frame form" } }
+            val ready = awaitMap { map -> entries(map).any { it.optString("name") == "Apply frame form" } }
+            val mapped = if (!publish) ready else instrumentation.onUi {
+                DriveRuntimeFixture.auditedRead(browser, PageRead(PageScope.PAGE, publish = true)) {}
+            }.get(8, TimeUnit.SECONDS).data
             val field = target(mapped, "Frame city")
             val button = target(mapped, "Apply frame form")
             check(field.getString("frame") == childOrigin && button.getString("frame") == childOrigin)
@@ -128,9 +134,11 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                 check(instrumentation.onUi { runner.run(listOf(step)) }.get(35, TimeUnit.SECONDS)
                     .single().outcome == StepOutcome.APPLIED) { "${step.kind} did not apply" }
             }
+            if (publish) repeat(9) { read() }
             applied(DriveStep.Type(ref(mapped, "Frame city"), "Pune"))
             val afterType = read()
-            applied(DriveStep.Click(ref(afterType, "Apply frame form")))
+            if (publish) repeat(9) { read() }
+            applied(DriveStep.Click(ref(if (publish) mapped else afterType, "Apply frame form")))
             awaitMap { map -> entries(map).any { it.optString("name") == "Frame form applied" } }
         } finally {
             instrumentation.onUi {

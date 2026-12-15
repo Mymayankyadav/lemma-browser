@@ -160,7 +160,21 @@ object B50DriveTabsTest {
         check(runner.giveBack())
         check(runCatching { ElementRef("map1", "e1") }.exceptionOrNull() is IllegalArgumentException)
         val click = DriveStep.Click(ElementRef("12345:1", "e1"))
-        val pending = runner.runBound(listOf(BoundDriveStep(click, old)))
+        var reading = true
+        var submissions = 0
+        val reads = DriveReadGate(scheduler) { reading }
+        fun submit() = reads.command {
+            submissions++
+            runner.runBound(listOf(BoundDriveStep(click, old)))
+        }
+        check(submit().isCompletedExceptionally && submissions == 0)
+        reading = false
+        val acknowledgement = CompletableFuture<Unit>()
+        reads.publishing(acknowledgement)
+        check(submit().isCompletedExceptionally && submissions == 0)
+        acknowledgement.complete(Unit)
+        val pending = submit()
+        check(submissions == 1 && !pending.isDone)
         registry.open("t2", DriveOpenSource.STANDALONE, null, null)
         registry.select("t2")
         boundary(true)
@@ -170,6 +184,11 @@ object B50DriveTabsTest {
         check(pending.join().single().code == "stale_tab")
         check(evaluated == 0 && performed == 0 && cancelled > 0)
         check(runner.giveBack())
+        val withdrawn = CompletableFuture<Unit>()
+        reads.publishing(withdrawn)
+        check(submit().isCompletedExceptionally && submissions == 1)
+        check(withdrawn.cancel(false))
+        check(submit().join().single().code == "stale_tab" && submissions == 2)
         check(runner.runBound(listOf(BoundDriveStep(click, old))).join().single().code == "stale_tab")
         check(evaluated == 0 && performed == 0)
     }

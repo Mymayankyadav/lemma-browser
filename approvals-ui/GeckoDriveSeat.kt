@@ -26,12 +26,14 @@ import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.tabs.DriveReadGate
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.approval.ApprovalAuthority
+import org.lemma.browser.agent.deliverRead
 import org.lemma.browser.agent.payment.DrivePaymentBoundary
 import org.lemma.browser.agent.payment.PaymentHandover
 import org.lemma.browser.agent.payment.PaymentLink
@@ -65,7 +67,7 @@ internal fun DriveAudit.completeMapRead(
         throw failure
     }
     if (accepted != null) {
-        if (!reply.complete(publish(accepted))) accepted.screenshot?.recycle()
+        if (!reply.deliverRead(accepted, publish)) accepted.screenshot?.recycle()
     } else {
         page?.screenshot?.recycle()
         reply.completeExceptionally(IllegalStateException(paymentStatus?.wireValue ?: "Page map was blocked"))
@@ -137,8 +139,9 @@ class GeckoDriveSeat @JvmOverloads constructor(
     private var expiry: AutoCloseable? = null
     private var client = ""
     private var task = ""
-    private class Read(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState) {
-        val reply = CompletableFuture<MappedPage>()
+    private class Read(
+        val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState, val reply: CompletableFuture<MappedPage>,
+    ) {
         var lease: GuardLease? = null
         var deadline: AutoCloseable? = null
         var target: StepTarget? = null
@@ -147,6 +150,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
     }
 
     private var reading: Read? = null
+    private val reads = DriveReadGate(scheduler) { reading != null }
     private var closed = false
     private val hadKeepScreenOn = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
     private val hadSecureWindow = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
@@ -255,7 +259,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
     }
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> =
-        if (reading != null) failed("A page map is in progress") else {
+        reads.command {
             val boundary = payment
             if (boundary == null) runner.run(steps)
             else paymentAudit.track { runner.run(steps.map(PaymentLink::forRunner)) }.thenApply { outcomes ->
@@ -267,7 +271,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
         }
 
     fun runBound(steps: List<org.lemma.browser.agent.BoundDriveStep>): CompletableFuture<List<StepResult>> =
-        if (reading != null) failed("A page map is in progress") else {
+        reads.command {
             val boundary = payment
             if (boundary == null) runner.runBound(steps)
             else paymentAudit.track { runner.runBound(steps.map { it.copy(step = PaymentLink.forRunner(it.step)) }) }.thenApply { outcomes ->
@@ -281,8 +285,12 @@ class GeckoDriveSeat @JvmOverloads constructor(
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
         val binding = browser.readBinding()
         if (payment?.prompt != null) return failed(payment?.publishedStatus?.wireValue ?: "Drive cannot read this page")
-        if (binding == null || reading != null || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
-        val job = Read(binding, runner.state)
+        if (binding == null || reads.busy || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
+        val state = runner.state
+        val job = Read(binding, state, browser.readReply(binding, request) {
+            // A synchronous audit callback can withdraw the read after validation.
+            state === runner.state && payment?.canRead() != false && runner.canRead(binding.context)
+        })
         reading = job
         job.deadline = scheduler.after(15_000) { completeRead(job, null) }
         val boundary = payment
@@ -356,13 +364,15 @@ class GeckoDriveSeat @JvmOverloads constructor(
         }
     }
 
-    private fun authorizedRead(job: Read): Boolean = job.state === runner.state && payment?.canRead() != false &&
+    private fun authorizedRead(job: Read): Boolean = !job.reply.isCancelled && job.state === runner.state && payment?.canRead() != false &&
         browser.readBinding() == job.binding && runner.canRead(job.binding.context)
 
     private fun completeRead(job: Read, publication: PageMapper.ReadPublication?) {
         if (reading !== job) return
         reading = null
+        reads.publishing(job.reply)
         val page = job.page
+        browser.watchPublication(job.reply, page)
         job.page = null
         runCatching { job.deadline?.close() }
         if (job.target != null) runCatching { renderState(runner.state) }
