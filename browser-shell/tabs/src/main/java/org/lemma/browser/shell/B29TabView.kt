@@ -354,6 +354,8 @@ class ManualTabView private constructor(
     private var boundProfileSwitch: Page? = null
     private var lastForegroundTabId: String? = null
     private var closed = false
+    private var privateCompanionVisible = false
+    private val privateCompanionBinding = PrivateCompanionBinding<PrivateCompanionBridge>()
     private val pageTools = PageTools(
         activity, privateMode, MediaPlaybackService.narrationNotification(activity, privateMode),
         savePdf = { attached?.let { downloadPage(PageStamp(it)) } },
@@ -728,6 +730,7 @@ class ManualTabView private constructor(
     }
 
     override fun onDetachedFromWindow() {
+        if (privateMode) privateCompanionBinding.clear()
         attached?.invalidateMenuActions()
         attached?.dismissEditorSelection()
         backRegistration?.close()
@@ -759,8 +762,13 @@ class ManualTabView private constructor(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) attached?.invalidateMenuActions()
-        else if (!closed) resumeAttachedPage()
+        if (visibility != VISIBLE) {
+            attached?.invalidateMenuActions()
+            if (privateMode) privateCompanionBinding.clear()
+        } else if (!closed) {
+            resumeAttachedPage()
+            syncPrivateCompanion()
+        }
     }
 
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
@@ -1079,6 +1087,7 @@ class ManualTabView private constructor(
     }
 
     private fun detachPage(retainOwner: ManualPageFeatures? = null) {
+        if (privateMode) privateCompanionBinding.clear()
         val page = attached ?: return
         if (page.features === retainOwner) {
             page.cancelSiteInteraction()
@@ -1142,6 +1151,31 @@ class ManualTabView private constructor(
             it.browser != null && !it.navigation.atNativeHome && it.failure == null
     }?.features
 
+    /** Only the dedicated host may open this gate, after unlock and foreground admission. */
+    internal fun setPrivateCompanionVisible(visible: Boolean) {
+        privateCompanionVisible = privateMode && visible && !closed && !privateLocked
+        syncPrivateCompanion()
+    }
+
+    private fun currentPrivateCompanionTab(): PrivateCompanionTab? {
+        if (!privateMode || !privateCompanionVisible || closed || privateLocked || switcherOpen ||
+            omnibox.isShowing || fullscreenPage != null || pictureInPicture || !isAttachedToWindow ||
+            windowVisibility != VISIBLE || !isShown) return null
+        val page = attached?.takeUnless { it.released || it.switchingProfile || it.profile.kind != TabProfileKind.PRIVATE }
+            ?: return null
+        if (page.tabId != null && tabs.snapshot.tabs.none { it.id == page.tabId }) return null
+        if (page.tabId == null && popups.lastOrNull() !== page) return null
+        return PrivateCompanionTab(page.profile.ref, page.profile.version)
+    }
+
+    private fun syncPrivateCompanion() {
+        if (!privateMode) return
+        val next = currentPrivateCompanionTab()
+        privateCompanionBinding.select(next) { tab ->
+            PrivateCompanionBridge(activity, tab, onLost = {}, onReady = {}).also { it.bind() }
+        }
+    }
+
     internal fun refreshPrivateThumbnails() {
         if (!privateMode || !switcherOpen || !canRenderThumbnails()) return
         pages.forEach { (id, page) -> switcher.updatePreview(id, page.preview) }
@@ -1150,6 +1184,7 @@ class ManualTabView private constructor(
     internal fun setPrivateLocked(locked: Boolean, retainOwner: ManualPageFeatures? = null) {
         if (!privateMode || closed || privateLocked == locked) return
         privateLocked = locked
+        if (locked) setPrivateCompanionVisible(false)
         if (!locked) {
             change { tabs.initialize() }
             pages.values.forEach { it.loadFavicon() }
@@ -1259,6 +1294,7 @@ class ManualTabView private constructor(
 
     private fun showPage(page: Page) {
         if (attached !== page) {
+            if (privateMode) privateCompanionBinding.clear()
             capturePreview(attached)
             attached?.cancelOwnerInteraction()
             leaveFullscreen()
@@ -1392,6 +1428,7 @@ class ManualTabView private constructor(
             setSelection(text.length)
         }
         syncPageTools()
+        syncPrivateCompanion()
         updateUndo()
     }
 
@@ -1402,6 +1439,7 @@ class ManualTabView private constructor(
         }
         ask?.hide()
         syncPageTools()
+        syncPrivateCompanion()
         updateUndo()
     }
 
@@ -2525,6 +2563,7 @@ class ManualTabView private constructor(
         revealToolbar.visibility = if (showChrome && autoHidden) VISIBLE else GONE
         slowLoad.visibility = if (showChrome && page?.isSlow == true) VISIBLE else GONE
         syncPageTools()
+        syncPrivateCompanion()
     }
 
     private fun syncPageTools() {
@@ -2580,6 +2619,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        if (privateMode) privateCompanionBinding.clear()
         pageTools.close()
         navigationRules.close()
         privateMenuImages.forEach(::deleteMenuImage)

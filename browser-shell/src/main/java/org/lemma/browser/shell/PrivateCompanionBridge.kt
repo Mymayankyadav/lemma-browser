@@ -9,24 +9,27 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.RemoteException
+import org.lemma.browser.shell.companion.PrivateThread
 
-internal data class PrivateCompanionTab(val ref: String, val version: Int) {
-    fun valid() = ref.isNotBlank() && ref.length <= 128 && version > 0
+data class PrivateCompanionTab(val ref: String, val version: Int) {
+    internal fun valid() = ref.isNotBlank() && ref.length <= 128 && version > 0
 }
 
-internal enum class PrivateCompanionEventKind { MESSAGE, ASK_PAGE, SELECTION }
+enum class PrivateCompanionEventKind { MESSAGE, ASK_PAGE, SELECTION, ANSWER, NEW_TASK }
 
 /** No generated toString containing the owner's text. Never serialize outside the live Binder. */
-internal class PrivateCompanionEvent(
+class PrivateCompanionEvent internal constructor(
     val kind: PrivateCompanionEventKind,
     val text: String,
     val transient: Boolean,
+    val context: String? = null,
+    val origin: String? = null,
 )
 
 /** The per-binding gate, also used by the JVM tests. A revoked lease cannot be reopened. */
 internal class PrivateCompanionLease(private val uid: Int, val tab: PrivateCompanionTab) {
     private var open = tab.valid()
-    private val events = mutableListOf<PrivateCompanionEvent>()
+    private val thread = PrivateThread()
 
     @Synchronized
     fun accepts(callerUid: Int, current: PrivateCompanionTab): Boolean =
@@ -34,25 +37,46 @@ internal class PrivateCompanionLease(private val uid: Int, val tab: PrivateCompa
 
     @Synchronized
     fun append(callerUid: Int, current: PrivateCompanionTab, event: PrivateCompanionEvent): Boolean {
-        if (!accepts(callerUid, current) || !event.transient ||
-            event.text.isBlank() || event.text.length > MAX_TEXT || events.size >= MAX_EVENTS) return false
-        events.add(event)
-        return true
+        return accepts(callerUid, current) && thread.append(event)
     }
 
     @Synchronized
     fun snapshot(callerUid: Int, current: PrivateCompanionTab): List<PrivateCompanionEvent>? =
-        if (accepts(callerUid, current)) events.toList() else null
+        if (accepts(callerUid, current)) thread.snapshot() else null
 
     @Synchronized
     fun revoke() {
         open = false
-        events.clear()
+        thread.clear()
     }
 
     companion object {
-        const val MAX_TEXT = 8192
-        const val MAX_EVENTS = 32
+        const val MAX_TEXT = PrivateThread.MAX_TEXT
+        const val MAX_EVENTS = PrivateThread.MAX_EVENTS
+    }
+}
+
+/** The visible tab owns exactly one lease; changing or withdrawing visibility retires it. */
+internal class PrivateCompanionBinding<T : AutoCloseable> {
+    var tab: PrivateCompanionTab? = null
+        private set
+    var current: T? = null
+        private set
+
+    fun select(next: PrivateCompanionTab?, connect: (PrivateCompanionTab) -> T) {
+        if (tab == next) return
+        clear()
+        if (next != null) {
+            tab = next
+            current = connect(next)
+        }
+    }
+
+    fun clear() {
+        val old = current
+        current = null
+        tab = null
+        old?.close()
     }
 }
 
@@ -63,6 +87,7 @@ internal object PrivateCompanionWire {
     const val SEND = IBinder.FIRST_CALL_TRANSACTION
     const val CLOSE = SEND + 1
     const val SNAPSHOT = SEND + 2
+    const val AUTHORIZE = SEND + 3
 
     fun writeTab(parcel: Parcel, tab: PrivateCompanionTab) {
         parcel.writeString(tab.ref)
@@ -76,13 +101,15 @@ internal object PrivateCompanionWire {
         parcel.writeInt(event.kind.ordinal)
         parcel.writeInt(if (event.transient) 1 else 0)
         parcel.writeString(event.text)
+        parcel.writeString(event.context)
+        parcel.writeString(event.origin)
     }
 
     fun readEvent(parcel: Parcel): PrivateCompanionEvent? {
         val kind = PrivateCompanionEventKind.entries.getOrNull(parcel.readInt()) ?: return null
         val transient = parcel.readInt() == 1
         val text = parcel.readString() ?: return null
-        return PrivateCompanionEvent(kind, text, transient)
+        return PrivateCompanionEvent(kind, text, transient, parcel.readString(), parcel.readString())
     }
 
     fun <T> exchange(
@@ -116,12 +143,16 @@ internal class PrivateCompanionBridge(
     context: Context,
     val tab: PrivateCompanionTab,
     private val onLost: () -> Unit,
+    private val onReady: () -> Unit,
 ) : AutoCloseable {
     private val app = context.applicationContext
     private val token = Binder()
     private var endpoint: IBinder? = null
     private var bound = false
     private var closed = false
+    val ready: Boolean get() = !closed && endpoint != null
+    var canStartTask = false
+        private set
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
@@ -130,8 +161,10 @@ internal class PrivateCompanionBridge(
                 PrivateCompanionWire.OPEN, { request ->
                     PrivateCompanionWire.writeTab(request, tab)
                     request.writeStrongBinder(token)
-                }, { it.readStrongBinder() })
-            if (endpoint == null) lost()
+                }, { reply ->
+                    reply.readStrongBinder().also { canStartTask = reply.readInt() == 1 }
+                })
+            if (endpoint == null) lost() else onReady()
         }
 
         override fun onServiceDisconnected(name: ComponentName) = lost()
@@ -151,13 +184,24 @@ internal class PrivateCompanionBridge(
         return bound
     }
 
-    fun send(current: PrivateCompanionTab, kind: PrivateCompanionEventKind, text: String): Boolean {
+    fun send(current: PrivateCompanionTab, kind: PrivateCompanionEventKind, text: String,
+             context: String? = null, origin: String? = null): Boolean {
         if (closed || current != tab || text.isBlank() || text.length > PrivateCompanionLease.MAX_TEXT) return false
         val target = endpoint ?: return false
         return PrivateCompanionWire.exchange(target, PrivateCompanionWire.TAB, PrivateCompanionWire.SEND,
             { request ->
                 PrivateCompanionWire.writeTab(request, current)
-                PrivateCompanionWire.writeEvent(request, PrivateCompanionEvent(kind, text, transient = true))
+                PrivateCompanionWire.writeEvent(request, PrivateCompanionEvent(kind, text, transient = true, context = context, origin = origin))
+            }, { it.readInt() == 1 }) == true
+    }
+
+    fun authorizePage(current: PrivateCompanionTab, origin: String): Boolean {
+        if (closed || current != tab) return false
+        val target = endpoint ?: return false
+        return PrivateCompanionWire.exchange(target, PrivateCompanionWire.TAB, PrivateCompanionWire.AUTHORIZE,
+            { request ->
+                PrivateCompanionWire.writeTab(request, current)
+                request.writeString(origin)
             }, { it.readInt() == 1 }) == true
     }
 
@@ -184,11 +228,12 @@ internal class PrivateCompanionBridge(
         closed = true
         val previous = endpoint
         endpoint = null
+        canStartTask = false
         if (previous != null) PrivateCompanionWire.exchange(previous, PrivateCompanionWire.TAB,
             PrivateCompanionWire.CLOSE, { PrivateCompanionWire.writeTab(it, tab) }, { Unit })
         if (bound) {
             bound = false
-            app.unbindService(connection)
+            runCatching { app.unbindService(connection) }
         }
     }
 }

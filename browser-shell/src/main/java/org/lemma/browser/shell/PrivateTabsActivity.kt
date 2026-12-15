@@ -110,6 +110,7 @@ class PrivateTabsActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) {
             authenticator.onHostPause()
             lock.leave(preferences.lockPrivateTabs, credentialHandoff = authenticator.waitingForCredential)
@@ -118,6 +119,7 @@ class PrivateTabsActivity : Activity() {
     }
 
     override fun onUserLeaveHint() {
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) lock.leave(preferences.lockPrivateTabs)
         super.onUserLeaveHint()
     }
@@ -131,6 +133,7 @@ class PrivateTabsActivity : Activity() {
             lock.enter(preferences.lockPrivateTabs)
             refreshForeground()
         } else {
+            tray?.setPrivateCompanionVisible(false)
             lock.leave(preferences.lockPrivateTabs, credentialHandoff = authenticator.waitingForCredential)
         }
     }
@@ -220,6 +223,7 @@ class PrivateTabsActivity : Activity() {
     }
 
     private fun leavePrivate() {
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) lock.leave(preferences.lockPrivateTabs)
         dropLaunch()
         if (!moveTaskToBack(true)) finish()
@@ -229,6 +233,7 @@ class PrivateTabsActivity : Activity() {
         if (closed) return
         val surface = privateTabSurface(Build.VERSION.SDK_INT, lock.isLocked)
         if (surface == PrivateTabSurface.LOCKED) {
+            tray?.setPrivateCompanionVisible(false)
             tray?.let {
                 it.visibility = View.INVISIBLE
                 it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -254,6 +259,7 @@ class PrivateTabsActivity : Activity() {
             it.visibility = View.VISIBLE
             it.refreshPrivateThumbnails()
             lockScreen.visibility = View.GONE
+            it.setPrivateCompanionVisible(true)
         }
         drainSystemResult()
     }
@@ -337,6 +343,7 @@ class PrivateTabsActivity : Activity() {
         dropLaunch()
         if (::authenticator.isInitialized) authenticator.cancel()
         tray?.let {
+            it.setPrivateCompanionVisible(false)
             it.visibility = View.INVISIBLE
             it.close()
         }
@@ -369,6 +376,7 @@ class PrivateTabsActivity : Activity() {
          * Does not launch a browser window, and is delivered only to the dedicated same-app receiver. */
         @JvmStatic
         fun stop(context: Context) {
+            PrivateCompanionService.stopAll()
             context.sendBroadcast(Intent(context, PrivateTabsStopReceiver::class.java).setAction(STOP))
         }
 

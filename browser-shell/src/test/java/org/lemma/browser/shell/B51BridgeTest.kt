@@ -32,6 +32,28 @@ class B51BridgeTest {
         assertTrue(lease.append(uid, tab, message()))
     }
 
+    @Test fun visibilityWithdrawalClosesTheActualBindingAndUnlockCreatesANewOne() {
+        val binding = PrivateCompanionBinding<AutoCloseable>()
+        val closed = mutableListOf<PrivateCompanionTab>()
+        val opened = mutableListOf<PrivateCompanionTab>()
+        val connect: (PrivateCompanionTab) -> AutoCloseable = { selected ->
+            opened.add(selected)
+            AutoCloseable { closed.add(selected) }
+        }
+        binding.select(tab, connect)
+        binding.select(tab, connect)
+        assertEquals(listOf(tab), opened)
+        binding.select(null, connect)
+        assertEquals(listOf(tab), closed)
+        assertNull(binding.current)
+        binding.select(tab, connect)
+        binding.select(tab.copy(version = 4), connect)
+        assertEquals(listOf(tab, tab, tab.copy(version = 4)), opened)
+        assertEquals(listOf(tab, tab), closed)
+        binding.clear()
+        assertEquals(opened, closed)
+    }
+
     @Test fun revokedLeaseCannotReadSendOrRestoreAfterUnlock() {
         val beforeLock = PrivateCompanionLease(uid, tab)
         assertTrue(beforeLock.append(uid, tab, message()))
