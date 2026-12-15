@@ -134,6 +134,15 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
                 )))
                 b50Button(read, "Unlock to allow read").performClick()
                 check(requested == 1)
+                b50Button(read, "Unlock to allow read").performClick()
+                check(requested == 1) { "A second press must not start another lock challenge" }
+                val denied = PersonalDriveNotice.readAccess(context, "https://fixture.invalid",
+                    {}, { requested++ })
+                b50Button(denied, "Deny").performClick()
+                b50Button(denied, "Unlock to allow read").performClick()
+                check(requested == 1) { "Deny must retire this read request" }
+                val unavailable = PersonalDriveNotice.readAccess(context, "https://fixture.invalid", {}, null)
+                check(!b50Button(unavailable, "Unlock to allow read").isEnabled)
                 val personal = org.lemma.browser.approvals.DriveGroupRow("t1", "1", DriveTabProfile.PERSONAL,
                     true, false, null, null)
                 val end = org.lemma.browser.approvals.DriveEndSheet.view(context, 2, {}, {}, listOf(personal))

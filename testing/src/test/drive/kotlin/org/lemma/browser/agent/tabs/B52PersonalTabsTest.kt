@@ -3,8 +3,14 @@ package org.lemma.browser.agent.tabs
 
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveRulePolicy
+import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.agent.classify.ClassifiedDrivePolicy
+import org.lemma.browser.agent.classify.DriveClassifier
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
@@ -20,6 +26,8 @@ object B52PersonalTabsTest {
         ownerSwitchAndInheritance()
         siteGrantExpiresWithVersionAndClock()
         policyRequiresLiveGrant()
+        guardedSeatRequiresLiveGrantBeforeClassification()
+        screenLockCompletionIsBoundAndSingleUse()
         println("B52 owner-only Personal tabs, inheritance and live read grants passed")
     }
 
@@ -81,6 +89,7 @@ object B52PersonalTabsTest {
         check(grants.allowAfterScreenLock(changed, site, verified = true))
         grants.stop()
         check(!grants.permitsRead(changed, site))
+        check(!grants.allowAfterScreenLock(changed, site, verified = true))
     }
 
     private fun policyRequiresLiveGrant() {
@@ -116,5 +125,116 @@ object B52PersonalTabsTest {
         check(policy.evaluate(context) == StepPermission.Block)
         check(!grants.permitsRead(personalAgain, site))
         now += PersonalDriveTabs.READ_MILLIS
+    }
+
+    private fun guardedSeatRequiresLiveGrantBeforeClassification() {
+        val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
+            .bufferedReader().use { RuleDefaults.parse(it.readText() + "  https://shop.test: general\n") }
+        val tabs = DriveTabs()
+        checkNotNull(tabs.open("t1", DriveOpenSource.STANDALONE, null, null))
+        check(tabs.select("t1"))
+        var now = 0L
+        val grants = PersonalDriveTabs(tabs) { now }
+        val requested = mutableListOf<Origin>()
+        val classified = ClassifiedDrivePolicy(DriveClassifier(), RuleEngine(defaults), { origin, action ->
+            DriveRuleInputs(
+                RuleRequest("owner", "fixture", "drive", defaults.revision, origin, action, Preset.STANDARD),
+                approvedInSetup = true,
+            )
+        })
+        val gate = PersonalReadGate({ tabs.identity(it)?.binding }, grants::permitsRead) { _, site -> requested += site }
+        val guarded = gate.protect(classified)
+        val site = checkNotNull(Origin.parse("https://shop.test"))
+        val read = StepContext(DriveStep.ReadMap, "t1", URI("https://shop.test/application"))
+        check(guarded.evaluate(read) == StepPermission.Allow && requested.isEmpty())
+        val binding = checkNotNull(tabs.switchOwner("t1", DriveTabProfile.PERSONAL)).after.binding
+        check(guarded.evaluate(read) == StepPermission.Block && requested == listOf(site))
+        check(guarded.evaluate(read.copy(step = DriveStep.MediaInfo)) == StepPermission.Block)
+        check(guarded.evaluate(read.copy(tabId = "closed")) == StepPermission.Block)
+        val ref = ElementRef("123-456-789:1", "e1")
+        val upload = read.copy(step = DriveStep.Click(ref), target = StepTarget(
+            ref, "button", "Upload file", "file", false, null, null, emptyList(), true, TargetRect(0f, 0f, 10f, 10f),
+        ))
+        check(guarded.evaluate(upload) == StepPermission.Block)
+        check(grants.allowAfterScreenLock(binding, site, verified = true))
+        check(guarded.evaluate(read) == StepPermission.Allow)
+        check(guarded.evaluate(upload) == StepPermission.Block)
+        check(guarded.evaluate(read.copy(page = URI("https://other.test"))) == StepPermission.Block)
+        check(guarded.evaluate(read.copy(frameOrigin = "https://other.test")) == StepPermission.Block)
+        check(guarded.evaluate(read.copy(frameOrigin = "bad origin")) == StepPermission.Block)
+        now += PersonalDriveTabs.READ_MILLIS
+        check(guarded.evaluate(read) == StepPermission.Block)
+        check(grants.allowAfterScreenLock(binding, site, verified = true))
+        grants.stop()
+        check(guarded.evaluate(read) == StepPermission.Block)
+    }
+
+    private fun screenLockCompletionIsBoundAndSingleUse() {
+        val tabs = DriveTabs()
+        checkNotNull(tabs.open("t1", DriveOpenSource.STANDALONE, null, null))
+        checkNotNull(tabs.open("t2", DriveOpenSource.STANDALONE, null, null))
+        check(tabs.select("t1"))
+        checkNotNull(tabs.switchOwner("t1", DriveTabProfile.PERSONAL))
+        val site = checkNotNull(Origin.parse("https://shop.test"))
+        var currentSite = site
+        var stopped = false
+        var now = 100L
+        val grants = PersonalDriveTabs(tabs) { now }
+        val tasks = ArrayDeque<() -> Unit>()
+        val scheduler = object : DriveScheduler {
+            override fun nowMillis() = now
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                tasks.addLast(action)
+                return AutoCloseable { tasks.remove(action) }
+            }
+            override fun dispatch(action: () -> Unit) { tasks.addLast(action) }
+        }
+        var issued = 0
+        fun challenge(): () -> Unit {
+            val binding = checkNotNull(tabs.binding())
+            var press: (() -> Unit)? = null
+            var complete: (() -> Unit)? = null
+            var paused = false
+            requestPersonalRead(scheduler, site, verify = { origin, success ->
+                check(paused && origin == site.value && complete == null)
+                complete = success
+            }, current = { !stopped && tabs.binding() == binding && currentSite == site },
+                show = { origin, unlock -> check(origin == site.value); press = unlock },
+                takeOver = { paused = true },
+                grant = {
+                    issued++
+                    check(grants.allowAfterScreenLock(binding, site, verified = true))
+                })
+            check(press == null)
+            tasks.removeFirst().invoke()
+            repeat(2) { checkNotNull(press).invoke() }
+            return checkNotNull(complete)
+        }
+        val valid = challenge()
+        val first = checkNotNull(tabs.binding())
+        check(!grants.permitsRead(first, site))
+        valid()
+        tasks.removeFirst().invoke()
+        check(grants.permitsRead(first, site) && issued == 1)
+        now += PersonalDriveTabs.READ_MILLIS
+        valid()
+        tasks.removeFirst().invoke()
+        check(!grants.permitsRead(first, site) && issued == 1)
+
+        val changed = challenge()
+        currentSite = checkNotNull(Origin.parse("https://other.test"))
+        changed()
+        tasks.removeFirst().invoke()
+        currentSite = site
+        val switched = challenge()
+        switched()
+        check(tabs.select("t2") && tabs.select("t1"))
+        tasks.removeFirst().invoke()
+        val late = challenge()
+        stopped = true
+        grants.stop()
+        late()
+        tasks.removeFirst().invoke()
+        check(issued == 1 && !grants.permitsRead(checkNotNull(tabs.binding()), site))
     }
 }

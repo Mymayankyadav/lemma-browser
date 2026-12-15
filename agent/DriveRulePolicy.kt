@@ -3,7 +3,7 @@ package org.lemma.browser.agent
 
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.tabs.DriveTabBinding
-import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.agent.tabs.PersonalReadGate
 import org.lemma.browser.agent.approval.ApprovalSummary
 import org.lemma.browser.agent.media.MediaSource
 import org.lemma.browser.rules.ActionClass
@@ -43,9 +43,7 @@ class DriveRulePolicy private constructor(
     private val passkeyEnabled: Boolean,
     private val classifyTarget: (StepTarget) -> ActionClass?,
     internal val secureFill: SecureFill?,
-    private val profileForTab: (String) -> DriveTabBinding? = { null },
-    private val livePersonalRead: (DriveTabBinding, Origin) -> Boolean = { _, _ -> false },
-    private val readNeeded: (DriveTabBinding, Origin) -> Unit = { _, _ -> },
+    private val personalReadGate: PersonalReadGate? = null,
 ) : DrivePolicy {
     constructor(
         engine: RuleEngine,
@@ -66,7 +64,7 @@ class DriveRulePolicy private constructor(
     /** The Drive host installs its trusted ports before constructing the seat. */
     fun withSecureFill(fill: SecureFill): DriveRulePolicy =
         DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata, passkeyEnabled, classifyTarget, fill,
-            profileForTab, livePersonalRead, readNeeded)
+            personalReadGate)
 
     /**
      * Live authenticated host callback, not a profile-switch capability or a remembered B50
@@ -77,7 +75,7 @@ class DriveRulePolicy private constructor(
         allowsRead: (DriveTabBinding, Origin) -> Boolean,
         onReadNeeded: (DriveTabBinding, Origin) -> Unit = { _, _ -> },
     ): DriveRulePolicy = DriveRulePolicy(engine, inputs, expectedScriptWrite, approvalMetadata,
-        passkeyEnabled, classifyTarget, secureFill, currentProfile, allowsRead, onReadNeeded)
+        passkeyEnabled, classifyTarget, secureFill, PersonalReadGate(currentProfile, allowsRead, onReadNeeded))
 
     internal data class SecureRule(val request: RuleRequest, val requirement: PasskeyRequirement)
 
@@ -107,20 +105,7 @@ class DriveRulePolicy private constructor(
     }
 
     override fun evaluate(context: StepContext): StepPermission {
-        val personal = profileForTab(context.tabId)?.takeIf { it.profile == DriveTabProfile.PERSONAL }
-        if (personal != null) {
-            val site = context.page.httpsDriveOrigin() ?: return StepPermission.Block
-            val frame = context.target?.frameOrigin?.let(Origin::parse)
-                ?: context.frameOrigin?.let(Origin::parse)
-            val otherSite = context.target?.frameOrigin ?: context.frameOrigin
-            if (otherSite != null && frame == null) return StepPermission.Block
-            val sites = listOfNotNull(site, frame).distinct()
-            val missing = sites.firstOrNull { !livePersonalRead(personal, it) }
-            if (missing != null) {
-                if (context.step == DriveStep.ReadMap) readNeeded(personal, missing)
-                return StepPermission.Block
-            }
-        }
+        if (personalReadGate?.allows(context) == false) return StepPermission.Block
         if (context.step is DriveStep.SecureFill) {
             return if (secureFill != null) SecureFillPermission(this) else StepPermission.Block
         }

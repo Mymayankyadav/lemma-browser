@@ -413,28 +413,9 @@ class GeckoDriveSeat @JvmOverloads constructor(
     }
 
     private fun personalReadNeeded(binding: DriveTabBinding, site: Origin) {
-        val screenLock = verifyPersonalScreenLock
-        // Do not interrupt the runner while it is synchronously evaluating the denied read.
-        scheduler.after(0) {
-            if (closed || runner.state.mode == DriveMode.STOPPED ||
-                browser.taskTabBinding(binding.tabRef) != binding || browser.currentPersonalSite() != site) return@after
-            val unlock: (() -> Unit)? = screenLock?.let { authenticate ->
-                {
-                    runner.pause(PauseReason.TAKE_OVER)
-                    authenticate(site.value) {
-                        activity.runOnUiThread {
-                            if (!closed && runner.state.mode != DriveMode.STOPPED &&
-                                browser.taskTabBinding(binding.tabRef) == binding &&
-                                browser.currentPersonalSite() == site &&
-                                browser.allowPersonalReadAfterScreenLock(binding, site, verified = true)) {
-                                view.dismissSheet()
-                            }
-                        }
-                    }
-                }
-            }
-            view.showPersonalReadAccess(site.value, unlock)
-        }
+        PersonalDriveNotice.requestRead(view, browser, scheduler, binding, site, verifyPersonalScreenLock,
+            active = { !closed && runner.state.mode != DriveMode.STOPPED },
+            takeOver = { runner.pause(PauseReason.TAKE_OVER) })
     }
 
     fun setTaskTabActivity(activity: Map<String, String>) = view.setTaskTabActivity(activity)
