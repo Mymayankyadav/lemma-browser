@@ -107,8 +107,8 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
                             </script>
                         """.trimIndent().toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
-                            write(("HTTP/1.1 200 OK\\r\\nContent-Type: text/html; charset=utf-8\\r\\n" +
-                                "Content-Length: ${html.size}\\r\\nConnection: close\\r\\n\\r\\n")
+                            write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                "Content-Length: ${html.size}\r\nConnection: close\r\n\r\n")
                                 .toByteArray(Charsets.US_ASCII))
                             write(html)
                             flush()
