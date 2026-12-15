@@ -1284,6 +1284,10 @@ class CompanionBrowser private constructor(
             if (alternate != null && ownerInForeground()) return
             val cancelOffer = bubble || activity.isInPictureInPictureMode || activity.isFinishing || deviceLocked()
             threads.keys.toList().forEach { stopGroup(it, cancelOffer) }
+            drivePane?.clear(retire = false)
+            driveSetup?.dismiss()
+            panel.taskSurface(false, null)
+            showingDriveTask = false
         } else if (access.refusal(tab) != null) tab?.group?.let(::stopGroup)
         else activatePending()
     }

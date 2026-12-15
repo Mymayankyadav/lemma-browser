@@ -37,6 +37,7 @@ class DriveGroupView(context: Context, model: DriveGroupPresentation,
                         " · " + context.getString(if (row.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE)
                             R.string.b50_same_temporary else R.string.b50_same_regular)
                 })
+                body.addView(TextView(context).apply { text = context.getString(R.string.b50_drive_paused) })
                 if (parent != null) body.addView(Button(context).apply {
                     text = context.getString(R.string.b50_close_return, parent.number)
                     isAllCaps = false

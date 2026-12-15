@@ -4,6 +4,13 @@ package org.lemma.browser.sample
 import android.content.Context
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.SystemClock
+import android.view.inspector.WindowInspector
+import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.companion.CompanionHost
+import org.lemma.browser.shell.companion.drive.DriveTaskCompanionHost
+import org.lemma.browser.shell.companion.drive.DriveTaskSnapshot
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -103,6 +110,74 @@ class B50SetupFixture : GuardedBrowserFixtureTest() {
                 check("Saved by you · 23 hours left" in labels(TaskFilesList.view(context, result, host.now)))
                 check(labels(TaskFilesList.view(context, result, host.now.plusSeconds(24 * 3600))).isEmpty())
             }
+        }
+    }
+
+    fun testProductionCompanionMenuAndPlanningStop() {
+        val test = instrumentation
+        val activity = getActivity()
+        val prefs = BrowserChromePreferences(activity)
+        val old = B34CompanionFixture.onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+        var snapshot: DriveTaskSnapshot? = null
+        var stopped: DriveTaskRef? = null
+        var created = 0
+        val host = object : B50FixtureHost() {
+            override fun createTask(draft: DriveTaskDraft, done: (DriveTaskRef?) -> Unit) {
+                check(draft.goal == "Prepare my application")
+                created++
+                snapshot = DriveTaskSnapshot(task, draft.title, DriveTaskHeaderState.Planning)
+                done(task)
+            }
+        }
+        val binding = DriveTaskCompanionHost(host, { snapshot }, { ref ->
+            check(ref == host.task)
+            stopped = ref
+            snapshot = null
+        }, { error("Unexpected file chooser") }, {}, enabled = true)
+        val wrapper = B34CompanionFixture.onUi(test) {
+            activity.companion.close()
+            CompanionBrowser.personal(activity, "about:blank", CompanionHost(driveTasks = binding))
+                .also { activity.setContentView(it); it.open() }
+        }
+        fun await(condition: () -> Boolean) {
+            val deadline = SystemClock.elapsedRealtime() + 15_000
+            do {
+                if (B34CompanionFixture.onUi(test, condition)) return
+                SystemClock.sleep(35)
+            } while (SystemClock.elapsedRealtime() < deadline)
+            error("Expected native task surface did not appear")
+        }
+        fun described(root: View, label: String) =
+            descendants(root).firstOrNull { it.isShown && it.isClickable && it.contentDescription?.toString() == label }
+        fun setupRoot() = WindowInspector.getGlobalWindowViews().firstOrNull { root ->
+            descendants(root).filterIsInstance<Button>().any { it.isShown && it.text.toString() == "Create task" }
+        }
+        try {
+            await { described(wrapper, "Add context") != null }
+            B34CompanionFixture.onUi(test) {
+                check(checkNotNull(described(wrapper, "Add context")).performClick())
+                check(created == 0)
+            }
+            val route = "Prepare a task or work in a tab"
+            await { WindowInspector.getGlobalWindowViews().any { described(it, route) != null } }
+            B34CompanionFixture.onUi(test) {
+                val row = WindowInspector.getGlobalWindowViews().firstNotNullOf { described(it, route) }
+                check(row.performClick() && created == 0)
+            }
+            await { setupRoot() != null }
+            B34CompanionFixture.onUi(test) {
+                val root = checkNotNull(setupRoot())
+                descendants(root).filterIsInstance<EditText>().first().setText("Prepare my application")
+                check(button(root, "Create task").performClick())
+            }
+            await { "Planning · No active Drive session" in labels(wrapper) && created == 1 }
+            B34CompanionFixture.onUi(test) {
+                val stop = descendants(wrapper).filterIsInstance<Button>().single { it.isShown && it.text.toString() == "Stop" }
+                check(stop.performClick() && stopped == host.task && snapshot == null)
+            }
+            await { "Planning · No active Drive session" !in labels(wrapper) }
+        } finally {
+            B34CompanionFixture.onUi(test) { wrapper.close(); prefs.v12Look = old }
         }
     }
 
