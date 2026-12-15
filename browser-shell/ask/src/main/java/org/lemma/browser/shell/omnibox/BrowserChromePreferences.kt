@@ -3,6 +3,7 @@ package org.lemma.browser.shell.omnibox
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import org.lemma.browser.shell.PrivateTabsActivity
 
 enum class AddressBarPosition(val value: String) {
@@ -70,6 +71,10 @@ class BrowserChromePreferences internal constructor(
     var privateByDefault: Boolean
         get() = launchPrivateByDefault ?: store.getBoolean(KEY_B49_PRIVATE_BY_DEFAULT, false)
         set(enabled) { store.edit().putBoolean(KEY_B49_PRIVATE_BY_DEFAULT, enabled).apply() }
+
+    /** The Private destination, menu badges and mode switch require the isolated Strict runtime. */
+    internal fun profileRoutingEnabled(apiLevel: Int = Build.VERSION.SDK_INT): Boolean =
+        apiLevel >= Build.VERSION_CODES.Q && privateByDefault
 
     fun searchTerms(address: String): String? = searchEngine.searchTerms(address, customSearchUrl)
 
