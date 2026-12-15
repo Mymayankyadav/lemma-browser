@@ -39,7 +39,14 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                     onTabSession = { ref, session -> sessions[ref] = session },
                 ).use { seat ->
                     seat.start()
-                    seat.awaitText("B49 cookie=no storage=no") // Drive starts Private
+                    // B49's status lives in an h1, which PageMapper correctly exposes as
+                    // role=heading rather than B48's role=text helper.
+                    fun storage(expected: String) = seat.awaitMap { page ->
+                        seat.entries(page).any { element ->
+                            element.optString("role") == "heading" && element.optString("name") == expected
+                        }
+                    }
+                    storage("B49 cookie=no storage=no") // Drive starts Private
                     test.onUi {
                         seat.runner.pause(PauseReason.TAKE_OVER)
                         val before = checkNotNull(seat.browser.currentTabBinding())
@@ -49,14 +56,14 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                         check(personal.profile == DriveTabProfile.PERSONAL && personal.tabVersion > before.tabVersion)
                         sessions.getValue(before.tabRef).loadUri(address.toASCIIString())
                     }
-                    seat.awaitText("B49 cookie=yes storage=yes")
+                    storage("B49 cookie=yes storage=yes")
                     test.onUi {
                         check(seat.browser.openOwnerPrivateTab(address))
                         check(seat.browser.currentTabBinding()?.profile == DriveTabProfile.PRIVATE)
                     }
-                    seat.awaitText("B49 cookie=no storage=no")
+                    storage("B49 cookie=no storage=no")
                     test.onUi { check(seat.browser.selectOwnerTab("t1")) }
-                    seat.awaitText("B49 cookie=yes storage=yes")
+                    storage("B49 cookie=yes storage=yes")
                     test.onUi { seat.runner.stop() }
                     val returned = adopted.get(30, TimeUnit.SECONDS)
                     check(test.onUi { returned.isOpen && seat.browser.tabs().isEmpty() })

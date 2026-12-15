@@ -59,7 +59,9 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
             gate.complete(lease)
             check(pending.get(10, TimeUnit.SECONDS).single().outcome != StepOutcome.APPLIED)
             check(guardReleased == 0 && site.uploads.get() == 0) { "A cancelled pending transport sent a file" }
-            check(cancelled > 0)
+            // The held future delivers on the Android scheduler: drain that callback on
+            // the owning UI thread before asserting the lease was cancelled.
+            test.onUi { check(cancelled > 0) }
             test.onUi {
                 check(seat.runner.giveBack())
                 val stale = seat.runner.runBound(listOf(BoundDriveStep(click, before)))
