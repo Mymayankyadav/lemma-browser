@@ -8,8 +8,13 @@ import android.widget.TextView
 import org.lemma.browser.core.R
 
 object DriveEndSheet {
+    // Retain the B50 trailing-lambda call shape; new Personal rows use the explicit overload.
+    fun view(context: Context, privateCount: Int, close: () -> Unit,
+             openTaskChat: () -> Unit): LinearLayout =
+        view(context, privateCount, close, openTaskChat, emptyList())
+
     fun view(context: Context, privateCount: Int, close: () -> Unit, openTaskChat: () -> Unit,
-             personalTabs: List<DriveGroupRow> = emptyList()): LinearLayout =
+             personalTabs: List<DriveGroupRow>): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             isSaveFromParentEnabled = false
@@ -34,8 +39,11 @@ object DriveEndSheet {
             })
         }
 
+    fun finished(context: Context, files: List<DriveEndFile>, now: Long, openTaskChat: () -> Unit): LinearLayout =
+        finished(context, files, now, openTaskChat, emptyList())
+
     fun finished(context: Context, files: List<DriveEndFile>, now: Long, openTaskChat: () -> Unit,
-                 personalTabs: List<DriveGroupRow> = emptyList()): LinearLayout =
+                 personalTabs: List<DriveGroupRow>): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             isSaveFromParentEnabled = false
