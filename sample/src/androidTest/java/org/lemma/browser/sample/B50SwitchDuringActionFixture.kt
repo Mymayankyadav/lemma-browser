@@ -23,7 +23,24 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
             taskTabs = true, gate = { if (hold) { entered.complete(Unit); gate } else CompletableFuture.completedFuture(lease) }).use { seat ->
             seat.start()
             val old = test.onUi { checkNotNull(seat.browser.currentTabBinding()) }
-            val map = seat.awaitMap { m -> seat.entries(m).any { it.optString("name") == "Add one" } }
+            var lastPage: org.json.JSONObject? = null
+            val map = try {
+                seat.awaitMap { page ->
+                    lastPage = page
+                    seat.entries(page).any { it.optString("name") == "Add one" }
+                }
+            } catch (failure: AssertionError) {
+                // Preserve the hard-site assertion; print the actual task-bound page and read outcome.
+                val binding = test.onUi { seat.browser.currentTabBinding() }
+                val mode = test.onUi { seat.runner.state.mode }
+                val direct = runCatching {
+                    test.onUi { seat.browser.read(PageRead(PageScope.PAGE)) }.get(10, TimeUnit.SECONDS).data.toString()
+                }.fold({ it.take(3000) }, { "${it.javaClass.simpleName}: ${it.message}" })
+                throw AssertionError(
+                    "B50 task-bound React map missing Add one; binding=$binding mode=$mode last=${lastPage?.toString()?.take(3000)} direct=$direct",
+                    failure,
+                )
+            }
             val ref = seat.ref(map, "Add one")
             val screenshot = seat.screenshot()
             test.onUi { hold = true }
