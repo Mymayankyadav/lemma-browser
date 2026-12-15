@@ -182,6 +182,9 @@ sealed interface DriveTaskEvent {
         val endsAt: Instant,
         val fact: AssessmentFact? = null,
         val reason: AssessmentReason? = null,
+        val receivedAt: Instant? = null,
+        val caseRef: CaseRef? = null,
+        val narrowerProposal: SecurityOperation? = null,
     ) : DriveTaskEvent
     data class HandOver(
         override val scope: DriveEventScope,

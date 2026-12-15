@@ -34,4 +34,6 @@ class DriveTaskCompanionHost(
     val compareVersions: ((DecisionRequest) -> Unit)? = null,
     val viewReceipt: ((DriveTaskEvent.Receipt) -> Unit)? = null,
     val useHere: ((DecisionRequest) -> Unit)? = null,
+    val cancelCase: ((CaseRef) -> Unit)? = null,
+    val keepReviewOnDevice: ((CaseRef) -> Unit)? = null,
 )

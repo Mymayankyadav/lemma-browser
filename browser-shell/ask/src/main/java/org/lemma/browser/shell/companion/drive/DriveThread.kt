@@ -26,6 +26,8 @@ internal class DriveThread(
     private val decisionPresses = DecisionPresses()
     private val answered = mutableSetOf<String>()
     private val joins = mutableSetOf<JoinRef>()
+    private val appointments = mutableSetOf<NominationRef>()
+    private val cases = mutableSetOf<CaseRef>()
     private val recipients = linkedSetOf<ParticipantRef>()
     private var explicitRecipients = false
     private var picking = false
@@ -104,13 +106,34 @@ internal class DriveThread(
         val activity = context as? Activity ?: return
         val live = current() ?: return
         val latest = live.events.lastOrNull { (it is DriveTaskEvent.SecurityCase || it is DriveTaskEvent.SecurityStatus) && currentEvent(it) }
-        val content = driveCard(context)
-        content.line("Security · Review status", true)
-        if (latest == null) content.line("No active Security review.")
-        else content.line("Security review available in the task thread.")
+        val content = if (latest == null) driveCard(context).apply { line("No active Security review.") }
+            else securityCard(latest)
         sheet?.dismiss()
         sheet = org.lemma.browser.shell.chrome.v12SheetDialog(activity, org.lemma.browser.shell.chrome.V12Tokens.palette(activity),
             "Security", "Close", content, secure = true).also { it.show() }
+    }
+
+    private fun securityCard(event: DriveTaskEvent): LinearLayout {
+        fun canAct(): Boolean = currentEvent(event) && when (event) {
+            is DriveTaskEvent.SecurityCase -> event.preview.ref !in cases
+            is DriveTaskEvent.SecurityStatus -> event.appointment?.ref !in appointments
+            else -> true
+        }
+        fun claim(): Boolean = canAct() && when (event) {
+            is DriveTaskEvent.SecurityCase -> cases.add(event.preview.ref)
+            is DriveTaskEvent.SecurityStatus -> event.appointment?.let { appointments.add(it.ref) } ?: false
+            else -> false
+        }
+        val taskRef = event.scope.task
+        val caseRef = when (event) {
+            is DriveTaskEvent.SecurityCase -> event.preview.ref
+            is DriveTaskEvent.Assessment -> event.caseRef
+            else -> null
+        }
+        return SecurityCards.view(context, event, binding.operations, current = ::canAct, claim = ::claim,
+            takeOver = binding.takeOver?.let { run -> { if (currentEvent(event)) run(taskRef) } },
+            cancel = caseRef?.let { ref -> binding.cancelCase?.let { run -> { if (currentEvent(event)) run(ref) } } },
+            keepLocal = caseRef?.let { ref -> binding.keepReviewOnDevice?.let { run -> { if (currentEvent(event)) run(ref) } } })
     }
 
     private fun send() {
@@ -198,8 +221,9 @@ internal class DriveThread(
                             viewReceipt = if (receipt != null) binding.viewReceipt?.let { run -> { if (currentEvent(receipt)) run(receipt) } } else null,
                             useHere = binding.useHere?.let { run -> { if (currentEvent(event)) run(request) } }))
                     }
-                    is DriveTaskEvent.Receipt, is DriveTaskEvent.SecurityStatus,
-                    is DriveTaskEvent.SecurityCase, is DriveTaskEvent.Assessment -> Unit
+                    is DriveTaskEvent.Receipt -> Unit
+                    is DriveTaskEvent.SecurityStatus, is DriveTaskEvent.SecurityCase,
+                    is DriveTaskEvent.Assessment -> cards.addView(securityCard(event))
                 }
             }
         }
@@ -218,6 +242,8 @@ internal class DriveThread(
         decisionPresses.clear()
         answered.clear()
         joins.clear()
+        appointments.clear()
+        cases.clear()
         recipients.clear()
         explicitRecipients = false
         sheet?.dismiss()
