@@ -90,10 +90,17 @@ internal class AskControls(
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     }
 
-    /** The native composer keeps the existing explicit external ChatGPT draft action. */
-    fun launchChatGptDraft(question: String) {
-        if (question.isBlank()) return
-        if (actions.companionEntry?.canOpenDraft?.invoke() == false) {
+    fun chatGptQuestion(text: String): String? {
+        val entry = actions.companionEntry ?: return null
+        return providerQuestion(text, attached, entry.canSend)
+    }
+
+    fun canOpenChatGptDraft(): Boolean = actions.companionEntry?.canOpenDraft?.invoke() == true
+
+    /** Recheck the edited text and current site before the explicit external hand-off. */
+    fun launchChatGptDraft(text: String) {
+        val question = chatGptQuestion(text) ?: return
+        if (!canOpenChatGptDraft()) {
             Toast.makeText(activity, R.string.companion_never, Toast.LENGTH_SHORT).show()
             return
         }
@@ -113,8 +120,10 @@ internal class AskControls(
             Toast.makeText(activity, R.string.companion_never, Toast.LENGTH_SHORT).show()
             return
         }
-        if (provider == AskProvider.CHATGPT && BrowserChromePreferences(activity).v12Look &&
-            openChatGptComposer?.invoke(text) == true) return
+        if (provider == AskProvider.CHATGPT && BrowserChromePreferences(activity).v12Look) {
+            openChatGptComposer?.invoke(text)
+            return
+        }
         try {
             openDraft(provider.draft(text))
             draftOpened(text)

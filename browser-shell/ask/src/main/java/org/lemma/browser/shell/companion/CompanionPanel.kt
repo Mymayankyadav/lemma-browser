@@ -91,6 +91,8 @@ internal class CompanionPanel(
         fun dismissChip(chip: CompanionChip)
         fun draft(text: String)
         fun send()
+        fun canAskChatGpt(text: String): Boolean = false
+        fun askChatGpt(text: String) = Unit
         fun expand()
         fun reveal(page: CompanionTab, reference: CompanionReference)
         fun canOpenLink(page: CompanionTab, link: CompanionLink, sent: List<CompanionTab>): Boolean = false
@@ -267,6 +269,10 @@ internal class CompanionPanel(
         visibility = GONE
     }
     private val send = action(R.string.companion_send_claude, actions::send).apply { id = R.id.companion_send }
+    private val chatGpt = action(R.string.ask_chatgpt) { actions.askChatGpt(question.text.toString()) }.apply {
+        id = R.id.b47i_chatgpt_provider
+        visibility = GONE
+    }
     private var sendLabel = R.string.companion_send_claude
     private var showingPeek = false
     private var side = false
@@ -305,6 +311,10 @@ internal class CompanionPanel(
         addView(statusCard)
         addView(modeAction)
         addView(openChat)
+        addView(chatGpt, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(48)).apply {
+            gravity = Gravity.END
+            marginEnd = context.dp(12)
+        })
         addView(chipsScroll)
         composer.addView(add)
         composer.addView(pen)
@@ -366,6 +376,7 @@ internal class CompanionPanel(
             state.v12Text(p.text, 14f, 600)
             visibilityHint.v12Text(p.muted, 14f)
             lastLine.v12Text(p.muted, 12f)
+            chatGpt.v12Button(p, V12ButtonKind.OUTLINED)
             stop.v12Button(p, V12ButtonKind.OUTLINED)
             stop.setPaddingRelative(context.dp(14), 0, context.dp(14), 0)
             stop.minimumHeight = context.dp(48)
@@ -765,6 +776,9 @@ internal class CompanionPanel(
         lastLine.visibility = if (searchable && showingPeek && lastLine.text.isNotEmpty()) VISIBLE else GONE
         modeAction.visibility = if (!v12 && body && !waitingForAnswer && !listening && modeAvailable && canKeep) VISIBLE else GONE
         openChat.visibility = if (body && !waitingForAnswer && canOpenChat) VISIBLE else GONE
+        chatGpt.visibility = if (v12 && body && !waitingForAnswer && !busy && !exactDraft && !listening &&
+            !modeAvailable && send.isEnabled && question.text.isNotBlank() && actions.canAskChatGpt(question.text.toString())
+        ) VISIBLE else GONE
         statusCard.visibility = if (!questionPeek && !showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         status.visibility = if (!showingPeek && status.text.isNotEmpty()) VISIBLE else GONE
         chipsScroll.visibility = if (searchable && !waitingForAnswer && !showingPeek && hasChips) VISIBLE else GONE
