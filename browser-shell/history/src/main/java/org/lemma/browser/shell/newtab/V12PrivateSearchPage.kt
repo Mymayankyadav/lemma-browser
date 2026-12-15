@@ -67,9 +67,9 @@ internal class V12PrivateSearchPage(
                 v12Text(colors.text, 16f)
                 setHintTextColor(colors.muted)
                 background = GradientDrawable().apply {
-                    setColor(colors.surface)
+                    setColor(this@V12PrivateSearchPage.colors.surface)
                     cornerRadius = px(12).toFloat()
-                    setStroke(px(1), colors.border)
+                    setStroke(px(1), this@V12PrivateSearchPage.colors.border)
                 }
                 minimumHeight = px(52)
                 setPadding(px(16), px(4), px(16), px(4))
