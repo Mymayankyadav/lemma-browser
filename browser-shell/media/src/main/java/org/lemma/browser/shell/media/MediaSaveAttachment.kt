@@ -17,6 +17,8 @@ import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ensureMenuExtension
+import org.lemma.browser.shell.companionMediaSeekPosition
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
@@ -48,9 +50,11 @@ class MediaSaveAttachment @JvmOverloads constructor(
     private val layout = ViewTreeObserver.OnGlobalLayoutListener(::update)
     private val saveOptions: (MenuContext) -> Unit = { show(it) }
     private val previousSaveOptions = browser.menuHost.saveOptions
+    private val videoSeek: (GeckoSession, String, Double, Boolean) -> Boolean = ::seekVideo
 
     init {
         browser.menuHost.saveOptions = saveOptions
+        browser.pausedVideoSeek = videoSeek
         browser.menuRegistry.register(MenuIds.MediaSaveMoment) { context -> show(context, momentOnly = true) }
         browser.menuRegistry.register(MenuTarget.PAGE, MenuAction(
             INBOX, MenuGroup.LEMMA, activity.getString(R.string.browser_media_capture_inbox),
@@ -200,6 +204,20 @@ class MediaSaveAttachment @JvmOverloads constructor(
         return connection.root(address) != null && connection.frames().any { it.hasMedia && (!it.topLevel || it.address == address) }
     }
 
+    // The same authenticated Personal port used by Save this moment knows about
+    // loaded players that have never played. Resolve only a single top-level video.
+    private fun seekVideo(session: GeckoSession, address: String, seconds: Double, apply: Boolean): Boolean {
+        if (closed || !foreground || !session.isOpen || session.settings.usePrivateMode) return false
+        val connection = connections[session] ?: return false
+        val root = connection.root(address) ?: return false
+        val position = companionMediaSeekPosition(seconds, root.videoDuration, root.hasMedia) ?: return false
+        if (!apply) return true
+        val current = selection() ?: return false
+        if (current.session !== session || current.tab.address != address) return false
+        return connection.send(root, JSONObject().put("operation", "b47-video-seek")
+            .put("address", address).put("seconds", position))
+    }
+
     private fun reopen(owner: Selection, moment: MediaMoment) {
         if (mediaDocumentAddress(moment.pageUrl) == null || mediaDocumentAddress(moment.frameUrl) == null) return
         val pending = Resume(owner, moment)
@@ -274,7 +292,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
         val connection = connections.getOrPut(owner.session) {
             MediaDocumentConnection(owner.session, installed, navigationStarted = {
                 if (active === owner.session) invalidate()
-            }, changed = {
+            }, videoLinks = { BrowserChromePreferences(activity).v12Look }, changed = {
                 handler.removeCallbacks(refresh)
                 handler.post(refresh)
             })
@@ -302,6 +320,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
         beginFlow()
         browser.viewTreeObserver.removeOnGlobalLayoutListener(layout)
         if (browser.menuHost.saveOptions === saveOptions) browser.menuHost.saveOptions = previousSaveOptions
+        if (browser.pausedVideoSeek === videoSeek) browser.pausedVideoSeek = null
         listOf(INBOX, PAUSED_MEDIA, MenuIds.MediaSaveMoment).forEach(browser.menuRegistry::unregister)
         connections.values.forEach(MediaDocumentConnection::close)
         connections.clear()

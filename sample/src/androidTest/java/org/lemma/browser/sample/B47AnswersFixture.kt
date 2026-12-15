@@ -133,6 +133,14 @@ class B47AnswersFixture : GuardedBrowserFixtureTest() {
                     check(text(activity.getString(R.string.b47i_pins_no_match)) != null)
                     field.setText("ORCHID")
                     check(text("Fixture orchid answer") != null)
+                }
+                // Filtering rebuilds the row synchronously. Its new target is measured next frame.
+                await(test, "Unpin target laid out") {
+                    views().any { it.isShown && it.contentDescription?.toString() ==
+                        activity.getString(R.string.b47i_unpin_named, "Fixture orchid answer") &&
+                        it.isLaidOut && it.width > 0 && it.height > 0 }
+                }
+                test.onMain {
                     val remove = views().single { it.isShown && it.contentDescription?.toString() ==
                         activity.getString(R.string.b47i_unpin_named, "Fixture orchid answer") }
                     check(remove.width >= dp(activity, 48) && remove.height >= dp(activity, 48))
@@ -163,7 +171,12 @@ class B47AnswersFixture : GuardedBrowserFixtureTest() {
                     check(switches.size == 6)
                     check(switches.count { it.isChecked } == 2)
                     check(switches.all { it.height >= dp(activity, 48) && !it.contentDescription.isNullOrBlank() })
-                    check(switches.first { !it.isChecked }.performClick())
+                    val choice = switches.first { !it.isChecked }
+                    // CompoundButton.performClick toggles even when no OnClickListener
+                    // consumes it. Check the state change and the category count directly.
+                    check(choice.isEnabled && choice.isClickable)
+                    choice.performClick()
+                    check(choice.isChecked && switches.count { it.isChecked } == 3)
                 }
                 click(activity, test, android.R.string.cancel)
                 awaitText(activity, test, R.string.memory_browsing)

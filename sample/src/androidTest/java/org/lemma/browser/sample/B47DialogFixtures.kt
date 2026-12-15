@@ -170,7 +170,9 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
         val title = activity.getString(R.string.b32_settings_address_bar)
         onMain { settings.searchFor(title) }
         val row = awaitValue("Address bar setting") {
-            descendants(settings).filterIsInstance<TextView>().firstOrNull { it.isShown && it.text.toString() == title }
+            descendants(settings).filterIsInstance<TextView>().firstOrNull {
+                it !is EditText && it.isShown && it.text.toString() == title
+            }
                 ?.let { label -> generateSequence(label as View) { it.parent as? View }.firstOrNull { it.isClickable } }
         }
         onMain { junit.framework.Assert.assertTrue(row.performClick()) }
@@ -214,10 +216,19 @@ class B47DialogFixturesTest : GuardedBrowserFixtureTest() {
                             resources.updateConfiguration(config, resources.displayMetrics)
                             prefs.v12Look = true
                             prefs.addressBarPosition = AddressBarPosition.BOTTOM
+                            // A second host must not pass readiness with the previous host's title.
+                            activity.title = ""
                             view = ManualTabView.personal(activity, server.page)
                             activity.setContentView(view)
                         }
-                        awaitValue("Fixture page loaded") { true.takeIf { activity.title.toString() == "B47G fixture" } }
+                        instrumentation.waitForIdleSync()
+                        awaitValue("Fixture page loaded") {
+                            true.takeIf {
+                                activity.hasWindowFocus() && activity.title.toString() == "B47G fixture" &&
+                                    view?.selectedPersonalTab()?.address == server.page &&
+                                    activity.findViewById<View>(R.id.browser_load_progress)?.visibility != View.VISIBLE
+                            }
+                        }
                         block(activity, checkNotNull(view), server, prefs)
                     }
                 } finally {

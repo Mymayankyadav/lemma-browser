@@ -3,6 +3,7 @@ package org.lemma.browser.shell.omnibox
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.lemma.browser.shell.PrivateTabsActivity
 
 enum class AddressBarPosition(val value: String) {
     BOTTOM("bottom"), TOP("top");
@@ -21,8 +22,14 @@ enum class ToolbarShortcut(val value: String) {
 }
 
 /** Device-local settings contract used by the toolbar and the Browser settings screen. */
-class BrowserChromePreferences internal constructor(private val store: SharedPreferences) {
-    constructor(context: Context) : this(context.applicationContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE))
+class BrowserChromePreferences internal constructor(
+    private val store: SharedPreferences,
+    private val launchLook: Boolean? = null,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE),
+        (context as? PrivateTabsActivity)?.launchLook,
+    )
 
     var addressBarPosition: AddressBarPosition
         get() = AddressBarPosition.fromValue(store.getString(KEY_ADDRESS_BAR_POSITION,
@@ -54,7 +61,7 @@ class BrowserChromePreferences internal constructor(private val store: SharedPre
      * earlier look.
      */
     var v12Look: Boolean
-        get() = store.getBoolean(KEY_V12_LOOK, false)
+        get() = launchLook ?: store.getBoolean(KEY_V12_LOOK, false)
         set(enabled) { store.edit().putBoolean(KEY_V12_LOOK, enabled).apply() }
 
     /** B49 is explicitly opted into by an embedding host; legacy tabs and chrome remain the default. */

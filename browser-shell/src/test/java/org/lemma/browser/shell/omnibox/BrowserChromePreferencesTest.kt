@@ -10,6 +10,16 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class BrowserChromePreferencesTest {
+    @Test fun privateLaunchUsesTheHostLookWithoutWritingToItsCachedPreferences() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        assertTrue(BrowserChromePreferences(store, launchLook = true).v12Look)
+        assertTrue(values.isEmpty())
+        BrowserChromePreferences(store).v12Look = true
+        assertFalse(BrowserChromePreferences(store, launchLook = false).v12Look)
+        assertTrue(BrowserChromePreferences(store).v12Look)
+    }
+
     @Test fun defaultsAndPersistedValuesAreTheSettingsContract() {
         val values = mutableMapOf<String, Any?>()
         val store = fakePreferences(values)
