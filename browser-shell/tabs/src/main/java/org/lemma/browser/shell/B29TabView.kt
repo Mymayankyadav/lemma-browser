@@ -182,7 +182,8 @@ class ManualTabView private constructor(
     private var downloadReader: ((Uri, String) -> Unit)? = null
     private val memories = if (privateMode) null else MemoryInboxControls(activity)
     private val answers = if (privateMode) null else AttachedAskPanel(activity, ::navigate)
-    private val ask = if (privateMode) null else AskControls(activity, ::finishQuestion, ::sendQuestion)
+    private val ask = if (privateMode) null else AskControls(activity, ::finishQuestion, ::sendQuestion,
+        openChatGptComposer = ::openChatGptComposer)
     val browserPreferences = BrowserPreferences.from(activity)
     private val chromePreferences = BrowserChromePreferences(activity)
     private val fullscreen = BrowserFullscreen(activity, privateMode)
@@ -436,10 +437,19 @@ class ManualTabView private constructor(
     }
 
     /** The phone supplies the transport for an already-attached owner-visible chat on the UI thread. */
-    fun setAttachedAskChat(chat: AskChatTransport?) {
+    fun setAttachedAskChat(chat: AskChatTransport?) = setAttachedAskChat(chat, "Claude")
+
+    /** Provider is host-supplied, never inferred from the answer's text. */
+    fun setAttachedAskChat(chat: AskChatTransport?, provider: String) {
         if (privateMode || closed) return
-        answers?.attach(chat)
+        answers?.attach(chat, provider)
         ask?.setAttached(chat != null)
+    }
+
+    /** Production entry for the v12 ChatGPT draft route. */
+    fun openChatGptComposer(question: String): Boolean {
+        if (privateMode || closed || !chromePreferences.v12Look) return false
+        return answers?.openChatGptComposer(question) { draft -> ask?.launchChatGptDraft(draft) } == true
     }
 
     fun setOmniboxHostHooks(hooks: OmniboxHostHooks) = omnibox.setHostHooks(hooks)

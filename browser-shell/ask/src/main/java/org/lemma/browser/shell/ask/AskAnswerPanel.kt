@@ -160,7 +160,8 @@ internal class AskAnswerPanel(activity: Activity, private val openSource: (Strin
     fun show(answer: AskSayAnswer, pinned: Boolean, chatGpt: Boolean = false,
         ownerQuestion: CharSequence? = null, onPin: () -> Unit) {
         if (v12 != null) {
-            pageTitle.setText(if (chatGpt) R.string.b47i_chatgpt_answer else R.string.b47i_attached_chat)
+            pageTitle.setText(if (chatGpt && pinned) R.string.b47i_chatgpt_pinned
+                else if (chatGpt) R.string.b47i_chatgpt_answer else R.string.b47i_attached_chat)
             question.text = ownerQuestion
             question.visibility = if (ownerQuestion.isNullOrBlank()) View.GONE else View.VISIBLE
         }
@@ -386,7 +387,9 @@ internal class V12PinnedAnswersPage(
                     addView(column().apply {
                         setPaddingRelative(px(12), 0, px(8), 0)
                         place(label(title, 16f, 600))
-                        val sources = answer.sources.joinToString(" · ") { it.label }
+                        val sourceNames = answer.sources.joinToString(" · ") { it.label }
+                        val sources = listOfNotNull(answer.provider?.takeIf { it.equals("ChatGPT", true) },
+                            sourceNames.takeIf(String::isNotBlank)).joinToString(" · ")
                         if (sources.isNotBlank()) place(label(sources, 12f, color = palette.tertiary).apply {
                             maxLines = 1
                             ellipsize = TextUtils.TruncateAt.END
