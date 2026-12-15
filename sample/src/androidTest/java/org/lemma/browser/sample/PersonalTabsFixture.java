@@ -68,6 +68,24 @@ final class PersonalTabsFixture {
         }
     }
 
+    /** A dedicated B49 fixture opts in explicitly; B42/B47 and other hosts retain the legacy default. */
+    static void withFreshB49Tabs(Instrumentation instrumentation, Supplier<MainActivity> getActivity, Check check)
+            throws Exception {
+        withFreshProfileRouting(instrumentation, getActivity, true, check);
+    }
+
+    static void withFreshProfileRouting(Instrumentation instrumentation, Supplier<MainActivity> getActivity,
+            boolean enabled, Check check) throws Exception {
+        var preferences = new BrowserChromePreferences(instrumentation.getTargetContext());
+        boolean oldEnabled = preferences.getPrivateByDefault();
+        try {
+            instrumentation.runOnMainSync(() -> preferences.setPrivateByDefault(enabled));
+            withFreshV12Tabs(instrumentation, getActivity, check);
+        } finally {
+            instrumentation.runOnMainSync(() -> preferences.setPrivateByDefault(oldEnabled));
+        }
+    }
+
     /** Called on the UI thread; section labels may be transformed to all caps. */
     static void assertVisibleText(View root, String label) {
         assertTrue("Missing visible section: " + label, hasVisibleText(root, label));
@@ -185,6 +203,13 @@ final class PersonalTabsFixture {
 
     static boolean findControl(Instrumentation instrumentation, String label, long timeoutMs,
             Class<?> controlType, Predicate<AccessibilityNodeInfo> accept) {
+        return findMatchingControl(instrumentation, timeoutMs, controlType, node ->
+                (label.equals(String.valueOf(node.getText()))
+                        || label.equals(String.valueOf(node.getContentDescription()))) && accept.test(node));
+    }
+
+    static boolean findMatchingControl(Instrumentation instrumentation, long timeoutMs,
+            Class<?> controlType, Predicate<AccessibilityNodeInfo> accept) {
         String samplePackage = instrumentation.getTargetContext().getPackageName();
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
@@ -197,8 +222,6 @@ final class PersonalTabsFixture {
                     AccessibilityNodeInfo node = queue.removeFirst();
                     if (node.isVisibleToUser()
                             && (controlType == null || controlType.getName().equals(String.valueOf(node.getClassName())))
-                            && (label.equals(String.valueOf(node.getText()))
-                            || label.equals(String.valueOf(node.getContentDescription())))
                             && accept.test(node)) {
                         return true;
                     }

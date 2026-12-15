@@ -9,11 +9,15 @@ import android.os.Parcel
 import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
+import org.lemma.browser.shell.profiles.TabTransferOrigin
+import org.lemma.browser.shell.profiles.readTabOrigin
+import org.lemma.browser.shell.profiles.writeTabOrigin
 
 /** The launch contains a one-use Binder capability. Only that in-memory channel carries addresses. */
 internal class PrivateTabTransfer(
     addresses: List<String>,
     onMoved: ((Set<Int>) -> Unit)?,
+    private val origin: TabTransferOrigin? = null,
 ) : Binder() {
     private val main = Handler(Looper.getMainLooper())
     private val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
@@ -36,11 +40,12 @@ internal class PrivateTabTransfer(
 
         if (code == READ) {
             if (data.dataAvail() != 0) return false
-            val addresses = pending.orEmpty()
-            if (pending != null) claimed = true
+            val addresses = pending
+            if (addresses != null) claimed = true
             pending = null
             reply.writeNoException()
-            reply.writeStringList(addresses)
+            reply.writeStringList(addresses.orEmpty())
+            reply.writeTabOrigin(if (addresses != null) origin else null)
             if (callback == null) finish(emptySet())
         } else {
             val accepted = data.createIntArray() ?: return false
@@ -68,9 +73,13 @@ internal class PrivateTabTransfer(
         private const val REPORT = READ + 1
         private const val TIMEOUT_MS = 120_000L
 
-        fun receive(endpoint: IBinder): List<String> = exchange(endpoint, READ) { reply ->
-            reply.createStringArrayList().orEmpty()
-        }.orEmpty()
+        fun receive(endpoint: IBinder): List<String> = receiveWithOrigin(endpoint).first
+
+        fun receiveWithOrigin(endpoint: IBinder): Pair<List<String>, TabTransferOrigin?> =
+            exchange(endpoint, READ) { reply ->
+                val urls = reply.createStringArrayList().orEmpty()
+                urls to reply.readTabOrigin()
+            } ?: (emptyList<String>() to null)
 
         fun report(endpoint: IBinder, accepted: Set<Int>) {
             exchange(endpoint, REPORT, write = { it.writeIntArray(accepted.toIntArray()) }) { Unit }
