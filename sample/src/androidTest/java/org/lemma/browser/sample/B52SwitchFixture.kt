@@ -22,7 +22,7 @@ import kotlin.concurrent.thread
 class B52SwitchFixture : GuardedBrowserFixtureTest() {
     fun testStayKeepsPendingUploadAndSwitchCancelsWithoutSending() {
         val test = instrumentation
-        val activity = getActivity()
+        val activity = b52DriveActivity()
         val gate = CompletableFuture<GuardLease>()
         val entered = CompletableFuture<Unit>()
         var hold = false
@@ -98,7 +98,7 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
                 override fun cancel() = Unit
             })
         }
-        B50ApprovedFileFixture.withSeat(getActivity(), test, guard,
+        B50ApprovedFileFixture.withSeat(b52DriveActivity(), test, guard,
             personalHandoff = { _, session, _ -> session.close() },
         ) { seat, device ->
             val before = test.onUi {
@@ -178,7 +178,7 @@ class B52SwitchFixture : GuardedBrowserFixtureTest() {
     fun testModeButtonRequiresPersonalHandoff() {
         val test = instrumentation
         UploadSite().use { site ->
-            B48HardSitesFixture.Seat(getActivity(), test, site.uri, setOf(site.uri.port), taskTabs = true).use { seat ->
+            B48HardSitesFixture.Seat(b52DriveActivity(), test, site.uri, setOf(site.uri.port), taskTabs = true).use { seat ->
                 seat.useTaskControls()
                 seat.start()
                 seat.checkModeUnavailable()

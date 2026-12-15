@@ -33,6 +33,34 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
+/**
+ * Use the empty Drive window so the sample Companion does not race us to install the same extension.
+ * An Activity and a runtime can both exist before Gecko handles EnsureBuiltIn. Require a real document
+ * callback on that runtime before the seat installs its mapper. Synthetic about:blank cannot satisfy it.
+ */
+internal fun GuardedBrowserFixtureTest.b52DriveActivity(): MainActivity {
+    val test = instrumentation
+    setActivityIntent(FixtureTest.geckoFixtureWindowIntent(test.targetContext))
+    val host = getActivity()
+    val runtime = test.onUi { DriveRuntimeFixture.runtime(host) }
+    var loaded = false
+    val page = test.onUi {
+        ProfileManager(host).openPersonal(host, CATALOGUE + "book.html") { title ->
+            loaded = title == "Sample book record"
+        }
+    }
+    try {
+        test.onUi { host.setContentView(page.view) }
+        b50Await(test, "a live Personal document and focus before Drive extension installation") {
+            loaded && host.hasWindowFocus()
+        }
+    } finally {
+        test.onUi { page.close() }
+    }
+    check(test.onUi { runtime === DriveRuntimeFixture.runtime(host) }) { "The Personal runtime changed during setup" }
+    return host
+}
+
 /** Real Gecko sessions on one runtime: the Owner's Personal cookie is not a Drive capability. */
 class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
     private class OrdinaryEvents : BrowserPage.Events {
@@ -64,7 +92,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
 
     fun testOrdinaryPageAdoptsLivePersonalSessionOnceWithoutReload() {
         val test = instrumentation
-        val activity = getActivity()
+        val activity = b52DriveActivity()
         val manager = test.onUi { ProfileManager(activity) }
         val runtime = test.onUi { DriveRuntimeFixture.runtime(activity) }
         val events = OrdinaryEvents()
@@ -200,7 +228,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
 
     fun testDeferredAdoptionReplaysTheCurrentDocumentAfterBinding() {
         val test = instrumentation
-        val activity = getActivity()
+        val activity = b52DriveActivity()
         val sessions = mutableMapOf<String, GeckoSession>()
         val released = CompletableFuture<GeckoSession>()
         AdoptionSite().use { site ->
@@ -354,7 +382,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
         B49ProfilesFixture.RootPage().use { root ->
             val address = URI(root.address + "/read")
             val sessions = mutableMapOf<String, GeckoSession>()
-            B48HardSitesFixture.Seat(getActivity(), test, address, setOf(address.port), taskTabs = true,
+            B48HardSitesFixture.Seat(b52DriveActivity(), test, address, setOf(address.port), taskTabs = true,
                 personalHandoff = { _, session, _ -> session.close() },
                 onTabSession = { ref, session -> sessions[ref] = session },
             ).use { seat ->
@@ -406,7 +434,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
 
     fun testPersonalCookieIsSharedButPrivateIsolatedAndEndHandsOff() {
         val test = instrumentation
-        val activity = getActivity()
+        val activity = b52DriveActivity()
         B49ProfilesFixture.RootPage().use { root ->
             // Seed exactly the container used by a real ordinary tab. An unnamed
             // GeckoSession on this runtime is a different cookie jar.
