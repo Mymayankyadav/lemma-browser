@@ -3,6 +3,7 @@
 const lemmaPageCapture = (() => {
   let active;
   let retired;
+  let beginFailure = 'not-started';
 
   function clear(reason = 'cleared') {
     const previous = active;
@@ -58,6 +59,7 @@ const lemmaPageCapture = (() => {
     clear();
     const styles = prepareCaptureStyles(crop);
     const plan = lemmaPageMap.screenshotMask(crop, readSnapshot);
+    beginFailure = plan ? 'region-limit' : lemmaPageMap.maskFailureReason();
     if (!plan || plan.rectangles.length > 1023) {
       console.warn(plan ? 'B48: capture mask exceeds region limit' : 'B48: capture mask plan unavailable');
       styles.forEach(style => style.remove());
@@ -68,6 +70,7 @@ const lemmaPageCapture = (() => {
     // The witness moves with the page, so a compositor scroll also invalidates the frame.
     const { view } = plan;
     if (view.width < 24 || view.height < 24 || !Number.isFinite(view.scale) || view.scale <= 0) {
+      beginFailure = 'viewport';
       console.warn('B48: capture viewport dimensions or scale invalid');
       styles.forEach(style => style.remove());
       return null;
@@ -118,6 +121,7 @@ const lemmaPageCapture = (() => {
     window.visualViewport.addEventListener('scroll', invalidate, options);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (!stable(token)) {
+      beginFailure = 'unstable-after-paint';
       console.warn('B48: capture plan unstable after paint');
       if (active === token) clear('plan');
       return null;
@@ -128,6 +132,7 @@ const lemmaPageCapture = (() => {
       else requestAnimationFrame(checkFrame);
     }
     requestAnimationFrame(checkFrame);
+    beginFailure = 'proved';
     return { id, color, view, clip: plan.clip, rectangles: [...plan.rectangles, witness] };
   }
 
@@ -143,5 +148,5 @@ const lemmaPageCapture = (() => {
   }
 
   function endReason(id) { return retired?.id === id ? retired.reason : 'replaced'; }
-  return { begin, end, clear, endReason };
+  return { begin, end, clear, endReason, beginReason: () => beginFailure };
 })();

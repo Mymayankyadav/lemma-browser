@@ -44,6 +44,7 @@ object ScreenshotTaker {
         masked: List<ScreenshotMarks.Box>,
         frames: List<Frame>,
         current: () -> Boolean,
+        externalRefs: Set<String> = emptySet(),
     ): DriveScreenshot? {
         val (tabId, navigation, documentEpoch, scrollX, scrollY, viewWidth, viewHeight) = binding
         if (bitmap.isRecycled || viewWidth <= 0 || viewHeight <= 0 ||
@@ -102,7 +103,7 @@ object ScreenshotTaker {
                 val textPixels = 11f * density * scale
                 marks = ScreenshotMarks.layout(
                     rects.map { ScreenshotMarks.Target(it.ref, project(it.rect)) },
-                    width, height, masked.map(::project) + privateFrames.map(::project), textPixels,
+                    width, height, masked.map(::project) + privateFrames.map(::project), textPixels, externalRefs,
                 ).map { mark ->
                     val box = mark.rect
                     ScreenshotMark(mark.number, mark.ref, box.left, box.top, box.right, box.bottom)
