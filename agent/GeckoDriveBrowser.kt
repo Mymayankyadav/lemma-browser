@@ -1423,22 +1423,28 @@ class GeckoDriveBrowser(
         val documentEpoch = tab.mapper.documentEpoch
         val revocation = tab.mapper.onEditorInvalidated(ticket) { revoked = true }
         val editorArgs = JSONObject().put("ticket", ticket).put("traceEditor", true)
+        // The page fence expires before this poll. Preserve the last concrete
+        // stage as well as any later revocation. Never log data from the editor.
         var readiness = "unavailable"
+        var revocationStage: String? = null
         fun canInspect() = authorized() && view.isFocused && view.session === tab.session
         fun canCommit() = !revoked && !sensitivityRefused && canInspect()
         return poll(::canCommit, 4_000L) {
             tab.mapper.input("editor", editorArgs).thenApply {
                 if (it.opt("data") == "sensitive") sensitivityRefused = true
                 val data = it.optJSONObject("data")
-                val focused = data?.optBoolean("focused") == true
-                readiness = if (focused) "native" else when (val waiting = data?.optString("waiting").orEmpty()) {
-                    "pointer", "release", "settling", "revoked", "focus" -> waiting
-                    else -> "unavailable"
+                if (data?.optBoolean("focused") == true) {
+                    val refusal = nativeEditorRefusal() ?: return@thenApply true
+                    readiness = refusal
                 }
-                focused && hasPlainNativeEditor()
+                when (val waiting = data?.optString("waiting").orEmpty()) {
+                    "pointer", "release", "settling", "focus" -> readiness = waiting
+                    "revoked", "deadline", "capture", "boundary" -> revocationStage = waiting
+                }
+                false
             }
         }.thenCompose { ready ->
-            if (!ready) android.util.Log.w("B48", "Editor not ready at $readiness")
+            if (!ready) android.util.Log.w("B48", "Editor not ready at $readiness, fence ${revocationStage ?: "active"}")
             if (sensitivityRefused) throw SensitiveEditorRefusal()
             if (!canInspect()) return@thenCompose done(false)
             val proof = NativeEditorProof(ticket, documentEpoch)
@@ -1458,7 +1464,7 @@ class GeckoDriveBrowser(
                 if (!proof.consume(echo?.opt("ticket"), echo?.opt("nonce"), tab.mapper.documentEpoch)) {
                     throw SensitiveEditorRefusal()
                 }
-                if (!ready || !canCommit() || !hasPlainNativeEditor()) {
+                if (!ready || !canCommit() || nativeEditorRefusal() != null) {
                     android.util.Log.w("B48", "Native editor not ready for dispatch")
                     return@dispatch done(false)
                 }
@@ -1473,11 +1479,15 @@ class GeckoDriveBrowser(
         }.whenComplete { _, _ -> revocation.close() }
     }
 
-    private fun hasPlainNativeEditor(): Boolean {
+    private fun nativeEditorRefusal(): String? {
         val info = EditorInfo()
-        if (view.onCreateInputConnection(info) == null) return false
+        if (view.onCreateInputConnection(info) == null) return "connection"
         val type = info.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
-        return type == InputType.TYPE_CLASS_TEXT && info.initialSelStart >= 0 && info.initialSelEnd >= 0
+        return when {
+            type != InputType.TYPE_CLASS_TEXT -> "kind"
+            info.initialSelStart < 0 || info.initialSelEnd < 0 -> "selection"
+            else -> null
+        }
     }
 
     private fun tap(

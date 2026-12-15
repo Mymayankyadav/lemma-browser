@@ -762,7 +762,8 @@ const lemmaPageMap = (() => {
       }
       if (style.outlineStyle !== 'none') {
         const outset = Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset));
-        boxes.push({ node, rect: restrictPaint([left - outset, top - outset, right + outset, bottom + outset], clip), decoration: true });
+        boxes.push({ node, rect: restrictPaint([left - outset, top - outset, right + outset, bottom + outset], clip),
+          decoration: true, outline: true });
       }
       const replaced = hasReplacementContent(style) || isNativeButtonInput(node) ||
         node.matches('canvas, img, iframe, svg, video, object, embed');
@@ -1945,6 +1946,23 @@ const lemmaPageMap = (() => {
     return (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
   }
 
+  // A native focus ring can extend over the edge of the adjacent label.
+  // Only a private release comparison on this exact editor can look behind
+  // its own automatic ring. Keep every other cover and re-read the label.
+  function confirmedEditorName(node, role, secrets) {
+    const doc = pagePrivacy.ownerDocument(node);
+    const style = doc.defaultView.getComputedStyle(node);
+    if (node.getRootNode().activeElement !== node || style.outlineStyle !== 'auto' ||
+        style.outlineOffset !== '0px' || !(parseFloat(style.outlineWidth) <= 2) ||
+        !redactionSecrets('map')) return null;
+    const layers = backdropBoxes(doc);
+    if (!layers) return null;
+    const previous = backdropProbes;
+    backdropProbes = new WeakMap([[doc, layers.filter(layer => layer.node !== node || !layer.outline)]]);
+    try { return renderedNames(secrets)(node, role, false); }
+    finally { backdropProbes = previous; }
+  }
+
   function confirmedChoiceName(node, role, sensitive, secrets) {
     const picker = detectsOpenSelect && node.matches('select:open') ? node : null;
     if ((picker && !usesNativeOptionLabels(picker)) || !credentialState('map', picker)) return null;
@@ -2674,7 +2692,7 @@ const lemmaPageMap = (() => {
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
     frameRoute, frameBoxes, frameContentBox, registerPointTarget,
-    viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
+    viewport, viewportRect, hiddenAncestry, roleOf, liveNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();
