@@ -48,6 +48,7 @@ const lemmaPageMap = (() => {
   let inkContextSequence = 0;
   let backdropProbes;
   let visibleFaces;
+  let screenshotFailure = 'not-called';
   const knownSecrets = new Set();
   let historyOverflow = false;
   let liveSecrets = new Set();
@@ -122,7 +123,8 @@ const lemmaPageMap = (() => {
       const assigned = element.assignedNodes({ flatten: true });
       if (assigned.length) return assigned;
     }
-    return ((pixels ? pagePrivacy.shadowTree(element) : element.shadowRoot) ?? element).childNodes;
+    // Privileged shadow discovery provides the same redaction proof for closed author roots.
+    return (pagePrivacy.shadowTree(element) ?? element).childNodes;
   }
 
   function scan(root, frames, limit = MAX_INSPECTED, pixels = false, discoverClickables = false) {
@@ -492,7 +494,7 @@ const lemmaPageMap = (() => {
       if (opaqueInterior(element, style, background, area)) baseColor = background;
       break;
     }
-    const layers = paintNear(parent, area, doc, text);
+    const layers = paintNear(parent, area, doc, text)?.filter(layer => !behindOpaqueFixedSibling(parent, area, layer, win));
     if (layers?.length === 0) {
       if (surface) return !baseColor || baseColor.rgb === color.rgb || !plainBackdropAncestors(surface, win);
       // A transparent frame shows the embedding page through its content box.
@@ -515,10 +517,36 @@ const lemmaPageMap = (() => {
     }
     // A native caption needs both its own contrasting face and evidence that
     // no other paint covers it. A shadow or pseudo can extend outside its host.
-    if (surface === parent && baseColor && baseColor.rgb !== color.rgb && nativeFace(parent, win) &&
+    if (surface === parent && baseColor && baseColor.rgb !== color.rgb &&
+        (nativeFace(parent, win) || win.getComputedStyle(parent).position === 'sticky') &&
         layers?.every(layer => !parent.contains(layer.node)) &&
         (aboveFlow(parent, layers, win) || visibleFaces?.has(parent))) return false;
     return !contrastingBackdrop(parent, area, surface ?? doc.documentElement, color, win, layers);
+  }
+
+  // Ignore a lower fixed sibling only when an opaque upper fixed stacking context
+  // proves it cannot paint over the glyphs. Unknown, generated and top-layer paint stay.
+  function behindOpaqueFixedSibling(parent, area, layer, win) {
+    if (layer.unknown || layer.generated || layer.decoration || layer.text || layer.hole) return false;
+    const body = win.document.body;
+    let front = parent;
+    while (front && front.parentElement !== body) front = parentOf(front);
+    let behind = layer.node;
+    while (behind && behind.parentElement !== body) behind = parentOf(behind);
+    if (!front || !behind || front === behind) return false;
+    const frontStyle = win.getComputedStyle(front);
+    const backStyle = win.getComputedStyle(behind);
+    if (frontStyle.position !== 'fixed' || backStyle.position !== 'fixed' ||
+        frontStyle.opacity !== '1' || uncertainPaint(frontStyle) || uncertainPaint(backStyle) ||
+        frontStyle.zIndex === 'auto' || backStyle.zIndex === 'auto' ||
+        !Number.isInteger(Number(frontStyle.zIndex)) || !Number.isInteger(Number(backStyle.zIndex)) ||
+        Number(frontStyle.zIndex) <= Number(backStyle.zIndex) ||
+        !opaqueInterior(front, frontStyle, paintColor(frontStyle.backgroundColor), area)) return false;
+    for (let node = layer.node; node && node !== behind; node = parentOf(node)) {
+      const style = win.getComputedStyle(node);
+      if (node.matches(topLayerSelector) || style.overlay === 'auto') return false;
+    }
+    return true;
   }
 
   function nativeFace(node, win) {
@@ -528,12 +556,14 @@ const lemmaPageMap = (() => {
 
   function aboveFlow(face, layers, win) {
     const doc = win.document;
-    if (face.parentNode !== doc.body || win.getComputedStyle(face).position !== 'fixed' ||
+    if (face.parentNode !== doc.body || !['fixed', 'sticky'].includes(win.getComputedStyle(face).position) ||
         !plainBackdropAncestors(face, win)) return false;
     // A viewport-fixed control paints after ordinary in-flow backgrounds,
     // including a replaced iframe. Positioned and isolated paint need a witness.
     return layers.every(layer => {
-      if (layer.unknown || layer.generated || layer.decoration || layer.node.getRootNode() !== doc) return false;
+      // Plain in-flow border decoration is still behind an opaque sticky foreground.
+      if (layer.unknown || layer.generated || layer.decoration && win.getComputedStyle(face).position !== 'sticky' ||
+          layer.node.getRootNode() !== doc) return false;
       for (let node = layer.node; node; node = parentOf(node)) {
         const style = win.getComputedStyle(node);
         if (style.position !== 'static' || style.zIndex !== 'auto' || style.isolation !== 'auto' ||
@@ -1061,7 +1091,8 @@ const lemmaPageMap = (() => {
       if (parent && parent === ancestor.parentElement && !parent.shadowRoot && pagePrivacy.shadowTree(parent)) return null;
       if (ancestor.nodeType !== Node.ELEMENT_NODE || fixed) continue;
       const style = win.getComputedStyle(ancestor);
-      fixed = style.position === 'fixed' && style.display !== 'contents';
+      // A stuck element uses viewport paint bounds while remaining in document flow.
+      fixed = ['fixed', 'sticky'].includes(style.position) && style.display !== 'contents';
     }
     const rootStyle = win.getComputedStyle(doc.documentElement);
     const bodyStyle = doc.body?.localName === 'body' ? win.getComputedStyle(doc.body) : null;
@@ -1978,12 +2009,19 @@ const lemmaPageMap = (() => {
   }
 
   function screenshotMask(crop, readSnapshot, companion) {
+    // Constant diagnostic categories never include page text, values, origins or geometry.
+    screenshotFailure = 'credentials';
     const credentials = credentialState('pixels');
-    if (!credentials || readSnapshot !== undefined && !matchesCredentialSnapshot(readSnapshot, credentials)) return null;
+    if (!credentials) return null;
+    screenshotFailure = 'snapshot';
+    if (readSnapshot !== undefined && !matchesCredentialSnapshot(readSnapshot, credentials)) return null;
+    screenshotFailure = 'secrets';
     const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
     if (!secrets) return null;
+    screenshotFailure = 'scan-limit';
     const { nodes, limited } = scan(document.documentElement, [], MAX_INSPECTED, true);
     if (limited) return null;
+    screenshotFailure = 'paint';
     const view = viewport();
     let clip;
     if (companion) {
@@ -2117,6 +2155,7 @@ const lemmaPageMap = (() => {
         if (companion) reasons.push(reason || null);
       }
     }
+    screenshotFailure = 'proved';
     return { view, rectangles, ...(companion && { reasons }), ...(clip && { clip }) };
   }
 
@@ -2600,7 +2639,7 @@ const lemmaPageMap = (() => {
     }
     return { snapshot: id, ref };
   }
-  return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, currentTarget,
+  return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
     frameRoute, frameBoxes, frameContentBox, registerPointTarget,
     viewport, viewportRect, hiddenAncestry, roleOf, liveNames,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,

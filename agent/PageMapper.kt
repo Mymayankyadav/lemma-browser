@@ -431,7 +431,7 @@ class PageMapper(
             val mask = plan?.let(ScreenshotMask::parse)
             val id = plan?.optString("id").orEmpty()
             if (mask == null || !id.matches(Regex("[0-9-]{7,43}")) || !current()) {
-                Log.w("B48", "capture-begin dropped: plan=${plan != null}, mask=${mask != null}, id=${id.matches(Regex("[0-9-]{7,43}"))}, current=${current()}")
+                Log.w("B48", "capture-begin dropped: plan=${plan != null}, mask=${mask != null}, id=${id.matches(Regex("[0-9-]{7,43}"))}, current=${current()}, reason=${before.optString("captureReason", "unreported")}")
                 return@thenCompose CompletableFuture.completedFuture(null)
             }
             paintedFrame(active, view, mask).thenCompose { bitmap ->
