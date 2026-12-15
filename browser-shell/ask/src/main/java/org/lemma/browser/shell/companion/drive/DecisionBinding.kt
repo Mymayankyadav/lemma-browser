@@ -13,10 +13,11 @@ object DecisionBinding {
     private val digestPattern = Regex("[0-9a-f]{64}")
 
     fun matches(request: DecisionRequest, snapshot: DriveTaskSnapshot, now: Instant): Boolean {
-        if (request.task != snapshot.task || request.revision <= 0 || !digestPattern.matches(request.digest) ||
-            request.tabVersion < 0 || request.endsAt <= now ||
+        if (request.task != snapshot.task || request.task.value.isBlank() || request.ref.value.isBlank() ||
+            request.revision <= 0 || !digestPattern.matches(request.digest) ||
+            request.tabRef.isBlank() || request.tabVersion <= 0 || request.site.isBlank() || request.endsAt <= now ||
             request.transient != (request.profile == TabProfileKind.PRIVATE) ||
-            request.sessionRef == null || request.sessionRef != snapshot.sessionRef) return false
+            request.sessionRef.isNullOrBlank() || request.sessionRef != snapshot.sessionRef) return false
         if (request.effect == DecisionEffect.READ_ACCESS && request.profile != TabProfileKind.PERSONAL) return false
         if (request.effect in setOf(DecisionEffect.EXPORT, DecisionEffect.READ_ACCESS) && request.tier != DecisionTier.SCREEN_LOCK) return false
         val tab = snapshot.liveTabs.singleOrNull { it.ref == request.tabRef } ?: return false
@@ -25,7 +26,7 @@ object DecisionBinding {
         if (request.file != null || request.fileVersion != null || request.fileRef != null) {
             val file = request.fileRef ?: return false
             val version = request.fileVersion ?: return false
-            if (request.file.isNullOrBlank() || version <= 0 || tab.fileVersions[file] != version) return false
+            if (file.isBlank() || request.file.isNullOrBlank() || version <= 0 || tab.fileVersions[file] != version) return false
         }
         return true
     }

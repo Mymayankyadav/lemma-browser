@@ -12,6 +12,8 @@ internal class DriveTaskState {
     private var session: String? = null
     private var livePrivate = emptySet<String>()
     private val closedPrivate = mutableSetOf<String>()
+    // A sequence number is enough to prevent replay without retaining any card or receipt.
+    private val retiredDecisions = mutableSetOf<Long>()
     var events: List<DriveTaskEvent> = emptyList()
         private set
 
@@ -25,9 +27,40 @@ internal class DriveTaskState {
             .filter { it.profile == TabProfileKind.PRIVATE }.map { it.ref }.toSet()
         closedPrivate.addAll(livePrivate - privateTabs)
         livePrivate = privateTabs
-        events = snapshot.events.groupBy { it.scope.sequence }.values.mapNotNull { it.singleOrNull() }
-            .filter { accepts(it, snapshot, now) }.sortedBy { it.scope.sequence }
+        events = visibleEvents(snapshot, now)
+        events.filterIsInstance<DriveTaskEvent.Decision>().forEach { retireIfSuperseded(it, snapshot) }
         return events
+    }
+
+    private fun visibleEvents(snapshot: DriveTaskSnapshot, now: Instant) =
+        snapshot.events.groupBy { it.scope.sequence }.values.mapNotNull { it.singleOrNull() }
+            .filter { accepts(it, snapshot, now) }.sortedBy { it.scope.sequence }
+
+    private fun retireIfSuperseded(event: DriveTaskEvent.Decision, snapshot: DriveTaskSnapshot) {
+        val request = event.request
+        if (request.state != DecisionState.WAITING || !DecisionBinding.current(request, snapshot) ||
+            snapshot.events.any { it is DriveTaskEvent.Receipt && it.scope.task == request.task &&
+                it.ref == request.ref && it.revision == request.revision }) {
+            retiredDecisions.add(event.scope.sequence)
+        }
+    }
+
+    /** Recheck the unfiltered host snapshot before removing expired or closed-tab events.
+     * A hidden replacement or receipt must never restore the preceding Allow button.
+     */
+    fun decisionSnapshot(event: DriveTaskEvent.Decision, snapshot: DriveTaskSnapshot, now: Instant): DriveTaskSnapshot? {
+        if (task != snapshot.task || session != snapshot.sessionRef) return null
+        val visible = snapshot.copy(events = visibleEvents(snapshot, now))
+        if (event !in visible.events) return null
+        retireIfSuperseded(event, snapshot)
+        val request = event.request
+        if (request.state == DecisionState.WAITING && event.scope.sequence in retiredDecisions &&
+            DecisionBinding.current(request, visible)) {
+            val receipt = visible.events.filterIsInstance<DriveTaskEvent.Receipt>()
+                .singleOrNull { it.ref == request.ref && it.revision == request.revision }
+            if (receipt == null || !DecisionBinding.receiptMatches(request, receipt)) return null
+        }
+        return visible
     }
 
     fun accepts(event: DriveTaskEvent, snapshot: DriveTaskSnapshot, now: Instant): Boolean {
@@ -57,6 +90,7 @@ internal class DriveTaskState {
         session = null
         livePrivate = emptySet()
         closedPrivate.clear()
+        retiredDecisions.clear()
         events = emptyList()
     }
 }

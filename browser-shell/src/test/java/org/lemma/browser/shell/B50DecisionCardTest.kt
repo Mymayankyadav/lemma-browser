@@ -38,6 +38,46 @@ class B50DecisionCardTest {
         assertFalse(gate.claim(request, snapshot, now))
     }
 
+    @Test fun emptyBindingsCannotAuthorizeEvenWhenTheLiveValuesMatch() {
+        assertFalse(DecisionBinding.matches(request.copy(ref = DecisionRef(" ")), snapshot, now))
+        assertFalse(DecisionBinding.matches(request.copy(sessionRef = ""), snapshot.copy(sessionRef = ""), now))
+        assertFalse(DecisionBinding.matches(request.copy(tabVersion = 0), snapshot.copy(liveTabs = listOf(tab.copy(version = 0))), now))
+        assertFalse(DecisionBinding.matches(request.copy(site = " "), snapshot.copy(liveTabs = listOf(tab.copy(site = " "))), now))
+        assertFalse(DecisionBinding.matches(request.copy(fileRef = ""), snapshot.copy(
+            liveTabs = listOf(tab.copy(fileVersions = mapOf("" to 2)))), now))
+    }
+
+    @Test fun hiddenReplacementsAndReceiptsNeverRestoreOldControls() {
+        val replacement = event.copy(scope = scope.copy(sequence = 3, expiresAt = now),
+            request = request.copy(revision = 2, digest = "b".repeat(64)))
+        val expiredReceipt = receipt.copy(scope = receipt.scope.copy(expiresAt = now))
+        for (hidden in listOf(replacement, expiredReceipt)) {
+            val state = DriveTaskState()
+            state.update(snapshot, now)
+            assertNotNull(state.decisionSnapshot(event, snapshot, now))
+            val live = snapshot.copy(events = listOf(event, hidden))
+            // Check immediately at press, before the host's next render.
+            assertNull(state.decisionSnapshot(event, live, now))
+            assertEquals(listOf(event), state.update(live, now))
+            state.discardEvents()
+            state.update(snapshot, now)
+            assertFalse(DecisionPresses().claim(request, state.decisionSnapshot(event, snapshot, now), now))
+        }
+    }
+
+    @Test fun visibleReplacementsAndConfirmedReceiptsKeepTheirPresentation() {
+        val state = DriveTaskState()
+        val newer = event.copy(scope = scope.copy(sequence = 3), request = request.copy(revision = 2))
+        val replaced = snapshot.copy(events = listOf(event, newer))
+        state.update(replaced, now)
+        val visible = state.decisionSnapshot(event, replaced, now)
+        assertEquals(DecisionPresentation.REPLACED, DecisionBinding.presentation(request, visible, null, false, now))
+        val confirmed = snapshot.copy(events = listOf(event, receipt))
+        state.update(confirmed, now)
+        assertNotNull(state.decisionSnapshot(event, confirmed, now))
+        assertNull(state.decisionSnapshot(event, confirmed.copy(liveTabs = emptyList()), now))
+    }
+
     @Test fun onlyMatchingSiteReceiptConfirms() {
         fun state(receipt: DriveTaskEvent.Receipt?, pressed: Boolean = false) =
             DecisionBinding.presentation(request, snapshot, receipt, pressed, now)

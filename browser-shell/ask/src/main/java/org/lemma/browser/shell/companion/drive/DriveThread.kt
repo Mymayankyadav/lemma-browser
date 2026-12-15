@@ -9,6 +9,7 @@ import android.text.TextWatcher
 import android.widget.EditText
 import android.widget.LinearLayout
 import org.lemma.browser.shell.companion.validQuestion
+import org.lemma.browser.shell.profiles.TabProfileKind
 import java.time.Instant
 
 /** A task thread is independent of ordinary Ask. All routing uses host participant IDs. */
@@ -20,6 +21,7 @@ internal class DriveThread(
 ) {
     private val state = DriveTaskState()
     private var task: DriveTaskRef? = null
+    private var session: String? = null
     private var previousEvents: List<DriveTaskEvent> = emptyList()
     private var previousParticipants: List<DriveParticipant> = emptyList()
     private var previousBindings: List<DriveLiveTab> = emptyList()
@@ -56,7 +58,8 @@ internal class DriveThread(
     }
 
     private fun current(): DriveTaskSnapshot? =
-        if (!available()) null else runCatching { binding.snapshot() }.getOrNull()?.takeIf { it.task == task }
+        if (!available()) null else runCatching { binding.snapshot() }.getOrNull()
+            ?.takeIf { it.task == task && it.sessionRef == session }
 
     private fun currentEvent(event: DriveTaskEvent): Boolean {
         val live = current() ?: return false
@@ -174,7 +177,14 @@ internal class DriveThread(
         if (task != snapshot.task) {
             clear()
             task = snapshot.task
+        } else if (session != snapshot.sessionRef || previousBindings.any { old ->
+                old.profile == TabProfileKind.PRIVATE &&
+                    snapshot.liveTabs.singleOrNull { it.ref == old.ref }?.profile != TabProfileKind.PRIVATE
+            }) {
+            // A draft or open sheet can still contain text from a retired Private tab.
+            clear(retire = false)
         }
+        session = snapshot.sessionRef
         val visible = state.update(snapshot, now)
         val participants = RolePicker.eligible(snapshot.participants, now)
         if (visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings) {
@@ -189,7 +199,7 @@ internal class DriveThread(
                     }
                     is DriveTaskEvent.Report -> cards.addView(ResearchReportCard.view(context, event.report))
                     is DriveTaskEvent.Question -> {
-                        val author = snapshot.participants.singleOrNull { it.ref == event.from }
+                        val author = RolePicker.questionAuthor(event.from, snapshot.participants, now)
                         if (author != null) cards.addView(QuestionCard.view(context, event, author.name, Instant::now,
                             available = { event.ref !in answered && currentEvent(event) && author in currentParticipants() },
                             answer = { value ->
@@ -214,11 +224,8 @@ internal class DriveThread(
                         val receipt = visible.filterIsInstance<DriveTaskEvent.Receipt>()
                             .filter { it.ref == request.ref && it.revision == request.revision }.singleOrNull()
                         cards.addView(DecisionCard.view(context, request, binding.operations,
-                            snapshot = {
-                                if (currentEvent(event)) current()?.let { live ->
-                                    live.copy(events = live.events.filter { state.accepts(it, live, Instant.now()) })
-                                } else null
-                            }, presses = decisionPresses, receipt = receipt,
+                            snapshot = { current()?.let { state.decisionSnapshot(event, it, Instant.now()) } },
+                            presses = decisionPresses, receipt = receipt,
                             reviewVersion = {
                                 val live = current()
                                 if (live != null && currentEvent(event)) {
@@ -245,7 +252,11 @@ internal class DriveThread(
     }
 
     fun clear(retire: Boolean = true) {
-        if (retire) { task = null; state.clear() } else state.discardEvents()
+        if (retire) {
+            task = null
+            session = null
+            state.clear()
+        } else state.discardEvents()
         previousEvents = emptyList()
         previousParticipants = emptyList()
         previousBindings = emptyList()
