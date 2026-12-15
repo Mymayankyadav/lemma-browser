@@ -130,6 +130,9 @@ class StepRunner(
         }
     }
 
+    /** Trusted host signal for a paused mode-switch sheet. Never grants or releases a request. */
+    fun hasPendingWork(): Boolean = active != null || uncheckedWrite != null || state.approval != null
+
     fun tabs(): List<DriveTab> = browser.tabs().map { it.copy(title = "") }
 
     internal fun readTabs(

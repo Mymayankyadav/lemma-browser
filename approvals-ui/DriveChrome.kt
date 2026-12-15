@@ -178,10 +178,15 @@ class DriveChrome(
         val tab = host.tabs().firstOrNull { it.id == ref } ?: return
         val from = tab.identity?.binding?.profile ?: return
         val target = if (from == DriveTabProfile.PRIVATE) DriveTabProfile.PERSONAL else DriveTabProfile.PRIVATE
-        if (sheet != null) return
+        if (sheet != null) {
+            // Overlay the existing upload approval without resolving it. Stay must restore it.
+            if (state.approval == null || passkey != null) return
+            clearSheet()
+        }
         personalSheetShowing = true
         modal(PersonalDriveNotice.switchSheet(context, from, host.pendingRequest(), {
             clearSheet() // Stay keeps the pending native request and its grant untouched.
+            render()
         }, {
             takeOver() // Only Switch cancels in-flight work and invalidates B50's binding.
             if (host.switchMode(ref, target)) {
