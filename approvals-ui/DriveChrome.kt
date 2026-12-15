@@ -120,6 +120,65 @@ class DriveChrome(
     private var pillWatch: WatchSessionPresentation? = null
     private var pillPalette: LemmaColors? = null
     private var sessionActionsVisible = false
+    private enum class DriveDetailRoute { TASKS, STOPPED }
+    private var detailRoute: DriveDetailRoute? = null
+    private var mountedDetail: View? = null
+    private var beginTask: (() -> Unit)? = null
+    private var openTask: (() -> Unit)? = null
+
+    /** Host-owned task actions. The presentation cannot create or approve Drive tasks. */
+    fun setDriveTasksActions(startTask: (() -> Unit)?, openCurrentTask: (() -> Unit)?) {
+        beginTask = startTask
+        openTask = openCurrentTask
+        if (detailRoute == DriveDetailRoute.TASKS) renderDriveDetail()
+    }
+
+    fun canOpenV12DriveTasks(): Boolean = usesV12DrivePresentation
+
+    /** Menu destination: navigate through the live session instead of constructing a detached view. */
+    fun openV12DriveTasks(): Boolean {
+        if (!canOpenV12DriveTasks()) return false
+        detailRoute = DriveDetailRoute.TASKS
+        renderDriveDetail()
+        return true
+    }
+
+    fun dismissV12DriveDetail(): Boolean {
+        if (detailRoute == null) return false
+        detailRoute = null
+        mountedDetail?.let(page::removeView)
+        mountedDetail = null
+        return true
+    }
+
+    private fun renderDriveDetail() {
+        if (!usesV12DrivePresentation) {
+            dismissV12DriveDetail()
+            return
+        }
+        val content = when (detailRoute) {
+            DriveDetailRoute.TASKS -> v12DriveTasksPage(beginTask, openTask)
+            DriveDetailRoute.STOPPED -> v12StoppedDrivePage(
+                viewTasks = { openV12DriveTasks() },
+                returnToPage = { dismissV12DriveDetail() },
+            )
+            null -> null
+        }
+        mountedDetail?.let(page::removeView)
+        mountedDetail = null
+        if (content == null) {
+            detailRoute = null
+            return
+        }
+        val wrapper = FrameLayout(context).apply {
+            id = R.id.b47c_detail_route
+            addView(content, LayoutParams(MATCH, MATCH))
+            addView(button("‹", "Back to page") { dismissV12DriveDetail() },
+                LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END))
+        }
+        page.addView(wrapper, LayoutParams(MATCH, MATCH))
+        mountedDetail = wrapper
+    }
     private var rev = 0L
     private var bandDetail: TextView? = null
     private var v8Band: V8DriveBand? = null
@@ -374,6 +433,9 @@ class DriveChrome(
     ) {
         require(approval == null || state.mode == DriveMode.WAITING_FOR_YOU && state.approval == null)
         val retired = passkey?.takeIf { it !== approval }
+        val stoppedNow = this.state.mode != DriveMode.STOPPED && state.mode == DriveMode.STOPPED &&
+            task.isNotBlank() && surfaceOptions.v12
+        if (state.mode != DriveMode.STOPPED && detailRoute == DriveDetailRoute.STOPPED) dismissV12DriveDetail()
         this.state = state
         this.passkey = approval
         if (payment == null || payment.site != paymentPrompt?.site) {
@@ -387,11 +449,13 @@ class DriveChrome(
         this.sessionEnd = expiresAt
         if (state.mode != DriveMode.STOPPED && expiresAt > 0) setup = null
         retired?.cancel()
+        if (stoppedNow) detailRoute = DriveDetailRoute.STOPPED
         render()
     }
 
     fun showSetup(request: DriveSetupRequest, start: (DriveSetupSelection) -> Boolean) {
         if (sessionEnd > 0 && state.mode != DriveMode.STOPPED) return
+        dismissV12DriveDetail()
         orderReceipt = null
         setup = Setup(request, start)
         render()
@@ -416,7 +480,7 @@ class DriveChrome(
             clearSheet()
             return true
         }
-        if (setup == null) return false
+        if (setup == null) return dismissV12DriveDetail()
         if (setup?.panel?.dismissKeyboard() == true) return true
         setup = null
         render()
@@ -477,6 +541,7 @@ class DriveChrome(
         activityObservation = null
         clearSessionPill()
         clearSheet()
+        dismissV12DriveDetail()
         rev++
         super.onDetachedFromWindow()
         retired?.cancel()
@@ -576,6 +641,7 @@ class DriveChrome(
             }
         }
         if ((visible || passkey != null || sessionPill != null) && ticker == null) tick(version)
+        renderDriveDetail()
     }
 
     /** Only the running indicator is replaced. Paused, review and payment controls stay as before. */

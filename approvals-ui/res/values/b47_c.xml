@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item type="id" name="b47c_session_pill" />
+    <item type="id" name="b47c_detail_route" />
     <item type="id" name="b47c_session_sheet" />
     <string name="b47c_pill_label">✦ %1$s</string>
     <string name="b47c_minutes">%1$d min</string>
