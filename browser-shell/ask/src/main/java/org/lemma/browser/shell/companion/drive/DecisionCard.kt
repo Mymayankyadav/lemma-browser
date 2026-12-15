@@ -50,7 +50,7 @@ object DecisionCard {
         }
         val countdown = line("Ends · ${timeLeft(now(), request.endsAt)}")
         val stateLine = line("")
-        val actions = LinearLayout(context).apply { orientation = VERTICAL; isSaveFromParentEnabled = false }
+        val actions = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; isSaveFromParentEnabled = false }
         addView(actions)
         val main = Handler(Looper.getMainLooper())
 

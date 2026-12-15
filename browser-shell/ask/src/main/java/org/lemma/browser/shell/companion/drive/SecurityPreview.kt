@@ -22,7 +22,7 @@ object SecurityPreview {
             line("No names, files or screenshots included.")
             line("Ends · ${timeLeft(now(), preview.endsAt)}")
             if (preview.waiting && now() < preview.endsAt && current()) {
-                val actions = LinearLayout(context).apply { orientation = VERTICAL }
+                val actions = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
                 addView(actions)
                 var submitted = false
                 fun run(action: () -> Unit) {

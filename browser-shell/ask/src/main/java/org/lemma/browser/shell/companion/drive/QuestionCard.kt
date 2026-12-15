@@ -21,7 +21,7 @@ object QuestionCard {
         val countdown = line(timeLeft(now(), question.endsAt))
         if (question.clarification) line("No reply leaves this field open.")
         val selected = line("")
-        val actions = LinearLayout(context).apply { orientation = VERTICAL; isSaveFromParentEnabled = false }
+        val actions = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; isSaveFromParentEnabled = false }
         addView(actions)
         var answered = false
         fun waiting() = !answered && question.state == QuestionState.WAITING && now() < question.endsAt && available()
