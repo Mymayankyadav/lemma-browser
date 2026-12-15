@@ -322,7 +322,10 @@ class PrivateTabsActivity : Activity() {
             }
             else -> view.openTabSwitcher()
         }
-        if (!closed) PrivateTabsNotification.show(this)
+        if (!closed) {
+            if (view.hasPrivateRoots) PrivateTabsNotification.show(this)
+            else PrivateTabsNotification.remove(this)
+        }
     }
 
     internal fun canOpenPersonal(): Boolean = personalHost?.let { PersonalHandoff.isHost(this, it) } == true
