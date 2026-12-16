@@ -427,7 +427,8 @@ test('Part E Done 1–2: a live parent report is composed only with its authenti
   const pending = read();
   const requested = new Promise(resolve => { leaf.onPost = resolve; });
   outerReply();
-  const request = await requested;
+  const request = await Promise.race([requested, pending.then(() => null)]);
+  assert.ok(request, 'the map must request the child before completing');
   assert.equal(otherTab.posted.length, 0);
   leaf.deliver({ request: request.request, documentId: 'leaf-doc', ok: true,
     data: { id: 'leaf:1', elements: [{ ref: 'e1', role: 'button', name: 'Apply' }] } });
@@ -439,7 +440,8 @@ test('Part E Done 1–2: a live parent report is composed only with its authenti
   const stale = read();
   const requestedAgain = new Promise(resolve => { leaf.onPost = resolve; });
   outerReply();
-  const nextRequest = await requestedAgain;
+  const nextRequest = await Promise.race([requestedAgain, stale.then(() => null)]);
+  assert.ok(nextRequest, 'the new map must request its own child report');
   port('lemma-frame', 1, 7, 'https://replacement.example/');
   leaf.deliver({ request: nextRequest.request, documentId: 'leaf-doc', ok: true, data: { id: 'leaf:2' } });
   assert.equal((await stale).frames[0].reply, null);
