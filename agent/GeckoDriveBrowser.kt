@@ -748,7 +748,7 @@ class GeckoDriveBrowser(
         stagedRequest = null
         val initial = tabs[activeId] ?: return done(null)
         val initialEpoch = seatEpoch
-        if (requiresTabBinding && step is DriveStep.OpenTab && !validOpen(step)) return refused("stale_tab")
+        if (step is DriveStep.OpenTab) openRefusal(step)?.let { return refused(it) }
         if (!canExpose(initial)) return done(null)
         val source = when (step) {
             is DriveStep.CloseTab -> tabs[step.tabId]
@@ -788,8 +788,12 @@ class GeckoDriveBrowser(
         if (target == null) {
             val origins = JSONObject().put("destination", destination?.driveOrigin())
             return source.mapper.input("origins", origins).handle { reply, _ ->
-                if (source.navigation != revision || source.uri != page || initial.id != activeId ||
-                    (requiresTabBinding && seatEpoch != initialEpoch)) return@handle null
+                if (initial.id != activeId || requiresTabBinding && seatEpoch != initialEpoch) return@handle null
+                if (step is DriveStep.OpenTab) openRefusal(step)?.let {
+                    refusal = it
+                    return@handle null
+                }
+                if (source.navigation != revision || source.uri != page) return@handle null
                 val proof = reply?.optJSONObject("data")
                 val context = StepContext(step, tabId, page, destination,
                     displaySourceOrigin = page.screenedDriveOrigin(proof?.optBoolean("source") == true),
@@ -1196,7 +1200,13 @@ class GeckoDriveBrowser(
             tabs[tab.id] === tab && tab.navigation == prepared.revision && tab.uri == context.page &&
             (!requiresTabBinding || prepared.boundaryEpoch == seatEpoch &&
                 prepared.tabVersion == taskTabs?.identity(tab.id)?.binding?.tabVersion)
-        if (!beforeDispatch()) return done(false)
+        if (!beforeDispatch()) {
+            // A nonselected opener may have changed independently of the command tab.
+            if (context.step is DriveStep.OpenTab && activeId == prepared.originalActive && prepared.boundaryEpoch == seatEpoch) {
+                refusal = openRefusal(context.step)
+            }
+            return done(false)
+        }
         val destination = context.destination
         // B48 Part C: the page's state before this input, so settling can say what the step changed.
         prepared.baseline = tab.mapper.settle("start")
@@ -1212,7 +1222,10 @@ class GeckoDriveBrowser(
             DriveStep.Reload -> load(tab, stillAuthorized, start = tab.session::reload)
             is DriveStep.OpenTab -> {
                 if (tabs.size >= StepRunner.MAX_TABS || context.tabId != "t${tabSequence + 1}") return done(false)
-                if (requiresTabBinding && !validOpen(action)) return done(false)
+                openRefusal(action)?.let {
+                    refusal = it
+                    return done(false)
+                }
                 val parent = if (requiresTabBinding) action.openerRef?.let(tabs::get) else null
                 val newTab = createTab(context.tabId, true, parent, nativePopup = false, intentional = true)
                 val pending = Opening(newTab, tab)
@@ -1815,13 +1828,10 @@ class GeckoDriveBrowser(
         return result
     }
 
-    private fun validOpen(step: DriveStep.OpenTab): Boolean {
-        val registry = taskTabs ?: return false
-        return if (step.sourceKind == org.lemma.browser.agent.tabs.DriveOpenSource.STANDALONE) {
-            step.openerRef == null && step.openerVersion == null
-        } else registry.identity(step.openerRef ?: return false)?.binding?.let {
-            it.tabVersion == step.openerVersion && it.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE
-        } == true
+    private fun openRefusal(step: DriveStep.OpenTab): String? {
+        val registry = taskTabs ?: return null
+        return registry.openRefusal(step.sourceKind, step.openerRef, step.openerVersion)
+            ?: if (step.openerRef != null && tabs[step.openerRef] == null) "missing_opener" else null
     }
 
     private fun createTab(id: String, chat: Boolean, opener: Tab? = null, nativePopup: Boolean = opener != null,

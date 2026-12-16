@@ -24,6 +24,11 @@ internal class DriveTabs(private val newContext: () -> String = { "lemma-drive-$
     fun identity(ref: String): DriveTabIdentity? = live[ref]
     fun contexts(): Set<String> = physical.values.toSet()
     fun binding(): DriveTabBinding? = selected?.let(live::get)?.binding
+    /** Check a proposed open without allocating a context or registering a session. */
+    fun openRefusal(source: DriveOpenSource, opener: String?, version: Long?): String? =
+        (DriveTabRules.resolve(source, opener, version, live.values, freshContext = "")
+            as? DriveTabRules.Resolution.Reject)?.code
+
     fun open(ref: String, source: DriveOpenSource, opener: String?, version: Long?): DriveTabIdentity? {
         if (ref in live || ref in physical) return null
         val fresh = if (source == DriveOpenSource.STANDALONE) newContext() else ""

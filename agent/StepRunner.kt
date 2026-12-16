@@ -864,6 +864,7 @@ class StepRunner(
             browser.perform(prepared, authorized).deliver effect@{ applied, failure ->
                 if (active !== batch || batch.prepared !== prepared) return@effect
                 val succeeded = applied == true && failure == null
+                if (!succeeded) batch.code = browser.takeRefusal()
                 val refusal = (failure as? CompletionException)?.cause ?: failure
                 if (request == null) completeGuarded(batch, prepared, lease, succeeded, approved, remember,
                     prepared.context.step is DriveStep.Type && refusal is SensitiveEditorRefusal)
