@@ -21,15 +21,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # B50 crashed natively at test 65 and then at 108 with all fixes. Same head without the fixes, and again with them,
-          # to read the backtrace and see whether the crash is B50's own.
-          - label: B50-no-fixes
-            sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
+          # The single failures in the full runs with all fixes, each class alone with and without the fixes.
+          - label: B52-adoption-no-fixes
+            sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
+            classes: org.lemma.browser.sample.B52PersonalDriveFixture
             marks: ''
-          - label: B50-all-fixes-crash-2
-            sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
+          - label: B52-adoption-all-fixes
+            sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
             pick: 'c8e62fc 8847e81'
             patches: b50-b52
+            classes: org.lemma.browser.sample.B52PersonalDriveFixture
+            marks: ''
+          - label: B49-thumbnail-no-fixes
+            sha: cd8498e02211f75d989b46027b7456a5e22224b8
+            classes: org.lemma.browser.sample.B47TabsFixtureTest
+            marks: ''
+          - label: B49-thumbnail-all-fixes
+            sha: cd8498e02211f75d989b46027b7456a5e22224b8
+            pick: 'c8e62fc 8847e81 c9da977 67375580'
+            classes: org.lemma.browser.sample.B47TabsFixtureTest
             marks: ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -180,6 +190,8 @@ jobs:
           grep -aE 'Fatal signal| F DEBUG| E AndroidRuntime|E CrashReporter|Crash of app|FATAL EXCEPTION|SIGSEGV|SIGABRT|Abort message|backtrace:|#[0-9]+ pc ' "$f" | cut -c1-260 | head -150 || true
           echo '--- ART GC lines of the app (every 20th)'
           grep -aE 'GC freed' "$f" | awk 'NR % 15 == 1' | cut -c1-260 | head -400 || true
+          echo '--- test failures'
+          grep -aE 'TestRunner: (failed|-----|.*Error|.*Exception|\s+at org.lemma)' "$f" | cut -c1-300 | head -200 || true
           echo '--- test boundaries'
           grep -aE 'TestRunner|B47-device|FixtureDeadline|timed out after' "$f" | cut -c1-220 | head -600 || true
           echo '--- StrictMode / leaked closables / unclosed'
