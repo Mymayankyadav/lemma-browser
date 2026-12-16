@@ -465,6 +465,8 @@ def registerB40ScreenshotFixture = {
                     'org.lemma.browser.sample.SecureFillDeviceTest',
                     'org.lemma.browser.sample.B40SurfaceScreenshotTest',
                 ]): 'The default device run is missing a required fixture class'
+                assert actual.split(',').toList().count('org.lemma.browser.sample.BB107PortTest') == 1:
+                    'The default device run must include BB107PortTest exactly once'
             }
         }
     }
