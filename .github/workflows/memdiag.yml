@@ -22,8 +22,8 @@ jobs:
       matrix:
         include:
           # main with the fix: dump at 40 tests, then stop, to find what still keeps Activities alive.
-          - label: probe-main-with-fix
-            sha: 8847e81ae1e089436d3a693991bea8ca80aa992e
+          - label: probe-main-with-fix-2
+            sha: c9da9772c8e36cfb49614cc8ee8ad1ca112ae282
             marks: '40'
             stop: 'yes'
     steps:
