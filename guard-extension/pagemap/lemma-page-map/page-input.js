@@ -1389,5 +1389,9 @@ const lemmaPageInput = (() => {
 
   const focusedFrameNode = () => findFocused().frameNode ?? null;
 
-  return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor, pointFrame, focusedFrameNode };
+  // The secure-fill build adds its own descriptor to the ordinary input bindings.
+  function inputBindings() {
+    return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor };
+  }
+  return { ...inputBindings(), pointFrame, focusedFrameNode };
 })();
