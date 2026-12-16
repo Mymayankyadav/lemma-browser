@@ -7,6 +7,9 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.database.sqlite.SQLiteDatabase;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import java.io.File;
 import java.nio.file.Files;
 import java.util.Comparator;
@@ -21,8 +24,10 @@ import org.lemma.browser.shell.PersonalTabStore;
 import org.lemma.browser.shell.TabGroupColour;
 import org.lemma.browser.shell.TabSnapshot;
 import org.lemma.browser.shell.profiles.PersonalProfileRecords;
+import org.lemma.browser.shell.profiles.PendingAdmission;
 import org.lemma.browser.shell.profiles.SwitchAdmission;
 import org.lemma.browser.shell.profiles.SwitchReply;
+import org.lemma.browser.shell.profiles.SwitchSource;
 import org.lemma.browser.shell.profiles.TabProfile;
 import org.lemma.browser.shell.profiles.TabProfileKind;
 
@@ -139,6 +144,85 @@ final class B49SwitchRecoveryFixture {
 
     private static PersonalTabStore open(Context context) {
         return PersonalRoomTabStoreKt.personal(PersonalTabStore.Companion, context, START);
+    }
+
+    /** Pause at a positive vote. Use the real Personal Activity, Room and process owner
+     * with a controlled in-memory destination so recreation precedes the final request. */
+    static final class Recreation {
+        private final ManualTabs target = new ManualTabs(null, false, (before, after) -> Unit.INSTANCE,
+                () -> UUID.randomUUID().toString(), () -> 0L, null);
+        private final TabSnapshot reserved = target.reserveSwitchHome(null);
+        private final PendingAdmission owner;
+        private final String original;
+        private final TabProfile identity;
+        private boolean staleDelivery;
+
+        private static ManualTabs model(ManualTabView tray) throws Exception {
+            var field = tray.getClass().getDeclaredField("tabs");
+            field.setAccessible(true);
+            return (ManualTabs) field.get(tray);
+        }
+
+        private static java.util.Map<?, ?> profiles(ManualTabView tray) throws Exception {
+            var field = tray.getClass().getDeclaredField("tabProfiles");
+            field.setAccessible(true);
+            return (java.util.Map<?, ?>) field.get(tray);
+        }
+
+        Recreation(ManualTabView old) throws Exception {
+            ManualTabs source = model(old);
+            original = source.getSnapshot().getSelected();
+            identity = (TabProfile) profiles(old).get(original);
+            assertNotNull(identity);
+            assertNotNull(reserved);
+            var sender = new SwitchSource(SystemClock.elapsedRealtime() + 120_000L, admission -> {
+                if (admission == null || !source.holdForSwitch(original, admission, identity)) return null;
+                return published -> {
+                    staleDelivery = true;
+                    return Unit.INSTANCE;
+                };
+            });
+            var vote = sender.decide(true, SystemClock.elapsedRealtime());
+            assertNotNull(vote);
+            Handler ui = new Handler(Looper.getMainLooper());
+            owner = new PendingAdmission(sender.getAdmission(), vote, SystemClock::elapsedRealtime,
+                    task -> { ui.post(task); return Unit.INSTANCE; },
+                    task -> { ui.removeCallbacks(task); return Unit.INSTANCE; });
+            assertTrue(owner.start(ui::postDelayed));
+        }
+
+        void decide(ManualTabView current, boolean publish) throws Exception {
+            var held = model(current).getSnapshot();
+            assertEquals(owner.getAdmission().getId(), held.getSwitchRecovery().getAdmissionId());
+            assertFalse(held.getTabs().stream().anyMatch(tab -> original.equals(tab.getId())));
+            assertFalse(profiles(current).containsValue(identity));
+            assertTrue(target.getSwitchPending());
+            assertEquals(publish, target.commitSwitchHome(reserved, () -> owner.take(publish), () -> true));
+        }
+
+        void checkResult(ManualTabView current, boolean published) throws Exception {
+            assertFalse(staleDelivery);
+            assertNull(PendingAdmission.Companion.find(owner.getAdmission().getId()));
+            assertFalse(target.getSwitchPending());
+            assertEquals(published, target.getSnapshot() == reserved);
+            var model = model(current);
+            assertFalse(model.getSwitchPending());
+            assertNull(model.getSnapshot().getSwitchRecovery());
+            long sourceCopies = profiles(current).values().stream()
+                    .filter(value -> ((TabProfile) value).getRef().equals(identity.getRef())).count();
+            assertEquals(1L, sourceCopies + (target.getSnapshot() == reserved ? 1 : 0));
+            if (!published) {
+                assertEquals(original, model.getSnapshot().getSelected());
+                assertEquals(identity, profiles(current).get(original));
+            }
+            try (PersonalTabStore observer = open(current.getContext())) {
+                var disk = observer.readSnapshot();
+                assertNull(disk.getSwitchRecovery());
+                assertEquals(!published, disk.getTabs().stream().anyMatch(tab -> original.equals(tab.getId())));
+            }
+        }
+
+        void cancel() { owner.take(false); }
     }
 
     /** Exercise the actual fallback tray's pruning boundary after a failed store load. */

@@ -12,7 +12,7 @@ import org.lemma.browser.shell.profiles.SwitchAttempt
 import org.lemma.browser.shell.profiles.SwitchAdmission
 import org.lemma.browser.shell.profiles.SwitchDestination
 import org.lemma.browser.shell.profiles.SwitchReply
-import org.lemma.browser.shell.profiles.SwitchSettlement
+import org.lemma.browser.shell.profiles.RequestCommit
 import org.lemma.browser.shell.profiles.SwitchSource
 import org.lemma.browser.shell.profiles.SwitchVote
 import org.lemma.browser.shell.profiles.TabProfile
@@ -88,8 +88,8 @@ class B49SwitchAdmissionTest {
         fun reserve() = receiver.admit stage@{
             val reservation = target.reserveSwitchHome(null) ?: return@stage null
             if (delayStorage) now = deadline
-            return@stage { accepted ->
-                val publish = target.settleSwitchHome(reservation, accepted && destinationPresent) {
+            return@stage { commit ->
+                val publish = target.commitSwitchHome(reservation, commit.takeIf { destinationPresent }) {
                     if (delayPublication) now = deadline
                     if (sourceDiesDuringPublication) sourcePresent = false
                     !refusePublication && receiver.isCurrent()
@@ -104,7 +104,9 @@ class B49SwitchAdmissionTest {
             }
         }
 
-        fun decide(): SwitchSettlement? = sender.decide(vote != null, now)
+        fun decide(): RequestCommit? = sender.decide(vote != null, now)?.let { settle ->
+            { ready -> settle(ready); ready }
+        }
 
         fun checkState(switched: Boolean) {
             assertFalse(source.switchPending)
@@ -220,6 +222,7 @@ class B49SwitchAdmissionTest {
         vote!! { published ->
             val accepted = checkNotNull(receipt.take())
             pending = { accepted(published) }
+            published
         }
         assertEquals(1, publications)
         assertEquals(0, settlements)

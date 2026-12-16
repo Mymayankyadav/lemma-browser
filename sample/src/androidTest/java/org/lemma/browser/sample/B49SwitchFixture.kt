@@ -29,6 +29,42 @@ import org.lemma.browser.shell.R
 /** The real mode button, native confirmation and two-process replacement. */
 @Suppress("DEPRECATION")
 class B49SwitchFixture : GuardedBrowserFixtureTest() {
+    fun testPersonalRecreationAfterVoteThenPublication() = recreateAfterVote(publish = true)
+
+    fun testPersonalRecreationAfterVoteThenRejection() = recreateAfterVote(publish = false)
+
+    private fun recreateAfterVote(publish: Boolean) {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { initial, _, _ ->
+            val task = onMain(test) { initial.taskId }
+            val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+            var pending: B49SwitchRecoveryFixture.Recreation? = null
+            try {
+                val vote = onMain(test) { B49SwitchRecoveryFixture.Recreation(initial.tray) }
+                pending = vote
+                onMain(test) { initial.recreate() }
+                await("Personal host recreated in the original task") {
+                    onMain(test) {
+                        val current = monitor.lastActivity as? MainActivity
+                        if (!initial.isDestroyed || current == null || current === initial ||
+                            current.taskId != task || current.isDestroyed || current.isFinishing) false else {
+                            setActivity(current)
+                            current.hasWindowFocus()
+                        }
+                    }
+                }
+                val current = getActivity()
+                onMain(test) { vote.decide(current.tray, publish) }
+                test.waitForIdleSync()
+                onMain(test) { vote.checkResult(current.tray, publish) }
+            } finally {
+                test.removeMonitor(monitor)
+                pending?.cancel()
+                test.waitForIdleSync()
+            }
+        }
+    }
+
     fun testNarrowTargetsFilledFormStayAndBlankReplacement() {
         val test = instrumentation
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { initial, _, snapshot ->

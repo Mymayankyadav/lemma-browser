@@ -55,6 +55,7 @@ import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.shell.profiles.OpenSource
+import org.lemma.browser.shell.profiles.PendingAdmission
 import org.lemma.browser.shell.profiles.PersonalProfileRecords
 import org.lemma.browser.shell.profiles.PrivateContexts
 import org.lemma.browser.shell.profiles.PrivateProfileRefs
@@ -292,6 +293,7 @@ class ManualTabView private constructor(
     private var iconInstallStarted = false
     private val pages = mutableMapOf<String, Page>()
     private var heldForSwitch: Page? = null
+    private var heldSwitchId: String? = null
     private class CitedPages(val addresses: List<String>, var readingTab: String? = null)
     private val citedGroups = mutableMapOf<String, CitedPages>()
     private val popups = mutableListOf<Page>()
@@ -795,7 +797,12 @@ class ManualTabView private constructor(
         val pill = toolbar.address.parent as LinearLayout
         pill.addView(pageTools.readerIcon, pill.indexOfChild(toolbar.address) + 1, LayoutParams(dp(48), dp(48)))
         updatePlacement()
-        change { tabs.initialize() }
+        val followingSwitch = store?.followSwitch(tabs) { saved ->
+            flushSwitchMetadata()
+            syncViews()
+            if (!saved) showNotice(R.string.tab_save_failed)
+        } == true
+        if (followingSwitch) syncViews() else change { tabs.initialize() }
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
     }
 
@@ -1323,15 +1330,15 @@ class ManualTabView private constructor(
             showNotice(R.string.tab_save_failed)
             return null
         }
-        return settle@{ accepted ->
+        return settle@{ commit ->
             if (closed) return@settle false
-            val current = accepted && sourceCurrent() && !activity.isFinishing && !activity.isDestroyed &&
+            val current = commit != null && sourceCurrent() && !activity.isFinishing && !activity.isDestroyed &&
                 !privateLocked && previous === attached && previous?.navigationRevision == navigation &&
                 previous?.displayAddress == address && chromePreferences.profileRoutingEnabled()
             val id = checkNotNull(reservation.selected)
             var incoming: TabProfile? = null
             val committed = try {
-                tabs.settleSwitchHome(reservation, current) prepare@{
+                tabs.commitSwitchHome(reservation, commit.takeIf { current }) prepare@{
                     val next = newProfile(incoming = origin)
                     incoming = next
                     try {
@@ -1340,7 +1347,8 @@ class ManualTabView private constructor(
                         showNotice(R.string.tab_save_failed)
                         return@prepare false
                     }
-                    // The write can take time. It never renews the sender's original deadline.
+                    // Validate after storage. commitSwitchHome then requests a synchronous
+                    // source decision before making the blank visible in this UI turn.
                     SystemClock.elapsedRealtime() < deadline && sourceCurrent()
                 }
             } catch (_: IOException) {
@@ -1362,6 +1370,7 @@ class ManualTabView private constructor(
             pages.remove(id)?.let(::closePage)
             pages[id] = Page(id, profile = checkNotNull(incoming), identitySaved = !privateMode)
             closeSwitcher()
+            if (tabs.switchNeedsSave) showNotice(R.string.tab_save_failed)
             true
         }
     }
@@ -2796,6 +2805,10 @@ class ManualTabView private constructor(
         if (closed) return
         closed = true
         switchMetadata.clear()
+        val recovery = tabs.snapshot.switchRecovery
+        if (recovery != null) store?.leaveSwitch(recovery.admissionId)
+        else heldSwitchId?.let { PendingAdmission.find(it)?.releasePage() }
+        heldSwitchId = null
         if (tabs.switchPending) rememberMetadata { tabs.cancelSwitchHome() }
         heldForSwitch?.let(::closePage)
         heldForSwitch = null
@@ -2931,8 +2944,9 @@ class ManualTabView private constructor(
                     return reject()
                 }
                 // Hold the actual live page, never a reconstructed copy of its old document.
-                // Nothing else can claim its ref or mutate the tray before the receipt.
+                // Nothing else can claim its ref or mutate the tray before the decision.
                 heldForSwitch = this
+                heldSwitchId = admission.id
                 if (attached === this) detachPage()
                 if (tabId == null) popups.removeAt(popups.lastIndex) else {
                     pages.remove(tabId)
@@ -2941,6 +2955,7 @@ class ManualTabView private constructor(
                 return settle@{ published ->
                     if (closed || heldForSwitch !== this) return@settle
                     heldForSwitch = null
+                    heldSwitchId = null
                     rememberMetadata { tabs.settleHeldSwitch(published) }
                     if (published) {
                         if (!privateMode && tabId != null) (parent as? CompanionBrowser)?.cancelPendingDecision(tabId)

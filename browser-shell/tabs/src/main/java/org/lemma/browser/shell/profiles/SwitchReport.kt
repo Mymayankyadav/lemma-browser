@@ -11,13 +11,13 @@ import android.os.RemoteException
 import android.os.SystemClock
 
 internal const val REPORT_SWITCH = IBinder.FIRST_CALL_TRANSACTION + 2
+private const val COMMIT = "org.lemma.browser.shell.ProfileSwitchCommit"
 private const val RECEIPT = "org.lemma.browser.shell.ProfileSwitchReceipt"
 
 /** Each endpoint accepts just one reply. Binder threads queue work and never wait for a UI thread. */
 private class Receipt(
     private val peer: IBinder,
     private val main: Handler,
-    private val watchThroughUi: Boolean = false,
     result: (Boolean, IBinder?) -> Unit,
 ) : Binder(), IBinder.DeathRecipient {
     private val reply = SwitchReply(result)
@@ -41,13 +41,12 @@ private class Receipt(
 
     fun deliver(accepted: Boolean, confirmation: IBinder?): Boolean {
         val finish = reply.take() ?: return false
-        if (!watchThroughUi) unwatch()
         val posted = main.post {
             try {
-                val live = !watchThroughUi || peerIsAlive()
+                val live = peerIsAlive()
                 finish(accepted && live, confirmation.takeIf { live })
             } finally {
-                if (watchThroughUi) unwatch()
+                unwatch()
             }
         }
         if (!posted) unwatch()
@@ -66,6 +65,46 @@ private class Receipt(
     }
 }
 
+/** The only final decision. Binder replies synchronously without calling into either tray. */
+private class Commit(
+    private val receiver: IBinder,
+    private val main: Handler,
+    admission: SwitchAdmission,
+    settle: SwitchSettlement,
+) : Binder(), IBinder.DeathRecipient {
+    private val owner = PendingAdmission(admission, settle, SystemClock::elapsedRealtime,
+        post = { main.post(it) },
+        cancel = { timeout ->
+            main.removeCallbacks(timeout)
+            runCatching { receiver.unlinkToDeath(this, 0) }
+        })
+
+    fun start(): Boolean {
+        if (!owner.start { task, delay -> main.postDelayed(task, delay) }) return false
+        return try {
+            receiver.linkToDeath(this, 0)
+            true
+        } catch (_: RemoteException) {
+            binderDied()
+            false
+        }
+    }
+
+    override fun binderDied() { owner.take(false) }
+
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+        if (code != IBinder.FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags)
+        if (reply == null || Binder.getCallingUid() != Process.myUid()) return false
+        data.enforceInterface(COMMIT)
+        val request = data.readInt()
+        if (request !in 0..1 || data.readStrongBinder() != null || data.dataAvail() != 0) return false
+        val yes = owner.take(request == 1 && receiver.isBinderAlive)
+        reply.writeNoException()
+        reply.writeInt(if (yes) 1 else 0)
+        return true
+    }
+}
+
 private fun IBinder.send(descriptor: String, code: Int, accepted: Boolean, replyTo: IBinder?): Boolean {
     val data = Parcel.obtain()
     val reply = Parcel.obtain()
@@ -75,7 +114,7 @@ private fun IBinder.send(descriptor: String, code: Int, accepted: Boolean, reply
         data.writeStrongBinder(replyTo)
         if (!transact(code, data, reply, 0)) return false
         reply.readException()
-        true
+        descriptor != COMMIT || (reply.readInt() == 1 && reply.dataAvail() == 0)
     } catch (_: RemoteException) {
         false
     } catch (_: RuntimeException) {
@@ -94,9 +133,9 @@ internal fun SwitchSource.receiveReport(data: Parcel, reply: Parcel, main: Handl
     if (!main.post {
         val settle = decide(receiver != null, SystemClock.elapsedRealtime())
         if (receiver != null) {
-            val ack = settle?.let { Receipt(receiver, main) { published, _ -> it(published) } }
-            if (ack?.watch() == false || !receiver.send(RECEIPT, IBinder.FIRST_CALL_TRANSACTION, ack != null, ack)) {
-                ack?.deliver(false, null)
+            val commit = settle?.let { Commit(receiver, main, admission, it) }?.takeIf { it.start() }
+            if (!receiver.send(RECEIPT, IBinder.FIRST_CALL_TRANSACTION, commit != null, commit)) {
+                commit?.binderDied()
             }
         }
     }) return false
@@ -108,13 +147,11 @@ internal fun switchDestination(endpoint: IBinder, descriptor: String, deadline: 
     var voteReceipt: Receipt? = null
     return SwitchDestination(deadline, SystemClock::elapsedRealtime, report = { vote ->
         val receipt = vote?.let {
-            // This is only a source vote. Its unlabelled reservation must still observe
-            // source death until the receiving UI commits. The source's final receipt
-            // above deliberately consumes publication before its own queued cleanup.
-            Receipt(endpoint, Handler(Looper.getMainLooper()), watchThroughUi = true) { accepted, confirmation ->
+            // A vote leaves the reservation invisible. Keep watching until its UI turn ends.
+            Receipt(endpoint, Handler(Looper.getMainLooper())) { accepted, confirmation ->
                 if (!accepted || confirmation == null) vote(null)
-                else vote { published ->
-                    confirmation.send(RECEIPT, IBinder.FIRST_CALL_TRANSACTION, published, null)
+                else vote { ready ->
+                    confirmation.send(COMMIT, IBinder.FIRST_CALL_TRANSACTION, ready, null)
                 }
             }
         }

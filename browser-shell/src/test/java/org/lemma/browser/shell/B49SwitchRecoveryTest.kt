@@ -98,14 +98,16 @@ class B49SwitchRecoveryTest {
         }
         assertTrue(receiver.admit {
             val reservation = destination.reserveSwitchHome(null)!!
-            ({ accepted ->
-                destination.settleSwitchHome(reservation, accepted).also { publication = it }
+            ({ commit ->
+                destination.commitSwitchHome(reservation, commit) { true }
+                    .also { publication = it }
             })
         })
         val receipt = SwitchReply(sender.decide(true, admission.expiresAtElapsed - 1))
         vote!! { published ->
             assertTrue(published)
             queuedCleanup = receipt.take()
+            published
         }
         assertTrue(publication)
         assertEquals(before.tabs.size + 1, destination.snapshot.tabs.size)
@@ -163,6 +165,70 @@ class B49SwitchRecoveryTest {
             if (atCapacity) assertEquals(MAX_TABS, restarted.tabs.size)
             else assertEquals("$BOOK/new", restarted.tabs.single().address)
         }
+    }
+
+    @Test fun aNewActivityAfterFailedCleanupCannotRestoreAnAlreadyPublishedRef() {
+        val file = File(folder.root, "cleanup-after-yes")
+        val disk = Disk()
+        val store = PersonalTabStore(file, START, disk)
+        val model = tray(store)
+        val original = model.snapshot.selected!!
+        assertTrue(model.holdForSwitch(original, admission, profile))
+        disk.failNext = true
+        assertThrows(IOException::class.java) { model.settleHeldSwitch(true) }
+        assertNotNull(store.readSnapshot()!!.switchRecovery)
+        store.close()
+
+        val replacement = PersonalTabStore(file, START, disk) { error("Committed source must stay retired") }
+        val after = replacement.load()!!
+        assertNull(after.switchRecovery)
+        assertFalse(after.tabs.any { it.id == original })
+        assertEquals(after, replacement.readSnapshot())
+        assertFalse(file.readText().contains(PERSONAL_SWITCH_LEGACY_PREFIX))
+    }
+
+    @Test fun destinationDeathDuringIdentityPreparationCannotReopenTheUncommittedBlank() {
+        for (accepted in listOf(false, true)) {
+            val file = File(folder.root, "destination-$accepted")
+            val model = tray(PersonalTabStore(file, START))
+            val before = model.snapshot
+            val prepared = checkNotNull(model.reserveSwitchHome(null))
+            val reservedId = prepared.selected!!
+            fun verifyInvisible() {
+                val reopened = PersonalTabStore(file, START).load()!!
+                assertEquals(before.tabs, reopened.tabs)
+                assertEquals(before.selected, reopened.selected)
+                assertFalse(reopened.tabs.any { it.id == reservedId })
+                assertEquals(before, model.snapshot)
+            }
+            verifyInvisible()
+            assertEquals(accepted, model.commitSwitchHome(prepared, {
+                verifyInvisible()
+                accepted
+            }) {
+                verifyInvisible()
+                true
+            })
+            val after = PersonalTabStore(file, START).load()!!
+            assertEquals(accepted, after.tabs.any { it.id == reservedId })
+            assertEquals(model.snapshot, after)
+        }
+    }
+
+    @Test fun aWriteFailureAfterYesKeepsTheDestinationLiveAndUsesTheActualRevisionNext() {
+        val file = File(folder.root, "destination-after-yes")
+        val disk = Disk()
+        val store = PersonalTabStore(file, START, disk)
+        val model = tray(store)
+        val prepared = checkNotNull(model.reserveSwitchHome(null))
+        disk.failNext = true
+        assertTrue(model.commitSwitchHome(prepared, { true }) { true })
+        assertTrue(model.switchNeedsSave)
+        assertEquals(prepared, model.snapshot)
+        assertFalse(disk.stored!!.tabs.any { it.id == prepared.selected })
+        model.remember(prepared.selected!!, "$BOOK/after")
+        assertFalse(model.switchNeedsSave)
+        assertEquals(model.snapshot, store.load())
     }
 
     @Test fun liveGroupReadsCannotConsumeTheOwnersPendingRecoveryOrAdvanceItsRevision() {

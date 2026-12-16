@@ -87,9 +87,9 @@ final class B49SwitchReceiptFixture extends Binder {
             if (limit != deadline) return null;
             reserved = target.reserveSwitchHome(null);
             if (reserved == null) return null;
-            return accepted -> {
+            return commit -> {
                 deliveries++;
-                boolean published = target.settleSwitchHome(reserved, accepted, () -> {
+                boolean published = target.commitSwitchHome(reserved, commit, () -> {
                     preparations++;
                     currentBeforePrepare = destination.isCurrent();
                     if (signal == Signal.PREPARING && watcher != null) watcher.binderDied();

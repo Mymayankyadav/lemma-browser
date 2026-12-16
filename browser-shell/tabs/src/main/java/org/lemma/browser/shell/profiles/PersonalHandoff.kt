@@ -108,7 +108,7 @@ object PersonalHandoff {
     ) {
         private val completed = AtomicBoolean()
 
-        /** True means a link opened or a blank was reserved. Only a positive source receipt publishes its ref. */
+        /** True means a link opened or a blank was reserved. Only a synchronous source yes publishes its ref. */
         fun openIn(tray: ManualTabView): Boolean {
             if (Looper.myLooper() != Looper.getMainLooper() || !completed.compareAndSet(false, true)) return false
             if (origin?.switching != true) {

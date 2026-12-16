@@ -84,3 +84,13 @@ internal fun recoverPersonalSwitch(snapshot: TabSnapshot): TabSnapshot {
     return snapshot.copy(revision = Math.addExact(snapshot.revision, 1L), tabs = tabs,
         selected = record.tab.id, switchRecovery = null)
 }
+
+/** The terminal write removes the reserved row and, on rejection, restores the original row. */
+internal fun finishPersonalSwitch(snapshot: TabSnapshot, published: Boolean): TabSnapshot {
+    val record = snapshot.switchRecovery ?: return snapshot
+    if (!published) return recoverPersonalSwitch(snapshot)
+    val groups = snapshot.groups.filter { group ->
+        group.id != record.tab.groupId || snapshot.tabs.any { it.groupId == group.id }
+    }
+    return snapshot.copy(revision = Math.addExact(snapshot.revision, 1L), switchRecovery = null, groups = groups)
+}
