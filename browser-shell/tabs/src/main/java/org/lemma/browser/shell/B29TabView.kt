@@ -2913,6 +2913,7 @@ class ManualTabView private constructor(
 
         private fun installMenuBridge() {
             val engine = session?.takeIf { it.isOpen } ?: return
+            val drain = portDrain
             if (menuExtension != null || menuInstalling) return
             // The page still owns the engine while the mini view is rendering it.
             val owner = browser
@@ -2934,7 +2935,7 @@ class ManualTabView private constructor(
                             return
                         }
                         menuPorts += port
-                        portDrain.track(port)
+                        drain.track(port)
                         port.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                 if (port !in menuPorts || closed) return
@@ -2951,7 +2952,7 @@ class ManualTabView private constructor(
                                 }
                             }
                             override fun onDisconnect(port: WebExtension.Port) {
-                                portDrain.gone(port)
+                                drain.disconnecting(port)
                                 menuPorts -= port
                                 menuTargets.remove(port)
                                 menuClaims.forget(port)
@@ -3249,8 +3250,8 @@ class ManualTabView private constructor(
         private var iconConnection: TabIconConnection.Reader? = null
         private var iconHost: TabIconConnection? = null
 
-        /** B44 (#86): every extension port this page holds; the session closes only after they disconnect. */
-        private val portDrain = PortDrain<WebExtension.Port>({ task, delay -> uiHandler.postDelayed(task, delay) })
+        // A tab can bind a new session while the previous one's disconnect callbacks are still queued.
+        private lateinit var portDrain: PortDrain<WebExtension.Port>
         private var retainedForUndo = false
 
         fun setRetainedForUndo(retained: Boolean) {
@@ -3369,6 +3370,7 @@ class ManualTabView private constructor(
         }
 
         fun bind(page: BrowserPage, firstAddress: String) {
+            portDrain = PortDrain({ task, delay -> uiHandler.postDelayed(task, delay) })
             browser = page
             val view = page.view as GeckoView
             val session = checkNotNull(view.session)

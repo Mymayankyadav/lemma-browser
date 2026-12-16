@@ -47,4 +47,32 @@ class PortDrainTest {
         assertEquals(listOf("close"), log)
         assertTrue(drain.pending == 0)
     }
+
+    @Test fun sessionCloseFollowsTheLastGeckoDispatcherShutdown() {
+        val drain = drain()
+        drain.track("icon")
+        drain.track("video")
+        drain.closeThen({}) { log += "close" }
+        for (port in listOf("icon", "video")) {
+            drain.disconnecting(port)
+            assertFalse("close" in log)
+            // GeckoView shuts down this port only after the delegate returns.
+            log += "shutdown $port"
+            scheduled.removeAt(1).also { assertEquals(0L, it.second) }.first.run()
+        }
+        scheduled.single().first.run()
+        assertEquals(listOf("shutdown icon", "shutdown video", "close"), log)
+    }
+
+    @Test fun closingDuringTheLastCallbackKeepsTheSameTimeoutAndClosesOnlyOnce() {
+        val drain = drain()
+        drain.track("menu")
+        drain.disconnecting("menu")
+        drain.closeThen({}) { log += "close" }
+        assertTrue(log.isEmpty())
+        assertEquals(listOf(0L, PortDrain.TIMEOUT_MS), scheduled.map { it.second })
+        scheduled.last().first.run()
+        scheduled.first().first.run()
+        assertEquals(listOf("close"), log)
+    }
 }
