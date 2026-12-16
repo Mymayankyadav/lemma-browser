@@ -13,6 +13,7 @@ import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.MappedPage
 import org.lemma.browser.agent.PageMapper
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
@@ -216,9 +217,24 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                 return
             }
             if (admitPoint != null) {
-                val page = instrumentation.onUi { browser.read(PageRead(PageScope.VIEWPORT, screenshot = true, marks = true)) }
-                    .get(8, TimeUnit.SECONDS)
-                page.screenshot?.recycle()
+                // A Drive screenshot exists only once the browser has proved a stable, painted, masked capture
+                // (PageMapper drops it, with visual == null, while the plan, compositor frame or geometry is still
+                // moving, as on a cold first page). Wait for that proof, as B48HardSitesFixture.screenshot() does;
+                // every assertion below runs once, on the screenshot the browser actually retained.
+                fun provenScreenshot(): MappedPage {
+                    val deadline = SystemClock.elapsedRealtime() + 20_000
+                    while (SystemClock.elapsedRealtime() < deadline) {
+                        val page = runCatching {
+                            instrumentation.onUi { browser.read(PageRead(PageScope.VIEWPORT, screenshot = true, marks = true)) }
+                                .get(8, TimeUnit.SECONDS)
+                        }.getOrNull()
+                        page?.screenshot?.recycle()
+                        if (page?.visual != null) return page
+                        SystemClock.sleep(150)
+                    }
+                    error("The point fixture never produced a proven Drive screenshot")
+                }
+                val page = provenScreenshot()
                 val shot = checkNotNull(page.visual)
                 // Only the top button can have a mark. The opaque frame must remain masked.
                 val topRef = ref(page.data, "Top control").ref
