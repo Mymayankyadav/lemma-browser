@@ -6,9 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
+import android.os.Process
 import android.os.RemoteException
+import java.lang.ref.WeakReference
 import org.lemma.browser.shell.companion.PrivateThread
 
 data class PrivateCompanionTab(val ref: String, val version: Int) {
@@ -83,7 +87,13 @@ internal class PrivateCompanionBinding<T : AutoCloseable> {
 internal object PrivateCompanionWire {
     const val SERVICE = "org.lemma.browser.shell.PrivateCompanionService"
     const val TAB = "org.lemma.browser.shell.PrivateCompanionTab"
+    const val CLIENT = "org.lemma.browser.shell.PrivateCompanionClient"
+    const val VISIBILITY = "org.lemma.browser.shell.PrivateCompanionVisibility"
     const val OPEN = IBinder.FIRST_CALL_TRANSACTION
+    const val PREPARE = OPEN + 1
+    const val CANCEL = OPEN + 2
+    const val READY = IBinder.FIRST_CALL_TRANSACTION
+    const val CONSUME = IBinder.FIRST_CALL_TRANSACTION
     const val SEND = IBinder.FIRST_CALL_TRANSACTION
     const val CLOSE = SEND + 1
     const val SNAPSHOT = SEND + 2
@@ -146,7 +156,23 @@ internal class PrivateCompanionBridge(
     private val onReady: () -> Unit,
 ) : AutoCloseable {
     private val app = context.applicationContext
-    private val token = Binder()
+    private var preparing: IBinder? = null
+    private val token = Client(this)
+
+    // Holding a retired identity must not keep the old tray or its host alive.
+    private class Client(owner: PrivateCompanionBridge) : Binder() {
+        private val bridge = WeakReference(owner)
+        private val ui = Handler(Looper.getMainLooper())
+
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code != PrivateCompanionWire.READY) return super.onTransact(code, data, reply, flags)
+            if (Binder.getCallingUid() != Process.myUid()) return false
+            data.enforceInterface(PrivateCompanionWire.CLIENT)
+            if (data.dataAvail() != 0) return false
+            return ui.post { bridge.get()?.openPrepared() }
+        }
+    }
+
     private var endpoint: IBinder? = null
     private var bound = false
     private var closed = false
@@ -157,19 +183,42 @@ internal class PrivateCompanionBridge(
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             if (closed || !bound) return
-            endpoint = PrivateCompanionWire.exchange(service, PrivateCompanionWire.SERVICE,
+            preparing = service
+            val accepted = PrivateCompanionWire.exchange(service, PrivateCompanionWire.SERVICE,
+                PrivateCompanionWire.PREPARE, { it.writeStrongBinder(token) }, { it.readInt() == 1 })
+            if (accepted != true) lost()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) = lost()
+        override fun onBindingDied(name: ComponentName) = lost()
+        override fun onNullBinding(name: ComponentName) = lost()
+    }
+
+    private fun openPrepared() {
+        val service = preparing ?: return
+        if (closed || !bound || !PrivateTabsActivity.admitsCompanion(this)) return lost()
+        // No posted work between the live UI check, publication and OPEN. The
+        // permission expires on return even if the peer never consumes it.
+        endpoint = admission.duringOpen(Process.myPid(), tab, token) {
+            PrivateCompanionWire.exchange(service, PrivateCompanionWire.SERVICE,
                 PrivateCompanionWire.OPEN, { request ->
                     PrivateCompanionWire.writeTab(request, tab)
                     request.writeStrongBinder(token)
                 }, { reply ->
                     reply.readStrongBinder().also { canStartTask = reply.readInt() == 1 }
                 })
-            if (endpoint == null) lost() else onReady()
         }
+        if (endpoint == null) return lost()
+        preparing = null
+        onReady()
+    }
 
-        override fun onServiceDisconnected(name: ComponentName) = lost()
-        override fun onBindingDied(name: ComponentName) = lost()
-        override fun onNullBinding(name: ComponentName) = lost()
+    companion object {
+        private val admission = PrivateCompanionAdmission<IBinder>()
+
+        /** Only the Android-resolved verifier consumes a pending proof. */
+        internal fun consume(pid: Int, tab: PrivateCompanionTab, client: IBinder): Boolean =
+            admission.consume(pid, tab, client)
     }
 
     fun bind(): Boolean {
@@ -226,6 +275,10 @@ internal class PrivateCompanionBridge(
     override fun close() {
         if (closed) return
         closed = true
+        val waiting = preparing
+        preparing = null
+        if (waiting != null) PrivateCompanionWire.exchange(waiting, PrivateCompanionWire.SERVICE,
+            PrivateCompanionWire.CANCEL, { it.writeStrongBinder(token) }, { Unit })
         val previous = endpoint
         endpoint = null
         canStartTask = false

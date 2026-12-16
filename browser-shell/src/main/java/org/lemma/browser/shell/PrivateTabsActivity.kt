@@ -410,6 +410,14 @@ class PrivateTabsActivity : Activity() {
         private var activeHost: WeakReference<PrivateTabsActivity>? = null
         internal const val STOP = "org.lemma.browser.shell.STOP_PRIVATE_TABS"
 
+        internal fun admitsCompanion(candidate: PrivateCompanionBridge): Boolean {
+            if (Looper.myLooper() !== Looper.getMainLooper()) return false
+            val host = activeHost?.get() ?: return false
+            return !host.closed && !host.isFinishing && !host.isDestroyed && host.resumed &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || host.topResumed) &&
+                !host.lock.isLocked && host.tray?.admitsPrivateCompanion(candidate) == true
+        }
+
         /** Host entry point for the owner's Private notification or a Drive holding Private tabs.
          * Does not launch a browser window, and is delivered only to the dedicated same-app receiver. */
         @JvmStatic

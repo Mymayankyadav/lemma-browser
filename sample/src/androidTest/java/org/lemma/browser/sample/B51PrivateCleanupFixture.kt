@@ -5,8 +5,13 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityManager
 import android.app.Instrumentation
 import android.app.KeyguardManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Bundle
+import android.os.IBinder
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
@@ -22,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertTrue
+import org.lemma.browser.shell.B51AdmissionPeer
 import org.lemma.browser.shell.PrivateCompanionEvent
 import org.lemma.browser.shell.PrivateCompanionEventKind
 import org.lemma.browser.shell.PrivateCompanionService
@@ -39,6 +45,8 @@ import org.lemma.browser.shell.companion.PrivateCompanionRelay
 @Suppress("DEPRECATION")
 class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
     private class Relay : PrivateCompanionRelay {
+        val opened = AtomicInteger()
+        val lastTab = AtomicReference<PrivateCompanionTab>()
         val active = AtomicInteger()
         val closed = AtomicInteger()
         val sent = AtomicReference<PrivateCompanionEvent?>()
@@ -47,6 +55,8 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         @Volatile var allowSetup = false
         @Volatile var replyText = "B51 live reply"
         override fun open(tab: PrivateCompanionTab, receive: (String) -> Unit): PrivateCompanionLiveSession {
+            lastTab.set(tab)
+            opened.incrementAndGet()
             active.incrementAndGet()
             return object : PrivateCompanionLiveSession {
                 private var open = true
@@ -72,6 +82,43 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
                 }
             }
         }
+    }
+
+    fun testRootRequiresTheCurrentVisiblePrivateLifetime() = fixture { test, activity, context, relay, _ ->
+        // Switch an actual Personal tab to Private. Its stable ref now has a
+        // newer version, so an older positive version is a valid wire value.
+        test.runOnMainSync { assertTrue(activity.findViewById<View>(R.id.b49_profile_switch).performClick()) }
+        visible(test, "Private, switch to Personal")
+        await("the newly switched tab opens its live relay") { relay.active.get() == 1 }
+        val tab = checkNotNull(relay.lastTab.get())
+        assertTrue("a switch advances the profile version", tab.version > 1)
+        val issued = issuedToken(tab)
+        val old = tab.copy(version = tab.version - 1)
+        val pid = checkNotNull(privatePid(context))
+        refusedOpens(context, relay, pid, issued, tab, old, tab.copy(version = tab.version + 1))
+        val previous = ask(test, activity, relay)
+        val closes = relay.closed.get()
+        click(test, "Stop")
+        await("Stop retired the populated endpoint") { relay.active.get() == 0 && relay.closed.get() > closes }
+        refusedOpens(context, relay, pid, issued, old, tab)
+        emptyThread(test, activity, previous)
+        assertTrue("a new lifetime may reopen the same version", relay.lastTab.get() == tab && relay.active.get() == 1)
+        assertTrue("reopening mints a different token", issuedToken(tab) !== issued)
+
+        val task = context.getSystemService(ActivityManager::class.java).appTasks.single {
+            it.taskInfo.baseActivity?.className == PrivateTabsActivity::class.java.name
+        }
+        shell(test, "am task focus " + activity.taskId)
+        PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "pause Private")
+        await("the paused tab has no live endpoint") { relay.active.get() == 0 }
+        refusedOpens(context, relay, pid, issued, tab)
+        shell(test, "am task focus " + task.taskInfo.taskId)
+        visible(test, "Private, switch to Personal")
+        await("a visible resume creates a fresh lifetime") { relay.active.get() == 1 && relay.lastTab.get() == tab }
+        task.finishAndRemoveTask()
+        PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close the Private task")
+        await("the closed tab has no endpoint") { relay.active.get() == 0 }
+        refusedOpens(context, relay, pid, issued, tab, old)
     }
 
     fun testNewTaskFromPrivateHomeSendsOnlySetupAndClearsTheDraft() = fixture { test, activity, context, relay, _ ->
@@ -200,6 +247,8 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
     fun testPrivateProcessDeathClearsPrivateThread() = fixture { test, activity, context, relay, open ->
         open()
         val question = ask(test, activity, relay)
+        val retired = checkNotNull(relay.lastTab.get())
+        val issued = issuedToken(retired)
         val pid = checkNotNull(privatePid(context))
         assertTrue(pid != Process.myPid())
         val closes = relay.closed.get()
@@ -211,6 +260,12 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "return after private process death")
         open()
         emptyThread(test, activity, question)
+        val replacement = checkNotNull(privatePid(context))
+        assertTrue("new process", replacement != pid)
+        assertFalse("process death invalidated the issued token", issued.isBinderAlive)
+        val fresh = issuedToken(checkNotNull(relay.lastTab.get()))
+        assertTrue("the replacement process has a different token", fresh !== issued)
+        refusedOpens(context, relay, replacement, fresh, retired)
     }
 
     fun testLockClearsPrivateThread() = fixture { test, activity, context, relay, open ->
@@ -227,6 +282,8 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             val question = ask(test, activity, relay)
             val pid = checkNotNull(privatePid(context))
             val closes = relay.closed.get()
+            val locked = checkNotNull(relay.lastTab.get())
+            val issued = issuedToken(locked)
             val manager = context.getSystemService(ActivityManager::class.java)
             val privateTask = manager.appTasks.single {
                 it.taskInfo.baseActivity?.className == PrivateTabsActivity::class.java.name
@@ -236,6 +293,7 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             await("lock clears the live binder") { relay.closed.get() > closes && relay.active.get() == 0 }
             shell(test, "am task focus " + privateTask)
             visible(test, context.getString(R.string.private_tab_lock_title))
+            refusedOpens(context, relay, pid, issued, locked)
             assertFalse(PersonalTabsFixture.findControl(test, question, false, 500, null))
             assertAbsent(test, context, question, pid)
             // Unlock the actual platform credential prompt, then re-open a tab. No fake lock bypass.
@@ -252,9 +310,71 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             visible(test, "Private · Not saved in Lemma")
             assertFalse(PersonalTabsFixture.findControl(test, question, false, 500, null))
             assertTrue(relay.sent.get() == null)
+            assertTrue("unlock permits the same version in a new lifetime",
+                relay.active.get() == 1 && relay.lastTab.get() == locked)
+            assertTrue("unlock rotates the token", issuedToken(locked) !== issued)
+            refusedOpens(context, relay, pid, issued, locked)
         } finally {
             prefs.setLockPrivateTabs(false)
             shell(test, "locksettings clear --old " + pin)
+        }
+    }
+
+    // Read only the opaque client handle from this fixture's genuine active
+    // endpoint. No production test hook, grant creation or message inspection.
+    private fun issuedToken(tab: PrivateCompanionTab): IBinder {
+        val type = PrivateCompanionService::class.java
+        val service = checkNotNull(type.getDeclaredField("instance").apply { isAccessible = true }.get(null))
+        val sessions = type.getDeclaredField("sessions").apply { isAccessible = true }.get(service) as Map<*, *>
+        return synchronized(sessions) {
+            val endpoint = checkNotNull(sessions[tab.ref])
+            endpoint.javaClass.getDeclaredField("client").apply { isAccessible = true }.get(endpoint) as IBinder
+        }
+    }
+
+    /** Perform OPEN from the same UID and dedicated PID through a second
+     * client. Refusals must precede any call to the accepting host relay. */
+    private fun refusedOpens(context: Context, relay: Relay, pid: Int, issued: IBinder,
+                             vararg tabs: PrivateCompanionTab) {
+        val opened = relay.opened.get()
+        val closed = relay.closed.get()
+        val active = relay.active.get()
+        val peer = AtomicReference<IBinder>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) { peer.set(service) }
+            override fun onServiceDisconnected(name: ComponentName) { peer.set(null) }
+        }
+        val intent = Intent(context, B51AdmissionPeer::class.java)
+        assertTrue("bind independent client", context.bindService(intent, connection, Context.BIND_AUTO_CREATE))
+        try {
+            await("the independent client connected") { peer.get() != null }
+            for (tab in tabs) {
+                val data = Parcel.obtain()
+                val result = Parcel.obtain()
+                try {
+                    data.writeInterfaceToken(B51AdmissionPeer.DESCRIPTOR)
+                    data.writeString(tab.ref)
+                    data.writeInt(tab.version)
+                    data.writeStrongBinder(issued)
+                    assertTrue("real peer transaction", checkNotNull(peer.get()).transact(B51AdmissionPeer.CHECK, data, result, 0))
+                    result.readException()
+                    assertTrue("same app UID", result.readInt() == Process.myUid())
+                    assertTrue("actual dedicated process", result.readInt() == pid && pid != Process.myPid())
+                    assertTrue("replaying a genuinely issued token denied", result.readInt() == 1)
+                    assertTrue("fresh OPEN without proof denied", result.readInt() == 1)
+                    assertTrue("actual authority became ready", result.readInt() == 1)
+                    assertTrue("caller-supplied token still denied after readiness", result.readInt() == 1)
+                    assertTrue("replayed OPEN denied", result.readInt() == 1)
+                    assertTrue("no capability or trailing data", result.dataAvail() == 0)
+                } finally {
+                    data.recycle()
+                    result.recycle()
+                }
+            }
+            assertTrue("no unauthorized relay opened", relay.opened.get() == opened)
+            assertTrue("no current relay was replaced", relay.active.get() == active && relay.closed.get() == closed)
+        } finally {
+            context.unbindService(connection)
         }
     }
 

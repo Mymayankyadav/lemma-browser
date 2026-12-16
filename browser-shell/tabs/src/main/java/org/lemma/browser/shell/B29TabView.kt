@@ -1276,6 +1276,11 @@ class ManualTabView private constructor(
         syncPrivateCompanion()
     }
 
+    /** Called on the owner UI thread immediately before a new Binder OPEN. */
+    internal fun admitsPrivateCompanion(candidate: PrivateCompanionBridge): Boolean =
+        privateCompanionBinding.current === candidate && privateStoppedTab == null &&
+            currentPrivateCompanionTab() == candidate.tab
+
     private fun currentPrivateCompanionTab(): PrivateCompanionTab? {
         if (!privateMode || !privateCompanionVisible || closed || privateLocked || switcherOpen ||
             omnibox.isShowing || fullscreenPage != null || pictureInPicture || !isAttachedToWindow ||

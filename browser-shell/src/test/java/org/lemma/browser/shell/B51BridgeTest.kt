@@ -66,4 +66,42 @@ class B51BridgeTest {
         assertTrue(afterUnlock.append(uid, tab, message()))
         assertNull(beforeLock.snapshot(uid, tab))
     }
+
+    @Test fun onlyOneExactAttemptCanOpenDuringTheCurrentUiTransaction() {
+        val approval = PrivateCompanionAdmission<Any>()
+        val pid = 45
+        val token = Any()
+        assertFalse(approval.consume(pid, tab, token))
+        val result = approval.duringOpen(pid, tab, token) {
+            assertNull(approval.duringOpen(pid, tab, Any()) { true })
+            assertFalse(approval.consume(pid + 1, tab, token))
+            assertFalse(approval.consume(pid, tab.copy(version = 2), token))
+            assertFalse(approval.consume(pid, tab.copy(version = 4), token))
+            assertFalse(approval.consume(pid, tab.copy(ref = "another"), token))
+            assertFalse(approval.consume(pid, tab, Any()))
+            assertTrue(approval.consume(pid, tab, token))
+            assertFalse(approval.consume(pid, tab, token))
+            true
+        }
+        assertEquals(true, result)
+        assertFalse(approval.consume(pid, tab, token))
+        assertFalse(approval.consume(pid, tab.copy(version = 2), Any()))
+    }
+
+    @Test fun evenAnAbandonedOpenExpiresAndTheSameVersionNeedsFreshApproval() {
+        val approval = PrivateCompanionAdmission<Any>()
+        val old = Any()
+        val fresh = Any()
+        val pid = 45
+        assertNull(approval.duringOpen<Any>(pid, tab, old) { null })
+        assertFalse(approval.consume(pid, tab, old))
+        val rejected = runCatching { approval.duringOpen<Unit>(pid, tab, old) { error("no relay") } }
+        assertTrue(rejected.isFailure)
+        assertFalse(approval.consume(pid, tab, old))
+        assertEquals(true, approval.duringOpen(pid, tab, fresh) {
+            assertFalse(approval.consume(pid, tab, old))
+            approval.consume(pid, tab, fresh)
+        })
+        assertFalse(approval.consume(pid, tab, fresh))
+    }
 }

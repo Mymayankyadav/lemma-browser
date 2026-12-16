@@ -3,8 +3,10 @@ package org.lemma.browser.shell
 
 import android.app.Application
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -21,18 +23,34 @@ import org.lemma.browser.shell.companion.webUri
 /** Main-process, bound-only service. No store, notification, logging or Personal Companion path. */
 class PrivateCompanionService : Service() {
     private val sessions = mutableMapOf<String, Endpoint>()
+    // Protected by the sessions lock. Only one preparation per calling process.
+    private val preparing = mutableMapOf<IBinder, Preparation>()
+    private var accepting = false
     private val rules by lazy { RuleEngine(RuleDefaults.bundled()) }
 
     private val root = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code != PrivateCompanionWire.OPEN) return super.onTransact(code, data, reply, flags)
+            if (code !in PrivateCompanionWire.OPEN..PrivateCompanionWire.CANCEL) return super.onTransact(code, data, reply, flags)
             if (reply == null || Binder.getCallingUid() != Process.myUid() || Binder.getCallingPid() == Process.myPid()) return false
             return try {
                 data.enforceInterface(PrivateCompanionWire.SERVICE)
+                val pid = Binder.getCallingPid()
+                if (pid <= 0) return false
+                if (code == PrivateCompanionWire.PREPARE || code == PrivateCompanionWire.CANCEL) {
+                    val token = data.readStrongBinder() ?: return false
+                    if (data.dataAvail() != 0) return false
+                    reply.writeNoException()
+                    if (code == PrivateCompanionWire.PREPARE) {
+                        reply.writeInt(if (prepare(token, pid)) 1 else 0)
+                    } else synchronized(sessions) {
+                        preparing[token]?.takeIf { it.pid == pid }?.finish()
+                    }
+                    return true
+                }
                 val tab = PrivateCompanionWire.readTab(data) ?: return false
                 val client = data.readStrongBinder() ?: return false
                 if (data.dataAvail() != 0) return false
-                val endpoint = open(tab, client, Binder.getCallingPid())
+                val endpoint = open(tab, client, pid)
                 reply.writeNoException()
                 reply.writeStrongBinder(endpoint)
                 reply.writeInt(if (endpoint?.canStartTask == true) 1 else 0)
@@ -48,7 +66,10 @@ class PrivateCompanionService : Service() {
         instance = this
     }
 
-    override fun onBind(intent: Intent?): IBinder = root
+    override fun onBind(intent: Intent?): IBinder = synchronized(sessions) {
+        accepting = true
+        root
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
         clear()
@@ -61,8 +82,93 @@ class PrivateCompanionService : Service() {
         super.onDestroy()
     }
 
+    /** Short-lived reverse binding. READY conveys no authority. A fresh token can
+     * ask to prepare, but cannot open without the trusted UI's one-use approval. */
+    private inner class Preparation(
+        val client: IBinder,
+        val pid: Int,
+        val owner: Registration,
+    ) : ServiceConnection, IBinder.DeathRecipient {
+        private var bound = false
+        private var verifier: IBinder? = null
+
+        fun bind(): Boolean {
+            try {
+                client.linkToDeath(this, 0)
+                bound = bindService(Intent(this@PrivateCompanionService, PrivateCompanionVisibilityService::class.java),
+                    this, Context.BIND_AUTO_CREATE)
+            } catch (_: RemoteException) {
+                return false
+            } catch (_: RuntimeException) {
+                return false
+            }
+            return bound
+        }
+
+        override fun onServiceConnected(name: ComponentName, service: IBinder) {
+            synchronized(sessions) {
+                if (preparing[client] !== this) return
+                verifier = service
+            }
+            // Never call client code while holding the sessions lock.
+            val ready = Parcel.obtain()
+            val sent = try {
+                ready.writeInterfaceToken(PrivateCompanionWire.CLIENT)
+                client.transact(PrivateCompanionWire.READY, ready, null, IBinder.FLAG_ONEWAY)
+            } catch (_: RemoteException) {
+                false
+            } catch (_: RuntimeException) {
+                false
+            } finally {
+                ready.recycle()
+            }
+            if (!sent) finish()
+        }
+
+        fun consume(tab: PrivateCompanionTab): Boolean {
+            val trusted = verifier ?: return false
+            return PrivateCompanionWire.exchange(trusted, PrivateCompanionWire.VISIBILITY, PrivateCompanionWire.CONSUME,
+                { data ->
+                    data.writeInt(pid)
+                    PrivateCompanionWire.writeTab(data, tab)
+                    data.writeStrongBinder(client)
+                }, { it.readInt() == 1 }) == true
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) = finish()
+        override fun onBindingDied(name: ComponentName) = finish()
+        override fun onNullBinding(name: ComponentName) = finish()
+        override fun binderDied() = finish()
+
+        fun finish() = synchronized(sessions) {
+            if (preparing[client] !== this) return@synchronized
+            preparing.remove(client)
+            verifier = null
+            runCatching { client.unlinkToDeath(this, 0) }
+            if (bound) runCatching { unbindService(this) }
+            bound = false
+        }
+    }
+
+    private fun prepare(client: IBinder, pid: Int): Boolean = synchronized(sessions) {
+        val registered = registration ?: return false
+        if (!accepting || client in preparing || preparing.values.any { it.pid == pid }) return false
+        val request = Preparation(client, pid, registered)
+        preparing[client] = request
+        val bound = request.bind()
+        if (!bound) request.finish()
+        bound
+    }
+
     private fun open(tab: PrivateCompanionTab, client: IBinder, pid: Int): Endpoint? = synchronized(sessions) {
         val registered = registration ?: return null
+        val request = preparing[client]?.takeIf { it.pid == pid } ?: return null
+        val admitted = try {
+            accepting && registered === request.owner && client.isBinderAlive && request.consume(tab)
+        } finally {
+            request.finish()
+        }
+        if (!admitted || registration !== registered) return null
         val previous = sessions[tab.ref]
         if (previous != null && previous.lease.tab.version > tab.version) return null
         val endpoint = Endpoint(PrivateCompanionLease(Process.myUid(), tab), client, pid, registered)
@@ -72,7 +178,7 @@ class PrivateCompanionService : Service() {
             endpoint.lease.revoke()
             return null
         }
-        if (!client.isBinderAlive || !endpoint.connect() || registration !== registered) {
+        if (!client.isBinderAlive || !endpoint.connect() || registration !== registered || !accepting || !client.isBinderAlive) {
             endpoint.revoke()
             return null
         }
@@ -89,12 +195,15 @@ class PrivateCompanionService : Service() {
     }
 
     private fun clear() = synchronized(sessions) {
+        accepting = false
+        preparing.values.toList().forEach { it.finish() }
         val active = sessions.values.toList()
         sessions.clear()
         active.forEach { it.revoke() }
     }
 
     private fun revokeInactive() = synchronized(sessions) {
+        preparing.values.filter { it.owner !== registration }.forEach { it.finish() }
         sessions.values.filter { it.registered !== registration }.forEach { retire(it) }
     }
 
