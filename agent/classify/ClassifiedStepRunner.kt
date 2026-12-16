@@ -155,15 +155,34 @@ class ClassifiedStepRunner internal constructor(
         else if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
         else {
             job.timer = scheduler.after(10_000) { if (batch === job) reviewFailed(job) }
-            val preparing = runCatching { prepareReferences(job.steps, stepRunner::canRead) }.getOrElse { failure ->
+            // Only the prefix on the first tab/version can be prepared together. Count bindings
+            // before skipping ref-free steps. The full batch still produces ordered step receipts.
+            val binding = job.binding
+            val prefix = job.steps.take(job.bindings.takeWhile { it == binding }.size)
+            var capturing = true
+            fun current() = capturing && batch === job && job.checking && !job.result.isDone &&
+                paymentPause == null && state.mode == DriveMode.DRIVING && stepRunner.bindingCurrent(binding)
+            fun allowed(context: StepContext) = current() && stepRunner.canRead(context) && current()
+            val preparing = runCatching { prepareReferences(prefix, ::allowed) }.getOrElse { failure ->
                 CompletableFuture<Unit>().apply { completeExceptionally(failure) }
             }
+            if (batch !== job || !job.checking) {
+                preparing.cancel(false)
+                return job.result
+            }
             job.preparing = preparing
+            job.result.whenComplete { _, _ ->
+                if (job.result.isCancelled) scheduler.dispatch {
+                    if (batch === job && job.preparing === preparing) finishReview(job, StepOutcome.PAUSED)
+                }
+            }
             preparing.whenComplete { _, failure -> scheduler.dispatch {
+                capturing = false
                 if (batch !== job || job.preparing !== preparing) return@dispatch
                 job.preparing = null
                 job.timer?.close()
-                if (failure != null) reviewFailed(job) else beginReview(job, beforeFirstStep = true)
+                if (job.result.isCancelled) finishReview(job, StepOutcome.PAUSED)
+                else if (failure != null) reviewFailed(job) else beginReview(job, beforeFirstStep = true)
             } }
         }
         return job.result

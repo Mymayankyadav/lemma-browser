@@ -6,6 +6,7 @@ import org.lemma.browser.agent.classify.ClassifiedAction
 import org.lemma.browser.agent.classify.ClassifiedStepRunner
 import org.lemma.browser.agent.classify.IncompleteReview
 import org.lemma.browser.agent.classify.ReviewPage
+import org.lemma.browser.agent.classify.ReviewReferences
 import org.lemma.browser.approvals.TaskTabState
 import org.lemma.browser.approvals.currentTaskTabState
 import java.io.File
@@ -20,6 +21,7 @@ object B50DriveTabsTest {
         signingState()
         lateClick()
         classifiedBeforeInput()
+        classifiedReferenceBindings()
         println("B50 shared profile rules, contexts and stale action passed")
     }
     private fun field(json: String, key: String): String? {
@@ -148,6 +150,102 @@ object B50DriveTabsTest {
         current = second
         check(state(ref = "t2")?.live == listOf(second))
         check(signed.current == first && signed.live == listOf(first, second))
+    }
+
+    private fun classifiedReferenceBindings() {
+        val original = DriveTabBinding("t1", 4L, DriveTabProfile.PRIVATE)
+        val click = DriveStep.Click(ElementRef("12345:1", "e1"))
+        val next = DriveStep.Click(ElementRef("12345:1", "e2"))
+        val read = StepContext(DriveStep.ReadMap, "t1", URI("https://fixture.invalid"))
+        val scheduler = object : DriveScheduler {
+            override fun nowMillis() = 0L
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                if (delayMillis == 0L) action()
+                return AutoCloseable {}
+            }
+            override fun dispatch(action: () -> Unit) = action()
+        }
+        fun checkBatch(
+            second: DriveTabBinding = original, first: DriveStep = click,
+            interrupt: String? = null, applyPrefix: Boolean = false,
+        ) {
+            var selected = original
+            var readable = true
+            val prepared = mutableListOf<DriveStep>()
+            val effects = mutableListOf<DriveStep>()
+            val delayed = CompletableFuture<PreparedBrowserStep?>()
+            val review = CompletableFuture<ReviewPage?>()
+            val browser = object : DriveBrowser {
+                override val requiresTabBinding = true
+                override fun currentTabBinding() = selected
+                override fun isAvailable() = true
+                override fun tabs() = listOf(DriveTab(selected.tabRef, "Fixture", false, true))
+                override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
+                    prepared += step
+                    if (step === click && !delayed.isDone) return delayed
+                    return CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                        override val context = StepContext(step, "t1", read.page, target = StepTarget(
+                            (step as DriveStep.Click).target, "button", "Count", "button", false, null, null,
+                            emptyList(), true, TargetRect(0f, 0f, 20f, 20f)))
+                        override fun screenPresentation() = CompletableFuture.completedFuture(true)
+                    })
+                }
+                override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                    check(applyPrefix && stillAuthorized())
+                    effects += step.context.step
+                    return CompletableFuture.completedFuture(true)
+                }
+                override fun cancelInput() = Unit
+            }
+            val refs = ReviewReferences()
+            val runner = ClassifiedStepRunner(browser, {
+                if (readable) StepPermission.Allow else StepPermission.Block
+            }, {
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                })
+            }, {}, scheduler, { review }, {}, {}, { steps, canRead ->
+                refs.capture(steps) { step ->
+                    if (canRead(read)) browser.prepare(step) else CompletableFuture.completedFuture(null)
+                }
+            }, refs::renew)
+            check(runner.giveBack())
+            val result = runner.runBound(listOf(BoundDriveStep(first, original), BoundDriveStep(next, second),
+                BoundDriveStep(click, original)))
+            when (interrupt) {
+                "replace" -> selected = original.copy(tabVersion = 5)
+                "policy" -> readable = false
+                "pause" -> runner.pause(PauseReason.TAKE_OVER)
+                "stop" -> runner.stop()
+                "payment" -> runner.pauseForNetworkPayment { CompletableFuture.completedFuture(Unit) }
+                "cancel" -> check(result.cancel(false))
+            }
+            delayed.complete(null)
+            val expected = buildList {
+                if (first === click) add(click)
+                if (second == original && interrupt == null) addAll(listOf(next, click))
+            }
+            check(prepared == expected && effects.isEmpty()) { "Unexpected reference preflight: $prepared, expected $expected" }
+            if (applyPrefix) {
+                review.complete(null)
+                val outcomes = result.join()
+                check(outcomes.map { it.outcome } == listOf(StepOutcome.APPLIED, StepOutcome.BLOCKED))
+                check(outcomes.last().code == "stale_tab" && effects == listOf(click))
+            }
+            if (interrupt == "replace") check(result.join().single().code == "stale_tab")
+            if (interrupt == "cancel") check(result.isCancelled && runner.canRead(read))
+            runner.stop()
+        }
+        checkBatch()
+        for (stale in listOf(original.copy(tabRef = "t2"), original.copy(tabVersion = 3),
+                original.copy(profile = DriveTabProfile.PERSONAL))) {
+            checkBatch(stale, applyPrefix = true)
+            checkBatch(stale, first = DriveStep.Wait(150))
+        }
+        for (change in listOf("replace", "policy", "pause", "stop", "payment", "cancel")) {
+            checkBatch(interrupt = change)
+        }
     }
 
     private fun classifiedBeforeInput() {
