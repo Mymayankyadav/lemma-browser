@@ -557,7 +557,9 @@ const lemmaPageInput = (() => {
     let name = confirmChoice ? map.confirmedChoiceName(node, liveRole, initial, secrets) :
       secrets ? map.liveNames(secrets, options.key && options.snapshot)(node, liveRole, initial) : 'Sensitive field';
     if (confirmEditor && name === '' && !initial && secrets) name = map.confirmedEditorName(node, liveRole, secrets);
-    if (name === null) return null;
+    // A covered caption can hide a human check even before the first
+    // ticket. A modal key needs a proved name for the existing classifier.
+    if (name === null || (item.dialog && !name)) return null;
     // Implicit Enter submissions belong in the same fingerprint as a submit
     // button. A change of action, method or fields invalidates the key proof.
     const submit = secrets ? submission(node, secrets) ??

@@ -21,6 +21,12 @@ const lemmaPageMap = (() => {
     '::search-text:current'].filter(pseudo => CSS.supports(`selector(${pseudo})`));
   const fixedListMarkers = new Set(['none', 'disc', 'circle', 'square', 'disclosure-open', 'disclosure-closed']);
   const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem', 'clickable']);
+  // DriveClassifier uses these labels as evidence of a human check or
+  // order. An unreadable control may be beside the current key recipient.
+  const dialogReviewRoles = new Set([
+    'button', 'link', 'menuitem', 'img', 'tab', 'switch', 'checkbox', 'textbox', 'searchbox',
+    'spinbutton', 'combobox', 'clickable', 'radio', 'slider', 'frame', 'region', 'heading',
+  ]);
   const nativeRoles = {
     a: 'link', button: 'button', textarea: 'textbox', select: 'combobox', option: 'option',
     summary: 'summary', iframe: 'frame', form: 'form', img: 'img', table: 'table',
@@ -1878,6 +1884,8 @@ const lemmaPageMap = (() => {
         ? describe(item, secrets, runs)
         : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) };
       if (entry.role === 'text' && !entry.name) continue;
+      if (semanticOnly && dialog?.contains(item.node) && dialogReviewRoles.has(entry.role) &&
+          !provedDialogLabel(entry.name)) map.truncated = true;
       if (screenshotMarks && item.node.nodeType === Node.ELEMENT_NODE) {
         const rect = viewportRect(item.node, item.frames, view);
         if (rect) entry.rect = rect;
@@ -2017,11 +2025,21 @@ const lemmaPageMap = (() => {
     return renderedNames(secrets);
   }
 
+  function provedDialogLabel(name) {
+    return Boolean(name) && !name.includes(pagePrivacy.MASK);
+  }
+
   function renderedNames(secrets) {
     glyphInk.clear();
-    const { nodes, limited } = scan(dialogScope?.dialog ?? document.documentElement, []);
+    const dialog = dialogScope?.dialog;
+    const { nodes, limited } = scan(dialog ?? document.documentElement, [], MAX_INSPECTED, false, Boolean(dialog));
     const runs = renderedRuns(nodes, secrets, false, limited);
-    return (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
+    const label = (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
+    // Fail closed at preparation and every recheck, even if the focused
+    // button is still named and the unproved label belongs to a sibling.
+    if (dialog && (limited || nodes.some(item => dialogReviewRoles.has(item.role) &&
+        !provedDialogLabel(label(item.node, item.role, item.sensitive))))) return () => null;
+    return label;
   }
 
   // A native focus ring can extend over the edge of the adjacent label.
