@@ -6,7 +6,8 @@ import { fixtureBrowser } from '../browser-fixture.mjs';
 
 const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
 const mockPort = `
-  let receive, reply, screenHeld, requestClick;
+  const receivers = new Map();
+  let reply, screenHeld, requestClick;
   const browser = { dom: { openOrClosedShadowRoot: node => node.shadowRoot }, runtime: {
     id: 'credential-history-fixture',
     onMessage: { addListener(callback) { screenHeld = callback; } },
@@ -14,18 +15,18 @@ const mockPort = `
       if (message.type === 'lemma-request-click') requestClick = message;
       return Promise.resolve(true);
     },
-    connectNative() {
-      return { onMessage: { addListener(callback) { receive = callback; } },
+    connectNative(app) {
+      return { onMessage: { addListener(callback) { receivers.set(app, callback); } },
         onDisconnect: { addListener() {} }, disconnect() {},
         postMessage(wire) {
           const message = JSON.parse(wire);
-          if (message.request === 1) reply = message;
+          if (app === 'lemma.page_map' && message.request === 1) reply = message;
         } };
     },
   } };
   async function request(operation, options) {
     reply = undefined;
-    await receive({ request: 1, operation, options });
+    await receivers.get('lemma.page_map')({ request: 1, operation, options });
     return reply;
   }
 `;
@@ -42,6 +43,19 @@ async function read(browser, options = {}) {
   assert.equal(ok, true);
   return data;
 }
+
+test('Companion and the page map keep distinct native channels for the same request number', async t => {
+  const browser = await fixtureBrowser(t, { '/': '<!doctype html><button>Map action</button>' }, scripts);
+  await browser.load('/');
+  const page = await read(browser);
+  assert.ok(page.elements.some(element => element.name === 'Map action'));
+  const after = await browser.evaluate(`(async () => {
+    await receivers.get('lemma.companion')({request:1, operation:'label', options:{address:location.href}});
+    return reply;
+  })()`, true);
+  assert.equal(after.ok, true);
+  assert.deepEqual(after.data, page);
+});
 
 test('an invalidated held crop requires a new witness for the original target', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {

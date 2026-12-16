@@ -40,6 +40,7 @@ public final class B48HardSitesTest extends GuardedBrowserFixtureTest {
     public void testCanvasButton() throws Exception { drive(B48HardSitesFixture::canvas); }
     public void testRangeSlider() throws Exception { drive(B48HardSitesFixture::slider); }
     public void testEnterOnlySearch() throws Exception { drive(B48HardSitesFixture::enterOnlySearch); }
+    public void testDialogAndFocus() throws Exception { drive(B48KeysFixture::dialogAndFocus); }
     public void testCookieBanner() throws Exception { drive(B48HardSitesFixture::cookieBanner); }
     public void testNestedScroller() throws Exception { drive(B48HardSitesFixture::nestedScroller); }
     public void testInfiniteList() throws Exception { drive(B48HardSitesFixture::infiniteList); }

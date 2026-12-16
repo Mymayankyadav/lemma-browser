@@ -248,12 +248,7 @@ internal object BrowserRuntime {
             .build()
         val config = File.createTempFile("browser-prefs-", ".yaml", context.noBackupFilesDir)
         try {
-            val fixturePrefs = if (privatePage && isDebuggable(context)) {
-                "\n  urlclassifier.features.socialtracking.blacklistHosts: localhost"
-            } else {
-                ""
-            }
-            config.writeText("$STARTUP_PREFS$fixturePrefs\n")
+            config.writeText(startupPrefs(privatePage, isDebuggable(context)))
             val builder = GeckoRuntimeSettings.Builder()
                 .configFilePath(config.absolutePath)
                 .contentBlocking(if (privatePage) strictTrackingSettings() else standard)
@@ -276,6 +271,16 @@ internal object BrowserRuntime {
 
     private fun isDebuggable(context: Context): Boolean =
         context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    fun startupPrefs(strictPrivate: Boolean, debuggable: Boolean): String = buildString {
+        appendLine(STARTUP_PREFS)
+        if (strictPrivate) {
+            // GeckoView 145 has one app-wide utility service. Use the isolated content
+            // decoder in Strict so the service stays available to the Personal runtime.
+            appendLine("  media.utility-process.enabled: false")
+            if (debuggable) appendLine("  urlclassifier.features.socialtracking.blacklistHosts: localhost")
+        }
+    }
 
     private val STARTUP_PREFS = """
         prefs:

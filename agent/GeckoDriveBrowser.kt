@@ -1708,9 +1708,17 @@ class GeckoDriveBrowser(
             PointInput.scrollPath(start, end, scroll.x, scroll.y, view.width, view.height)
         }
         val gesture = Touch(from, SystemClock.uptimeMillis())
+        var index = 0
+        // The scroll samples have their own timestamps. Authorization and
+        // cancellation still run on the actual UI turn, even if it was late.
+        fun touchAtSample(action: Int, point: PointF): Boolean {
+            if (scroll == null || action == MotionEvent.ACTION_CANCEL) return view.touch(gesture.downAt, action, point)
+            val eventTime = PointInput.scrollEventTime(gesture.downAt, durationMs, path.size, index, SystemClock.uptimeMillis())
+            return view.touch(gesture.downAt, action, point, eventTime)
+        }
         touch = gesture
         val pressed = try {
-            view.touch(gesture.downAt, MotionEvent.ACTION_DOWN, from)
+            touchAtSample(MotionEvent.ACTION_DOWN, from)
         } catch (failure: RuntimeException) {
             touch = null
             trace("down-failed")
@@ -1721,7 +1729,6 @@ class GeckoDriveBrowser(
             trace("down-not-delivered")
             return done(false)
         }
-        var index = 0
         fun nextDelay() = if (scroll == null) (durationMs / path.size).coerceAtLeast(1L)
             else PointInput.moveDelay(durationMs, path.size, index, SystemClock.uptimeMillis() - gesture.downAt)
         fun release(allowed: Boolean) {
@@ -1733,7 +1740,7 @@ class GeckoDriveBrowser(
             touch = null
             val last = path.last()
             val delivered = try {
-                view.touch(gesture.downAt, if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, PointF(last.x, last.y))
+                touchAtSample(if (allowed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL, PointF(last.x, last.y))
             } catch (failure: RuntimeException) {
                 result.completeExceptionally(failure)
                 return
@@ -1756,7 +1763,7 @@ class GeckoDriveBrowser(
             }
             val position = path[index++]
             val moved = try {
-                view.touch(gesture.downAt, MotionEvent.ACTION_MOVE, PointF(position.x, position.y))
+                touchAtSample(MotionEvent.ACTION_MOVE, PointF(position.x, position.y))
             } catch (failure: RuntimeException) {
                 touch = null
                 result.completeExceptionally(failure)

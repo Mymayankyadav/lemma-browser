@@ -138,7 +138,10 @@ class B50SetupFixture : GuardedBrowserFixtureTest() {
             stopped = ref
             snapshot = null
         }, { error("Unexpected file chooser") }, {}, enabled = true)
+        // Include hidden descendants, as the live drawing and capture route does.
+        fun attachment(root: View) = descendants(root).single { it.contentDescription == "Add context" }
         val wrapper = B34CompanionFixture.onUi(test) {
+            check(attachment(activity.companion).isClickable)
             activity.companion.close()
             CompanionBrowser.personal(activity, "about:blank", CompanionHost(driveTasks = binding))
                 .also { activity.setContentView(it); it.open() }
@@ -158,6 +161,16 @@ class B50SetupFixture : GuardedBrowserFixtureTest() {
         }
         try {
             await { described(wrapper, "Add context") != null }
+            val add = B34CompanionFixture.onUi(test) {
+                val control = attachment(wrapper)
+                repeat(2) {
+                    check(wrapper.hide())
+                    check(attachment(wrapper) === control && !control.isShown)
+                    wrapper.open()
+                    check(attachment(wrapper) === control && control.isShown)
+                }
+                control
+            }
             B34CompanionFixture.onUi(test) {
                 check(checkNotNull(described(wrapper, "Add context")).performClick())
                 check(created == 0)
@@ -176,10 +189,12 @@ class B50SetupFixture : GuardedBrowserFixtureTest() {
             }
             await { "Planning · No active Drive session" in labels(wrapper) && created == 1 }
             B34CompanionFixture.onUi(test) {
+                check(attachment(wrapper) === add && !add.isShown)
                 val stop = descendants(wrapper).filterIsInstance<Button>().single { it.isShown && it.text.toString() == "Stop" }
                 check(stop.performClick() && stopped == host.task && snapshot == null)
             }
             await { "Planning · No active Drive session" !in labels(wrapper) }
+            B34CompanionFixture.onUi(test) { check(attachment(wrapper) === add && add.isShown) }
         } finally {
             B34CompanionFixture.onUi(test) { wrapper.close(); prefs.v12Look = old }
         }

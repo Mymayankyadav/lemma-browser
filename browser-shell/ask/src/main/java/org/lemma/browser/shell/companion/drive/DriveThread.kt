@@ -209,7 +209,7 @@ internal class DriveThread(
                         cards.addView(QuestionCard.view(context, event, route.author.name, Instant::now,
                             available = ::canAnswer, answer = { value ->
                                 if (canAnswer() && answered.add(event.ref)) {
-                                    binding.operations.send(snapshot.task, value, route.recipients, event.ref)
+                                    binding.operations.send(event.scope.task, value, route.recipients, event.ref)
                                 }
                             }))
                     }
@@ -223,8 +223,8 @@ internal class DriveThread(
                             })) }
                     }
                     is DriveTaskEvent.HandOver -> cards.addView(HandOverCard.view(context, event,
-                        current = { currentEvent(event) }, stop = { stop(snapshot.task) },
-                        takeOver = binding.takeOver?.let { action -> { action(snapshot.task) } }))
+                        current = { currentEvent(event) }, stop = snapshot.taskAction(stop),
+                        takeOver = binding.takeOver?.let { snapshot.taskAction(it) }))
                     is DriveTaskEvent.Decision -> {
                         val request = event.request
                         val receipt = visible.filterIsInstance<DriveTaskEvent.Receipt>()

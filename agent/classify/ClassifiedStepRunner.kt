@@ -155,15 +155,34 @@ class ClassifiedStepRunner internal constructor(
         else if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
         else {
             job.timer = scheduler.after(10_000) { if (batch === job) reviewFailed(job) }
-            val preparing = runCatching { prepareReferences(job.steps, stepRunner::canRead) }.getOrElse { failure ->
+            // Only the prefix on the first tab/version can be prepared together. Count bindings
+            // before skipping ref-free steps. The full batch still produces ordered step receipts.
+            val binding = job.binding
+            val prefix = job.steps.take(job.bindings.takeWhile { it == binding }.size)
+            var capturing = true
+            fun current() = capturing && batch === job && job.checking && !job.result.isDone &&
+                paymentPause == null && state.mode == DriveMode.DRIVING && stepRunner.bindingCurrent(binding)
+            fun allowed(context: StepContext) = current() && stepRunner.canRead(context) && current()
+            val preparing = runCatching { prepareReferences(prefix, ::allowed) }.getOrElse { failure ->
                 CompletableFuture<Unit>().apply { completeExceptionally(failure) }
             }
+            if (batch !== job || !job.checking) {
+                preparing.cancel(false)
+                return job.result
+            }
             job.preparing = preparing
+            job.result.whenComplete { _, _ ->
+                if (job.result.isCancelled) scheduler.dispatch {
+                    if (batch === job && job.preparing === preparing) finishReview(job, StepOutcome.PAUSED)
+                }
+            }
             preparing.whenComplete { _, failure -> scheduler.dispatch {
+                capturing = false
                 if (batch !== job || job.preparing !== preparing) return@dispatch
                 job.preparing = null
                 job.timer?.close()
-                if (failure != null) reviewFailed(job) else beginReview(job, beforeFirstStep = true)
+                if (job.result.isCancelled) finishReview(job, StepOutcome.PAUSED)
+                else if (failure != null) reviewFailed(job) else beginReview(job, beforeFirstStep = true)
             } }
         }
         return job.result
@@ -276,7 +295,7 @@ class ClassifiedStepRunner internal constructor(
                             stepRunner.pause(PauseReason.TAKE_OVER)
                         }
                     } finally {
-                        if (batch === job) finishReview(job, outcome)
+                        if (batch === job) finishReview(job, outcome, evidence.action)
                     }
                 }
             }
@@ -315,15 +334,18 @@ class ClassifiedStepRunner internal constructor(
         }
     }
 
-    private fun finishReview(job: Batch, outcome: StepOutcome) {
+    private fun finishReview(job: Batch, outcome: StepOutcome, action: ClassifiedAction? = null) {
         cancelReading(job)
         if (outcome == StepOutcome.PAUSED && !job.alreadyApplied && !recordCheck(job, null, outcome)) return
         // The effect has its own audit record. A later handover or failed check must never invite a retry.
         val stepOutcome = if (job.alreadyApplied) StepOutcome.APPLIED else outcome
-        finishStep(job, stepOutcome, continueBatch = false)
+        val code = if (action == ClassifiedAction.HUMAN_CHECK) action.wireName else null
+        finishStep(job, stepOutcome, continueBatch = false, reviewCode = code)
     }
 
-    private fun finishStep(job: Batch, outcome: StepOutcome, continueBatch: Boolean = outcome == StepOutcome.APPLIED) {
+    private fun finishStep(
+        job: Batch, outcome: StepOutcome, continueBatch: Boolean = outcome == StepOutcome.APPLIED, reviewCode: String? = null,
+    ) {
         job.timer?.close()
         job.checking = false
         val step = job.current
@@ -332,12 +354,12 @@ class ClassifiedStepRunner internal constructor(
         // even if the Owner switched tabs while it was pending. Once dispatched,
         // preserve the inner runner's actual result (including a navigation).
         val page = if (inner != null) inner.page else job.binding ?: browser.currentTabBinding()
-        // What the effect did (changed, settled) and why a step was refused (code) come from the inner runner.
+        // A pre-dispatch handoff has no inner step result. Preserve its reason for the caller.
         // A review hand-off after an applied step reports the step as applied with what it changed.
         job.outcomes += StepResult(step.kind, outcome, step.action,
             changed = inner?.changed?.takeIf { outcome == StepOutcome.APPLIED } ?: StepChanges(),
             settled = inner?.settled == true && outcome == StepOutcome.APPLIED,
-            code = inner?.code.takeIf { outcome != StepOutcome.APPLIED }, page = page)
+            code = (inner?.code ?: reviewCode).takeIf { outcome != StepOutcome.APPLIED }, page = page)
         if (continueBatch && job.outcomes.size < job.steps.size) {
             job.timer = scheduler.after(0) { next(job) }
         } else {
