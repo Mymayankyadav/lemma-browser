@@ -206,3 +206,209 @@ test('release rejects a changed label, another cover, an author outline and a re
     assert.equal(await browser.evaluate("document.querySelector('input').value"), '');
   }
 });
+
+test('a public modal maps its own caption and accepts a verified Escape on the Android keys fixture', async t => {
+  const source = await readFile(new URL(
+    '../../sample/src/androidTest/java/org/lemma/browser/sample/B48KeysFixture.kt', import.meta.url), 'utf8');
+  const html = source.match(/private val page = """([\s\S]*?)""".trimIndent\(\)/)[1];
+  const browser = await fixtureBrowser(t, { '/': html }, scripts);
+  await browser.load('/');
+  const read = () => browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  const input = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle('input-${operation}', ${JSON.stringify(options)})`, true);
+  const validate = map => browser.evaluate(`lemmaPageMap.validateRead('${map.id}')`, true);
+  const press = async (key, windowsVirtualKeyCode) => {
+    const proof = await input('key-prepare', { key });
+    assert.equal(proof?.eligible, true);
+    const ticket = proof.ticket;
+    assert.equal(await input('screen', { ticket }), true);
+    assert.equal(await input('key-verify', { ticket, first: true }), true);
+    assert.equal(await input('key-arm', { ticket }), true);
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await browser.command('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
+    }
+    await input('clear', { ticket });
+  };
+  const ready = await read();
+  const show = ready.elements.find(entry => entry.name === 'Show details');
+  const click = await input('prepare', { action:'click', snapshot:ready.id, ref:show.ref });
+  const { ticket } = click;
+  const { rect: [left, top, right, bottom] } = await input('validate', { ticket });
+  assert.ok(await input('hit', { ticket }));
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await browser.command('Input.dispatchMouseEvent', {
+      type, button:'left', clickCount:1, x:(left + right) / 2, y:(top + bottom) / 2,
+    });
+  }
+  assert.equal((await input('effect', { ticket })).effective, true);
+  await input('clear', { ticket });
+  assert.equal(await browser.evaluate("document.activeElement.matches('dialog:modal button')"), true);
+  assert.equal(await validate(ready), null);
+  const open = await read();
+  assert.ok(open.elements.some(e => e.role === 'text' && e.name === 'Dialog open'));
+  const recipient = open.elements.find(e => e.role === 'button' && e.states?.focused);
+  assert.equal(recipient.name, 'Close details');
+  assert.equal(await input('prepare', { action:'click', snapshot:open.id, ref:recipient.ref }), null);
+  assert.equal(await input('point-prepare', { kind:'tap', fx:0.5, fy:0.5 }), null);
+  assert.equal((await validate(open)).snapshot, open.id);
+  assert.equal(await browser.evaluate('lemmaPageCapture.begin()', true), null);
+  assert.equal(await browser.evaluate(`lemmaPageCapture.begin(${JSON.stringify({
+    snapshot: ready.id, ref: show.ref, rect: click.rect,
+  })})`, true), null);
+  await press('Escape', 27);
+  assert.equal(await validate(open), null);
+  assert.ok((await read()).elements.some(e => e.name === 'Dismissed with Escape'));
+  await press('Tab', 9);
+  assert.ok((await read()).elements.some(e => e.name === 'Tab reached the protected field'));
+  assert.deepEqual(await input('key-prepare', { text:'fixture text' }), { code:'secure_field', sensitive:true });
+  assert.ok((await read()).elements.some(e => e.name === 'Tab reached the protected field'));
+});
+
+test('a modal keeps whole-page classification, secret screening and top-layer invalidation', async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><h1 id="heading">Review your order</h1>
+      <input type="password" value="FixtureNeverExpose">
+      <dialog><p>FixtureNeverExpose</p><p>Public dialog</p>
+        <button type="button" autofocus aria-labelledby="heading">Continue</button>
+        <button type="button" aria-label="Verify you are human">Check</button></dialog>
+      <dialog id="other"><button autofocus>Other dialog</button></dialog>`,
+  }, scripts);
+  await browser.load('/');
+  const read = () => browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  await browser.evaluate("document.querySelector('dialog').showModal()");
+  const open = await read();
+  assert.ok(open.elements.some(e => e.name === 'Public dialog'));
+  assert.doesNotMatch(JSON.stringify(open), /FixtureNeverExpose|Review your order/);
+  // ReviewPageCheck requests the full semantic review when a public page is incomplete.
+  assert.equal((await browser.evaluate("lemmaPageMap.read({scope:'page'})", true)).truncated, true);
+  const review = await browser.evaluate('lemmaPageMap.review()', true);
+  assert.equal(review.truncated, false);
+  assert.ok(review.elements.some(e => e.role === 'heading' && e.name === 'Review your order'));
+  assert.ok(review.elements.some(e => e.type === 'password'));
+  assert.ok(review.elements.some(e => e.name === 'Verify you are human'));
+  assert.doesNotMatch(JSON.stringify(review), /FixtureNeverExpose/);
+  const prepared = await browser.evaluate("lemmaPageInput.handle('input-key-prepare',{key:'Escape'})", true);
+  assert.ok(prepared?.ticket);
+  await browser.evaluate("document.querySelector('dialog').appendChild(document.createElement('input')).type='password'");
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  assert.equal(await browser.evaluate(`lemmaPageMap.validateRead('${open.id}')`, true), null);
+  assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-key-verify',{ticket:${prepared.ticket},first:true})`, true), false);
+  assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-key-verify',{ticket:${prepared.ticket},first:false})`, true), false);
+  await browser.evaluate("document.querySelector('dialog input').remove(); document.querySelector('#other').showModal()");
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  await browser.evaluate("document.querySelector('dialog').close()");
+  assert.equal(await browser.evaluate(`lemmaPageMap.validateRead('${open.id}')`, true), null);
+});
+
+test('a modal focus ring cannot hide a human-check label from classification', async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>button { padding:12px }</style>
+      <dialog><button type="button" autofocus>Verify you are human</button></dialog>`,
+  }, scripts);
+  await browser.load('/');
+  await browser.evaluate("document.querySelector('dialog').showModal()");
+  const review = await browser.evaluate('lemmaPageMap.review()', true);
+  assert.ok(review.elements.some(e => e.role === 'button' && e.name === 'Verify you are human'));
+  const key = await browser.evaluate("lemmaPageInput.handle('input-key-prepare',{key:'Space'})", true);
+  assert.equal(key.name, 'Verify you are human');
+  await browser.evaluate("document.activeElement.style.outline = '6px solid black'");
+  assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-key-verify',{ticket:${key.ticket},first:true})`, true), false);
+  const covered = await browser.evaluate('lemmaPageMap.read()', true);
+  assert.doesNotMatch(JSON.stringify(covered), /Verify you are human/);
+});
+
+test('refusing a sensitive dialog still records the credential before the field disappears', async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><dialog>
+      <button type="button" autofocus>Dismiss</button><p>Public dialog</p>
+      <input type="password" value="FixtureRetiredSecret"><p>FixtureRetiredSecret</p>
+      <input type="hidden" autocomplete="one-time-code" value="742815"><p>742815</p>
+    </dialog>`,
+  }, scripts);
+  await browser.load('/');
+  const read = () => browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  await browser.evaluate("document.querySelector('dialog').showModal()");
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  await browser.evaluate("document.querySelectorAll('dialog input').forEach(field => field.remove())");
+  const publicMap = await read();
+  assert.ok(publicMap.elements.some(e => e.name === 'Public dialog'));
+  assert.doesNotMatch(JSON.stringify(publicMap), /FixtureRetiredSecret|742815/);
+  assert.doesNotMatch(JSON.stringify(await browser.evaluate('lemmaPageMap.review()', true)), /FixtureRetiredSecret|742815/);
+
+  const insert = count => browser.evaluate(`{
+    const dialog = document.querySelector('dialog');
+    for (let i = 0; i < ${count}; i++) {
+      const field = document.createElement('input');
+      field.type = 'password';
+      field.value = 'FixturePrivate' + i + 'Value';
+      dialog.appendChild(field);
+    }
+  }`);
+  // Two retired values plus 126 others exactly fill the existing history.
+  await insert(126);
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  await browser.evaluate("document.querySelectorAll('dialog input').forEach(field => field.remove())");
+  assert.ok((await read()).elements.some(e => e.name === 'Public dialog'));
+  await insert(127);
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  await browser.evaluate("document.querySelectorAll('dialog input').forEach(field => field.remove())");
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  await browser.evaluate("document.querySelector('dialog').close()");
+  await assert.rejects(read(), /page-redaction-unavailable/);
+});
+test('an initially unproved modal caption cannot authorize a fresh key', async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>button { padding:12px; outline:6px solid black }</style>
+      <dialog><button type="button" autofocus>Verify you are human</button></dialog>`,
+  }, scripts);
+  await browser.load('/');
+  await browser.evaluate("document.querySelector('dialog').showModal()");
+  const page = await browser.evaluate('lemmaPageMap.read()', true);
+  const review = await browser.evaluate('lemmaPageMap.review()', true);
+  for (const map of [page, review]) {
+    const focused = map.elements.find(entry => entry.role === 'button' && entry.states?.focused);
+    assert.equal(focused?.name, '');
+    assert.doesNotMatch(JSON.stringify(map), /Verify you are human/);
+  }
+  // No previous ticket exists to invalidate. The first attempt must fail closed.
+  for (const key of ['Space', 'Enter', 'Tab']) {
+    assert.equal(await browser.evaluate(
+      `lemmaPageInput.handle('input-key-prepare',{key:${JSON.stringify(key)}})`, true), null, key);
+  }
+});
+test('a covered modal challenge blocks a named sibling and retires its existing key proof', async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>button { margin:18px; padding:12px } #challenge { outline:6px solid black }</style>
+      <dialog><button type="button" id="challenge" autofocus>Verify you are human</button>
+        <button id="ordinary" type="button">Continue</button></dialog>`,
+  }, scripts);
+  await browser.load('/');
+  await browser.evaluate("document.querySelector('dialog').showModal(); document.querySelector('#ordinary').focus()");
+  const read = () => browser.evaluate('lemmaPageMap.read()', true);
+  const review = () => browser.evaluate('lemmaPageMap.review()', true);
+  const input = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle('input-${operation}', ${JSON.stringify(options)})`, true);
+  const page = await read();
+  assert.ok(page.elements.some(e => e.name === 'Continue' && e.states?.focused));
+  assert.doesNotMatch(JSON.stringify(page), /Verify you are human/);
+  assert.equal((await review()).truncated, true);
+  assert.equal(await input('key-prepare', { key:'Space' }), null);
+
+  await browser.evaluate("document.querySelector('#challenge').style.outline = 'none'");
+  const complete = await review();
+  assert.equal(complete.truncated, false);
+  assert.ok(complete.elements.some(e => e.name === 'Verify you are human'));
+  await browser.evaluate("document.querySelector('#challenge').textContent = 'Details'");
+  const { ticket, name } = await input('key-prepare', { key:'Space' });
+  assert.equal(name, 'Continue');
+  assert.equal(await input('screen', { ticket }), true);
+  await browser.evaluate(`{
+    const challenge = document.querySelector('#challenge');
+    challenge.textContent = 'Verify you are human';
+    challenge.style.outline = '6px solid black';
+  }`);
+  assert.equal(await input('screen', { ticket }), false);
+  assert.equal(await input('key-verify', { ticket, first:true }), false);
+  assert.equal(await input('key-verify', { ticket, first:false }), false);
+  assert.equal(await input('key-prepare', { key:'Enter' }), null);
+});

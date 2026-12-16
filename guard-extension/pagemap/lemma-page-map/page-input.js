@@ -533,6 +533,9 @@ const lemmaPageInput = (() => {
 
   function inspect(item, options, { screenTypeText = false, currentSecrets, confirmChoice = false, confirmEditor = false } = {}) {
     if (!item) return null;
+    // The dialog exception proves a focused key recipient only. Never use
+    // that proof to prepare an ordinary gesture or an editor transaction.
+    if (item.dialog && !options.key) return null;
     const { node, frames } = item;
     if (node.matches(':disabled,[aria-disabled="true"]')) return null;
     const view = map.viewport();
@@ -552,9 +555,11 @@ const lemmaPageInput = (() => {
     const secrets = currentSecrets ?? (screenTypeText ? typingSecrets() : map.redactionSecrets());
     if (!secrets && !screenTypeText) return null;
     let name = confirmChoice ? map.confirmedChoiceName(node, liveRole, initial, secrets) :
-      secrets ? map.liveNames(secrets)(node, liveRole, initial) : 'Sensitive field';
+      secrets ? map.liveNames(secrets, options.key && options.snapshot)(node, liveRole, initial) : 'Sensitive field';
     if (confirmEditor && name === '' && !initial && secrets) name = map.confirmedEditorName(node, liveRole, secrets);
-    if (name === null) return null;
+    // A covered caption can hide a human check even before the first
+    // ticket. A modal key needs a proved name for the existing classifier.
+    if (name === null || (item.dialog && !name)) return null;
     // Implicit Enter submissions belong in the same fingerprint as a submit
     // button. A change of action, method or fields invalidates the key proof.
     const submit = secrets ? submission(node, secrets) ??
@@ -1064,9 +1069,9 @@ const lemmaPageInput = (() => {
     const { node, frames } = found;
     if (pagePrivacy.sensitive(node) || Array.from(formControls(node)).some(pagePrivacy.sensitive) ||
         frames.some(frame => pagePrivacy.sensitive(frame))) return { code: 'secure_field', sensitive: true };
-    const registered = map.registerPointTarget(node, frames);
-    if (!registered) return null;
     const typing = typeof options.text === 'string';
+    const registered = map.registerPointTarget(node, frames, !typing && typeof options.key === 'string');
+    if (!registered) return null;
     const prepared = handle('input-prepare', typing
       ? { action: 'type', snapshot: registered.snapshot, ref: registered.ref, text: options.text }
       : { action: 'click', snapshot: registered.snapshot, ref: registered.ref, point: true, key: String(options.key) });
@@ -1088,9 +1093,9 @@ const lemmaPageInput = (() => {
     const node = found.node;
     if (node.matches(':disabled,[aria-disabled="true"]') || pagePrivacy.sensitive(node) ||
         Array.from(formControls(node)).some(pagePrivacy.sensitive)) return false;
-    if (options.first === true || active.options.key === 'Enter' || active.options.key === 'Space') {
+    if (options.first === true || active.options.key === 'Enter' || active.options.key === 'Space' || active.item.dialog) {
       const current = map.currentTarget(active.options.ref, active.options.snapshot);
-      const secrets = map.redactionSecrets('map');
+      const secrets = map.redactionSecrets('map', active.options.snapshot);
       const fresh = secrets && current && inspect(current, active.options, { currentSecrets: secrets });
       return fresh?.description.eligible === true && fresh.proof === active.proof;
     }
@@ -1186,7 +1191,7 @@ const lemmaPageInput = (() => {
     }
     if (operation === 'input-screen') {
       if (current?.node !== node || active.committed || active.gestureRevoked || !captureAvailable(current)) return false;
-      const secrets = map.redactionSecrets('map');
+      const secrets = map.redactionSecrets('map', active.keyPrepared && active.options.snapshot);
       const fresh = secrets && inspect(current, active.options, {
         screenTypeText: active.options.action === 'type', currentSecrets: secrets,
       });
