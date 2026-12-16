@@ -21,11 +21,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # B50 with all fixes again, to read the native crash that stopped the first run at test 65.
-          - label: B50-all-fixes-crash
-            sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
-            pick: 'c8e62fc 8847e81'
-            patches: b50-b52
+          # main plus the BB107 port-teardown fix (PR #110 head) plus all memory fixes: is the full suite green?
+          - label: BB107-plus-all-fixes
+            sha: 319f6dec83a9db9b0c0a55ea0a83b85f7bb517c7
+            pick: 'c8e62fc 8847e81 c9da977 67375580'
             marks: ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
