@@ -61,5 +61,6 @@ internal class GeckoPopupHandoff {
         session.permissionDelegate = null
         session.mediaSessionDelegate = null
         session.selectionActionDelegate = null
+        session.textInput.setDelegate(null)
     }
 }

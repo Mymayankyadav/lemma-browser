@@ -201,6 +201,7 @@ class BrowserPage private constructor(
         autofillDelegate = null
         printDelegate = null
         translationsSessionDelegate = null
+        textInput.setDelegate(null)
     }
 
     internal fun confirmPrivateFixtureBlock(context: Context, origin: String, onResult: (Boolean) -> Unit) =
