@@ -30,12 +30,37 @@ import org.lemma.browser.shell.R
 class B49SwitchFixture : GuardedBrowserFixtureTest() {
     fun testNarrowTargetsFilledFormStayAndBlankReplacement() {
         val test = instrumentation
-        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, _, _ ->
-            val root = onMain(test) { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) }
-            val originalWidth = onMain(test) { root.layoutParams.width }
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { initial, _, snapshot ->
+            val task = onMain(test) { initial.taskId }
+            var activity = initial
+            var root = onMain(test) { activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) }
+            var originalWidth = onMain(test) { root.layoutParams.width }
+            fun narrowWidth() = (320 * resourcesDensity(activity)).roundToInt()
+            fun sourceRetired(id: String): Boolean {
+                // A destroyed Activity also reports no live selection. Verify the committed tab list.
+                if (onMain(test) { activity.tray.selectedPersonalTab()?.id == id }) return false
+                val rows = snapshot.readLines().drop(1)
+                return rows.isNotEmpty() && rows.none { it.substringBefore('\t') == id }
+            }
+            val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+            fun followPersonalWindow() {
+                // Android may reclaim the stopped host while the separate Private task is in front.
+                val resumed = monitor.lastActivity as? MainActivity ?: return
+                if (!activity.isDestroyed || resumed.isDestroyed || resumed.isFinishing || resumed.taskId != task) return
+                activity = resumed
+                setActivity(resumed) // withFreshTabs must destroy the live host before removing its Room store.
+                root = resumed.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+                originalWidth = root.layoutParams.width
+                root.layoutParams = root.layoutParams.apply { width = narrowWidth() }
+            }
+            fun returnedToBlankPersonal(): Boolean = onMain(test) {
+                followPersonalWindow()
+                !activity.isDestroyed && activity.hasWindowFocus() && root.width == narrowWidth() &&
+                    activity.findViewById<View>(R.id.new_tab_search)?.isShown == true
+            }
             try {
                 onMain(test) {
-                    root.layoutParams = root.layoutParams.apply { width = (320 * resourcesDensity(activity)).roundToInt() }
+                    root.layoutParams = root.layoutParams.apply { width = narrowWidth() }
                 }
                 test.waitForIdleSync()
                 onMain(test) {
@@ -65,13 +90,12 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                 assertTrue("A clean document must not show pending-work confirmation",
                     !control(test, "Switch to Private?", false))
                 await("Only the clean source tab is retired") {
-                    onMain(test) { activity.tray.selectedPersonalTab()?.id != original.id }
+                    sourceRetired(original.id)
                 }
                 assertTrue(control(test, "Private, switch to Personal", true))
                 assertTrue(control(test, "Personal, switch to Private", false))
                 await("Return to blank Personal for the dirty form") {
-                    onMain(test) { activity.hasWindowFocus() &&
-                        activity.findViewById<View>(R.id.new_tab_search)?.isShown == true }
+                    returnedToBlankPersonal()
                 }
 
                 FormPage().use { form ->
@@ -124,21 +148,26 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                     assertTrue(control(test, "Switch to Private", true, Button::class.java))
                     assertTrue(control(test, "Private, switch to Personal", false))
                     await("The old Personal tab was removed after Private admission") {
-                        onMain(test) { activity.tray.selectedPersonalTab()?.id != selected.id }
+                        sourceRetired(selected.id)
                     }
                     // Private is now a blank native home. Its switch needs no confirmation.
                     assertTrue(control(test, "Private, switch to Personal", true))
                     assertTrue(control(test, "Personal, switch to Private", false))
                     await("Personal receives a fresh native home") {
-                        onMain(test) {
-                            activity.hasWindowFocus() &&
-                                activity.findViewById<View>(R.id.new_tab_search)?.isShown == true
-                        }
+                        returnedToBlankPersonal()
                     }
                 }
             } finally {
-                if (!onMain(test) { activity.hasWindowFocus() }) test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                onMain(test) { root.layoutParams = root.layoutParams.apply { width = originalWidth } }
+                try {
+                    val focused = onMain(test) {
+                        followPersonalWindow()
+                        activity.hasWindowFocus()
+                    }
+                    if (!focused) test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    onMain(test) { root.layoutParams = root.layoutParams.apply { width = originalWidth } }
+                } finally {
+                    test.removeMonitor(monitor)
+                }
             }
         }
     }

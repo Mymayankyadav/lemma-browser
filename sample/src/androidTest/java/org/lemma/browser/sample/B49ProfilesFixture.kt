@@ -6,6 +6,7 @@ import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Instrumentation
+import android.content.Intent
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -470,6 +471,91 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    fun testPersonalThenPrivateMediaAcrossStop() = playAcrossStop(privateFirst = false)
+
+    fun testPrivateThenPersonalMediaAcrossStop() = playAcrossStop(privateFirst = true)
+
+    private fun playAcrossStop(privateFirst: Boolean) {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { initial, context, _ ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                test.uiAutomation.grantRuntimePermission(context.packageName, POST_NOTIFICATIONS)
+            }
+            val notices = context.getSystemService(NotificationManager::class.java)
+            fun trayOpen() = notices.activeNotifications.any { it.tag == "lemma-private-tabs" }
+            val task = initial.taskId
+            var host = initial
+            val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+            fun awaitPersonal() {
+                PersonalTabsFixture.awaitWindow(initial, {
+                    val resumed = monitor.lastActivity as? MainActivity
+                    if (host.isDestroyed && resumed != null && !resumed.isDestroyed && !resumed.isFinishing &&
+                        resumed.taskId == task) {
+                        host = resumed
+                        setActivity(resumed)
+                    }
+                    !host.isDestroyed && host.hasWindowFocus()
+                }, "return to the live Personal window")
+            }
+
+            RootPage().use { page ->
+                fun playPair(stage: String) {
+                    for (privatePage in listOf(privateFirst, !privateFirst)) {
+                        val profile = if (privatePage) "private" else "personal"
+                        val marker = "$profile-$stage"
+                        val url = page.address + "/media-" + marker
+                        test.runOnMainSync {
+                            if (privatePage) PrivateTabsActivity.open(host, url)
+                            else assertTrue(host.tray.openPersonalAddress(url))
+                        }
+                        visible(test, if (privatePage) "Private, switch to Personal" else "Personal, switch to Private")
+                        click(test, "Play $marker")
+                        visible(test, "Played $marker")
+                        if (privatePage) {
+                            // Leave the Private tray alive while Personal decodes its own fresh stream.
+                            test.uiAutomation.executeShellCommand("am task focus $task").use { descriptor ->
+                                android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+                            }
+                            awaitPersonal()
+                        }
+                    }
+                    await("Both media owners are live") { trayOpen() }
+                }
+
+                try {
+                    playPair("before")
+                    // A second Strict page in the same process owns neither tray. Its live Gecko
+                    // session must still be able to navigate and read its own cookie after Stop.
+                    test.runOnMainSync {
+                        host.startActivity(Intent().setClassName(context.packageName,
+                            "org.lemma.browser.core.PrivateBrowserFixtureActivity"))
+                    }
+                    try {
+                        visible(test, "B6:none")
+                        click(test, "Seed private cookie")
+                        visible(test, "B6:seeded-private")
+                        test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                        await("Stop retires the Private tray") { !trayOpen() }
+                        click(test, "Read private cookie")
+                        visible(test, "B6:private")
+                    } finally {
+                        click(test, "Close private fixture")
+                    }
+                    awaitPersonal()
+                    playPair("after")
+                } finally {
+                    try {
+                        test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                        await("Final Stop retires the Private tray") { !trayOpen() }
+                        awaitPersonal()
+                    } finally {
+                        test.removeMonitor(monitor)
+                    }
+                }
+            }
+        }
+    }
+
     private fun focusPersonal(test: Instrumentation, activity: MainActivity) {
         test.uiAutomation.executeShellCommand("am task focus " + activity.taskId).use { descriptor ->
             android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
@@ -519,7 +605,9 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                         val marker = if (path == "/shared") """
                             <button type="button" onclick="document.getElementById('label').textContent='B49 live document'">Mark this page</button>
                         """ else ""
-                        val body = """
+                        val body = if (path?.matches(Regex("/media-(private|personal)-(before|after)")) == true) {
+                            mediaPage(path.removePrefix("/media-"))
+                        } else """
                             <!doctype html><meta name="viewport" content="width=device-width">
                             <title>B49 root</title><h1 id="label">Reading storage</h1>
                             <a href="/read">Read this root</a>
@@ -557,6 +645,23 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                 }
             }
         }
+
+        private fun mediaPage(marker: String) = """
+            <!doctype html><meta name="viewport" content="width=device-width">
+            <button id="play">Play $marker</button>
+            <audio id="tone" preload="none" src="http://127.0.0.1:8765/b9/tone.wav"></audio>
+            <script>
+              const play = document.getElementById('play');
+              const tone = document.getElementById('tone');
+              play.onclick = () => tone.play();
+              tone.ontimeupdate = () => {
+                if (!tone.paused && tone.currentTime > 0 && tone.played.length > 0) {
+                  tone.pause();
+                  play.textContent = 'Played $marker';
+                }
+              };
+            </script>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
 
         override fun close() {
             listener.close()
