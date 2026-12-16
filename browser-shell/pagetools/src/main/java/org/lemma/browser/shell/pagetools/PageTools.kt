@@ -20,6 +20,7 @@ import android.widget.PopupWindow
 import android.widget.TextView
 import mozilla.components.concept.engine.manifest.WebAppManifest
 import org.json.JSONObject
+import org.lemma.browser.shell.PortDrain
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12Sheet
@@ -33,6 +34,7 @@ import org.lemma.browser.shell.settings.TranslationSettings
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.TranslationsController.RuntimeTranslation
 import java.util.Locale
 
@@ -171,7 +173,12 @@ internal class PageTools(
         refresh()
     }
 
-    fun createDocument(view: GeckoView, session: GeckoSession, runtime: GeckoRuntime): Document {
+    fun createDocument(
+        view: GeckoView,
+        session: GeckoSession,
+        runtime: GeckoRuntime,
+        drain: PortDrain<WebExtension.Port>,
+    ): Document {
         if (supported == null) {
             supported = false
             RuntimeTranslation.isTranslationsEngineSupported().accept({
@@ -181,7 +188,7 @@ internal class PageTools(
                 }
             }, {})
         }
-        return Document(view, session, runtime)
+        return Document(view, session, runtime, drain)
     }
 
     private fun available(): Document? = selected?.takeIf { isCurrent(it) && toolUrl(it.url) != null }
@@ -466,6 +473,7 @@ internal class PageTools(
         val view: GeckoView,
         val session: GeckoSession,
         val runtime: GeckoRuntime,
+        drain: PortDrain<WebExtension.Port>,
     ) : AutoCloseable {
         var url: String? = null
             private set
@@ -480,7 +488,7 @@ internal class PageTools(
             session, GeckoDocumentTranslation(activity, session, runtime, privateMode, ::changed), settings, privateMode,
             url = { url }, supported = { supported == true }, selected = { isCurrent(this) }, changed = ::changed,
         )
-        val source = ReaderSource(session, runtime, privateMode, { url }, ::changed)
+        val source = ReaderSource(session, runtime, privateMode, drain, { url }, ::changed)
         val readerReady = source.install()
 
         fun startNavigation(address: String) {

@@ -109,7 +109,7 @@ internal class TabIconConnection private constructor(
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
-        drain?.gone(port)
+        drain?.disconnecting(port)
         if (this.port === port) {
             this.port = null
             request.cancel()

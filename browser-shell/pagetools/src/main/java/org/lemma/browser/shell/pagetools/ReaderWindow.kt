@@ -15,6 +15,8 @@ import android.widget.PopupWindow
 import android.widget.TextView
 import org.json.JSONObject
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.retireWithSession
+import org.lemma.browser.shell.sessionPortDrain
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
@@ -74,6 +76,7 @@ internal class ReaderWindow(
     private val onDismiss: () -> Unit,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
+    private val drain = sessionPortDrain()
     /** B43 VP03: frame v9-b10 when the v12 look is on (read when the reader opens). */
     private val v12 = activity.toolV12()
     private val palette = V12Tokens.palette(activity)
@@ -267,8 +270,13 @@ internal class ReaderWindow(
                         return
                     }
                     port = candidate
-                    sendStyle()
+                    drain.track(candidate)
                     candidate.setDelegate(object : WebExtension.PortDelegate {
+                        override fun onDisconnect(candidate: WebExtension.Port) {
+                            drain.disconnecting(candidate)
+                            if (port === candidate) port = null
+                        }
+
                         override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                             if (closed || candidate !== port || article != null) return
                             val data = message as? JSONObject ?: return
@@ -278,6 +286,7 @@ internal class ReaderWindow(
                             }
                         }
                     })
+                    sendStyle()
                 }
             }, ReaderSource.VIEW_PORT)
             viewer.setSession(session)
@@ -544,11 +553,18 @@ internal class ReaderWindow(
         narration?.close()
         narration = null
         article = null
-        port?.disconnect()
+        val current = port
         port = null
         session.webExtensionController.setMessageDelegate(request.extension, null, ReaderSource.VIEW_PORT)
-        viewer.releaseSession()
-        if (session.isOpen) session.close()
+        // A natural disconnect may already be between delegate delivery and dispatcher shutdown.
+        // Leave that port tracked, but only ask a still-current peer to close.
+        drain.closeThen({ if (it === current) it.retireWithSession(drain) }) {
+            try {
+                viewer.releaseSession()
+            } finally {
+                if (session.isOpen) session.close()
+            }
+        }
         secondaryDialog?.dismiss()
         popover?.dismiss()
         dialog.dismiss()
