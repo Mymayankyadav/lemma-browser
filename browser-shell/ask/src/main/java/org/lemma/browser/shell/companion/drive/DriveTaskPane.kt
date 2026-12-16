@@ -36,7 +36,7 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
         val old = previous
         if (old == null || old.task != snapshot.task || old.title != snapshot.title || old.state != snapshot.state) {
             header.removeAllViews()
-            header.addView(driveTaskHeader(context, snapshot.title, snapshot.state) { stop(snapshot.task) })
+            header.addView(driveTaskHeader(context, snapshot.title, snapshot.state, snapshot.taskAction(stop)))
         }
         val metadata = snapshot.copy(files = files, events = emptyList(), participants = emptyList(), liveTabs = emptyList())
         if (old != metadata || minute != bucket || liveFiles != files) {

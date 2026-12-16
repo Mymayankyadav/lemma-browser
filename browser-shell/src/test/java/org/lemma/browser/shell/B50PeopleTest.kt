@@ -90,6 +90,24 @@ class B50PeopleTest {
         assertNull(security(current = status.copy(scope = status.scope.copy(expiresAt = now))))
     }
 
+    @Test fun taskActionsCaptureOnlyTheRefAndTheHostCallback() {
+        val scope = DriveEventScope(task, 1, true, "t1", TabProfileKind.PRIVATE, "session")
+        val snapshot = DriveTaskSnapshot(task, "Application", DriveTaskHeaderState.Planning, sessionRef = "session",
+            liveTabs = listOf(DriveLiveTab("t1", TabProfileKind.PRIVATE, 1, "https://fixture.invalid")),
+            events = listOf(DriveTaskEvent.Message(scope, ari.ref, "Private question")))
+        val calls = mutableListOf<DriveTaskRef>()
+        val host: (DriveTaskRef) -> Unit = { calls.add(it) }
+        val action = snapshot.taskAction(host)
+        // Inspect the actual closure directly. A GC timing check can miss a retained snapshot.
+        val captures = action.javaClass.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }
+            .map { it.isAccessible = true; it.get(action) }
+        assertEquals(2, captures.size)
+        assertTrue(captures.any { it === task })
+        assertTrue(captures.any { it === host })
+        action()
+        assertEquals(listOf(task), calls)
+    }
+
     @Test fun privateEventsDisappearOnCloseEndAndStopAndCannotReplay() {
         val state = DriveTaskState()
         val personal = DriveTaskEvent.Message(DriveEventScope(task, 1), null, "Plan")
