@@ -187,6 +187,7 @@ internal object B48HardSitesFixture {
                 val page = runCatching {
                     test.onUi { browser.read(PageRead(PageScope.VIEWPORT, screenshot = true, marks = true)) }.get(8, TimeUnit.SECONDS)
                 }.getOrNull()
+                page?.screenshot?.recycle()
                 page?.visual?.let { return it }
                 SystemClock.sleep(150)
             }

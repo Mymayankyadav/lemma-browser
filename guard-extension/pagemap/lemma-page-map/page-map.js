@@ -1770,7 +1770,13 @@ const lemmaPageMap = (() => {
     const box = iframe.getBoundingClientRect();
     if (!(box.width > 0 && box.height > 0) || Math.abs(box.width - iframe.offsetWidth) > 1 ||
         Math.abs(box.height - iframe.offsetHeight) > 1) return null;
-    const style = pagePrivacy.ownerDocument(iframe).defaultView.getComputedStyle(iframe);
+    const win = pagePrivacy.ownerDocument(iframe).defaultView;
+    const style = win.getComputedStyle(iframe);
+    for (let node = iframe; node; node = parentOf(node)) {
+      const current = node === iframe ? style : win.getComputedStyle(node);
+      if (['transform', 'rotate', 'translate', 'scale', 'perspective'].some(key => current[key] && current[key] !== 'none') ||
+          Number.parseFloat(current.zoom) > 0 && Number.parseFloat(current.zoom) !== 1) return null;
+    }
     const padding = name => Number.parseFloat(style[name]) || 0;
     const left = box.left - view.left + iframe.clientLeft + padding('paddingLeft');
     const top = box.top - view.top + iframe.clientTop + padding('paddingTop');
@@ -1805,6 +1811,15 @@ const lemmaPageMap = (() => {
     return kept;
   }
 
+  function screenedFrame(report, secrets, depth = 1) {
+    if (!report || depth > 4) return null;
+    const origin = report.origin && pagePrivacy.safeUrl(report.origin, null, secrets) ? report.origin : null;
+    return { frameId: report.frameId, origin, documentId: report.documentId, snapshot: report.reply?.id,
+      elements: frameElements(report.reply?.elements, secrets), ref: report.ref, box: report.box, clip: report.clip,
+      children: Array.isArray(report.children) ? report.children.slice(0, 16)
+        .map(child => screenedFrame(child, secrets, depth + 1)).filter(Boolean) : [] };
+  }
+
   // Paint inventories are synchronous and local to the current layer. In
   // particular, a private classifier read must not seed a later public label.
   function withDialog(dialog, review, read) {
@@ -1824,7 +1839,7 @@ const lemmaPageMap = (() => {
   }
 
   function buildMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false, screenshotMarks = false,
-    frameReports = [], contentOnly = false }, credentials) {
+    frameReports = [], contentOnly = false, frameIdOf = null }, credentials) {
     // Capture fresh glyph evidence even after an asynchronous visibility probe.
     glyphInk.clear();
     resetListenerEvidence();
@@ -1875,6 +1890,7 @@ const lemmaPageMap = (() => {
     const byNode = new Map(frameReports.map(report => [report.node, report]));
     const frameMaps = typeof lemmaFrameMaps === 'undefined' ? null : lemmaFrameMaps;
     const viewBox = [0, 0, view.width, view.height];
+    const embeddings = [];
     for (const item of semanticOnly ? candidates : mappedItems(distinctCandidates, secrets, runs, scope, view)) {
       if (semanticOnly && !item.role) continue;
       if (item.node.nodeType !== Node.TEXT_NODE && !item.role && item !== anchor && item.node !== anchor?.node) continue;
@@ -1892,11 +1908,8 @@ const lemmaPageMap = (() => {
 
       const report = byNode.get(item.node);
       const contentBox = report?.reply && frameMaps ? frameContentBox(item.node, view) : null;
-      const staged = contentBox ? frameMaps.stageFrame({
-        origin: report.origin, frameId: report.frameId, documentId: report.documentId, snapshot: report.reply.id,
-        contentBox, elements: frameElements(report.reply.elements, secrets),
-        allocate: () => 'e' + (++refSequence), reserved: new Set(), unreadableChildren: true,
-      }) : null;
+      const staged = contentBox ? frameMaps.stageTree(screenedFrame(report, secrets), contentBox, contentBox,
+        () => 'e' + (++refSequence)) : null;
       if (!staged) {
         candidate.unreadable = frameMaps ? frameMaps.unreadable(report?.origin).label : 'Frame (not readable)';
         continue;
@@ -1950,6 +1963,12 @@ const lemmaPageMap = (() => {
         continue;
       }
       targets.set(entry.ref, item);
+      if (frameIdOf && entry.role === 'frame' && entry.opaque === true && !item.frames.length && embeddings.length < 16) {
+        const frameId = frameIdOf(item.node);
+        const box = frameContentBox(item.node, view);
+        const clip = viewportRect(item.node, [], view);
+        if (frameId > 0 && box && clip) embeddings.push({ ref: entry.ref, frameId, box, clip });
+      }
       if (entry.options) {
         for (const option of visibleOptions(item.node)) {
           targets.set(refFor(option), { node: option, frames: item.frames });
@@ -1973,6 +1992,7 @@ const lemmaPageMap = (() => {
       }
     }
     if (!semanticOnly && screenshotMarks) map.frames = frameBoxes(frameReports);
+    if (frameIdOf) map.embeddings = embeddings;
     if (contentOnly) return map;
     // Where a control sits (`where`, `rect`) changes with every scroll and reflow. It is not content: a delta
     // lists what was added, removed or changed in what a control is or says, not where it now is.
@@ -2754,7 +2774,10 @@ const lemmaPageMap = (() => {
         if (!rect) continue;
         let sameOrigin = null;
         try { sameOrigin = node.contentDocument?.location.origin ?? null; } catch { sameOrigin = null; }
-        const origin = byNode.get(node)?.origin ?? (/^https?:/.test(sameOrigin ?? '') ? sameOrigin : null);
+        const report = byNode.get(node);
+        // A cross-origin ancestor may contain a provider the top DOM cannot inspect.
+        const nested = Array.isArray(report?.reply?.embeddings) && report.reply.elements?.some(entry => entry.role === 'frame');
+        const origin = nested ? null : report?.origin ?? (/^https?:/.test(sameOrigin ?? '') ? sameOrigin : null);
         found.push({ rect, origin });
       }
     }

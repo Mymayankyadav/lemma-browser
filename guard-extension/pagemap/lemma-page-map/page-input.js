@@ -1172,6 +1172,21 @@ const lemmaPageInput = (() => {
   }
 
   function handle(operation, options, notify) {
+    if (operation === 'input-hold-check') {
+      const active = preparation;
+      if (!active || active.ticket !== options.ticket || active.gestureRevoked ||
+          active.options.ref !== options.ref || active.options.snapshot !== options.snapshot) return false;
+      const item = inputItem(active.options);
+      const form = item?.node.form;
+      if (!item || !form || item.node !== active.item.node || item.frames.length) return false;
+      const baseTarget = pagePrivacy.ownerDocument(form).querySelector('base[target]')?.getAttribute('target');
+      const formTarget = form.getAttribute('target') ?? baseTarget;
+      const overrides = active.keyPrepared ? Array.from(form.elements).filter(node =>
+        ['submit', 'image'].includes(node.type) && node.hasAttribute('formtarget')) :
+        item.node.hasAttribute('formtarget') ? [item.node] : [];
+      const sameFrame = target => !target || target.toLowerCase() === '_self';
+      return sameFrame(formTarget) && overrides.every(node => sameFrame(node.getAttribute('formtarget')));
+    }
     if (operation === 'input-point-prepare') return pointPrepare(options);
     if (operation === 'input-key-prepare') return keyPrepare(options);
     if (operation === 'input-key-verify') return keyVerify(options);
@@ -1372,5 +1387,7 @@ const lemmaPageInput = (() => {
     return resolvePointTarget(x, y, map.viewport()).frameNode ?? null;
   }
 
-  return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor, pointFrame };
+  const focusedFrameNode = () => findFocused().frameNode ?? null;
+
+  return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor, pointFrame, focusedFrameNode };
 })();

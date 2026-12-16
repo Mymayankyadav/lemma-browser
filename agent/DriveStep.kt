@@ -132,7 +132,12 @@ data class StepTarget(
      * (never iframe.src). Null for the top document. Site list, provider and hand-off rules use it.
      */
     val frameOrigin: String? = null,
+    /** Browser-identified enclosing cross-origin frames, from the top toward the recipient. */
+    val frameAncestors: List<String> = emptyList(),
+    val frameReceiver: FrameReceiver? = null,
 )
+
+data class FrameReceiver(val id: Int, val document: String)
 
 data class StepContext(
     val step: DriveStep,

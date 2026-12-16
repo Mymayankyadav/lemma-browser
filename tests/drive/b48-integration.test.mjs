@@ -285,6 +285,36 @@ test('a frame that did not answer is listed as not readable with no children', {
   assert.equal(unknown.elements.find(entry => entry.role === 'frame').name, 'Frame (not readable)');
 });
 
+test('Part E Done 2: an authenticated nested control is clipped at every ancestor and keeps the leaf origin', {
+  timeout: 30_000,
+}, async t => {
+  const browser = await fixtureBrowser(t, { '/': page, '/frame': '<button>Outer</button>' }, scripts);
+  await browser.load('/');
+  const result = await browser.evaluate(`(async () => {
+    const node = document.querySelector('#opaque');
+    const box = node.getBoundingClientRect();
+    const report = { node, frameId: 7, origin: 'https://outer.example', documentId: 'outer-doc',
+      reply: { id: '111-222-333:1', elements: [{ ref: 'e1', role: 'frame', rect: [20, 20, 180, 85] }],
+        embeddings: [{ref:'e1', frameId:9}] },
+      children: [{ ref: 'e1', frameId: 9, origin: 'https://leaf.example', documentId: 'leaf-doc',
+        box: [20, 20, 180, 85], clip: [35, 20, 150, 80], reply: { id: '111-222-333:2', elements: [
+          { ref: 'e1', role: 'button', name: 'Apply nested choice', rect: [5, 4, 155, 63] },
+        ] } }],
+    };
+    const map = await lemmaPageMap.read({ scope: 'viewport', screenshotMarks: true, frameReports: [report] });
+    const target = map.elements.find(entry => entry.name === 'Apply nested choice');
+    const route = target && lemmaPageMap.frameRoute(target.ref, map.id);
+    return { target, route, ids: map.elements.map(entry => entry.ref), origin: map.frames[0].origin,
+      left: box.left, top: box.top };
+  })()`, true);
+  assert.equal(result.target.frame, 'https://leaf.example');
+  assert.deepEqual(result.target.rect, [35 + result.left, 24 + result.top, 150 + result.left, 80 + result.top]);
+  assert.equal(result.route.documentId, 'leaf-doc');
+  assert.equal(result.route.path[0].documentId, 'outer-doc');
+  assert.equal(new Set(result.ids).size, result.ids.length);
+  assert.equal(result.origin, null, 'an opaque ancestor with nested content must be covered in screenshots');
+});
+
 test('Part D Done 4: the viewport budget keeps in-view frame targets ahead of below-viewport top targets', {
   timeout: 30_000,
 }, async t => {

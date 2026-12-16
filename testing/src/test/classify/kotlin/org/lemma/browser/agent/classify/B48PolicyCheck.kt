@@ -10,6 +10,7 @@ import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.DriveTab
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.FrameReceiver
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.RequestApprovalLease
@@ -162,10 +163,34 @@ object B48PolicyCheck {
         // A frame whose origin is not a web origin the rules know is never judged by the top document's identity.
         check(policy.evaluate(StepContext(DriveStep.Type(ref, "x"), "t1", page, null, target("textbox", "City", frameOrigin = "not an origin"))) ==
             StepPermission.Block) { "a malformed frame origin is refused" }
+        nestedRoutesAndHeldFormsFollowPolicy(policy, submit)
 
         humanChecks(classifier, policy)
         runnerChecks()
         println("B48 point, key, wait and typed-text policy and runner checks passed")
+    }
+
+    private fun nestedRoutesAndHeldFormsFollowPolicy(policy: ClassifiedDrivePolicy, submit: StepTarget) {
+        val authenticated = submit.copy(frameOrigin = "https://shop.test", frameReceiver = FrameReceiver(7, "fixture-child"))
+        val click = DriveStep.Click(ref)
+        fun evaluate(step: DriveStep, target: StepTarget) = policy.evaluate(StepContext(step, "t1", page, target.destination, target))
+        val held = evaluate(click, authenticated)
+        check(held is StepPermission.Ask && held.awaitRequest || held is StepPermission.AllowRequest) {
+            "Part E Done 3: an admitted native child form must enter the request gate: $held"
+        }
+        check(evaluate(DriveStep.Key(DriveKey.SPACE), authenticated) == held) {
+            "An activating key must use the same gate as the frame's submit button"
+        }
+        check(evaluate(click, authenticated.copy(frameReceiver = null)) == StepPermission.Block) {
+            "A frame origin alone must not authorize a held submission"
+        }
+        check(evaluate(click, authenticated.copy(frameAncestors = listOf("https://widget.example"))) == StepPermission.Block) {
+            "The site's admission must cover each containing frame"
+        }
+        val handoff = evaluate(click, authenticated.copy(frameAncestors = listOf("https://js.stripe.com")))
+        check(handoff is StepPermission.YourTurn && handoff.prompt == "Complete the payment yourself") {
+            "A provider ancestor must hand off before its ordinary-looking child can act"
+        }
     }
 
     private fun humanChecks(classifier: DriveClassifier, policy: ClassifiedDrivePolicy) {

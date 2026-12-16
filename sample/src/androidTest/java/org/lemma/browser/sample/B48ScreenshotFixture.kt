@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Instrumentation
+import android.graphics.Bitmap
 import android.graphics.Color
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
@@ -17,7 +18,8 @@ internal object B48ScreenshotFixture {
     private const val COVER = 108
 
     @JvmStatic
-    fun run(activity: MainActivity, test: Instrumentation) =
+    fun run(activity: MainActivity, test: Instrumentation) {
+        lateinit var retainedPixels: Bitmap
         B48HardSitesFixture.seat(activity, test, "/b48-screenshot.html") { s ->
             s.at("the map has the three buttons and the password field")
             val map = s.awaitMap { m -> s.entries(m).any { it.optString("name") == "Gamma" } }
@@ -25,6 +27,7 @@ internal object B48ScreenshotFixture {
 
             s.at("Claude asks for a screenshot with marks")
             val shot = s.screenshot()
+            retainedPixels = shot.pixels
             s.expect(shot.width <= 1568 && shot.height <= 1568) { "the long side is at most 1568: ${shot.width}x${shot.height}" }
             s.expect(shot.width.toLong() * shot.height <= 1_150_000) { "at most 1.15 megapixels" }
             s.expect(shot.jpeg.size <= 1_000_000) { "at most 1 MB: ${shot.jpeg.size}" }
@@ -74,4 +77,6 @@ internal object B48ScreenshotFixture {
             s.at("a point step may aim with the screenshot")
             s.applied(DriveStep.PointTap(shot.ref, s.insideControl(shot, refs[0])))
         }
+        check(retainedPixels.isRecycled) { "Part A Done 3: closing the seat must recycle its retained screenshot" }
+    }
 }

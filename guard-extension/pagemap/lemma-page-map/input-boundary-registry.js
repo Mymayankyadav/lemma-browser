@@ -8,8 +8,9 @@ function installInputBoundaryRegistry(api) {
     return tabs.get(id);
   }
 
-  function notify(frame, blocked, token) {
-    try { frame.port.postMessage({ blocked, token }); } catch { /* Unacknowledged frames keep the lease closed. */ }
+  function notify(frame, blocked, token, blockKeys = false) {
+    try { frame.port.postMessage({ blocked, token, ...(blockKeys ? { blockKeys: true } : {}) }); }
+    catch { /* Unacknowledged frames keep the lease closed. */ }
   }
 
   function release(tab, state, token) {
@@ -45,7 +46,7 @@ function installInputBoundaryRegistry(api) {
       if (!lease && !state.frames.size) tabs.delete(tab);
     });
     // A new document starts locked. It cannot inherit a departing frame's grant.
-    notify(frame, Boolean(state.lease), null);
+    notify(frame, Boolean(state.lease), null, state.lease?.keys);
   });
 
   api.runtime.onMessage.addListener((message, sender) => {
@@ -87,8 +88,9 @@ function installInputBoundaryRegistry(api) {
       const destination = state.frames.get(route.at(-1));
       const pending = new Set(state.frames.values());
       const timeout = setTimeout(() => release(tab, state, token), 6_000);
-      state.lease = { token, destination, pending, resolve, timeout };
-      for (const frame of pending) notify(frame, frame !== destination, token);
+      const keys = own && message.keys === true;
+      state.lease = { token, destination, pending, resolve, timeout, keys };
+      for (const frame of pending) notify(frame, frame !== destination, token, keys && frame !== destination);
       if (!pending.size) resolve(true);
     });
   });

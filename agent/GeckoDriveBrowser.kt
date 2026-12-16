@@ -829,8 +829,8 @@ class GeckoDriveBrowser(
             source.mapper.input("point-prepare", options).thenApply<PreparedBrowserStep?> { reply ->
                 val data = reply.optJSONObject("data")
                 if (!current() || data == null) return@thenApply null
-                val frameOrigin = data.opt("frameOrigin") as? String
-                if (frameOrigin != null && ProviderOrigins.kind(frameOrigin) != null) {
+                val frameOrigin = providerFrame(data)
+                if (frameOrigin != null) {
                     return@thenApply Prepared(StepContext(step, source.id, page,
                         displaySourceOrigin = page.screenedDriveOrigin(), frameOrigin = frameOrigin), source, initial.id, revision)
                 }
@@ -867,8 +867,8 @@ class GeckoDriveBrowser(
             if (source.navigation != revision || source.uri != page || initial.id != activeId || data == null) {
                 return@thenApply null
             }
-            val frameOrigin = data.opt("frameOrigin") as? String
-            if (data.has("code") && frameOrigin != null && ProviderOrigins.kind(frameOrigin) != null) {
+            val frameOrigin = providerFrame(data)
+            if (data.has("code") && frameOrigin != null) {
                 return@thenApply Prepared(StepContext(step, source.id, page,
                     displaySourceOrigin = page.screenedDriveOrigin(), frameOrigin = frameOrigin), source, initial.id, revision)
             }
@@ -1098,6 +1098,9 @@ class GeckoDriveBrowser(
     ): CompletionStage<RequestApprovalLease?> {
         val prepared = step as? Prepared ?: return done(null)
         val target = prepared.context.target ?: return done(null)
+        if (target.frameOrigin != null && (target.frameReceiver == null || target.formMethod == null ||
+                expected != null || captureLiveWrite)
+        ) return done(null)
         if (!isAvailable() || tabs[activeId] !== prepared.source) return done(null)
         fun ownsTab() = isAvailable() && tabs[activeId] === prepared.source
         // Gecko does not give a service-worker fetch a tab ID. Admit that channel only when this
@@ -2021,6 +2024,13 @@ class GeckoDriveBrowser(
         return TargetRect(points[0], points[1], points[2], points[3])
     }
 
+    private fun providerFrame(data: JSONObject): String? {
+        val ancestors = data.optJSONArray("frameAncestors")
+        val origins = List(minOf(ancestors?.length() ?: 0, 3)) { ancestors?.opt(it) as? String }
+        return (origins + (data.opt("frameOrigin") as? String))
+            .filterNotNull().firstOrNull { ProviderOrigins.kind(it) != null }
+    }
+
     private fun parseTarget(ref: ElementRef, data: JSONObject): StepTarget? {
         val form = data.optJSONObject("form")
         val fields = form?.optJSONArray("fields")
@@ -2030,6 +2040,22 @@ class GeckoDriveBrowser(
         val frameInput = data.optBoolean("frameInput")
         val frameOrigin = (data.opt("frameOrigin") as? String)?.takeIf { it.isNotEmpty() }
         if (frameInput && frameOrigin == null) return null
+        val frameReceiver = if (frameInput) {
+            val id = data.optInt("frameId", -1)
+            val document = data.opt("frameDocument") as? String
+            if (id <= 0 || document == null ||
+                runCatching { java.util.UUID.fromString(document).toString() }.getOrNull() != document
+            ) return null
+            FrameReceiver(id, document)
+        } else null
+        val ancestors = data.optJSONArray("frameAncestors")
+        if (data.has("frameAncestors") && (!frameInput || ancestors == null || ancestors.length() !in 1..3)) return null
+        val frameAncestors = List(ancestors?.length() ?: 0) { index ->
+            val origin = ancestors?.opt(index) as? String ?: return null
+            val address = parseUri(origin) ?: return null
+            if (address.scheme + "://" + address.rawAuthority != origin || address.rawUserInfo != null) return null
+            origin
+        }
         return StepTarget(
             ref, data.optString("role"), data.optString("name"), data.optString("type"), data.optBoolean("sensitive"),
             parseUri(form?.opt("uri") as? String ?: data.opt("destination") as? String),
@@ -2046,6 +2072,8 @@ class GeckoDriveBrowser(
             displayAddress = parseUri(data.opt("displayAddress") as? String),
             displaySourceOrigin = parseUri(data.opt("displaySource") as? String)?.screenedDriveOrigin(),
             frameOrigin = frameOrigin,
+            frameAncestors = frameAncestors,
+            frameReceiver = frameReceiver,
         )
     }
 

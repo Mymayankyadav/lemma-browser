@@ -36,6 +36,17 @@
     return validRect(projected) ? projected : null;
   }
 
+  function intersect(a, b) {
+    if (!validRect(a) || !validRect(b)) return null;
+    const rect = [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+    return validRect(rect) ? rect : null;
+  }
+
+  function translate(rect, parentBox) {
+    if (!validRect(rect) || !validRect(parentBox)) return null;
+    return rect.map((edge, index) => edge + parentBox[index % 2]);
+  }
+
   // No unverified origin is published. 'origin' here is an independently
   // privacy-screened origin, not iframe.src or a message supplied by the page.
   function unreadable(origin) {
@@ -57,7 +68,8 @@
   // Allocate from the TOP map's counter. Reserve existing refs (including
   // option refs); never trust the child's numbering as a top-level reference.
   // Failure is atomic: no entries or bindings are returned on partial failure.
-  function stageFrame({ origin, frameId, documentId, snapshot, contentBox, elements, allocate, reserved, unreadableChildren = false }) {
+  function stageFrame({ origin, frameId, documentId, snapshot, contentBox, elements, allocate, reserved, unreadableChildren = false,
+    childPlaceholders = null }) {
     if (!webOrigin(origin) || !Number.isSafeInteger(frameId) || frameId <= 0 ||
         typeof documentId !== 'string' || !documentId ||
         typeof snapshot !== 'string' || !snapshot || !validRect(contentBox) ||
@@ -84,6 +96,7 @@
           if (!unreadableChildren || entry.unreadable !== true) return null;
           const ref = bind(entry.ref);
           bindings.delete(ref);
+          childPlaceholders?.set(ref, entry.ref);
           const rect = offsetRect(entry.rect, contentBox);
           entries.push({ ...unreadable(), ref, unreadable: true, ...(rect ? { rect } : {}) });
           continue;
@@ -105,7 +118,45 @@
     return { entries, bindings };
   }
 
-  const api = Object.freeze({ offsetRect, unreadable, withinDeadline, stageFrame });
+  function stageTree(report, contentBox, clip, allocate, path = []) {
+    if (!report || path.some(parent => parent.frameId === report.frameId) || path.length >= 4) return null;
+    const placeholders = new Map();
+    const staged = stageFrame({ ...report, contentBox, allocate, reserved: new Set(), unreadableChildren: true,
+      childPlaceholders: placeholders });
+    if (!staged) return null;
+    const entries = [], bindings = new Map();
+    for (const entry of staged.entries) {
+      if (entry.rect) {
+        const visible = intersect(entry.rect, clip);
+        if (!visible && path.length) continue;
+        if (visible) entry.rect = visible;
+      }
+      const localRef = placeholders.get(entry.ref);
+      if (!localRef) {
+        entries.push(entry);
+        for (const ref of [entry.ref, ...(entry.options ?? []).map(option => option.ref)]) {
+          bindings.set(ref, { ...staged.bindings.get(ref), path, box: contentBox, clip });
+        }
+        continue;
+      }
+      const matches = report.children?.filter(child => child.ref === localRef);
+      const child = matches?.length === 1 ? matches[0] : null;
+      const box = translate(child?.box, contentBox);
+      const childClip = intersect(intersect(translate(child?.clip, contentBox), contentBox), clip);
+      const link = { frameId: report.frameId, origin: report.origin, documentId: report.documentId,
+        box: contentBox, childFrameId: child?.frameId, childRef: localRef, childBox: child?.box };
+      const nested = box && childClip ? stageTree(child, box, childClip, allocate, [...path, link]) : null;
+      if (!nested) {
+        entries.push({ ...entry, ...unreadable(child?.origin) });
+        continue;
+      }
+      entries.push({ ...entry, name: child.origin, label: child.origin, unreadable: false }, ...nested.entries);
+      for (const [ref, route] of nested.bindings) bindings.set(ref, route);
+    }
+    return { entries, bindings };
+  }
+
+  const api = Object.freeze({ offsetRect, intersect, unreadable, withinDeadline, stageFrame, stageTree });
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.lemmaFrameMaps = api;
 })(globalThis);

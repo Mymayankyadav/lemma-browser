@@ -510,7 +510,8 @@ class PageMapper(
     internal fun holdRequest(token: String, target: StepTarget): CompletableFuture<Boolean> {
         val active = port ?: return CompletableFuture.completedFuture(false)
         val display = JSONObject().put("ref", target.ref.ref).put("snapshot", target.ref.snapshotId).put("name", target.name)
-        return send(active, "hold-request", JSONObject().put("token", token).put("target", display)).thenApply { it.optBoolean("data") }
+        return send(active, "hold-request", JSONObject().put("token", token).put("target", display)
+            .put("frame", target.frameReceiver != null)).thenApply { it.optBoolean("data") }
     }
 
     internal fun crop(view: GeckoView, target: ElementRef, rect: TargetRect, request: RequestApprovalLease? = null): CompletableFuture<Bitmap?> {

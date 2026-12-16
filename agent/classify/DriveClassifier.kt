@@ -50,7 +50,7 @@ class DriveClassifier(
         val target = context.target
         // B48 Safety 5: every step on a payment, sign-in or human-check frame pauses with that frame's
         // hand-off, whatever the step is. The origin is the browser-identified one, never iframe.src.
-        (target?.frameOrigin ?: context.frameOrigin)?.let { origin ->
+        for (origin in target?.frameAncestors.orEmpty() + listOfNotNull(target?.frameOrigin ?: context.frameOrigin)) {
             when (ProviderOrigins.kind(origin)) {
                 ProviderOrigins.Kind.PAYMENT -> return ClassifiedAction.PAYMENT
                 ProviderOrigins.Kind.SIGN_IN -> return ClassifiedAction.SIGN_IN

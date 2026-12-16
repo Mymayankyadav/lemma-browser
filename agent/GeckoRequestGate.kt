@@ -77,8 +77,16 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                 val owner = binding
                 if (owner == null) {
                     val pending = waiting.remove(reply.optString("token"))
+                    val target = pending?.context?.target
+                    val frame = target?.frameReceiver
+                    val exactFrame = if (frame == null) {
+                        !reply.has("frameId") && !reply.has("documentId") && !reply.has("frameOrigin")
+                    } else {
+                        reply.optInt("frameId", -1) == frame.id && reply.opt("documentId") == frame.document &&
+                            reply.opt("frameOrigin") == target?.frameOrigin
+                    }
                     if (reply.optString("type") != "bind" || pending == null ||
-                        reply.optInt("tab", -1) < 0 || uri(reply.optString("page")) != pending.context.page
+                        reply.optInt("tab", -1) < 0 || uri(reply.optString("page")) != pending.context.page || !exactFrame
                     ) {
                         pending?.lease?.cancel()
                         refuse()
