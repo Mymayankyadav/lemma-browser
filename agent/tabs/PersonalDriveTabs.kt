@@ -19,13 +19,31 @@ internal class PersonalDriveTabs(
     private val nowMillis: () -> Long,
 ) {
     private data class Key(val binding: DriveTabBinding, val origin: Origin)
-    private val grants = mutableMapOf<Key, Long>()
+    private data class Grant(val serial: Long, val expiresAt: Long)
+    private var serial = 0L
+    private val grants = mutableMapOf<Key, Grant>()
+
+    /** One immutable authority for a read through final publication. A child expiring changes this value. */
+    data class Scope(
+        val top: Origin, val origins: List<String>, val revision: Long, val expiresAt: Long,
+    )
+
+    fun scope(binding: DriveTabBinding, top: Origin): Scope? {
+        if (stopped || binding.profile != DriveTabProfile.PERSONAL ||
+            tabs.identity(binding.tabRef)?.binding != binding) return null
+        val now = nowMillis()
+        val live = grants.filter { (key, grant) -> key.binding == binding && grant.expiresAt > now }
+        if (Key(binding, top) !in live) return null
+        return Scope(top, live.keys.map { it.origin.value }.sorted(), live.values.maxOf { it.serial },
+            live.values.minOf { it.expiresAt })
+    }
+
     private var stopped = false
 
     fun allowAfterScreenLock(binding: DriveTabBinding, site: Origin, verified: Boolean): Boolean {
         if (stopped || !verified || binding.profile != DriveTabProfile.PERSONAL ||
             tabs.identity(binding.tabRef)?.binding != binding) return false
-        grants[Key(binding, site)] = Math.addExact(nowMillis(), READ_MILLIS)
+        grants[Key(binding, site)] = Grant(++serial, Math.addExact(nowMillis(), READ_MILLIS))
         return true
     }
 
@@ -33,7 +51,7 @@ internal class PersonalDriveTabs(
     fun permitsRead(binding: DriveTabBinding, site: Origin): Boolean =
         binding.profile == DriveTabProfile.PERSONAL &&
             tabs.identity(binding.tabRef)?.binding == binding &&
-            (grants[Key(binding, site)]?.let { it > nowMillis() } == true)
+            (grants[Key(binding, site)]?.let { it.expiresAt > nowMillis() } == true)
 
     fun revokeTab(ref: String) { grants.keys.removeAll { it.binding.tabRef == ref } }
     fun stop() {

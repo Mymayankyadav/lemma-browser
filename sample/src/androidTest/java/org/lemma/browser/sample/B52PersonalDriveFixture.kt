@@ -16,6 +16,7 @@ import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepSettlement
 import org.lemma.browser.agent.tabs.DriveOpenSource
 import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.core.B52ReadChecks
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.DriveRuntimeFixture
 import org.lemma.browser.core.ProfileManager
@@ -374,6 +375,29 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
             server.close()
             worker.join(3_000)
             check(!worker.isAlive)
+        }
+    }
+
+    fun testOwnerMapCannotAuthorizeGuardedReads() {
+        val test = instrumentation
+        test.onUi { B52ReadChecks.afterAudit() }
+        B49ProfilesFixture.RootPage().use { root ->
+            val address = URI(root.address + "/read")
+            val sessions = mutableMapOf<String, GeckoSession>()
+            B48HardSitesFixture.Seat(b52DriveActivity(), test, address, setOf(address.port), taskTabs = true,
+                personalHandoff = { _, session, _ -> session.close() },
+                onTabSession = { ref, session -> sessions[ref] = session },
+            ).use { seat ->
+                seat.start()
+                test.onUi {
+                    seat.runner.pause(PauseReason.TAKE_OVER)
+                    check(seat.browser.switchOwnerProfile("t1", DriveTabProfile.PERSONAL))
+                    sessions.getValue("t1").loadUri(address.toASCIIString())
+                }
+                seat.awaitMap { it.optString("title") == "B49 root" }
+                test.onUi { B52ReadChecks.guardedPaths(seat.browser) }.get(10, TimeUnit.SECONDS)
+                seat.awaitMap { it.optString("title") == "B49 root" }
+            }
         }
     }
 

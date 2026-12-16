@@ -9,6 +9,7 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import org.lemma.browser.agent.tabs.PersonalDriveTabs
 import org.lemma.browser.securefill.SecureCodeReceipt
 import org.lemma.browser.securefill.SecureReconnectProof
 import org.lemma.browser.securefill.SecureRendererTracker
@@ -96,8 +97,15 @@ private class PublishingRead(pin: PinRead) : CompletableFuture<MappedPage>() {
     }
 }
 
-internal fun PageRead.reply(pin: PinRead): CompletableFuture<MappedPage> =
-    if (publish && !mediaInfo) PublishingRead(pin) else CompletableFuture()
+internal fun PageRead.reply(personalCurrent: (() -> Boolean)? = null, pin: PinRead): CompletableFuture<MappedPage> = when {
+    publish && !mediaInfo -> PublishingRead(pin)
+    // A synchronous audit callback can withdraw a grant even on a read without pinning.
+    personalCurrent != null -> PublishingRead { _, claim ->
+        check(personalCurrent() && claim()) { "Personal read grant changed" }
+        CompletableFuture.completedFuture(Unit)
+    }
+    else -> CompletableFuture()
+}
 
 internal fun CompletableFuture<MappedPage>.deliverRead(page: MappedPage, publish: (MappedPage) -> MappedPage = { it }): Boolean =
     if (this is PublishingRead) deliver(page, publish) else complete(publish(page))
@@ -144,7 +152,27 @@ class PageMapper(
     private val allowsDocument: (URI) -> Boolean,
     private val currentDocument: (() -> URI?)? = null,
 ) : WebExtension.MessageDelegate, WebExtension.PortDelegate, AutoCloseable {
-    internal class SnapshotProof(val snapshot: String, val document: String, val epoch: Long, val mapper: Any)
+    internal class SnapshotProof(
+        val snapshot: String, val document: String, val epoch: Long, val mapper: Any,
+        val personalScope: PersonalDriveTabs.Scope?,
+    )
+
+    // Bound once by the Personal session creator. A missing grant never falls back to a Private read.
+    private var personalScope: (() -> PersonalDriveTabs.Scope?)? = null
+
+    internal fun restrictPersonalReads(scope: () -> PersonalDriveTabs.Scope?) {
+        check(personalScope == null)
+        personalScope = scope
+    }
+
+    private fun PersonalDriveTabs.Scope.wire(): JSONObject {
+        // The extension can refuse work while a frame reply is in flight. Native rechecks the
+        // monotonic authority as well, including after capture, validation and provisional pins.
+        val remaining = expiresAt - SystemClock.elapsedRealtime()
+        return JSONObject().put("top", top.value).put("origins", JSONArray(origins))
+            .put("revision", revision.toString()).put("until", System.currentTimeMillis() + remaining)
+    }
+
     internal class ReadPublication(val snapshot: SnapshotProof, val sourceProof: DisplayOriginProof?)
     internal class SecureDelivery(
         val source: WebExtension.Port, val ticket: Int, documentKey: String, finalCodeDigit: Boolean,
@@ -210,6 +238,12 @@ class PageMapper(
     // Guarded seats must finish the lease, audit and any payment checks before delivering a map.
     internal fun readStaged(request: PageRead, view: GeckoView?) = read(request, view, false)
 
+    internal fun readOwnerTop(request: PageRead): CompletableFuture<MappedPage> {
+        if (personalScope == null || request.scope == PageScope.ELEMENT || request.mediaInfo ||
+            request != PageRead(request.scope)) return failed("Owner top only")
+        return read(request, null, false, ownerOnly = true)
+    }
+
     private var publicationEpoch = 0L
 
     internal fun publishSnapshot(page: MappedPage, claim: () -> Boolean, authorized: () -> Boolean): CompletableFuture<Unit> {
@@ -217,6 +251,7 @@ class PageMapper(
         val active = checkNotNull(port)
         val generation = publicationEpoch
         fun current() = !closed && active === port && generation == publicationEpoch &&
+            proof.personalScope == personalScope?.invoke() &&
             proof.mapper === mapperIdentity && proof.epoch == documentEpoch && proof.snapshot == page.data.opt("id") &&
             (currentDocument == null || currentDocument.invoke() == URI(proof.document))
         check(current() && authorized())
@@ -254,15 +289,20 @@ class PageMapper(
         reviewOnly: Boolean,
         canCapture: () -> Boolean = { true },
         visual: ((Bitmap, ScreenshotMask, JSONObject) -> org.lemma.browser.agent.visual.DriveScreenshot?)? = null,
+        ownerOnly: Boolean = false,
     ): CompletableFuture<MappedPage> {
         val active = port ?: run {
             Log.w("B48", "read dropped: no active page-map port")
             return failed("No active page map")
         }
         val epoch = documentEpoch
+        val scope = personalScope?.invoke()
+        if (!ownerOnly && personalScope != null && scope == null) return failed("Personal read grant required")
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
             .put("secureFill", secureFillEnabled)
+        if (ownerOnly) options.put("personalRead", JSONObject().put("ownerTop", true))
+        else if (scope != null) options.put("personalRead", scope.wire())
         // A screenshot always needs the in-view frames (for the black-out) and rects (for marks); marks are drawn on request.
         if (request.screenshot && visual != null) options.put("screenshotMarks", true)
         val operation = when {
@@ -275,7 +315,8 @@ class PageMapper(
         }.thenCompose { reply ->
             val data = reply.getJSONObject("data")
             val document = reply.getString("document")
-            val proof = SnapshotProof(data.getString("id"), document, epoch, mapperIdentity)
+            check(scope == personalScope?.invoke())
+            val proof = SnapshotProof(data.getString("id"), document, epoch, mapperIdentity, scope)
             updateOrigin(URI(document).screenedDriveOrigin(data.opt("originVisible") == true))
             fun mapped(bitmap: Bitmap?) = MappedPage(data, bitmap).also { it.snapshotProof = proof }
             if (!request.screenshot || view == null || !canCapture()) {
@@ -352,7 +393,12 @@ class PageMapper(
     /** B48 Part A · every iframe in view with the origin the browser holds for it, as the screenshot black-fills them. */
     internal fun frameBoxes(): CompletableFuture<JSONArray?> {
         val active = port ?: return CompletableFuture.completedFuture(null)
-        return send(active, "frame-boxes").handle { reply, _ -> reply?.optJSONArray("data") }
+        val options = JSONObject()
+        val scope = personalScope?.let { it() ?: return CompletableFuture.completedFuture(null) }
+        if (scope != null) options.put("personalRead", scope.wire())
+        return send(active, "frame-boxes", options).handle { reply, _ ->
+            if (scope == personalScope?.invoke()) reply?.optJSONArray("data") else null
+        }
     }
 
     /** B48 Part C · the page's settle witness: `start`, `sample` or `stop`. Null is no evidence. */
@@ -375,13 +421,13 @@ class PageMapper(
     internal fun validateRead(page: MappedPage): CompletableFuture<ReadPublication?> {
         val active = port ?: return CompletableFuture.completedFuture(null)
         val proof = page.snapshotProof ?: return CompletableFuture.completedFuture(null)
-        if (proof.mapper !== mapperIdentity || proof.epoch != documentEpoch || page.data.opt("id") != proof.snapshot) {
+        if (proof.personalScope != personalScope?.invoke() || proof.mapper !== mapperIdentity || proof.epoch != documentEpoch || page.data.opt("id") != proof.snapshot) {
             return CompletableFuture.completedFuture(null)
         }
         return send(active, "read-validate", JSONObject().put("snapshot", proof.snapshot)).handle { reply, failure ->
             val data = reply?.optJSONObject("data")
             val visible = data?.opt("originVisible") as? Boolean
-            if (failure != null || port !== active || proof.epoch != documentEpoch || reply?.opt("document") != proof.document ||
+            if (failure != null || proof.personalScope != personalScope?.invoke() || port !== active || proof.epoch != documentEpoch || reply?.opt("document") != proof.document ||
                 data?.opt("snapshot") != proof.snapshot || visible == null || page.data.opt("originVisible") != visible
             ) {
                 if (port === active) updateOrigin(null)

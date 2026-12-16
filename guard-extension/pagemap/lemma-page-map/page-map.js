@@ -1813,13 +1813,14 @@ const lemmaPageMap = (() => {
   }
 
   function readMap(options = {}) {
+    if (options.personalProof && !options.personalProof()) throw new Error('personal-read-expired');
     const credentials = credentialState(options.companion ? 'map' : 'drive');
     if (!credentials) throw new Error('page-redaction-unavailable');
     return withDialog(credentials.dialog, options.semanticOnly, () => buildMap(options, credentials));
   }
 
   function buildMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false, screenshotMarks = false,
-    frameReports = [] }, credentials) {
+    frameReports = [], personalProof }, credentials) {
     // Capture fresh glyph evidence even after an asynchronous visibility probe.
     glyphInk.clear();
     resetListenerEvidence();
@@ -1932,6 +1933,7 @@ const lemmaPageMap = (() => {
     // did not answer in time, or whose embedding cannot be proved, stays a placeholder with no children.
     const frameRoutes = new Map();
     if (!semanticOnly) {
+      if (personalProof && !personalProof()) throw new Error('personal-read-expired');
       const byNode = new Map(frameReports.map(report => [report.node, report]));
       const reserved = new Set(targets.keys());
       const stitched = [];
@@ -1980,8 +1982,9 @@ const lemmaPageMap = (() => {
     // Where a control sits (`where`, `rect`) changes with every scroll and reflow. It is not content: a delta
     // lists what was added, removed or changed in what a control is or says, not where it now is.
     const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify({ ...entry, where: undefined, rect: undefined })]));
+    if (personalProof && !personalProof()) throw new Error('personal-read-expired');
     const baseline = snapshots.get(sinceLast);
-    snapshots.set(map.id, { scope, semanticOnly, element: map.element, serialized, targets, frameRoutes, dialog,
+    snapshots.set(map.id, { scope, semanticOnly, personal: Boolean(personalProof), element: map.element, serialized, targets, frameRoutes, dialog,
       root: document.documentElement, url: location.href, historyRevision, liveRevision });
     trimReadSnapshots();
     if (baseline?.scope === scope && baseline.element === map.element && baseline.semanticOnly === semanticOnly) {
@@ -2786,6 +2789,10 @@ const lemmaPageMap = (() => {
     return routes;
   }
 
+  function retirePersonalReads() {
+    for (const [id, version] of snapshots) if (version.personal) snapshots.delete(id);
+  }
+
   function publicationRoutes(id) {
     const version = snapshots.get(id);
     if (!version?.frameRoutes || version.semanticOnly ||
@@ -2834,7 +2841,7 @@ const lemmaPageMap = (() => {
     return { snapshot: id, ref };
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
-    frameRoute, frameBoxes, frameContentBox, registerPointTarget, publicationRoutes, publishSnapshot, hasSnapshot, fileTargets,
+    frameRoute, frameBoxes, frameContentBox, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets,
     viewport, viewportRect, hiddenAncestry, roleOf, liveNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };

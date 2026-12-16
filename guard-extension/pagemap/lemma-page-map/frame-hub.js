@@ -118,8 +118,22 @@ function installFrameHub(api) {
       const ids = Array.isArray(message.frames) ? message.frames.filter(id => Number.isInteger(id) && id > 0).slice(0, 16) : [];
       return Promise.all(ids.map(async id => {
         const frame = frames(tab).get(id);
-        if (!frame) return { frameId: id, url: null, origin: null, reply: null };
-        const reply = ['none', 'publication', 'approved-file'].includes(message.op) ? null : await ask(frame, message.op ?? 'read', message.options ?? {});
+        const missing = { frameId: id, url: null, origin: null, reply: null };
+        if (!frame) return missing;
+        // Only the native top mapper supplies a Personal scope. Match both browser-reported
+        // origins before asking the child. Neither iframe.src nor a reply grants access.
+        const grant = message.personalRead;
+        const permitted = () => grant === undefined || Boolean(
+          grant && Number.isSafeInteger(grant.until) && Date.now() < grant.until &&
+          grant.top?.startsWith('https://') && grant.top === webOrigin(sender.url) &&
+          Array.isArray(grant.origins) && grant.origins.includes(grant.top) &&
+          frame.origin?.startsWith('https://') && grant.origins.includes(frame.origin) &&
+          frames(tab).get(id) === frame);
+        if (!permitted()) return missing;
+        const options = grant === undefined ? message.options ?? {} :
+          { scope: 'viewport', personalUntil: grant.until };
+        const reply = ['none', 'publication', 'approved-file'].includes(message.op) ? null : await ask(frame, message.op ?? 'read', options);
+        if (!permitted()) return missing;
         return { frameId: id, url: frame.url, origin: frame.origin, documentId: reply?.documentId ?? null,
           reply: reply?.ok === true ? reply.data : null };
       })).then(list => ({ frames: list }));

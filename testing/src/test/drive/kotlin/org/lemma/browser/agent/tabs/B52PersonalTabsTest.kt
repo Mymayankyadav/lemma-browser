@@ -34,6 +34,7 @@ object B52PersonalTabsTest {
         ownerSwitchAndInheritance()
         preparedOpensReachBothTaskPolicies()
         siteGrantExpiresWithVersionAndClock()
+        personalFrameScopeRequiresCurrentTopAndChildGrants()
         policyRequiresLiveGrant()
         guardedSeatRequiresLiveGrantBeforeClassification()
         screenLockCompletionIsBoundAndSingleUse()
@@ -187,6 +188,41 @@ object B52PersonalTabsTest {
         grants.stop()
         check(!grants.permitsRead(changed, site))
         check(!grants.allowAfterScreenLock(changed, site, verified = true))
+    }
+
+    private fun personalFrameScopeRequiresCurrentTopAndChildGrants() {
+        var now = 100L
+        val tabs = DriveTabs { "private-context" }
+        tabs.open("t1", DriveOpenSource.STANDALONE, null, null)
+        tabs.select("t1")
+        val binding = checkNotNull(tabs.switchOwner("t1", DriveTabProfile.PERSONAL)).after.binding
+        val top = checkNotNull(Origin.parse("https://shop.test"))
+        val child = checkNotNull(Origin.parse("https://forms.test:8443"))
+        val grants = PersonalDriveTabs(tabs) { now }
+        check(grants.scope(binding, top) == null)
+        check(grants.allowAfterScreenLock(binding, child, verified = true))
+        check(grants.scope(binding, top) == null)
+        now += 100
+        check(grants.allowAfterScreenLock(binding, top, verified = true))
+        val both = checkNotNull(grants.scope(binding, top))
+        check(both.origins == listOf(child.value, top.value) && both.top == top)
+        val read = StepContext(DriveStep.ReadMap, binding.tabRef, URI("https://shop.test/"))
+        val gate = PersonalReadGate({ tabs.identity(it)?.binding }, grants::permitsRead) { _, _ -> }
+        check(gate.allows(read.copy(frameOrigin = child.value)))
+        check(!gate.allows(read.copy(frameOrigin = "https://forms.test")))
+        check(!gate.allows(read.copy(frameOrigin = "https://child.forms.test:8443")))
+        now = 100 + PersonalDriveTabs.READ_MILLIS
+        val onlyTop = checkNotNull(grants.scope(binding, top))
+        check(both != onlyTop && both.expiresAt == now && onlyTop.origins == listOf(top.value))
+        check(gate.allows(read) && !gate.allows(read.copy(frameOrigin = child.value)))
+        grants.revokeTab(binding.tabRef)
+        check(grants.scope(binding, top) == null)
+        check(grants.allowAfterScreenLock(binding, top, verified = true))
+        check(grants.scope(binding, top) != onlyTop)
+        tabs.replace(binding.tabRef)
+        check(grants.scope(binding, top) == null && grants.scope(checkNotNull(tabs.binding()), top) == null)
+        grants.stop()
+        check(grants.scope(binding, top) == null)
     }
 
     private fun policyRequiresLiveGrant() {

@@ -501,11 +501,20 @@ class GeckoDriveBrowser(
         tab.session.loadUri(uri.toASCIIString())
     }
 
-    internal data class ReadBinding(val context: StepContext, val seatEpoch: Long, val documentEpoch: Long)
+    internal data class ReadBinding(
+        val context: StepContext, val seatEpoch: Long, val documentEpoch: Long,
+        val personalScope: PersonalDriveTabs.Scope?,
+    )
+
+    private fun personalScope(tab: Tab): PersonalDriveTabs.Scope? {
+        val binding = taskTabBinding(tab.id) ?: return null
+        val site = tab.uri?.httpsDriveOrigin() ?: return null
+        return personalAccess?.scope(binding, site)
+    }
 
     internal fun readBinding(): ReadBinding? = tabs[activeId]?.let { tab ->
         tab.uri?.takeIf { canExpose(tab) && isAvailable() && !tab.loading && tab.mapper.isReady && allowsUri(it) }?.let {
-            ReadBinding(StepContext(DriveStep.ReadMap, tab.id, it), seatEpoch, tab.mapper.documentEpoch)
+            ReadBinding(StepContext(DriveStep.ReadMap, tab.id, it), seatEpoch, tab.mapper.documentEpoch, personalScope(tab))
         }
     }
 
@@ -526,7 +535,7 @@ class GeckoDriveBrowser(
      */
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
         val binding = readBinding() ?: return unavailablePage()
-        val result = read(binding, request, legacyThumbnail = true)
+        val result = readBound(binding, request, reviewOnly = false, local = true)
         if (!request.publish) return result.thenApply(::publishedPage)
         val reply = readReply(binding, request)
         result.thenAccept { watchPublication(reply, it) }
@@ -534,14 +543,18 @@ class GeckoDriveBrowser(
     }
 
     /** Only the final client reply can retain an explicitly published map. */
-    internal fun readReply(binding: ReadBinding, request: PageRead, authorized: () -> Boolean = { true }) = request.reply { page, claim ->
-        tabs.getValue(binding.context.tabId).mapper.publishSnapshot(page, claim) {
-            authorized() && mode != DriveMode.STOPPED && readBinding() == binding
+    internal fun readReply(binding: ReadBinding, request: PageRead, authorized: () -> Boolean = { true }): CompletableFuture<MappedPage> {
+        fun current() = authorized() && mode != DriveMode.STOPPED && readBinding() == binding
+        return request.reply(if (binding.personalScope != null) ::current else null) { page, claim ->
+            tabs.getValue(binding.context.tabId).mapper.publishSnapshot(page, claim, ::current)
         }
     }
 
-    internal fun read(
-        binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false, legacyThumbnail: Boolean = false,
+    internal fun read(binding: ReadBinding, request: PageRead, reviewOnly: Boolean = false) =
+        readBound(binding, request, reviewOnly, local = false)
+
+    private fun readBound(
+        binding: ReadBinding, request: PageRead, reviewOnly: Boolean, local: Boolean,
     ): CompletableFuture<MappedPage> {
         val tab = tabs[activeId]
         if (tab == null || readBinding() != binding) return unavailablePage()
@@ -555,9 +568,14 @@ class GeckoDriveBrowser(
             view.height == captureBinding.viewHeight
         fun currentCapture() = mode == DriveMode.DRIVING && currentGeometry()
         // Preserve the old local read API's blurred thumbnail, not a point-addressable Drive screenshot.
-        fun currentLegacyCapture() = legacyThumbnail && mode == DriveMode.YOU_ARE_DRIVING && currentGeometry()
+        fun currentLegacyCapture() = local && mode == DriveMode.YOU_ARE_DRIVING && currentGeometry()
+        // Only the raw owner API can observe the local top document after takeover. Neither
+        // guarded seat can select this path. It never asks an opaque frame or publishes pins.
+        val ownerOnly = local && binding.personalScope == null && !request.publish && mode == DriveMode.YOU_ARE_DRIVING &&
+            taskTabBinding(tab.id)?.profile == DriveTabProfile.PERSONAL
         val legacy = request.screenshot && !reviewOnly && currentLegacyCapture()
         val read = when {
+            ownerOnly -> tab.mapper.readOwnerTop(request)
             reviewOnly -> tab.mapper.readReview()
             legacy || !request.screenshot -> tab.mapper.readStaged(request, view)
             !currentCapture() -> tab.mapper.readStaged(request.copy(screenshot = false), view)
@@ -620,7 +638,7 @@ class GeckoDriveBrowser(
             if (!request.marks) it.data.optJSONArray("elements")?.let { all ->
                 for (i in 0 until all.length()) all.optJSONObject(i)?.remove("rect")
             }
-            if (readBinding() != binding) {
+            if (readBinding() != binding || ownerOnly && mode != DriveMode.YOU_ARE_DRIVING) {
                 it.screenshot?.recycle()
                 if (it.visual != null) screenshotStore.discardStaged()
                 throw IllegalStateException("The page changed while reading")
@@ -1959,6 +1977,7 @@ class GeckoDriveBrowser(
         val mapper = PageMapper(session, extension, allowsUri) { tab.uri }
         mapper.secureFillEnabled = secureFillEnabled
         tab = Tab(id, chat, session, mapper, opener)
+        if (personal) mapper.restrictPersonalReads { personalScope(tab) }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { chrome?.onCanGoBack(session, canGoBack) }
 
