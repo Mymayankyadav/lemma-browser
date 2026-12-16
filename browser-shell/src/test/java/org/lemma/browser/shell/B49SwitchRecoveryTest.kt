@@ -165,6 +165,45 @@ class B49SwitchRecoveryTest {
         }
     }
 
+    @Test fun liveGroupReadsCannotConsumeTheOwnersPendingRecoveryOrAdvanceItsRevision() {
+        for (failedCleanup in listOf(false, true)) {
+            val file = File(folder.root, "parallel-observer-$failedCleanup")
+            val store = PersonalTabStore(file, START)
+            var refuseWrite = false
+            val owner = ManualTabs(retainLastTab = true, save = { before, after ->
+                if (refuseWrite) {
+                    refuseWrite = false
+                    throw IOException("Receipt cleanup temporarily unavailable")
+                }
+                store.save(before, after)
+            })
+            owner.initialize()
+            val originalId = owner.snapshot.selected!!
+            owner.remember(originalId, BOOK)
+            owner.open()
+            val peer = owner.snapshot.selected!!
+            owner.select(originalId)
+            assertTrue(owner.holdForSwitch(originalId, admission, profile))
+            if (failedCleanup) {
+                refuseWrite = true
+                assertThrows(IOException::class.java) { owner.settleHeldSwitch(true) }
+            }
+            val heldBytes = file.readText()
+            val observer = PersonalTabStore(file, START, restoreSwitchProfile = {
+                error("A group observer cannot restore the owner's identity")
+            })
+            val observed = observer.readSnapshot()!!
+            assertNotNull(observed.switchRecovery)
+            assertFalse(observed.tabs.any { it.id == originalId })
+            assertEquals(peer, observed.selected)
+            assertEquals(heldBytes, file.readText())
+            if (!failedCleanup) owner.settleHeldSwitch(true)
+            owner.remember(peer, "$BOOK/peer")
+            assertEquals(owner.snapshot, store.load())
+            assertNull(observer.readSnapshot()!!.switchRecovery)
+        }
+    }
+
     @Test fun negativeReceiptRestoresOriginalGroupMetadataPeersAndSelectionWithoutUndo() {
         val file = File(folder.root, "negative-receipt")
         val disk = Disk()

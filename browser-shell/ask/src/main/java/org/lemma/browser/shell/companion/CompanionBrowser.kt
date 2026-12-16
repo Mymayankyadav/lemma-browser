@@ -752,7 +752,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun tabGroups(): Map<String, String> = runCatching {
-        groupStore?.load()?.tabs?.associate { it.id to (it.groupId ?: "ungrouped") }
+        groupStore?.readSnapshot()?.tabs?.associate { it.id to (it.groupId ?: "ungrouped") }
     }.getOrNull().orEmpty()
 
     private fun groupForTab(id: String, groups: Map<String, String>): String =
@@ -1776,7 +1776,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun refreshGroupSummary(page: CompanionTab) {
-        val name = runCatching { groupStore?.load()?.groups?.firstOrNull { it.id == page.group }?.name }.getOrNull()
+        val name = runCatching { groupStore?.readSnapshot()?.groups?.firstOrNull { it.id == page.group }?.name }.getOrNull()
             ?: activity.getString(R.string.b47e_ungrouped)
         val count = (personalTabs().filter { it.group == page.group }.map { it.id } + page.id).distinct().size
         panel.groupSummary(name, count)

@@ -69,6 +69,12 @@ final class B49SwitchRecoveryFixture {
                 assertEquals(before.getRevision() + 1, heldRevision);
                 assertTrue(model.getSnapshot().getRecentlyClosed().isEmpty());
                 assertEquals(120_000L, model.getSnapshot().getSwitchRecovery().getExpiresAtElapsed());
+                try (PersonalTabStore observer = open(isolated)) {
+                    TabSnapshot observed = observer.readSnapshot();
+                    assertEquals(heldRevision, observed.getRevision());
+                    assertNotNull(observed.getSwitchRecovery());
+                    assertFalse(observed.getTabs().stream().anyMatch(tab -> tab.getId().equals(originalId)));
+                }
                 // One SQL statement sees the original removed and recovery present in the same revision.
                 try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
                         new File(directory, "manual-personal-tabs.db").getPath(), null, SQLiteDatabase.OPEN_READONLY);

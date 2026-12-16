@@ -26,9 +26,16 @@ internal class PersonalTabStore(
         return location.takeIf { address.rawQuery == null && address.rawFragment == null }
     }
 
+    /** Observers may inspect groups while the owning tray has an unsettled switch. */
+    @Throws(IOException::class)
+    fun readSnapshot(): TabSnapshot? = synchronized(disk) {
+        if (persistence == null) loadLegacy() else persistence.load()
+    }
+
+    /** Startup recovery belongs to the new owning tray, never to a live group observer. */
     @Throws(IOException::class)
     fun load(): TabSnapshot? = synchronized(disk) {
-        val snapshot = if (persistence == null) loadLegacy() else persistence.load()
+        val snapshot = readSnapshot()
         val recovery = snapshot?.switchRecovery ?: return@synchronized snapshot
         // Restore identity first. If either write is interrupted the recovery row remains;
         // reapplying the same Personal identity is safe and never publishes Private state.
