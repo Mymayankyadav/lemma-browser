@@ -2670,6 +2670,8 @@ class ManualTabView private constructor(
         private var editorSelection: SelectionActionDelegate? = null
         private var restoreDelegates: (() -> Unit)? = null
         private var menuExtension: WebExtension? = null
+        // The session the menu bridge registered on; the page may have dropped its session by the time it closes.
+        private var menuEngine: GeckoSession? = null
         private var menuInstalling = false
         private val menuPorts = mutableSetOf<WebExtension.Port>()
         private val menuTargets = mutableMapOf<WebExtension.Port, MenuEngineTarget>()
@@ -2922,6 +2924,7 @@ class ManualTabView private constructor(
                 if (extension == null || closed || released || !engine.isOpen) return
                 // Gecko injects into existing documents and queues native connections until this delegate binds.
                 menuExtension = extension
+                menuEngine = engine
                 engine.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
                     override fun onConnect(port: WebExtension.Port) {
                         val sender = port.sender
@@ -3101,8 +3104,9 @@ class ManualTabView private constructor(
             val ports = menuPorts.toList()
             menuPorts.clear()
             releaseMenuTargets()
-            menuExtension?.let { session?.webExtensionController?.setMessageDelegate(it, null, MENU_NATIVE_APP) }
+            menuExtension?.let { (menuEngine ?: session)?.webExtensionController?.setMessageDelegate(it, null, MENU_NATIVE_APP) }
             menuExtension = null
+            menuEngine = null
             ports.forEach(::closeMenuPort)
             resetMediaPlayback()
             restoreDelegates?.invoke()
