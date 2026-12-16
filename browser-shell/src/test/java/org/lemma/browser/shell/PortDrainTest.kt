@@ -97,4 +97,23 @@ class PortDrainTest {
         assertEquals(0, retired.pending)
         assertEquals(0, replacement.pending)
     }
+
+    @Test fun replacedReaderSourcesStayInTheirSessionUntilBothCallbacksReturn() {
+        val drain = drain()
+        drain.track("old source")
+        drain.track("new source")
+        // Navigation retired the old source, and the new source's peer has just disconnected.
+        drain.disconnecting("new source")
+        drain.closeThen({}) { log += "close" }
+        scheduled.first().first.run()
+        assertEquals(1, drain.pending)
+        assertTrue(log.isEmpty())
+        drain.disconnecting("old source")
+        assertTrue(log.isEmpty())
+        assertEquals(listOf(0L, PortDrain.TIMEOUT_MS, 0L), scheduled.map { it.second })
+        scheduled.last().first.run()
+        assertEquals(listOf("close"), log)
+        scheduled[1].first.run()
+        assertEquals(listOf("close"), log)
+    }
 }

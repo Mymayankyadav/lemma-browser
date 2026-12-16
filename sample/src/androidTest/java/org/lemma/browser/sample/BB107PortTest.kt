@@ -47,4 +47,23 @@ class BB107PortTest : TestCase() {
         assertEquals(1, active.shutdowns)
         assertEquals(listOf(active, active), callbacks)
     }
+
+    fun testRetirementForwardsOnlyTheRealPeerDisconnectToTheSessionDrain() {
+        val retired = QueuedPort()
+        val events = mutableListOf<String>()
+        retired.setDelegate(object : WebExtension.PortDelegate {
+            override fun onPortMessage(message: Any, port: WebExtension.Port) { events += "stale" }
+            override fun onDisconnect(port: WebExtension.Port) { events += "owner" }
+        })
+        val deliver = retired.queuePeerDisconnect()
+        retired.retireWithDocument { peer ->
+            assertSame(retired, peer)
+            assertEquals(0, retired.shutdowns)
+            events += "disconnect"
+        }
+        assertTrue(events.isEmpty())
+        deliver()
+        assertEquals(listOf("disconnect"), events)
+        assertEquals(1, retired.shutdowns)
+    }
 }

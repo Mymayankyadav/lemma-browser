@@ -3373,7 +3373,7 @@ class ManualTabView private constructor(
         }
 
         fun bind(page: BrowserPage, firstAddress: String) {
-            portDrain = PortDrain({ task, delay -> drainHandler.postDelayed(task, delay) })
+            portDrain = sessionPortDrain(drainHandler)
             browser = page
             val view = page.view as GeckoView
             val session = checkNotNull(view.session)
@@ -3425,7 +3425,7 @@ class ManualTabView private constructor(
             val view = browser?.view as? GeckoView ?: return null
             val session = view.session ?: return null
             val runtime = pageToolRuntime(session) ?: return null
-            val document = pageTools.createDocument(view, session, runtime)
+            val document = pageTools.createDocument(view, session, runtime, portDrain)
             tools = document
             (pendingAddress ?: location)?.let(document::startNavigation)
             location?.let(document::location)
