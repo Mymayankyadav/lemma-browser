@@ -21,10 +21,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # main plus the BB107 port-teardown fix (PR #110 head) plus all memory fixes: is the full suite green?
-          - label: BB107-plus-all-fixes
-            sha: 319f6dec83a9db9b0c0a55ea0a83b85f7bb517c7
-            pick: 'c8e62fc 8847e81 c9da977 67375580'
+          # B50 crashed natively at test 65 and then at 108 with all fixes. Same head without the fixes, and again with them,
+          # to read the backtrace and see whether the crash is B50's own.
+          - label: B50-no-fixes
+            sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
+            marks: ''
+          - label: B50-all-fixes-crash-2
+            sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
+            pick: 'c8e62fc 8847e81'
+            patches: b50-b52
             marks: ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -172,7 +177,7 @@ jobs:
           echo "logcat lines: $(wc -l <"$f")"
           grep -aE 'OutOfMemory|Throwing OutOfMemoryError|FATAL EXCEPTION|ANR in|lowmemorykiller|am_low_memory' "$f" | head -80 || true
           echo '--- crash lines'
-          grep -aE 'Fatal signal|F DEBUG|AndroidRuntime|E CrashReporter|Crash of app|FATAL|SIGSEGV|SIGABRT|Abort message' "$f" | cut -c1-260 | head -120 || true
+          grep -aE 'Fatal signal| F DEBUG| E AndroidRuntime|E CrashReporter|Crash of app|FATAL EXCEPTION|SIGSEGV|SIGABRT|Abort message|backtrace:|#[0-9]+ pc ' "$f" | cut -c1-260 | head -150 || true
           echo '--- ART GC lines of the app (every 20th)'
           grep -aE 'GC freed' "$f" | awk 'NR % 15 == 1' | cut -c1-260 | head -400 || true
           echo '--- test boundaries'
