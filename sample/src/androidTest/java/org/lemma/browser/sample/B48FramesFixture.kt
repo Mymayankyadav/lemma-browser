@@ -72,9 +72,13 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
         """.trimIndent()
         FixturePage(8766, childHtml).use { child ->
             // In the two point cases the frame's right and bottom edges coincide with the viewport's.
+            // Every Drive capture paints a mask witness at CSS [2, 2, 18, 18] (page-capture.js), and marks
+            // skip anything that overlaps a mask rectangle. At the default 8 px body margin the top button
+            // would sit under that witness and get no badge, so it starts well below it.
             val pointLayout = if (admitPoint == null) "" else """
                 <meta name="viewport" content="width=device-width, initial-scale=1">
-                <style>iframe {position:fixed; left:0; bottom:0; width:100vw; height:70vh; border:0}</style>
+                <style>iframe {position:fixed; left:0; bottom:0; width:100vw; height:70vh; border:0}
+                  body > button {margin-top:48px}</style>
             """.trimIndent()
             fun open(outerOrigin: String, ancestor: URI? = null) {
                 FixturePage(0, """
