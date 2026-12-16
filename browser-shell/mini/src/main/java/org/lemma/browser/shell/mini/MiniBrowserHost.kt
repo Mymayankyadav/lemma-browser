@@ -38,13 +38,13 @@ interface MiniBrowserHost {
     fun driveTaskFor(tab: MiniPersonalTab<GeckoSession>): String? = null
 
     /** A35 · the host's rows for this tab. The kit calls it on the UI thread just before it shows its menu, while the
-     *  page still has its selection, and only in the v12 look. An empty list adds nothing. */
+     *  page still has its selection, in either look. An empty list adds nothing. */
     fun miniMenuRows(tab: MiniPersonalTab<GeckoSession>): List<MiniHostRow> = emptyList()
     /** A35 · the kit's menu opened (true) or closed (false), however it closed. */
     fun onMiniMenuShown(shown: Boolean) {}
 }
 
-/** A35 · a row the host adds at the end of the mini menu, under a divider. The v12 look only. */
+/** A35 · a row the host adds at the end of the mini menu, under a divider. */
 data class MiniHostRow(val label: CharSequence, val enabled: Boolean = true, val run: () -> Unit)
 
 data class MiniTabPresentation(
