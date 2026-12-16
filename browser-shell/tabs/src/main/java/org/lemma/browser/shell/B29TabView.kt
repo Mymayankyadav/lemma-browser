@@ -166,6 +166,9 @@ fun interface TabBadgeProvider {
     fun badgeFor(tabId: String): TabBadge?
 }
 
+private fun ProfileLinkActions.register(view: ManualTabView, target: ProfileLinkTarget) =
+    register(view.menuRegistry, target, view::profileLinkAvailable)
+
 /** The foreground shell owns the switcher, live browser sessions, and their transient windows. */
 class ManualTabView private constructor(
     private val activity: Activity,
