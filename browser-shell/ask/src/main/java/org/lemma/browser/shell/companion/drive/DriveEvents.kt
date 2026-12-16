@@ -13,6 +13,9 @@ data class DriveEventScope(
     val profile: TabProfileKind? = null,
     val sessionRef: String? = null,
     val expiresAt: Instant? = null,
+    /** Original authenticated binding for a session question or its Security appointment. */
+    val generation: Long? = null,
+    val tabVersion: Int? = null,
 )
 
 enum class ParticipantRole(val label: String) {

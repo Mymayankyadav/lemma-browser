@@ -40,11 +40,11 @@ class B50PeopleTest {
     @Test fun authenticatedQuestionRoutesRequireCurrentScopeAuthorAndAppointment() {
         val state = DriveTaskState()
         val end = now.plusSeconds(45)
-        val scope = DriveEventScope(task, 2, true, "t1", TabProfileKind.PRIVATE, "session", end)
+        val scope = DriveEventScope(task, 2, true, "t1", TabProfileKind.PRIVATE, "session", end, generation = 7, tabVersion = 5)
         val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 5, "https://fixture.invalid")
         val question = DriveTaskEvent.Question(scope, "q", ari.ref, "Which one?", listOf("First"), true, false, end)
         val base = DriveTaskSnapshot(task, "Application", DriveTaskHeaderState.Planning, sessionRef = "session",
-            participants = listOf(ari), liveTabs = listOf(tab), events = listOf(question))
+            participants = listOf(ari), liveTabs = listOf(tab), events = listOf(question), generation = 7)
         state.update(base, now)
         fun route(event: DriveTaskEvent.Question, snapshot: DriveTaskSnapshot) =
             RolePicker.questionRoute(event, snapshot, state, now)
@@ -60,6 +60,14 @@ class B50PeopleTest {
             assertNull(route(question, live.copy(task = DriveTaskRef("other"))))
             assertNull(route(question, live.copy(liveTabs = emptyList())))
             assertNotEquals(bound, route(question, live.copy(liveTabs = listOf(tab.copy(version = 6)))))
+            assertNull(route(question, live.copy(liveTabs = listOf(tab.copy(version = 6)))))
+            assertNull(route(question, live.copy(generation = 8)))
+            assertNull(route(question, live.copy(generation = null)))
+            for (unbound in listOf(scope.copy(tabVersion = null), scope.copy(generation = null),
+                scope.copy(tabRef = null, profile = null, transient = false, tabVersion = null))) {
+                val old = question.copy(scope = unbound)
+                assertNull(route(old, live.copy(events = listOf(old))))
+            }
             assertNull(route(question, live.copy(events = listOf(question,
                 question.copy(scope = scope.copy(sequence = 3, expiresAt = now))))))
         }
@@ -88,6 +96,10 @@ class B50PeopleTest {
         assertNull(security(current = status.copy(appointment = appointment.copy(ref = NominationRef("new")))))
         assertNull(security(current = status.copy(scope = status.scope.copy(sessionRef = "expired"))))
         assertNull(security(current = status.copy(scope = status.scope.copy(expiresAt = now))))
+        assertNull(security(current = status.copy(scope = status.scope.copy(generation = 6))))
+        assertNull(security(current = status.copy(scope = status.scope.copy(tabVersion = 4))))
+        assertNull(security(clarification.copy(scope = scope.copy(generation = null))))
+        assertNull(security(clarification.copy(scope = scope.copy(tabVersion = null))))
     }
 
     @Test fun taskActionsCaptureOnlyTheRefAndTheHostCallback() {

@@ -103,7 +103,8 @@ class B50PeopleFixture : GuardedBrowserFixtureTest() {
             listOf("Redacted cases"), end)
         val other = author.copy(ref = ParticipantRef("other-security"))
         val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 1, "https://fixture.invalid")
-        val scope = DriveEventScope(host.task, 1, true, tab.ref, tab.profile, "session", end)
+        val scope = DriveEventScope(host.task, 1, true, tab.ref, tab.profile, "session", end,
+            generation = 7, tabVersion = tab.version)
         val appointment = SecurityAppointment(NominationRef("appointment"), "Security", author.name, "Review",
             listOf("This task"), listOf("Redacted"), end, false)
         val status = DriveTaskEvent.SecurityStatus(scope, author, appointment = appointment)
@@ -120,7 +121,7 @@ class B50PeopleFixture : GuardedBrowserFixtureTest() {
         val message = DriveTaskEvent.Message(scope.copy(sequence = 9), author.ref, "Ordinary Security chat")
         val original = DriveTaskSnapshot(host.task, "Application", DriveTaskHeaderState.PausedTabs(1, 1),
             sessionRef = scope.sessionRef, participants = listOf(author, other), liveTabs = listOf(tab),
-            events = listOf(status, question, message) + invalid)
+            events = listOf(status, question, message) + invalid, generation = scope.generation)
         var live = original
         b50WithTask(test, activity, host, { live }) { wrapper ->
             b50Await(test, "one verified Security clarification in the task thread") {
@@ -160,6 +161,71 @@ class B50PeopleFixture : GuardedBrowserFixtureTest() {
             b50Await(test, "retired Security messages cannot appear under the Owner's name") {
                 val labels = b50Labels(wrapper)
                 "Owner after revocation" in labels && message.text !in labels && question.question !in labels
+            }
+        }
+    }
+
+    fun testMountedQuestionsKeepTheirOriginalVersionAndGenerationAcrossRedraws() {
+        val test = instrumentation
+        val host = B50FixtureHost()
+        val end = Instant.now().plusSeconds(120)
+        val worker = DriveParticipant(ParticipantRef("worker"), "Ari", ParticipantRole.WORKER, listOf("File"), end)
+        val security = DriveParticipant(ParticipantRef("security"), "Sam", ParticipantRole.SECURITY,
+            listOf("Redacted cases"), end)
+        val appointment = SecurityAppointment(NominationRef("appointment"), "Security", security.name, "Review",
+            listOf("This task"), listOf("Redacted"), end, false)
+        val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 5, "https://fixture.invalid")
+        fun snapshot(version: Int, generation: Long): DriveTaskSnapshot {
+            val scope = DriveEventScope(host.task, 1, true, tab.ref, tab.profile, "session", end, generation, version)
+            val id = "$version/$generation"
+            val status = DriveTaskEvent.SecurityStatus(scope, security, appointment = appointment)
+            val ordinary = DriveTaskEvent.Question(scope.copy(sequence = 2), "worker-$id", worker.ref,
+                "File $id?", listOf("Reply $id"), false, false, end)
+            val clarification = DriveTaskEvent.Question(scope.copy(sequence = 3), "security-$id", security.ref,
+                "Destination $id?", listOf("Yes", "No"), false, true, end, securityNomination = appointment.ref)
+            return DriveTaskSnapshot(host.task, "Application", DriveTaskHeaderState.PausedTabs(1, 1),
+                sessionRef = scope.sessionRef, participants = listOf(worker, security),
+                liveTabs = listOf(tab.copy(version = version)), events = listOf(status, ordinary, clarification),
+                generation = generation)
+        }
+        var live = snapshot(5, 7)
+        b50WithTask(test, activity, host, { live }) { wrapper ->
+            fun mounted(id: String) = b50Await(test, "both current questions $id") {
+                val labels = b50Labels(wrapper)
+                "Reply $id" in labels && "Destination $id?" in labels && "Send answer" in labels
+            }
+            fun redraw(id: String, replacement: DriveTaskSnapshot) {
+                mounted(id)
+                val old = B34CompanionFixture.onUi(test) {
+                    check(b50Button(wrapper, "Yes").performClick())
+                    val buttons = listOf(b50Button(wrapper, "Reply $id"), b50Button(wrapper, "Send answer"))
+                    // Retain all three original carriers while only the live binding changes.
+                    live = replacement.copy(events = live.events)
+                    buttons.forEach { it.performClick() }
+                    check(host.messages.isEmpty())
+                    buttons
+                }
+                b50Await(test, "original cards detached after $id") {
+                    val labels = b50Labels(wrapper)
+                    old.none { it.isAttachedToWindow } && "File $id?" !in labels && "Destination $id?" !in labels &&
+                        "Reply $id" !in labels && "Send answer" !in labels && "Yes" !in labels
+                }
+                B34CompanionFixture.onUi(test) {
+                    old.forEach { it.performClick() }
+                    check(host.messages.isEmpty())
+                    live = replacement
+                }
+            }
+            redraw("5/7", snapshot(6, 7))
+            redraw("6/7", snapshot(6, 8))
+            mounted("6/8")
+            B34CompanionFixture.onUi(test) {
+                check(b50Button(wrapper, "Reply 6/8").performClick())
+                check(b50Button(wrapper, "Yes").performClick())
+                check(b50Button(wrapper, "Send answer").performClick())
+                check(host.messages == listOf(Triple("Reply 6/8", listOf(worker.ref), "worker-6/8"),
+                    Triple("Yes", emptyList<ParticipantRef>(), "security-6/8")))
+                check(host.decisions.isEmpty() && host.appointments.isEmpty() && host.cases.isEmpty())
             }
         }
     }

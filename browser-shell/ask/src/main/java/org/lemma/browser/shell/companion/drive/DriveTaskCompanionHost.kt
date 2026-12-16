@@ -16,6 +16,8 @@ data class DriveTaskSnapshot(
     val liveTabs: List<DriveLiveTab> = emptyList(),
     val participants: List<DriveParticipant> = emptyList(),
     val events: List<DriveTaskEvent> = emptyList(),
+    /** Current generation from the authenticated host, independent of the events it returns. */
+    val generation: Long? = null,
 )
 
 /** A header or hand-over can outlive a Private tab. Bind only its task ID, never its events. */

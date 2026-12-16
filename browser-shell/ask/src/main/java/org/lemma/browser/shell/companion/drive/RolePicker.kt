@@ -35,10 +35,16 @@ internal object RolePicker {
         val scope = question.scope
         if (!state.currentEvent(question, snapshot, now) || question.ref.isBlank() || question.endsAt <= now ||
             scope.sessionRef != snapshot.sessionRef || (scope.profile == null) != (scope.tabRef == null)) return null
-        val tab = scope.tabRef?.let { ref ->
-            if (scope.sessionRef.isNullOrBlank() || ref.isBlank()) return null
-            snapshot.liveTabs.singleOrNull { it.ref == ref }?.takeIf {
-                it.profile == scope.profile && it.version > 0
+        // Render and press both come through here. Never acquire an old question's
+        // version from the latest live tab, including when the pane is rebuilt.
+        val tab = if (scope.sessionRef == null) {
+            if (scope.tabRef != null || scope.tabVersion != null || scope.generation != null) return null
+            null
+        } else {
+            if (scope.sessionRef.isBlank() || scope.tabRef.isNullOrBlank() ||
+                scope.generation == null || scope.generation <= 0 || scope.generation != snapshot.generation) return null
+            snapshot.liveTabs.singleOrNull { it.ref == scope.tabRef }?.takeIf {
+                it.profile == scope.profile && it.version > 0 && it.version == scope.tabVersion
             } ?: return null
         }
         val author = liveAuthor(question.from, snapshot.participants, now) ?: return null
@@ -58,7 +64,8 @@ internal object RolePicker {
         val appointment = status.appointment ?: return null
         if (status.participant != author || status.invitation != null || appointment.ref != nomination ||
             appointment.waiting || now >= appointment.endsAt || status.scope.sessionRef != scope.sessionRef ||
-            status.scope.tabRef != scope.tabRef || status.scope.profile != scope.profile) return null
+            status.scope.tabRef != scope.tabRef || status.scope.profile != scope.profile ||
+            status.scope.generation != scope.generation || status.scope.tabVersion != scope.tabVersion) return null
         return QuestionRoute(author, snapshot.sessionRef, tab, status)
     }
 
