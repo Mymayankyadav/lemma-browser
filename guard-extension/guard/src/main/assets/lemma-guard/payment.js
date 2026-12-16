@@ -362,6 +362,24 @@
     }, 40);
   }
 
+  function retire() {
+    port = undefined;
+    mode = undefined;
+    pressed = new WeakMap();
+    gatewayCheckout = false;
+    lastReport = undefined;
+    observer.disconnect();
+    frameVisibility?.disconnect();
+  }
+
+  // Local disconnect need not fire this side's onDisconnect. Retire before closing the peer.
+  function closePort() {
+    clearTimeout(retry);
+    const previous = port;
+    retire();
+    previous?.disconnect();
+  }
+
   function connect() {
     if (port) return;
     const owner = browser.runtime.connectNative(app);
@@ -369,6 +387,7 @@
     identifyTab(owner);
     owner.onMessage.addListener(message => {
       if (port !== owner) return;
+      if (message.type === 'close-port') return closePort();
       if (message.type === 'mode' && ['observing', 'driving', 'owner'].includes(message.mode)) {
         if (!mode) scheduleStartup();
         gatewayHosts = Array.isArray(message.gatewayHosts) ? message.gatewayHosts : [];
@@ -386,14 +405,7 @@
       }
     });
     owner.onDisconnect.addListener(() => {
-      if (port !== owner) return;
-      port = undefined;
-      mode = undefined;
-      pressed = new WeakMap();
-      gatewayCheckout = false;
-      lastReport = undefined;
-      observer.disconnect();
-      frameVisibility?.disconnect();
+      if (port === owner) retire();
     });
   }
 
@@ -489,15 +501,7 @@
   });
   window.addEventListener('pagehide', event => {
     if (!event.isTrusted) return;
-    clearTimeout(retry);
-    port?.disconnect();
-    port = undefined;
-    mode = undefined;
-    pressed = new WeakMap();
-    gatewayCheckout = false;
-    lastReport = undefined;
-    observer.disconnect();
-    frameVisibility?.disconnect();
+    closePort();
   });
   if (typeof browser !== 'undefined') {
     connect();

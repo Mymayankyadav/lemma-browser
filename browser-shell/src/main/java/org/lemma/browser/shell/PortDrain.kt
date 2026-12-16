@@ -2,11 +2,9 @@
 package org.lemma.browser.shell
 
 /**
- * B44 (#86): a GeckoView `WebExtension.Port` keeps a native EventDispatcher owned by its session. When the peer's
- * disconnect is already queued on the UI thread and the session closes first, `Port.disconnected` shuts down a
- * dispatcher that no longer exists and the app dies with `NativeException NullHandle()`. A page therefore asks every
- * port it holds to close, and closes its session only once each of them has reported its disconnect (or after
- * [TIMEOUT_MS], so a peer that never answers cannot keep a session alive).
+ * B44 (#86): a page asks its peers to close before closing the session. Each GeckoView port
+ * shuts down its own named dispatcher after the disconnect delegate returns. A silent peer
+ * cannot keep the session alive beyond [TIMEOUT_MS].
  */
 internal class PortDrain<P : Any>(
     private val postDelayed: (Runnable, Long) -> Unit,
@@ -21,6 +19,11 @@ internal class PortDrain<P : Any>(
 
     /** A port that connected; it must disconnect before its session closes. */
     fun track(port: P) { open += port }
+
+    /** Leave Gecko's onDisconnect stack before a final acknowledgement can run the session close. */
+    fun disconnecting(port: P) {
+        postDelayed(Runnable { gone(port) }, 0L)
+    }
 
     /** The port's disconnect arrived (or it was never usable). */
     fun gone(port: P) {

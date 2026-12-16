@@ -49,7 +49,7 @@ internal class TabInlineVideo private constructor(
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
-        drain?.gone(port)
+        drain?.disconnecting(port)
         frames.remove(port)
     }
 

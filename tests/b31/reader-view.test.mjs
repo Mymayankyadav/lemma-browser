@@ -8,6 +8,54 @@ import test from 'node:test';
 const assets = process.env.B31_READER_COMPONENT_ASSETS ??
   'browser-shell/build/generated/assets/prepareReaderAssets/extensions/lemma-reader';
 
+test('the packaged Reader closes once on retirement or pagehide and ignores retired commands', () => {
+  const source = readFileSync(join(assets, 'readerview-content.js'), 'utf8');
+  for (const hideFirst of [false, true]) {
+    const listeners = {};
+    const ports = [];
+    const replies = [];
+    const runtime = {
+      connectNative(name) {
+        assert.equal(name, 'mozacReaderview');
+        const port = {
+          closes: 0,
+          disconnect() { this.closes++; },
+          onMessage: { addListener(handler) { port.receive = handler; } },
+          postMessage(message) { replies.push(message); },
+        };
+        ports.push(port);
+        return port;
+      },
+      getURL: () => 'moz-extension://reader/',
+      sendMessage() { assert.fail('a retired reader cached a page'); },
+    };
+    vm.runInNewContext(source, {
+      browser: { runtime }, window: { addEventListener(type, handler) { listeners[type] = handler; } },
+      location: new URL('https://fixture.test/'), console,
+    });
+    const old = ports[0];
+    const check = { action: 'checkReaderState' };
+    const close = { action: 'close-port' };
+    old.receive(check);
+    assert.equal(replies.length, 1);
+    if (hideFirst) listeners.pagehide();
+    old.receive(close);
+    // A cancelled navigation may never generate pagehide.
+    assert.equal(old.closes, 1);
+    old.receive(close);
+    if (!hideFirst) listeners.pagehide();
+    listeners.pageshow();
+    assert.equal(ports.length, 2);
+    old.receive(check);
+    old.receive({ action: 'cachePage', id: 'stale' });
+    assert.equal(replies.length, 1);
+    ports[1].receive(check);
+    assert.equal(replies.length, 2);
+    listeners.pagehide();
+    assert.deepEqual(ports.map(port => port.closes), [1, 1]);
+  }
+});
+
 test('the isolated reader renders and highlights the pinned component’s cleaned article', async () => {
   const fixture = readFileSync('testing/fixtures/b31-reader.html', 'utf8')
     .replace('<!DOCTYPE html>', '')

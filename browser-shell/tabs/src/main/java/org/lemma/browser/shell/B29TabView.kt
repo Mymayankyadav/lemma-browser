@@ -230,6 +230,9 @@ class ManualTabView private constructor(
     private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
     private val preferences = TabPreferences(activity)
     private val uiHandler = Handler(Looper.getMainLooper())
+    // close() cancels the tray's UI work. A session already removed from pages still needs
+    // its queued disconnect acknowledgement or the original timeout to close that session.
+    private val drainHandler = Handler(Looper.getMainLooper())
     private val style = TabSwitcherStyle(activity, privateMode)
     private var privateLocked = privateMode && initiallyLocked
     private var switcherOpen = showSwitcherInitially
@@ -2913,6 +2916,7 @@ class ManualTabView private constructor(
 
         private fun installMenuBridge() {
             val engine = session?.takeIf { it.isOpen } ?: return
+            val drain = portDrain
             if (menuExtension != null || menuInstalling) return
             // The page still owns the engine while the mini view is rendering it.
             val owner = browser
@@ -2934,7 +2938,7 @@ class ManualTabView private constructor(
                             return
                         }
                         menuPorts += port
-                        portDrain.track(port)
+                        drain.track(port)
                         port.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                 if (port !in menuPorts || closed) return
@@ -2951,7 +2955,7 @@ class ManualTabView private constructor(
                                 }
                             }
                             override fun onDisconnect(port: WebExtension.Port) {
-                                portDrain.gone(port)
+                                drain.disconnecting(port)
                                 menuPorts -= port
                                 menuTargets.remove(port)
                                 menuClaims.forget(port)
@@ -3249,8 +3253,8 @@ class ManualTabView private constructor(
         private var iconConnection: TabIconConnection.Reader? = null
         private var iconHost: TabIconConnection? = null
 
-        /** B44 (#86): every extension port this page holds; the session closes only after they disconnect. */
-        private val portDrain = PortDrain<WebExtension.Port>({ task, delay -> uiHandler.postDelayed(task, delay) })
+        // A tab can bind a new session while the previous one's disconnect callbacks are still queued.
+        private lateinit var portDrain: PortDrain<WebExtension.Port>
         private var retainedForUndo = false
 
         fun setRetainedForUndo(retained: Boolean) {
@@ -3369,6 +3373,7 @@ class ManualTabView private constructor(
         }
 
         fun bind(page: BrowserPage, firstAddress: String) {
+            portDrain = sessionPortDrain(drainHandler)
             browser = page
             val view = page.view as GeckoView
             val session = checkNotNull(view.session)
@@ -3420,7 +3425,7 @@ class ManualTabView private constructor(
             val view = browser?.view as? GeckoView ?: return null
             val session = view.session ?: return null
             val runtime = pageToolRuntime(session) ?: return null
-            val document = pageTools.createDocument(view, session, runtime)
+            val document = pageTools.createDocument(view, session, runtime, portDrain)
             tools = document
             (pendingAddress ?: location)?.let(document::startNavigation)
             location?.let(document::location)
