@@ -23,6 +23,7 @@ import org.mozilla.geckoview.GeckoSession
 /** Open the actual sheet and popup through the same mounted mini window. */
 class BB109MiniMenuTest : GuardedBrowserFixtureTest() {
     fun testHostRowsSurviveLiveLookChanges() {
+        setActivityIntent(FixtureTest.geckoFixtureWindowIntent(instrumentation.targetContext))
         val activity = getActivity()
         val test = instrumentation
         val prefs = BrowserChromePreferences(activity)
@@ -62,23 +63,28 @@ class BB109MiniMenuTest : GuardedBrowserFixtureTest() {
                     val button = descendants(mini).filterIsInstance<ImageButton>().single {
                         it.contentDescription == activity.getString(R.string.page_menu) && it.isShown
                     }
-                    check(button.getGlobalVisibleRect(Rect()) && button.performClick())
+                    check(button.isEnabled && button.getGlobalVisibleRect(Rect()) && button.performClick())
                 }
-                await("the mini menu to lay out") { (menuRows(activity).firstOrNull()?.width ?: 0) > 0 }
-                test.onUi {
-                    val rows = menuRows(activity)
+                await("the mini menu to lay out") { (menuList(activity)?.width ?: 0) > 0 }
+                val tutor = test.onUi {
+                    val list = checkNotNull(menuList(activity))
+                    val rows = (0 until list.childCount).map { list.getChildAt(it) }.filterIsInstance<TextView>()
                     val hostRows = rows.takeLast(labels.size)
                     val actual = hostRows.map { it.text.toString() }
                     check(actual == labels) { "Host rows after switching to v12=$v12 were $actual" }
+                    check(hostRows.all { it.isShown && it.height > 0 })
                     check(hostRows.map { it.isEnabled } == listOf(true, true, true, false))
+                    check(list.getChildAt(list.indexOfChild(hostRows.first()) - 1).javaClass == View::class.java)
                     check(rows.any { it.text.toString() == activity.getString(R.string.mini_separate_window) } == v12)
                     check(events == listOf("rows", "open")) { events }
-                    val tutor = hostRows.first()
-                    tutor.requestRectangleOnScreen(Rect(0, 0, tutor.width, tutor.height), true)
-                    check(tutor.getGlobalVisibleRect(Rect()) && tutor.performClick())
+                    hostRows.first().apply { requestRectangleOnScreen(Rect(0, 0, width, height), true) }
+                }
+                await("Send to Tutor to scroll into view") { tutor.getGlobalVisibleRect(Rect()) }
+                test.onUi {
+                    check(tutor.performClick())
                     check(events == listOf("rows", "open", "close", "Send to Tutor")) { events }
                 }
-                await("the mini menu to close") { menuRows(activity).isEmpty() }
+                await("the mini menu to close") { menuList(activity) == null }
                 test.onUi { check(events == listOf("rows", "open", "close", "Send to Tutor")) { events } }
             }
         } finally {
@@ -96,12 +102,12 @@ class BB109MiniMenuTest : GuardedBrowserFixtureTest() {
         }
     }
 
-    private fun menuRows(activity: MainActivity): List<TextView> = WindowInspector.getGlobalWindowViews()
+    private fun menuList(activity: MainActivity): ViewGroup? = WindowInspector.getGlobalWindowViews()
         .filter { it !== activity.window.decorView }.asReversed().firstNotNullOfOrNull { root ->
-            descendants(root).filterIsInstance<TextView>().filter { it.isShown }.toList().takeIf { rows ->
-                rows.any { it.text.toString() == activity.getString(R.string.mini_full_browser) }
-            }
-        }.orEmpty()
+            descendants(root).filterIsInstance<TextView>().firstOrNull {
+                it.isShown && it.text.toString() == activity.getString(R.string.mini_full_browser)
+            }?.parent as? ViewGroup
+        }
 
     private fun descendants(view: View): Sequence<View> = sequence {
         yield(view)
