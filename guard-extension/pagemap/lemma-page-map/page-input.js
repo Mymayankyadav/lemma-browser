@@ -549,7 +549,7 @@ const lemmaPageInput = (() => {
     const rect = map.viewportRect(label, item.frames, view);
     if (!rect || !validHit(item, rect, view)) return item;
     const role = map.roleOf(control);
-    return role ? { ...item, node: control, role } : item;
+    return role ? { ...item, node: control, role, label } : item;
   }
 
   function inspect(item, options, { screenTypeText = false, currentSecrets, confirmChoice = false, confirmEditor = false } = {}) {
@@ -578,6 +578,12 @@ const lemmaPageInput = (() => {
     let name = confirmChoice ? map.confirmedChoiceName(node, liveRole, initial, secrets) :
       secrets ? map.liveNames(secrets, options.key && options.snapshot)(node, liveRole, initial) : 'Sensitive field';
     if (confirmEditor && name === '' && !initial && secrets) name = map.confirmedEditorName(node, liveRole, secrets);
+    if (item.label && secrets) {
+      const labelName = map.liveNames(secrets)(item.label, 'clickable', false);
+      if (!labelName || !name || labelName.includes(pagePrivacy.MASK) || name.includes(pagePrivacy.MASK)) return null;
+      if (name !== labelName) name = `${labelName}, ${name}`;
+      if (name.length > 160) return null;
+    }
     // A covered caption can hide a human check even before the first
     // ticket. A modal key needs a proved name for the existing classifier.
     if (name === null || (item.dialog && !name)) return null;

@@ -334,6 +334,7 @@ test('Part D Done 1–2: a mapped label clicks its proved ordinary input and ref
   assert.equal(ordinary.eligible, true);
   assert.equal(ordinary.role, 'checkbox');
   assert.equal(ordinary.type, 'checkbox');
+  assert.match(ordinary.name, /Direct trains only.*Direct option/, 'classification sees both names');
   const hit = await call(browser, 'input-validate', { ticket: ordinary.ticket });
   assert.ok(hit?.eligible);
   const [left, top, right, bottom] = hit.rect;
