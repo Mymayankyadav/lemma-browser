@@ -10,6 +10,11 @@ name: full-e2e
 # Early check (rules v4.1, Mayank, 6 Dec 2026): a builder's `e2e-check` label dispatches this before review
 # (e2e-check-label.yml). With `tests` set, only those instrumentation tests run, the APK budget is skipped, the status is
 # `e2e-check` (never `full-e2e`) and the merge bot is not woken. Without `tests` it is the full run above.
+# Shards (BB111w, Mayank, 16 Dec 2026: "Add both, 3 shards", "cache and create shards"): a full run splits the device
+# suite into SHARDS legs, each on its own emulator, through the sample runner's numShards/shardIndex arguments (BB111).
+# The merge job checks every leg saw the same suite (LemmaShard line: total and digest) and that the legs together ran
+# every case exactly once, then the report posts one status. An early check runs one leg with no shard arguments.
+# Gradle dependencies and the API 35 system image and emulator are cached, so a leg downloads only what changed.
 on:
   workflow_dispatch:
     inputs:
@@ -27,6 +32,10 @@ on:
         description: Early check only. Fully qualified class or class#method names, comma-separated; empty runs everything
         required: false
         default: ''
+      shard_offset:
+        description: Full run only. Regroups the shards (0 to 99) for Control's order-dependence trial
+        required: false
+        default: '0'
 permissions:
   contents: read
   statuses: write
@@ -37,11 +46,16 @@ concurrency:
 defaults:
   run:
     shell: bash
+env:
+  # Number of device-suite shards in a full run (BB111w). Change only through a rules: PR.
+  SHARDS: '3'
 
 jobs:
   start:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
       - name: Mark full-e2e as running
         env:
@@ -54,15 +68,30 @@ jobs:
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context="$CONTEXT" \
             -f description="running (attempt $ATTEMPT)" -f target_url="$URL"
+      - name: Plan the shards
+        id: plan
+        env:
+          TESTS: ${{ inputs.tests }}
+          OFFSET: ${{ inputs.shard_offset }}
+        run: |
+          [[ $SHARDS =~ ^[1-9]$ && $OFFSET =~ ^[0-9]{1,2}$ ]]
+          if [[ -n $TESTS ]]; then
+            echo 'shards=[0]' >>"$GITHUB_OUTPUT"
+          else
+            echo "shards=[$(seq -s , 0 $((SHARDS - 1)))]" >>"$GITHUB_OUTPUT"
+          fi
 
   instrumentation:
     needs: start
+    name: instrumentation (shard ${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     permissions:
       contents: read
-    outputs:
-      infra: ${{ steps.classify.outputs.infra }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.start.outputs.shards) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -72,7 +101,29 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
+      - name: Restore the Gradle dependency cache
+        # BB111w: keyed on the dependency list itself; a changed build restores the nearest earlier cache and fetches
+        # only the difference. --dependency-verification strict still checks every artifact, restored or fetched.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-deps-v1-${{ hashFiles('gradle/verification-metadata.xml', 'gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          restore-keys: gradle-deps-v1-
+      - name: Note the SDK location and the runner image
+        run: |
+          echo "SDK_ROOT=$ANDROID_HOME" >>"$GITHUB_ENV"
+          echo "SDK_IMAGE_OS=$ImageOS" >>"$GITHUB_ENV"
+      - name: Restore the emulator and the API 35 system image
+        # BB111w: sdkmanager below finds them installed and downloads nothing. A new runner image or a new v<N> marker
+        # starts a fresh cache. Never the AVD or a snapshot: every run boots clean (-no-snapshot).
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.SDK_ROOT }}/system-images/android-35/default/x86_64
+            ${{ env.SDK_ROOT }}/emulator
+          key: android-sdk-v1-api35-default-x86_64-${{ runner.os }}-${{ env.SDK_IMAGE_OS }}
       - name: Use Google's Maven Central mirror
         # Maven Central answers runners with HTTP 429 at busy times (Control, 15 Dec 2026). The script is written here, not
         # read from the checkout, so it also applies to older PR heads.
@@ -121,8 +172,11 @@ jobs:
         timeout-minutes: 45
         env:
           TESTS: ${{ inputs.tests }}
+          SHARD: ${{ matrix.shard }}
+          SHARD_OFFSET: ${{ inputs.shard_offset }}
         run: |
           [[ -z $TESTS || $TESTS =~ ^[A-Za-z0-9_.#,]{1,500}$ ]]
+          [[ $SHARD =~ ^[0-9]$ && $SHARD_OFFSET =~ ^[0-9]{1,2}$ ]]
           mkdir -p evidence
           java -cp testing/build/libs/testing.jar org.lemma.browser.testing.FixtureServer >evidence/fixture.log 2>&1 &
           server=$!
@@ -166,7 +220,18 @@ jobs:
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           if [[ -z $TESTS ]]; then
-            ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest || emulator_lost
+            # One shard of the suite (BB111w). browser-core's guard tests run once, in shard 0.
+            shard_args=(
+              "-Pandroid.testInstrumentationRunnerArguments.numShards=$SHARDS"
+              "-Pandroid.testInstrumentationRunnerArguments.shardIndex=$SHARD"
+              "-Pandroid.testInstrumentationRunnerArguments.shardOffset=$SHARD_OFFSET"
+            )
+            (( SHARD == 0 )) || shard_args+=(-x :browser-core:connectedDebugAndroidTest)
+            status=0
+            ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest "${shard_args[@]}" || status=$?
+            # The runner's one LemmaShard line: which shard, how many it chose, and the whole suite's size and digest.
+            { grep -o 'LemmaShard: index=.*' evidence/logcat.txt || true; } | head -n 1 | sed 's/^LemmaShard: //' | tr -d '\r' >evidence/shard.txt
+            (( status == 0 )) || emulator_lost
           else
             # The class filter is a build-wide property, so each test APK gets only its own classes: the sample APK
             # holds org.lemma.browser.sample.*, browser-core's holds the rest (for example the guard device tests).
@@ -199,20 +264,26 @@ jobs:
                   cls, _, method = want.partition('#')
                   assert any(t.get('classname') == cls and (not method or t.get('name') == method) for t in tests), f'{want} did not run'
           else:
-              assert any(t.get('name') == 'testGuestReachesReadyFixtureAndGeckoLoadsTitle' and all(t.find(k) is None for k in ('failure', 'error', 'skipped')) for t in tests), 'Fixture instrumentation result missing'
+              # A full run is sharded: the merge job checks the key fixture and the counts across every shard.
+              assert tests, 'No instrumentation results in this shard'
+              assert Path('evidence/shard.txt').read_text().startswith('index='), 'LemmaShard line missing'
           PYTEST
           git rev-parse HEAD >evidence/source.txt
           sha256sum sample/build/outputs/apk/debug/*.apk browser-core/build/outputs/aar/*-debug.aar >evidence/checksums.sha256
       - name: Classify a failure
-        id: classify
-        if: failure()
-        run: if [[ -f "$RUNNER_TEMP/infra" ]]; then echo "infra=$(cat "$RUNNER_TEMP/infra")" >>"$GITHUB_OUTPUT"; fi
+        # Matrix legs cannot set separate job outputs, so the verdict travels in the evidence (BB111w).
+        if: always()
+        run: |
+          mkdir -p evidence
+          if [[ -f "$RUNNER_TEMP/infra" ]]; then cp "$RUNNER_TEMP/infra" evidence/infra.txt; fi
       - name: Archive B5 evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: b5-${{ inputs.sha }}-${{ inputs.attempt }}${{ inputs.tests != '' && '-check' || '' }}
+          name: b5-${{ inputs.sha }}-${{ inputs.attempt }}${{ inputs.tests != '' && '-check' || '' }}-shard${{ matrix.shard }}
           path: |
+            evidence/shard.txt
+            evidence/infra.txt
             evidence/fixture.log
             evidence/emulator.log
             evidence/logcat.txt
@@ -240,7 +311,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
+      - name: Restore the Gradle dependency cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-deps-v1-${{ hashFiles('gradle/verification-metadata.xml', 'gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          restore-keys: gradle-deps-v1-
       - name: Use Google's Maven Central mirror
         # Maven Central answers runners with HTTP 429 at busy times (Control, 15 Dec 2026). The script is written here, not
         # read from the checkout, so it also applies to older PR heads.
@@ -297,8 +375,136 @@ jobs:
           name: b2-${{ inputs.sha }}-${{ inputs.attempt }}
           path: evidence/
 
+  merge:
+    # BB111w: one verdict from every shard. Every leg must report the same suite (LemmaShard total and digest), the
+    # legs together must run each case exactly once, and none may fail. Also gathers the legs' infrastructure verdicts.
+    needs: [start, instrumentation]
+    if: always() && needs.start.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      infra: ${{ steps.check.outputs.infra }}
+      failed: ${{ steps.check.outputs.failed }}
+      summary: ${{ steps.check.outputs.summary }}
+    steps:
+      - name: Download every shard's evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: b5-${{ inputs.sha }}-${{ inputs.attempt }}${{ inputs.tests != '' && '-check' || '' }}-shard*
+          path: shards
+      - name: Check the shards together
+        id: check
+        env:
+          TESTS: ${{ inputs.tests }}
+          EXPECTED: ${{ needs.start.outputs.shards }}
+          INSTRUMENTATION: ${{ needs.instrumentation.result }}
+        run: |
+          python3 - <<'PYMERGE'
+          import json, os, re
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          expected = json.loads(os.environ['EXPECTED'])
+          root = Path('shards')
+          dirs = {}
+          if root.is_dir():
+              for d in root.iterdir():
+                  m = re.search(r'-shard(\d+)$', d.name)
+                  if d.is_dir() and m:
+                      dirs[int(m.group(1))] = d
+          infra, infra_shards = [], set()
+          for i, d in sorted(dirs.items()):
+              for f in d.rglob('infra.txt'):
+                  infra.append(f'shard {i}: ' + ' '.join(f.read_text().split()))
+                  infra_shards.add(i)
+          # failed: every failing case, for the log. real_failures: cases that failed on a leg whose emulator stayed up,
+          # which rule out the automatic infrastructure retry.
+          problems, failed, rows = [], [], []
+          real_failures, sample_failures = 0, 0
+          missing = [i for i in expected if i not in dirs]
+          if missing:
+              problems.append('no evidence from shard ' + ', '.join(map(str, missing)))
+          summary = ''
+          if os.environ['TESTS']:
+              # Early check: one leg, no shard arguments; the leg itself checked that the requested tests ran.
+              if os.environ['INSTRUMENTATION'] != 'success':
+                  problems.append('selected instrumentation tests did not pass')
+          else:
+              seen, lines = {}, {}
+              key_passed = False
+              core_shards = set()
+              for i, d in sorted(dirs.items()):
+                  shard_files = list(d.rglob('shard.txt'))
+                  text = shard_files[0].read_text().strip() if shard_files else ''
+                  fields = dict(kv.split('=', 1) for kv in text.split() if '=' in kv)
+                  if not {'index', 'of', 'selected', 'total', 'digest'} <= fields.keys():
+                      problems.append(f'shard {i}: no LemmaShard line')
+                  else:
+                      lines[i] = fields
+                  ran, seconds = 0, 0.0
+                  for path in d.rglob('TEST-*.xml'):
+                      core = 'browser-core' in path.parts
+                      for case in ElementTree.parse(path).iter('testcase'):
+                          name = f"{case.get('classname')}#{case.get('name')}"
+                          bad = [k for k in ('failure', 'error', 'skipped') if case.find(k) is not None]
+                          if bad:
+                              failed.append(f'{name} ({bad[0]}, shard {i})')
+                              real_failures += i not in infra_shards
+                              sample_failures += not core
+                          if core:
+                              core_shards.add(i)
+                              continue
+                          ran += 1
+                          seconds += float(case.get('time') or 0)
+                          seen.setdefault(name, []).append(i)
+                          if case.get('name') == 'testGuestReachesReadyFixtureAndGeckoLoadsTitle' and not bad:
+                              key_passed = True
+                  chosen = lines.get(i, {}).get('selected', '?')
+                  rows.append(f'| {i} | {chosen} | {ran} | {seconds / 60:.1f} |')
+                  if i in lines and str(ran) != chosen:
+                      problems.append(f'shard {i}: chose {chosen} cases but {ran} reported a result')
+              totals = {f['total'] for f in lines.values()}
+              digests = {f['digest'] for f in lines.values()}
+              if len(totals) > 1 or len(digests) > 1:
+                  problems.append('the shards did not see the same suite (LemmaShard total or digest differ)')
+              twice = sorted(n for n, where in seen.items() if len(where) > 1)
+              if twice:
+                  problems.append('ran in more than one shard: ' + ', '.join(twice[:10]))
+              total = int(next(iter(totals))) if len(totals) == 1 else None
+              if total is not None and len(seen) != total:
+                  problems.append(f'{len(seen)} of {total} cases reported a result')
+              if not key_passed:
+                  problems.append('Fixture instrumentation result missing (testGuestReachesReadyFixtureAndGeckoLoadsTitle)')
+              if core_shards != {0}:
+                  problems.append(f'browser-core guard results expected in shard 0 only, found in {sorted(core_shards)}')
+              passed = len(seen) - sample_failures
+              summary = f'{max(passed, 0)}/{total if total is not None else "?"} device tests in {len(expected)} shards'
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+                  out.write('### Device suite by shard\n\n| Shard | Chosen | Results | Minutes in tests |\n| --- | --- | --- | --- |\n')
+                  out.write('\n'.join(rows) + '\n\n' + summary + '\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('infra=' + '; '.join(infra)[:300] + '\n')
+              out.write(f'failed={real_failures}\n')
+              out.write('summary=' + summary + '\n')
+          for f in failed[:50]:
+              print(f'::error::failed: {f}')
+          for p in problems:
+              print(f'::error::{p}')
+          raise SystemExit(1 if failed or problems else 0)
+          PYMERGE
+      - name: Archive the merged B5 evidence
+        if: always() && inputs.tests == ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: b5-${{ inputs.sha }}-${{ inputs.attempt }}
+          path: shards/
+          if-no-files-found: ignore
+
   report:
-    needs: [start, instrumentation, apk-size]
+    needs: [start, instrumentation, merge, apk-size]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -310,25 +516,31 @@ jobs:
           PR: ${{ inputs.pr }}
           ATTEMPT: ${{ inputs.attempt }}
           TESTS: ${{ inputs.tests }}
+          SHARD_OFFSET: ${{ inputs.shard_offset }}
           CONTEXT: ${{ inputs.tests != '' && 'e2e-check' || 'full-e2e' }}
           INSTRUMENTATION: ${{ needs.instrumentation.result }}
+          MERGE: ${{ needs.merge.result }}
           APK_SIZE: ${{ needs.apk-size.result }}
-          INFRA: ${{ needs.instrumentation.outputs.infra }}
+          INFRA: ${{ needs.merge.outputs.infra }}
+          FAILED: ${{ needs.merge.outputs.failed }}
+          SUMMARY: ${{ needs.merge.outputs.summary }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
-          status() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context="$CONTEXT" -f description="$2" -f target_url="$URL"; }
+          status() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context="$CONTEXT" -f description="${2:0:140}" -f target_url="$URL"; }
           if [[ -n $TESTS && $INSTRUMENTATION == success ]]; then
             status success "selected instrumentation tests passed (attempt $ATTEMPT)"
-          elif [[ $INSTRUMENTATION == success && $APK_SIZE == success ]]; then
-            status success "instrumentation and APK size passed (attempt $ATTEMPT)"
-          elif [[ -n $INFRA && $ATTEMPT == 1 && $APK_SIZE != failure ]]; then
+          elif [[ -z $TESTS && $INSTRUMENTATION == success && $MERGE == success && $APK_SIZE == success ]]; then
+            status success "$SUMMARY and APK size passed (attempt $ATTEMPT)"
+          elif [[ -n $INFRA && ${FAILED:-0} == 0 && $ATTEMPT == 1 && $APK_SIZE != failure ]]; then
+            # One automatic retry of the whole run, never more: a leg's emulator failed and no case failed.
             status pending "infrastructure failure ($INFRA): retrying, attempt 2"
             gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/full-e2e.yml/dispatches" \
-              -f ref="$GITHUB_REF_NAME" -f "inputs[pr]=$PR" -f "inputs[sha]=$SHA" -f "inputs[attempt]=2" -f "inputs[tests]=$TESTS"
+              -f ref="$GITHUB_REF_NAME" -f "inputs[pr]=$PR" -f "inputs[sha]=$SHA" -f "inputs[attempt]=2" -f "inputs[tests]=$TESTS" \
+              -f "inputs[shard_offset]=$SHARD_OFFSET"
             exit 0
           else
-            status failure "instrumentation $INSTRUMENTATION, APK size $APK_SIZE${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
+            status failure "instrumentation $INSTRUMENTATION, shards $MERGE${FAILED:+, $FAILED failed}, APK size $APK_SIZE${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
           fi
           [[ -z $TESTS ]] || exit 0
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-merge.yml/dispatches" \
