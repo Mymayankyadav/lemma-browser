@@ -102,9 +102,11 @@ jobs:
               | while IFS= read -r line; do printf '%s %s\n' "$(date -u +%H:%M:%S)" "$line"; done >"$ev/gradle.txt" ) &
           tests=$!
           # Heap dumps when the completed-test count first reaches each mark.
-          marks=(25 100 170 225)
+          marks=(25 100 170 220)
           next=0
+          touch "$ev/gradle.txt"
           {
+            set +e +o pipefail
             while kill -0 "$tests" 2>/dev/null; do
               done_n=$(grep -o 'Tests [0-9]*/' "$ev/gradle.txt" | tail -1 | tr -dc 0-9)
               pid=$(timeout 10 adb shell pidof org.lemma.browser.sample 2>/dev/null | tr -d '\r' | awk '{print $1}')
@@ -114,7 +116,7 @@ jobs:
                 echo "$(date -u +%H:%M:%S) done=${done_n:-0} pid=$pid $summary"
                 if (( next < ${#marks[@]} )) && (( ${done_n:-0} >= ${marks[next]} )); then
                   m=${marks[next]}
-                  timeout 120 adb shell am dumpheap "$pid" "/data/local/tmp/h$m.hprof" || true
+                  timeout 120 adb shell am dumpheap -g "$pid" "/data/local/tmp/h$m.hprof" || true
                   prev=-1
                   for _ in $(seq 60); do
                     size=$(timeout 10 adb shell stat -c %s "/data/local/tmp/h$m.hprof" 2>/dev/null | tr -d '\r')
@@ -142,16 +144,16 @@ jobs:
       - name: GC, OOM and test-boundary lines from logcat
         if: always()
         run: |
+          set +e +o pipefail
           f="$RUNNER_TEMP/ev/logcat.txt"
           echo "logcat lines: $(wc -l <"$f")"
-          grep -E 'OutOfMemory|Throwing OutOfMemoryError|FATAL EXCEPTION|ANR in|lowmemorykiller|am_low_memory' "$f" | head -80 || true
+          grep -aE 'OutOfMemory|Throwing OutOfMemoryError|FATAL EXCEPTION|ANR in|lowmemorykiller|am_low_memory' "$f" | head -80 || true
           echo '--- ART GC lines of the app (every 20th)'
-          pid_lines=$(grep -E ' (art|ArtRuntime|zygote64)?.*GC freed' "$f" | grep -F 'lemma.browser' -v || true)
-          grep -E 'GC freed' "$f" | awk 'NR % 20 == 1' | cut -c1-260 | head -400 || true
+          grep -aE 'GC freed' "$f" | awk 'NR % 15 == 1' | cut -c1-260 | head -400 || true
           echo '--- test boundaries'
-          grep -E 'TestRunner|B47-device|FixtureDeadline|timed out after' "$f" | cut -c1-220 | head -600 || true
+          grep -aE 'TestRunner|B47-device|FixtureDeadline|timed out after' "$f" | cut -c1-220 | head -600 || true
           echo '--- StrictMode / leaked closables / unclosed'
-          grep -E 'StrictMode|A resource was acquired|leaked|not closed|close\(\) was never|SQLiteConnectionPool|IntentReceiverLeaked|ServiceConnectionLeaked|WindowLeaked' "$f" | cut -c1-260 | sort | uniq -c | sort -rn | head -80 || true
+          grep -aE 'StrictMode|A resource was acquired|leaked|not closed|close\(\) was never|SQLiteConnectionPool|IntentReceiverLeaked|ServiceConnectionLeaked|WindowLeaked' "$f" | cut -c1-260 | sort | uniq -c | sort -rn | head -80 || true
       - name: Heap dump reports
         if: always()
         run: |
