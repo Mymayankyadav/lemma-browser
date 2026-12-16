@@ -2,12 +2,14 @@
 package org.lemma.browser.agent.frames
 
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.FrameReceiver
 import org.lemma.browser.agent.StepPermission
 
 /** Plain JVM checks; register with the existing agentTest source set and check task. */
 object FrameMapsTest {
     @JvmStatic
     fun main(args: Array<String>) {
+        childFrameIds()
         val top = "10000:1"
         val local = "20000:1"
         val a = FrameMaps.Document(1, "document-a", "https://widget.example")
@@ -40,5 +42,38 @@ object FrameMapsTest {
         check(FrameMaps.providerRestriction("https://widget.example/path") == StepPermission.Block)
         check(FrameMaps.providerRestriction("about:blank") == StepPermission.Block)
         check(FrameMaps.READ_TIMEOUT_MS == 300L)
+    }
+
+    private fun childFrameIds() {
+        // Gecko places the process ID above the low 31 bits. A child in process 1 used to become
+        // negative, while children in process 2 and process 4 could appear to have the same ID.
+        val odd = (1L shl 31) + 7
+        val even = (2L shl 31) + 7
+        val other = (4L shl 31) + 7
+        val max = (1L shl 53) - 1
+        check(FrameReceiver.childId(7) == 7L)
+        check(FrameReceiver.childId(Int.MAX_VALUE) == Int.MAX_VALUE.toLong())
+        for (id in listOf(1L shl 31, odd, even, other, max)) {
+            val receiver = FrameReceiver(id, "doc")
+            check(FrameReceiver.childId(id) == id && receiver.matches(id, "doc"))
+            check(!receiver.matches(id, "changed") && !receiver.matches(id, null))
+        }
+        val held = FrameReceiver(even, "doc")
+        check(!held.matches(other, "doc") && !held.matches(7, "doc"))
+        check(FrameReceiver(7, "doc").matches(7, "doc"))
+        // Zero identifies the top document in the extension. It must never bind as a child.
+        for (bad in listOf(null, false, "7", "", 7.0, 7.5, Double.NaN, Double.POSITIVE_INFINITY,
+            -1, 0, 0L, Long.MIN_VALUE, max + 1, Long.MAX_VALUE)) {
+            check(FrameReceiver.childId(bad) == null)
+            check(!FrameReceiver(7, "doc").matches(bad, "doc"))
+        }
+        check(runCatching { FrameReceiver(0, "top") }.isFailure)
+        check(runCatching { FrameReceiver(max + 1, "doc") }.isFailure)
+        val child = FrameMaps.Document(even, "doc", "https://widget.example")
+        val target = FrameMaps.Target(ElementRef("10000:1", "e1"), ElementRef("20000:1", "e1"), child)
+        val snapshot = FrameMaps.Snapshot("10000:1", listOf(target))
+        check(snapshot.resolve(target.top, "10000:1", child, "20000:1") == target)
+        check(snapshot.resolve(target.top, "10000:1", child.copy(frameId = other), "20000:1") == null)
+        check(runCatching { child.copy(frameId = max + 1) }.isFailure)
     }
 }

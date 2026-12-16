@@ -2041,11 +2041,9 @@ class GeckoDriveBrowser(
         val frameOrigin = (data.opt("frameOrigin") as? String)?.takeIf { it.isNotEmpty() }
         if (frameInput && frameOrigin == null) return null
         val frameReceiver = if (frameInput) {
-            val id = data.optInt("frameId", -1)
-            val document = data.opt("frameDocument") as? String
-            if (id <= 0 || document == null ||
-                runCatching { java.util.UUID.fromString(document).toString() }.getOrNull() != document
-            ) return null
+            val id = FrameReceiver.childId(data.opt("frameId")) ?: return null
+            val document = data.opt("frameDocument") as? String ?: return null
+            if (runCatching { java.util.UUID.fromString(document).toString() }.getOrNull() != document) return null
             FrameReceiver(id, document)
         } else null
         val ancestors = data.optJSONArray("frameAncestors")

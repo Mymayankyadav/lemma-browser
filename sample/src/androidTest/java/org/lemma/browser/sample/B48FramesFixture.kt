@@ -33,6 +33,8 @@ import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /** Synthetic cross-origin fixture. Select B48FramesFixture#testCrossOriginForm. */
 class B48FramesFixture : GuardedBrowserFixtureTest() {
@@ -69,9 +71,15 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                 Apply frame form</button></form>$pointControls<p id="result">Frame form pending</p>$secureControls$gatedControl
         """.trimIndent()
         FixturePage(8766, childHtml).use { child ->
+            // In the two point cases the frame's right and bottom edges coincide with the viewport's.
+            val pointLayout = if (admitPoint == null) "" else """
+                <meta name="viewport" content="width=device-width, initial-scale=1">
+                <style>iframe {position:fixed; left:0; bottom:0; width:100vw; height:70vh; border:0}</style>
+            """.trimIndent()
             fun open(outerOrigin: String, ancestor: URI? = null) {
                 FixturePage(0, """
                     <!doctype html><title>Cross origin frame fixture</title>
+                    $pointLayout
                     <button>Top control</button>
                     <iframe title="Fixture child" src="$outerOrigin/" width="300" height="250"></iframe>
                 """.trimIndent()).use { top ->
@@ -184,7 +192,9 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
             fun run(step: DriveStep): StepResult = instrumentation.onUi { runner.run(listOf(step)) }
                 .get(35, TimeUnit.SECONDS).single()
             fun applied(step: DriveStep): StepResult = run(step).also { result ->
-                check(result.outcome == StepOutcome.APPLIED) { "${step.kind} did not apply" }
+                check(result.outcome == StepOutcome.APPLIED) {
+                    "${step.kind} did not apply: ${result.outcome} (${result.code})"
+                }
             }
             if (gated != null) {
                 val submitted = instrumentation.onUi { runner.run(listOf(DriveStep.Click(ref(mapped, "Submit child form")))) }
@@ -206,9 +216,32 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                     .get(8, TimeUnit.SECONDS)
                 page.screenshot?.recycle()
                 val shot = checkNotNull(page.visual)
-                val buttonRef = ref(page.data, "Child point").ref
-                val mark = shot.marks.single { it.ref == buttonRef }
-                val result = run(DriveStep.PointTap(shot.ref, ScreenPoint(mark.left + 12, mark.top + 12)))
+                // Only the top button can have a mark. The opaque frame must remain masked.
+                val topRef = ref(page.data, "Top control").ref
+                shot.marks.single { it.ref == topRef }
+                val child = target(page.data, "Child point")
+                check(child.getString("frame") == childOrigin && child.getString("role") == "button")
+                check(shot.marks.none { it.ref == child.getString("ref") })
+                val frame = entries(page.data).single {
+                    it.optString("role") == "frame" && it.optBoolean("opaque")
+                }.getJSONArray("rect")
+                val rect = child.getJSONArray("rect")
+                // Both rectangles are in the top viewport's CSS pixels. Check the actual integer
+                // surface pixel used by PointInput.map after scaling the child button's centre.
+                fun centre(axis: Int, surface: Int): Int {
+                    val start = rect.getDouble(axis)
+                    val end = rect.getDouble(axis + 2)
+                    val extent = frame.getDouble(axis + 2)
+                    check(extent.isFinite() && frame.getDouble(axis) >= 0 && start >= frame.getDouble(axis) &&
+                        start < end && end <= extent)
+                    val pixel = ((start + end) * 0.5 * surface * shot.scale / extent).roundToInt()
+                    val hit = floor(pixel / shot.scale) * extent / surface
+                    check(hit > start && hit < end)
+                    return pixel
+                }
+                val point = ScreenPoint(centre(0, shot.viewWidth), centre(1, shot.viewHeight))
+                check(shot.contains(point))
+                val result = run(DriveStep.PointTap(shot.ref, point))
                 if (admitPoint) {
                     check(result.outcome == StepOutcome.APPLIED && result.changed.content) {
                         "Part B Done 3–4: the admitted child point must apply and report its effect: $result"

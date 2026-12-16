@@ -82,7 +82,7 @@ internal object GeckoRequestGate : WebExtension.MessageDelegate {
                     val exactFrame = if (frame == null) {
                         !reply.has("frameId") && !reply.has("documentId") && !reply.has("frameOrigin")
                     } else {
-                        reply.optInt("frameId", -1) == frame.id && reply.opt("documentId") == frame.document &&
+                        frame.matches(reply.opt("frameId"), reply.opt("documentId")) &&
                             reply.opt("frameOrigin") == target?.frameOrigin
                     }
                     if (reply.optString("type") != "bind" || pending == null ||

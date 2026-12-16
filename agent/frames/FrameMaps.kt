@@ -2,6 +2,7 @@
 package org.lemma.browser.agent.frames
 
 import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.FrameReceiver
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.classify.ProviderOrigins
 import java.net.URI
@@ -16,9 +17,9 @@ import java.util.Locale
 internal object FrameMaps {
     const val READ_TIMEOUT_MS = 300L
 
-    data class Document(val frameId: Int, val documentId: String, val origin: String) {
+    data class Document(val frameId: Long, val documentId: String, val origin: String) {
         init {
-            require(frameId > 0 && documentId.isNotBlank() && canonicalOrigin(origin) == origin)
+            require(FrameReceiver.childId(frameId) != null && documentId.isNotBlank() && canonicalOrigin(origin) == origin)
         }
     }
 
