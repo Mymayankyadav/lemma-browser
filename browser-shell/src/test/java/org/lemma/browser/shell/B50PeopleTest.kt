@@ -37,6 +37,29 @@ class B50PeopleTest {
         assertNull(RolePicker.questionAuthor(ari.ref, listOf(ari), now.plusSeconds(60)))
     }
 
+    @Test fun tablessQuestionsStayInSessionlessPlanning() {
+        val state = DriveTaskState()
+        val question = DriveTaskEvent.Question(DriveEventScope(task, 1), "q", ari.ref, "Which one?",
+            listOf("First"), true, false, now.plusSeconds(45))
+        val planning = DriveTaskSnapshot(task, "Application", DriveTaskHeaderState.Planning,
+            participants = listOf(ari), events = listOf(question))
+        state.update(planning, now)
+        val route = checkNotNull(RolePicker.questionRoute(question, planning, state, now))
+        assertEquals(listOf(ari.ref), route.recipients)
+        assertNull(route.session)
+        assertNull(route.tab)
+
+        val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 1, "https://fixture.invalid")
+        for (scope in listOf(question.scope, question.scope.copy(sessionRef = "session"),
+            question.scope.copy(sessionRef = "session", generation = 7, tabVersion = 1))) {
+            val tabless = question.copy(scope = scope)
+            val active = planning.copy(sessionRef = "session", generation = 7, liveTabs = listOf(tab),
+                events = listOf(tabless))
+            state.update(active, now)
+            assertNull(RolePicker.questionRoute(tabless, active, state, now))
+        }
+    }
+
     @Test fun authenticatedQuestionRoutesRequireCurrentScopeAuthorAndAppointment() {
         val state = DriveTaskState()
         val end = now.plusSeconds(45)
