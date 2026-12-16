@@ -297,10 +297,12 @@ class PrivateTabsActivity : Activity() {
         when (launch?.action) {
             NEW_TAB -> view.openNewTab(reusePrivateSeed = creatingTray)
             SWITCH_TAB -> {
-                val ready = opening?.destination?.admit { deadline ->
-                    if (addresses == listOf(BLANK) && origin?.switching == true) {
-                        view.stageProfileSwitch(origin, deadline, reuseSeed = creatingTray)
-                    } else null
+                val ready = opening?.destination?.let { destination ->
+                    destination.admit { deadline ->
+                        if (addresses == listOf(BLANK) && origin?.switching == true) {
+                            view.stageProfileSwitch(origin, deadline, destination::isCurrent, reuseSeed = creatingTray)
+                        } else null
+                    }
                 } == true
                 if (!ready && creatingTray && !closed) finish()
             }

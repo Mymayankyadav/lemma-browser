@@ -47,15 +47,18 @@ internal class SwitchSource(private val deadline: Long, private var hold: HoldSo
 internal class SwitchDestination(
     private val deadline: Long,
     private val now: () -> Long,
+    private val sourceAlive: () -> Boolean = { true },
     private val report: (SwitchVote?) -> Boolean,
 ) {
     private var used = false
 
+    fun isCurrent(): Boolean = now() < deadline && sourceAlive()
+
     fun admit(stage: (deadline: Long) -> PublishHome?): Boolean {
         if (used) return false
         used = true
-        val publish = if (now() < deadline) stage(deadline) else null
-        if (publish == null || now() >= deadline) {
+        val publish = if (isCurrent()) stage(deadline) else null
+        if (publish == null || !isCurrent()) {
             publish?.invoke(false)
             report(null)
             return false
@@ -66,7 +69,7 @@ internal class SwitchDestination(
             settled = true
             // A late vote rolls the reserved blank back. Once published, a slow final
             // receipt can only confirm publication, never resurrect the original.
-            val accepted = receipt != null && now() < deadline
+            val accepted = receipt != null && isCurrent()
             val published = publish(accepted)
             receipt?.invoke(accepted && published)
         }

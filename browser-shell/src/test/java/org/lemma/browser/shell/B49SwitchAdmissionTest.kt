@@ -30,6 +30,8 @@ class B49SwitchAdmissionTest {
         var delayStorage = false
         var refusePublication = false
         var delayPublication = false
+        var sourcePresent = true
+        var sourceDiesDuringPublication = false
         var acceptReport = true
         private val from = if (personalSource) TabProfileKind.PERSONAL else TabProfileKind.PRIVATE
         private val to = if (personalSource) TabProfileKind.PRIVATE else TabProfileKind.PERSONAL
@@ -79,7 +81,7 @@ class B49SwitchAdmissionTest {
         }
 
         var vote: SwitchVote? = null
-        val receiver = SwitchDestination(deadline, { now }) {
+        val receiver = SwitchDestination(deadline, { now }, sourceAlive = { sourcePresent }) {
             vote = it
             acceptReport
         }
@@ -89,7 +91,8 @@ class B49SwitchAdmissionTest {
             return@stage { accepted ->
                 val publish = target.settleSwitchHome(reservation, accepted && destinationPresent) {
                     if (delayPublication) now = deadline
-                    !refusePublication && now < deadline
+                    if (sourceDiesDuringPublication) sourcePresent = false
+                    !refusePublication && receiver.isCurrent()
                 }
                 if (publish) {
                     publications++
@@ -244,6 +247,18 @@ class B49SwitchAdmissionTest {
             val settle = checkNotNull(decide())
             refusePublication = !slow
             delayPublication = slow
+            vote!!(settle)
+            assertEquals(0, publications)
+            assertEquals(1, settlements)
+            checkState(false)
+        }
+    }
+
+    @Test fun sourceDeathAfterItsVoteOrDuringPreparationCannotPublishTheReservation() {
+        for (duringWrite in listOf(false, true)) both {
+            assertTrue(reserve())
+            val settle = checkNotNull(decide())
+            if (duringWrite) sourceDiesDuringPublication = true else sourcePresent = false
             vote!!(settle)
             assertEquals(0, publications)
             assertEquals(1, settlements)

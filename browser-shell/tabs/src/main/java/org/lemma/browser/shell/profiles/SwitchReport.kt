@@ -17,9 +17,11 @@ private const val RECEIPT = "org.lemma.browser.shell.ProfileSwitchReceipt"
 private class Receipt(
     private val peer: IBinder,
     private val main: Handler,
+    private val watchThroughUi: Boolean = false,
     result: (Boolean, IBinder?) -> Unit,
 ) : Binder(), IBinder.DeathRecipient {
     private val reply = SwitchReply(result)
+    @Volatile private var peerDied = false
 
     fun watch(): Boolean = try {
         peer.linkToDeath(this, 0)
@@ -28,12 +30,28 @@ private class Receipt(
         false
     }
 
-    override fun binderDied() { deliver(false, null) }
+    override fun binderDied() {
+        peerDied = true
+        deliver(false, null)
+    }
+
+    private fun unwatch() { runCatching { peer.unlinkToDeath(this, 0) } }
+
+    fun peerIsAlive(): Boolean = !peerDied && peer.isBinderAlive
 
     fun deliver(accepted: Boolean, confirmation: IBinder?): Boolean {
         val finish = reply.take() ?: return false
-        runCatching { peer.unlinkToDeath(this, 0) }
-        return main.post { finish(accepted, confirmation) }
+        if (!watchThroughUi) unwatch()
+        val posted = main.post {
+            try {
+                val live = !watchThroughUi || peerIsAlive()
+                finish(accepted && live, confirmation.takeIf { live })
+            } finally {
+                if (watchThroughUi) unwatch()
+            }
+        }
+        if (!posted) unwatch()
+        return posted
     }
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -86,18 +104,24 @@ internal fun SwitchSource.receiveReport(data: Parcel, reply: Parcel, main: Handl
     return true
 }
 
-internal fun switchDestination(endpoint: IBinder, descriptor: String, deadline: Long) =
-    SwitchDestination(deadline, SystemClock::elapsedRealtime) { vote ->
+internal fun switchDestination(endpoint: IBinder, descriptor: String, deadline: Long): SwitchDestination {
+    var voteReceipt: Receipt? = null
+    return SwitchDestination(deadline, SystemClock::elapsedRealtime, report = { vote ->
         val receipt = vote?.let {
-            Receipt(endpoint, Handler(Looper.getMainLooper())) { accepted, confirmation ->
+            // This is only a source vote. Its unlabelled reservation must still observe
+            // source death until the receiving UI commits. The source's final receipt
+            // above deliberately consumes publication before its own queued cleanup.
+            Receipt(endpoint, Handler(Looper.getMainLooper()), watchThroughUi = true) { accepted, confirmation ->
                 if (!accepted || confirmation == null) vote(null)
                 else vote { published ->
                     confirmation.send(RECEIPT, IBinder.FIRST_CALL_TRANSACTION, published, null)
                 }
             }
         }
+        voteReceipt = receipt
         if (receipt?.watch() == false || !endpoint.send(descriptor, REPORT_SWITCH, receipt != null, receipt)) {
             receipt?.deliver(false, null)
             false
         } else true
-    }
+    }, sourceAlive = { voteReceipt?.peerIsAlive() ?: endpoint.isBinderAlive })
+}

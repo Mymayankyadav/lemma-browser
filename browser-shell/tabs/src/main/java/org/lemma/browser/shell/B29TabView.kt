@@ -1307,7 +1307,8 @@ class ManualTabView private constructor(
     }
 
     /** Only a source held off-tray can transfer its ref. Both receiving trays use this path. */
-    internal fun stageProfileSwitch(origin: TabTransferOrigin, deadline: Long, reuseSeed: Boolean = false): PublishHome? {
+    internal fun stageProfileSwitch(origin: TabTransferOrigin, deadline: Long, sourceCurrent: () -> Boolean,
+        reuseSeed: Boolean = false): PublishHome? {
         if (closed || privateLocked || activity.isFinishing || activity.isDestroyed || !origin.switching ||
             !chromePreferences.profileRoutingEnabled() || (privateMode && !hasPrivateRoots) ||
             popups.isNotEmpty() || !canOpenTab() || tabProfiles.values.any { it.ref == origin.ref } ||
@@ -1324,7 +1325,7 @@ class ManualTabView private constructor(
         }
         return settle@{ accepted ->
             if (closed) return@settle false
-            val current = accepted && !activity.isFinishing && !activity.isDestroyed &&
+            val current = accepted && sourceCurrent() && !activity.isFinishing && !activity.isDestroyed &&
                 !privateLocked && previous === attached && previous?.navigationRevision == navigation &&
                 previous?.displayAddress == address && chromePreferences.profileRoutingEnabled()
             val id = checkNotNull(reservation.selected)
@@ -1340,7 +1341,7 @@ class ManualTabView private constructor(
                         return@prepare false
                     }
                     // The write can take time. It never renews the sender's original deadline.
-                    SystemClock.elapsedRealtime() < deadline
+                    SystemClock.elapsedRealtime() < deadline && sourceCurrent()
                 }
             } catch (_: IOException) {
                 showNotice(R.string.tab_save_failed)

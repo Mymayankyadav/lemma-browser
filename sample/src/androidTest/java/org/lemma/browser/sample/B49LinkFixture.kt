@@ -29,6 +29,10 @@ import org.lemma.browser.shell.profiles.TabProfileKind
 /** Real cross-process menu overrides and the production one-use Binder protocol. */
 @Suppress("DEPRECATION")
 class B49LinkFixture : GuardedBrowserFixtureTest() {
+    fun testQueuedSourceVoteHonoursDeathSignalBeforeUiPublication() {
+        B49SwitchReceiptFixture.verify(instrumentation)
+    }
+
     fun testPersonalRoomRecoversRemovalBeforeVote() {
         B49SwitchRecoveryFixture.verify(instrumentation.targetContext, false, false)
     }

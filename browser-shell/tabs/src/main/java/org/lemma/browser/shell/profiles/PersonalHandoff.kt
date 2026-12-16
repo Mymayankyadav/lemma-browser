@@ -114,8 +114,11 @@ object PersonalHandoff {
             if (origin?.switching != true) {
                 return SystemClock.elapsedRealtime() < expiresAtElapsed && tray.openPersonalAddress(url, origin)
             }
-            return switchDestination(endpoint, DESCRIPTOR, expiresAtElapsed).admit { deadline ->
-                if (url == "about:blank" && tray.canReceivePersonalTab()) tray.stageProfileSwitch(origin, deadline) else null
+            val destination = switchDestination(endpoint, DESCRIPTOR, expiresAtElapsed)
+            return destination.admit { deadline ->
+                if (url == "about:blank" && tray.canReceivePersonalTab()) {
+                    tray.stageProfileSwitch(origin, deadline, destination::isCurrent)
+                } else null
             }
         }
 
