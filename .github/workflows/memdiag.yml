@@ -21,16 +21,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # B50 and B52 merged with main 6bdd259 (BB107 fix) plus all memory fixes, as one diff each. Diagnostic merge only:
-          # B29TabView takes main's port-drain handler, sample/build.gradle lists both sets of classes.
-          - label: B50-main-plus-fixes
-            sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
-            diff: merged/B50-main-6bdd259-fixes.diff
-            marks: '200'
-          - label: B52-main-plus-fixes
+          - label: B52-adoption-order-no-fixes
+            sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
+            diff: merged/B52-main-6bdd259-only.diff
+            classes: org.lemma.browser.sample.B49ProfilesFixture,org.lemma.browser.sample.B49SwitchFixture,org.lemma.browser.sample.B49LinkFixture,org.lemma.browser.sample.B49SaveFixture,org.lemma.browser.sample.B50SetupFixture,org.lemma.browser.sample.B50PeopleFixture,org.lemma.browser.sample.B50DecisionFixture,org.lemma.browser.sample.B50SecurityFixture,org.lemma.browser.sample.B50SwitchDuringActionFixture,org.lemma.browser.sample.B50GroupFixture,org.lemma.browser.sample.B52PersonalDriveFixture
+            marks: ''
+          - label: B52-adoption-order-fixes-1-2
+            sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
+            diff: merged/B52-main-6bdd259-fixes-1-2.diff
+            classes: org.lemma.browser.sample.B49ProfilesFixture,org.lemma.browser.sample.B49SwitchFixture,org.lemma.browser.sample.B49LinkFixture,org.lemma.browser.sample.B49SaveFixture,org.lemma.browser.sample.B50SetupFixture,org.lemma.browser.sample.B50PeopleFixture,org.lemma.browser.sample.B50DecisionFixture,org.lemma.browser.sample.B50SecurityFixture,org.lemma.browser.sample.B50SwitchDuringActionFixture,org.lemma.browser.sample.B50GroupFixture,org.lemma.browser.sample.B52PersonalDriveFixture
+            marks: ''
+          - label: B52-adoption-order-all-fixes
             sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
             diff: merged/B52-main-6bdd259-fixes.diff
-            marks: '200'
+            classes: org.lemma.browser.sample.B49ProfilesFixture,org.lemma.browser.sample.B49SwitchFixture,org.lemma.browser.sample.B49LinkFixture,org.lemma.browser.sample.B49SaveFixture,org.lemma.browser.sample.B50SetupFixture,org.lemma.browser.sample.B50PeopleFixture,org.lemma.browser.sample.B50DecisionFixture,org.lemma.browser.sample.B50SecurityFixture,org.lemma.browser.sample.B50SwitchDuringActionFixture,org.lemma.browser.sample.B50GroupFixture,org.lemma.browser.sample.B52PersonalDriveFixture
+            marks: ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

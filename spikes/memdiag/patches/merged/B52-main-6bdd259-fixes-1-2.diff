@@ -1,0 +1,2068 @@
+diff --git a/agent/GeckoPopupHandoff.kt b/agent/GeckoPopupHandoff.kt
+index cb918a67..872ad2fb 100644
+--- a/agent/GeckoPopupHandoff.kt
++++ b/agent/GeckoPopupHandoff.kt
+@@ -42,7 +42,7 @@ internal class GeckoPopupHandoff {
+             retired.add(session)
+             closeCallbacks.getOrPut(session) { mutableListOf() }.add(onClosed)
+         } else {
+-            if (session.isOpen) session.close()
++            release(session)
+             onClosed()
+         }
+     }
+@@ -50,8 +50,25 @@ internal class GeckoPopupHandoff {
+     private fun finish(session: GeckoSession) {
+         pending.remove(session)
+         if (retired.remove(session)) {
+-            if (session.isOpen) session.close()
++            release(session)
+             closeCallbacks.remove(session)?.forEach { it() }
+         }
+     }
++
++    /**
++     * Gecko keeps a session it has opened reachable from native code after close(). Drop the Drive tab's callbacks,
++     * and the payment guard's wrapper around them, so a closed tab cannot keep its browser or activity alive.
++     */
++    private fun release(session: GeckoSession) {
++        if (session.isOpen) session.close()
++        session.contentDelegate = null
++        session.progressDelegate = null
++        session.navigationDelegate = null
++        session.scrollDelegate = null
++        session.historyDelegate = null
++        session.promptDelegate = null
++        session.permissionDelegate = null
++        session.mediaSessionDelegate = null
++        session.selectionActionDelegate = null
++    }
+ }
+diff --git a/agent/payment/DrivePaymentBoundary.kt b/agent/payment/DrivePaymentBoundary.kt
+index a2199bb7..8774bc87 100644
+--- a/agent/payment/DrivePaymentBoundary.kt
++++ b/agent/payment/DrivePaymentBoundary.kt
+@@ -23,6 +23,8 @@ import org.lemma.browser.agent.DriveScheduler
+ import org.lemma.browser.agent.DriveStep
+ import org.lemma.browser.agent.PreparedBrowserStep
+ import org.lemma.browser.agent.isWebUri
++import org.lemma.browser.agent.requestPeerClose
++import org.lemma.browser.core.retireWithDocument
+ import org.lemma.browser.guard.NetworkGuard
+ import org.json.JSONArray
+ import org.mozilla.geckoview.AllowOrDeny
+@@ -165,6 +167,8 @@ internal class DrivePaymentBoundary(
+                 retire(tab.document)
+                 tab.waitingForNetwork?.complete(false)
+             }
++            // The closed session stays reachable from Gecko; do not leave this guard (and its activity) on it.
++            old.webExtensionController.setMessageDelegate(extension, null, APP)
+         }
+         if (!hasUnboundTab()) pendingGateways.clear()
+         val tab = Tab()
+@@ -819,9 +823,10 @@ internal class DrivePaymentBoundary(
+ 
+     private fun retire(document: Document) {
+         for ((port, probe) in document.ports.toMap()) {
+-            document.ports.remove(port)
++            if (document.ports.remove(port) !== probe) continue
++            port.retireWithDocument()
++            port.requestPeerClose()
+             probe.complete()
+-            runCatching { port.disconnect() }
+         }
+     }
+ 
+diff --git a/browser-core/src/main/java/org/lemma/browser/core/BrowserPage.kt b/browser-core/src/main/java/org/lemma/browser/core/BrowserPage.kt
+index d9307323..50b60dd5 100644
+--- a/browser-core/src/main/java/org/lemma/browser/core/BrowserPage.kt
++++ b/browser-core/src/main/java/org/lemma/browser/core/BrowserPage.kt
+@@ -229,10 +229,35 @@ class BrowserPage private constructor(
+     }
+ 
+     private fun closeSessionIfUnused() {
+-        if (!closed || popupHandoffs != 0 || !session.isOpen) return
+-        val personalRuntime = if (profile === BrowserProfile.Personal) BrowserRuntime.engine(context, profile) else null
+-        session.close()
+-        if (personalRuntime != null) RetiredPageMapPorts.drainInstalled(personalRuntime, session)
++        if (!closed || popupHandoffs != 0) return
++        if (session.isOpen) {
++            val personalRuntime = if (profile === BrowserProfile.Personal) BrowserRuntime.engine(context, profile) else null
++            session.close()
++            if (personalRuntime != null) RetiredPageMapPorts.drainInstalled(personalRuntime, session)
++        }
++        releaseDelegates()
++    }
++
++    /**
++     * Gecko keeps a session it has opened reachable from native code after close(), through its
++     * accessibility provider. Drop every callback so a closed page cannot pin its owner, its
++     * activity or its views for the rest of the process.
++     */
++    private fun releaseDelegates() = with(session) {
++        contentDelegate = null
++        progressDelegate = null
++        navigationDelegate = null
++        promptDelegate = null
++        permissionDelegate = null
++        mediaSessionDelegate = null
++        mediaDelegate = null
++        contentBlockingDelegate = null
++        historyDelegate = null
++        scrollDelegate = null
++        selectionActionDelegate = null
++        autofillDelegate = null
++        printDelegate = null
++        translationsSessionDelegate = null
+     }
+ 
+     internal fun confirmPrivateFixtureBlock(context: Context, origin: String, onResult: (Boolean) -> Unit) =
+diff --git a/browser-core/src/main/java/org/lemma/browser/core/DocumentPort.kt b/browser-core/src/main/java/org/lemma/browser/core/DocumentPort.kt
+new file mode 100644
+index 00000000..c592e195
+--- /dev/null
++++ b/browser-core/src/main/java/org/lemma/browser/core/DocumentPort.kt
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: MPL-2.0
++package org.lemma.browser.core
++
++import org.mozilla.geckoview.WebExtension
++
++private object RetiredDocument : WebExtension.PortDelegate
++
++/**
++ * Release the owner of a live, delegated document port. Its peer closes it on pagehide, document
++ * destruction or an explicit close request. In GeckoView 145 a disconnect can already be posted
++ * to the UI thread. It reads the current delegate and then shuts down the named dispatcher even
++ * if Port.disconnect() already did so. Keep a non-null receiver with no reference to the owner.
++ */
++fun WebExtension.Port.retireWithDocument() {
++    setDelegate(RetiredDocument)
++}
++
++/**
++ * A session that is closing must also wait for Gecko's dispatcher shutdown. Refuse messages as
++ * above, but notify its drain on the actual disconnect. The drain must post the acknowledgement
++ * because Gecko performs that shutdown only after onDisconnect returns.
++ */
++fun WebExtension.Port.retireWithDocument(disconnecting: (WebExtension.Port) -> Unit) {
++    setDelegate(object : WebExtension.PortDelegate {
++        override fun onDisconnect(port: WebExtension.Port) = disconnecting(port)
++    })
++}
+diff --git a/browser-shell/build.gradle b/browser-shell/build.gradle
+index 4816df4b..ac3eb925 100644
+--- a/browser-shell/build.gradle
++++ b/browser-shell/build.gradle
+@@ -102,8 +102,16 @@ abstract class PrepareReaderAssets extends DefaultTask {
+                 }
+                 includeEmptyDirs = false
+             }
+-            from readerAssets
++            from(readerAssets) { exclude 'source-port.js' }
+         }
++        // Keep the pinned Reader code and isolate its port lifetime. A cancelled navigation
++        // can retire the source before pagehide, while a normal one can already have queued it.
++        def source = outputDirectory.file('extensions/lemma-reader/readerview-content.js').get().asFile
++        def script = source.getText('UTF-8')
++        def connect = 'browser.runtime.connectNative("mozacReaderview")'
++        if (script.count(connect) != 1) throw new GradleException('Reader source port changed')
++        def wrapper = readerAssets.file('source-port.js').get().asFile.getText('UTF-8')
++        source.setText(script.replace(connect, "(\n${wrapper}\n)(${connect})"), 'UTF-8')
+     }
+ }
+ 
+@@ -125,7 +133,7 @@ tasks.register('b31ReaderViewTest', Exec) {
+     description = 'Checks the isolated reader with the pinned component’s packaged parser.'
+     dependsOn prepareReaderAssets
+     workingDir rootProject.projectDir
+-    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs'
++    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs', 'tests/b31/reader-viewer-close.test.mjs'
+     doFirst {
+         environment 'B31_READER_COMPONENT_ASSETS', prepareReaderAssets.get().outputDirectory.dir('extensions/lemma-reader').get().asFile
+     }
+diff --git a/browser-shell/mini/mini.gradle b/browser-shell/mini/mini.gradle
+index 90fd3be9..2e7e84c8 100644
+--- a/browser-shell/mini/mini.gradle
++++ b/browser-shell/mini/mini.gradle
+@@ -8,3 +8,14 @@ plugins.withId('com.android.library') {
+         java.srcDir(miniSources)
+     }
+ }
++
++// Exercise the mounted mini menu in the kit's existing device suite only.
++def sample = rootProject.findProject(':sample')
++def miniFixtures = file('mini/src/androidTest/java')
++sample?.plugins?.withId('com.android.application') {
++    sample.android.sourceSets.androidTest.java.srcDir(miniFixtures)
++    sample.androidComponents.finalizeDsl { app ->
++        def args = app.defaultConfig.testInstrumentationRunnerArguments
++        args.put('class', args.get('class') + ',org.lemma.browser.sample.BB109MiniMenuTest')
++    }
++}
+diff --git a/browser-shell/mini/src/androidTest/java/org/lemma/browser/sample/BB109MiniMenuTest.kt b/browser-shell/mini/src/androidTest/java/org/lemma/browser/sample/BB109MiniMenuTest.kt
+new file mode 100644
+index 00000000..28b8dba6
+--- /dev/null
++++ b/browser-shell/mini/src/androidTest/java/org/lemma/browser/sample/BB109MiniMenuTest.kt
+@@ -0,0 +1,124 @@
++// SPDX-License-Identifier: MPL-2.0
++package org.lemma.browser.sample
++
++import android.graphics.Rect
++import android.os.SystemClock
++import android.view.View
++import android.view.ViewGroup
++import android.view.inspector.WindowInspector
++import android.widget.ImageButton
++import android.widget.TextView
++import org.lemma.browser.core.ProfileManager
++import org.lemma.browser.shell.R
++import org.lemma.browser.shell.mini.MiniBrowserHost
++import org.lemma.browser.shell.mini.MiniBrowserView
++import org.lemma.browser.shell.mini.MiniHostRow
++import org.lemma.browser.shell.mini.MiniState
++import org.lemma.browser.shell.omnibox.BrowserChromePreferences
++import org.lemma.browser.shell.tabs.MiniPersonalTab
++import org.lemma.browser.shell.tabs.MiniTabOpenResult
++import org.lemma.browser.shell.tabs.geckoPersonalTab
++import org.mozilla.geckoview.GeckoSession
++
++/** Open the actual sheet and popup through the same mounted mini window. */
++class BB109MiniMenuTest : GuardedBrowserFixtureTest() {
++    fun testHostRowsSurviveLiveLookChanges() {
++        setActivityIntent(FixtureTest.geckoFixtureWindowIntent(instrumentation.targetContext))
++        val activity = getActivity()
++        val test = instrumentation
++        val prefs = BrowserChromePreferences(activity)
++        val originalLook = prefs.v12Look
++        val labels = listOf("Send to Tutor", "Send to notes", "Open beside", "Watch")
++        val events = mutableListOf<String>()
++        val page = test.onUi { ProfileManager(activity).openPersonal(activity, "about:blank") {} }
++        var mounted: MiniBrowserView? = null
++        try {
++            val mini = test.onUi {
++                prefs.v12Look = false
++                val original = geckoPersonalTab("bb109", page)
++                val host = object : MiniBrowserHost {
++                    override fun openInFull(tab: MiniPersonalTab<GeckoSession>) = error("Unexpected transfer")
++                    override fun openPrivateLink(address: String) = error("Unexpected Private link")
++                    override fun miniMenuRows(tab: MiniPersonalTab<GeckoSession>): List<MiniHostRow> {
++                        check(tab === original)
++                        events += "rows"
++                        return labels.map { label -> MiniHostRow(label, enabled = label != "Watch") { events += label } }
++                    }
++                    override fun onMiniMenuShown(shown: Boolean) { events += if (shown) "open" else "close" }
++                }
++                MiniBrowserView(activity, host).apply {
++                    mounted = this
++                    activity.addContentView(this, ViewGroup.LayoutParams(-1, -1))
++                    check(openTab(original, MiniState.FLOAT) == MiniTabOpenResult.Opened(original, null))
++                }
++            }
++            for (v12 in listOf(true, false)) {
++                await("the same mini window to have focus") { mini.controller.snapshot.pageVisible }
++                test.onUi {
++                    prefs.v12Look = v12
++                    events.clear()
++                }
++                test.waitForIdleSync()
++                test.onUi {
++                    val button = descendants(mini).filterIsInstance<ImageButton>().single {
++                        it.contentDescription == activity.getString(R.string.page_menu) && it.isShown
++                    }
++                    check(button.isEnabled && button.getGlobalVisibleRect(Rect()) && button.performClick())
++                }
++                await("the mini menu to lay out") { (menuList(activity)?.width ?: 0) > 0 }
++                val tutor = test.onUi {
++                    val list = checkNotNull(menuList(activity))
++                    val rows = (0 until list.childCount).map { list.getChildAt(it) }.filterIsInstance<TextView>()
++                    val hostRows = rows.takeLast(labels.size)
++                    val actual = hostRows.map { it.text.toString() }
++                    check(actual == labels) { "Host rows after switching to v12=$v12 were $actual" }
++                    check(hostRows.all { it.isShown && it.height > 0 })
++                    check(hostRows.map { it.isEnabled } == listOf(true, true, true, false))
++                    check(list.getChildAt(list.indexOfChild(hostRows.first()) - 1).javaClass == View::class.java)
++                    check(rows.any { it.text.toString() == activity.getString(R.string.mini_separate_window) } == v12)
++                    check(events == listOf("rows", "open")) { events }
++                    hostRows.first().apply { requestRectangleOnScreen(Rect(0, 0, width, height), true) }
++                }
++                await("Send to Tutor to scroll into view") { tutor.getGlobalVisibleRect(Rect()) }
++                test.onUi {
++                    check(tutor.performClick())
++                    check(events == listOf("rows", "open", "close", "Send to Tutor")) { events }
++                }
++                await("the mini menu to close") { menuList(activity) == null }
++                test.onUi { check(events == listOf("rows", "open", "close", "Send to Tutor")) { events } }
++            }
++        } finally {
++            test.onUi {
++                try {
++                    mounted?.let { mini ->
++                        mini.close()
++                        (mini.parent as? ViewGroup)?.removeView(mini)
++                    }
++                } finally {
++                    prefs.v12Look = originalLook
++                    page.close()
++                }
++            }
++        }
++    }
++
++    private fun menuList(activity: MainActivity): ViewGroup? = WindowInspector.getGlobalWindowViews()
++        .filter { it !== activity.window.decorView }.asReversed().firstNotNullOfOrNull { root ->
++            descendants(root).filterIsInstance<TextView>().firstOrNull {
++                it.isShown && it.text.toString() == activity.getString(R.string.mini_full_browser)
++            }?.parent as? ViewGroup
++        }
++
++    private fun descendants(view: View): Sequence<View> = sequence {
++        yield(view)
++        if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(descendants(view.getChildAt(i)))
++    }
++
++    private fun await(description: String, ready: () -> Boolean) {
++        val deadline = SystemClock.uptimeMillis() + 8_000
++        while (!instrumentation.onUi(ready)) {
++            check(SystemClock.uptimeMillis() < deadline) { "Timed out waiting for $description" }
++            SystemClock.sleep(50)
++        }
++    }
++}
+diff --git a/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniBrowserHost.kt b/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniBrowserHost.kt
+index 20c59de7..72c1fbaf 100644
+--- a/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniBrowserHost.kt
++++ b/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniBrowserHost.kt
+@@ -38,13 +38,13 @@ interface MiniBrowserHost {
+     fun driveTaskFor(tab: MiniPersonalTab<GeckoSession>): String? = null
+ 
+     /** A35 · the host's rows for this tab. The kit calls it on the UI thread just before it shows its menu, while the
+-     *  page still has its selection, and only in the v12 look. An empty list adds nothing. */
++     *  page still has its selection, in either look. An empty list adds nothing. */
+     fun miniMenuRows(tab: MiniPersonalTab<GeckoSession>): List<MiniHostRow> = emptyList()
+     /** A35 · the kit's menu opened (true) or closed (false), however it closed. */
+     fun onMiniMenuShown(shown: Boolean) {}
+ }
+ 
+-/** A35 · a row the host adds at the end of the mini menu, under a divider. The v12 look only. */
++/** A35 · a row the host adds at the end of the mini menu, under a divider. */
+ data class MiniHostRow(val label: CharSequence, val enabled: Boolean = true, val run: () -> Unit)
+ 
+ data class MiniTabPresentation(
+diff --git a/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniBrowserView.kt b/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniBrowserView.kt
+index 282edd1b..e6c175ea 100644
+--- a/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniBrowserView.kt
++++ b/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniBrowserView.kt
+@@ -69,8 +69,9 @@ class MiniBrowserView(
+         isSaveFromParentEnabled = false
+     }
+     private val colors = MiniColors(activity)
+-    private val v12 = colors.palette != null
+-    val controller = MiniBrowserController(geckoPersonalTabs(geckoView), v12)
++    // The menu button stays in the row built by buildChrome, even when the preference changes.
++    private val mountedV12 = colors.palette != null
++    val controller = MiniBrowserController(geckoPersonalTabs(geckoView), mountedV12)
+ 
+     private val density get() = resources.displayMetrics.density
+     private val menus = MiniMenus(activity, colors)
+@@ -139,8 +140,8 @@ class MiniBrowserView(
+     private val address = text(colors.ink, 14f).apply {
+         id = R.id.browser_address
+         minWidth = context.miniPx(TARGET)
+-        setPadding(if (v12) 0 else context.miniPx(8), 0, if (v12) 0 else context.miniPx(8), 0)
+-        background = if (v12) colors.ripple(context) else colors.ripple(context, colors.sunk, 24)
++        setPadding(if (mountedV12) 0 else context.miniPx(8), 0, if (mountedV12) 0 else context.miniPx(8), 0)
++        background = if (mountedV12) colors.ripple(context) else colors.ripple(context, colors.sunk, 24)
+         isFocusable = true
+         setOnClickListener { openAddress() }
+     }
+@@ -149,7 +150,7 @@ class MiniBrowserView(
+     private val toolbar = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+     private val divider = FrameLayout(activity).apply {
+         contentDescription = context.getString(R.string.mini_split)
+-        background = if (v12) colors.ripple(context, android.graphics.Color.TRANSPARENT, 24) else colors.ripple(context, colors.surface, 24)
++        background = if (mountedV12) colors.ripple(context, android.graphics.Color.TRANSPARENT, 24) else colors.ripple(context, colors.surface, 24)
+         isFocusable = true
+         setOnClickListener { showSizes(this, split = true) }
+     }
+@@ -489,21 +490,21 @@ class MiniBrowserView(
+         // The paint boundary is 44 dp; a 4 dp gutter gives both title buttons a 48 dp row.
+         val titleRule = View(context).apply { setBackgroundColor(colors.border) }
+         title.addView(titleRule, LayoutParams(MATCH_PARENT, context.miniPx(1)).apply {
+-            if (v12) gravity = Gravity.BOTTOM else topMargin = context.miniPx(44)
++            if (mountedV12) gravity = Gravity.BOTTOM else topMargin = context.miniPx(44)
+         })
+         title.addView(titleRow.apply {
+             addView(favicon, LinearLayout.LayoutParams(context.miniPx(24), context.miniPx(24)))
+-            addView(if (v12) address else titleText, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+-            if (v12) addView(menu, buttonSize()) else addView(tabsButton, buttonSize())
++            addView(if (mountedV12) address else titleText, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
++            if (mountedV12) addView(menu, buttonSize()) else addView(tabsButton, buttonSize())
+             addView(expand, buttonSize())
+             addView(close, buttonSize())
+         }, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+-        column.addView(toolbar, LinearLayout.LayoutParams(MATCH_PARENT, if (v12) 0 else context.miniPx(TARGET)))
++        column.addView(toolbar, LinearLayout.LayoutParams(MATCH_PARENT, if (mountedV12) 0 else context.miniPx(TARGET)))
+         toolbar.addView(back, buttonSize())
+         toolbar.addView(reload, buttonSize())
+-        if (!v12) toolbar.addView(address, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
++        if (!mountedV12) toolbar.addView(address, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+         toolbar.addView(askButton, buttonSize())
+-        if (!v12) toolbar.addView(menu, buttonSize())
++        if (!mountedV12) toolbar.addView(menu, buttonSize())
+         column.addView(loadProgress, LinearLayout.LayoutParams(MATCH_PARENT, context.miniPx(2)))
+         column.addView(findSlot, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+         column.addView(pageArea, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+@@ -581,7 +582,7 @@ class MiniBrowserView(
+         }
+         bubble.visibility = visibleWhen(showBubble)
+         title.visibility = visibleWhen(showWindow)
+-        toolbar.visibility = visibleWhen(expanded && !v12)
++        toolbar.visibility = visibleWhen(expanded && !mountedV12)
+         pageArea.visibility = visibleWhen(expanded || showPip)
+         pageFrame.pageLayoutWidth = if (expanded) snapshot.layout.pageLayoutWidth else null
+         resize.visibility = visibleWhen(floating)
+@@ -667,15 +668,15 @@ class MiniBrowserView(
+         tabsButton.text = state.tabCount.toString()
+         tabsButton.contentDescription = tabCountLabel()
+         val showAddress = page?.address.orEmpty().ifBlank { context.getString(R.string.address_hint) }
+-        address.text = if (v12) titleText.text else showAddress
++        address.text = if (mountedV12) titleText.text else showAddress
+         address.contentDescription = context.getString(R.string.mini_address_value, showAddress)
+-        address.isEnabled = binding != null && (!v12 || !state.layout.dockCollapsed)
++        address.isEnabled = binding != null && (!mountedV12 || !state.layout.dockCollapsed)
+         layoutTitle(state.layout.bounds?.width ?: 0f)
+         layoutToolbar(state.layout.bounds?.width ?: 0f)
+         back.isEnabled = binding != null && page?.canGoBack != false
+         back.alpha = if (back.isEnabled) 1f else 0.45f
+         reload.isEnabled = binding != null
+-        loadProgress.visibility = visibleWhen((toolbar.visibility == VISIBLE || v12 && state.state.isWindow && !state.layout.dockCollapsed) && page?.loading == true)
++        loadProgress.visibility = visibleWhen((toolbar.visibility == VISIBLE || mountedV12 && state.state.isWindow && !state.layout.dockCollapsed) && page?.loading == true)
+         loadProgress.progress = page?.progress?.coerceIn(0, 100) ?: 0
+         bubble.render(page, domain, state.watchAttached)
+         renderFailure(binding?.failure)
+@@ -704,18 +705,18 @@ class MiniBrowserView(
+         val icon = context.miniPx(24)
+         val gap = context.miniPx(8)
+         val titleMinimum = context.miniPx(24)
+-        val collapsed = v12 && controller.snapshot.layout.dockCollapsed
+-        val titleWithIcon = (if (collapsed) 1 else if (v12) 3 else 2) * target + leading + icon + gap + titleMinimum
++        val collapsed = mountedV12 && controller.snapshot.layout.dockCollapsed
++        val titleWithIcon = (if (collapsed) 1 else if (mountedV12) 3 else 2) * target + leading + icon + gap + titleMinimum
+         val showFavicon = width >= titleWithIcon
+         val padding = if (showFavicon) leading else 0
+         if (titleRow.paddingStart != padding) titleRow.setPaddingRelative(padding, 0, 0, 0)
+         favicon.visibility = visibleWhen(showFavicon)
+-        tabsButton.visibility = visibleWhen(!v12 && width >= titleWithIcon + target)
+-        if (v12) {
++        tabsButton.visibility = visibleWhen(!mountedV12 && width >= titleWithIcon + target)
++        if (mountedV12) {
+             close.visibility = visibleWhen(!collapsed)
+             menu.visibility = visibleWhen(!collapsed)
+         }
+-        val label = if (v12) address else titleText
++        val label = if (mountedV12) address else titleText
+         val labelParams = label.layoutParams as LinearLayout.LayoutParams
+         val margin = if (showFavicon) gap else 0
+         if (labelParams.marginStart != margin) {
+@@ -725,7 +726,7 @@ class MiniBrowserView(
+     }
+ 
+     private fun layoutToolbar(windowWidth: Float) {
+-        if (v12) {
++        if (mountedV12) {
+             listOf(back, reload, askButton).forEach { it.visibility = GONE }
+             return
+         }
+@@ -778,8 +779,8 @@ class MiniBrowserView(
+         if (side) place(dividerTrack, splitX, 0, context.miniPx(1), height)
+         else place(dividerTrack, 0, splitY, width, context.miniPx(1))
+         place(divider, (splitX - size / 2).coerceAtLeast(0), (splitY - size / 2).coerceAtLeast(0), size, size)
+-        val gripW = context.miniPx(if (side) if (v12) 6 else 4 else if (v12) 44 else 24)
+-        val gripH = context.miniPx(if (side) if (v12) 48 else 24 else if (v12) 5 else 4)
++        val gripW = context.miniPx(if (side) if (mountedV12) 6 else 4 else if (mountedV12) 44 else 24)
++        val gripH = context.miniPx(if (side) if (mountedV12) 48 else 24 else if (mountedV12) 5 else 4)
+         if (dividerGrip.layoutParams.width != gripW || dividerGrip.layoutParams.height != gripH) {
+             dividerGrip.layoutParams = LayoutParams(gripW, gripH, Gravity.CENTER)
+         }
+@@ -1007,6 +1008,7 @@ class MiniBrowserView(
+ 
+     private fun showMenu() {
+         val tab = selected ?: return
++        val v12 = chromePreferences.v12Look
+         val desktop = tab.session.settings.userAgentMode == GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+         val actions = buildList {
+             if (!v12 && back.visibility == GONE && back.isEnabled) {
+@@ -1057,23 +1059,18 @@ class MiniBrowserView(
+             }
+             add(item(R.string.mini_close) { perform(MiniAction.CLOSE) })
+         }
+-        // A35: the host's rows, read just before the menu shows (the page still has its selection), v12 only.
+-        val hostItems = if (v12) controller.selectedTab?.let(host::miniMenuRows).orEmpty() else emptyList()
+-        showItems(menu, actions, mainMenu = true, hostItems = miniHostItems(hostItems))
++        // Ask before the menu takes focus, while the selected page still has its selection.
++        val rows = controller.selectedTab?.let(host::miniMenuRows).orEmpty()
++        showItems(menu, actions, MiniMainMenu(v12, miniHostItems(rows), host::onMiniMenuShown))
+     }
+ 
+     private fun inlineSizes(): List<MiniMenuItem> {
+-        val layout = controller.snapshot.layout
+-        val fraction = layout.dockFraction
+-        val height = layout.bounds?.height ?: 340f
+-        val distances = if (fraction != null) listOf(0.35f, 0.50f, 0.65f).map {
+-            kotlin.math.abs(it - fraction)
+-        } else listOf(220f, 340f, 480f).map { kotlin.math.abs(it - height) }
+-        val selected = if (v12) quickSizes.indexOfFirst { it == controller.selectedQuickSize() } else distances.indices.minByOrNull { distances[it] }
++        val fraction = controller.snapshot.layout.dockFraction
++        val selected = controller.selectedQuickSize()
+         val labels = listOf(R.string.mini_size_small, R.string.mini_size_medium, R.string.mini_size_large)
+         val splitLabels = listOf(R.string.mini_split_small, R.string.mini_split_medium, R.string.mini_split_large)
+         return quickSizes.mapIndexed { index, action ->
+-            item(labels[index], selected == index) { perform(action) }.apply {
++            item(labels[index], selected == action) { perform(action) }.apply {
+                 if (fraction != null) accessibilityLabel = context.getString(splitLabels[index])
+             }
+         }
+@@ -1114,12 +1111,10 @@ class MiniBrowserView(
+         return resources.getQuantityString(R.plurals.tab_count, count, count)
+     }
+ 
+-    private fun showItems(anchor: View, items: List<MiniMenuItem>, mainMenu: Boolean = false,
+-        hostItems: List<MiniMenuItem> = emptyList()) {
++    private fun showItems(anchor: View, items: List<MiniMenuItem>, mainMenu: MiniMainMenu? = null) {
+         controller.onOwnerInput()
+         val menuWidth = minOf(width, maxOf(context.miniPx(208), minOf(card.width, context.miniPx(280))))
+-        if (menuWidth > 0) menus.show(anchor, menuWidth, items, prefersReducedMotion(), ::isInteractive, mainMenu,
+-            hostItems, host::onMiniMenuShown)
++        if (menuWidth > 0) menus.show(anchor, menuWidth, items, prefersReducedMotion(), ::isInteractive, mainMenu)
+     }
+ 
+     private fun windowActions(): List<MiniAccessibilityAction> {
+diff --git a/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniMenus.kt b/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniMenus.kt
+index 9d77cdc2..ec67134c 100644
+--- a/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniMenus.kt
++++ b/browser-shell/mini/src/main/java/org/lemma/browser/shell/mini/MiniMenus.kt
+@@ -52,6 +52,11 @@ internal class MiniMenuShownReport(private val onShown: (Boolean) -> Unit) {
+     fun closed() { if (open) { open = false; onShown(false) } }
+ }
+ 
++/** One opening of the main menu. Its action list and its window use the same look. */
++internal class MiniMainMenu(val v12: Boolean, val hostItems: List<MiniMenuItem>, onShown: (Boolean) -> Unit) {
++    val report = MiniMenuShownReport(onShown)
++}
++
+ /** A35 · a tap on a host row: the menu is reported closed first, then the row runs (only when usable and enabled). */
+ internal fun chooseHostItem(item: MiniMenuItem, report: MiniMenuShownReport, canUse: () -> Boolean) {
+     report.closed()
+@@ -85,11 +90,11 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
+     private var sheet: Dialog? = null
+ 
+     fun show(anchor: View, width: Int, items: List<MiniMenuItem>, reducedMotion: Boolean, canUse: () -> Boolean,
+-        mainMenu: Boolean = false, hostItems: List<MiniMenuItem> = emptyList(), onShown: (Boolean) -> Unit = {}) {
++        mainMenu: MiniMainMenu? = null) {
+         dismiss()
+         if (items.isEmpty() || !anchor.isAttachedToWindow || !canUse()) return
+         val activity = context as? Activity
+-        if (mainMenu && activity != null && BrowserChromePreferences(activity).v12Look) {
++        if (mainMenu?.v12 == true && activity != null) {
+             val palette = V12Tokens.palette(activity)
+             val secure = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+             val dialog = Dialog(activity)
+@@ -124,7 +129,7 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
+                     LinearLayout.LayoutParams.WRAP_CONTENT))
+             })
+             for (item in items) {
+-                val view = if (item.segments.isEmpty()) row(item) {
++                val view = if (item.segments.isEmpty()) row(item, mainMenu.v12) {
+                     dialog.dismiss()
+                     if (canUse() && item.enabled) item.action()
+                 } else segment(item.segments) { choice ->
+@@ -141,34 +146,17 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
+                     }
+                 })
+             }
+-            val report = MiniMenuShownReport(onShown)
+-            if (hostItems.isNotEmpty()) {
+-                // A35: the host's rows follow the kit's own, under a divider.
+-                content.addView(View(activity).apply {
+-                    setBackgroundColor(palette.border)
+-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+-                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.coerceAtLeast(context.miniPx(1) / 2)).apply {
+-                    topMargin = context.miniPx(4)
+-                    bottomMargin = context.miniPx(4)
+-                })
+-                for (item in hostItems) {
+-                    content.addView(row(item) {
+-                        dialog.dismiss()
+-                        chooseHostItem(item, report, canUse)
+-                    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+-                        LinearLayout.LayoutParams.WRAP_CONTENT))
+-                }
+-            }
++            content.addHostRows(mainMenu, palette.border, dialog::dismiss, canUse)
+             dialog.v12SheetWindow(activity, V12Sheet.wide(activity), secure)
+             dialog.setCanceledOnTouchOutside(true)
+             if (reducedMotion) dialog.window?.setWindowAnimations(0)
+             sheet = dialog
+             dialog.setOnDismissListener {
+                 if (sheet === dialog) sheet = null
+-                report.closed()
++                mainMenu.report.closed()
+             }
+             dialog.show()
+-            report.opened()
++            mainMenu.report.opened()
+             dialog.window?.apply {
+                 val wide = V12Sheet.wide(activity)
+                 val available = activity.window.decorView.width.takeIf { it > 0 }
+@@ -199,15 +187,38 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
+             elevation = context.miniPx(8).toFloat()
+             if (reducedMotion) animationStyle = 0
+         }
++        val v12 = mainMenu?.v12 ?: BrowserChromePreferences(context).v12Look
+         for (item in items) {
+-            list.addView(row(item) {
++            list.addView(row(item, v12) {
+                 window.dismiss()
+                 if (canUse()) item.action()
+             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+         }
++        if (mainMenu != null) list.addHostRows(mainMenu, colors.border, window::dismiss, canUse)
+         popup = window
+-        window.setOnDismissListener { if (popup === window) popup = null }
++        window.setOnDismissListener {
++            if (popup === window) popup = null
++            mainMenu?.report?.closed()
++        }
+         window.showAsDropDown(anchor, 0, 0, Gravity.END)
++        mainMenu?.report?.opened()
++    }
++
++    private fun LinearLayout.addHostRows(menu: MiniMainMenu, border: Int, dismiss: () -> Unit, canUse: () -> Boolean) {
++        if (menu.hostItems.isEmpty()) return
++        addView(View(context).apply {
++            setBackgroundColor(border)
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.coerceAtLeast(context.miniPx(1) / 2)).apply {
++            topMargin = context.miniPx(4)
++            bottomMargin = context.miniPx(4)
++        })
++        for (item in menu.hostItems) {
++            addView(row(item, menu.v12) {
++                dismiss()
++                chooseHostItem(item, menu.report, canUse)
++            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
++        }
+     }
+ 
+     private fun segment(items: List<MiniMenuItem>, choose: (MiniMenuItem) -> Unit): RadioGroup {
+@@ -234,7 +245,7 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
+         }
+     }
+ 
+-    private fun row(item: MiniMenuItem, run: () -> Unit): TextView {
++    private fun row(item: MiniMenuItem, v12: Boolean, run: () -> Unit): TextView {
+         val checked = item.checked
+         val view = if (checked == null) TextView(context) else CheckedTextView(context).apply {
+             val mark = TypedValue()
+@@ -245,13 +256,13 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
+         }
+         return view.apply {
+             text = item.label
+-            setTextColor(colors.ink)
++            setTextColor(if (item.enabled) colors.ink else colors.secondary)
+             textSize = 14f
+             gravity = Gravity.CENTER_VERTICAL
+             minimumHeight = context.miniPx(48)
+             setPadding(context.miniPx(16), context.miniPx(4), context.miniPx(16), context.miniPx(4))
+             background = colors.ripple(context, Color.TRANSPARENT, 0)
+-            if (BrowserChromePreferences(context).v12Look) {
++            if (v12) {
+                 val palette = V12Tokens.palette(context)
+                 v12Text(if (item.enabled) palette.text else palette.tertiary, 15f)
+                 background = v12RowBackground(palette)
+@@ -264,8 +275,8 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
+                     compoundDrawablePadding = context.miniPx(12)
+                 }
+                 contentDescription = item.accessibilityLabel
+-                isEnabled = item.enabled
+             }
++            isEnabled = item.enabled
+             isFocusable = true
+             setOnClickListener { if (item.enabled) run() }
+         }
+diff --git a/browser-shell/pagetools/reader/manifest.json b/browser-shell/pagetools/reader/manifest.json
+index 8eff5676..95d2a844 100644
+--- a/browser-shell/pagetools/reader/manifest.json
++++ b/browser-shell/pagetools/reader/manifest.json
+@@ -2,7 +2,7 @@
+   "manifest_version": 2,
+   "browser_specific_settings": { "gecko": { "id": "reader@lemma.invalid" } },
+   "name": "Lemma Reader view",
+-  "version": "1.0.0",
++  "version": "1.0.2",
+   "content_scripts": [
+     {
+       "matches": ["http://*/*", "https://*/*"],
+diff --git a/browser-shell/pagetools/reader/reader.js b/browser-shell/pagetools/reader/reader.js
+index 91f79817..32ed4bbe 100644
+--- a/browser-shell/pagetools/reader/reader.js
++++ b/browser-shell/pagetools/reader/reader.js
+@@ -9,6 +9,16 @@ const sourceUrl = request.get("url");
+ const native = browser.runtime.connectNative("lemmaReaderView");
+ const article = document.getElementById("article");
+ let articleText = "";
++let retired = false;
++
++function disconnect() {
++  if (retired) return;
++  retired = true;
++  native.disconnect();
++}
++
++globalThis.window?.addEventListener("pagehide", disconnect);
++native.onDisconnect?.addListener(() => { retired = true; });
+ 
+ const excluded = new Set([
+   "form", "input", "button", "select", "option", "textarea", "output", "datalist",
+@@ -61,7 +71,9 @@ async function render() {
+     let serialized;
+     // The component writes the cache on a separate extension port from the reader startup.
+     for (let attempt = 0; attempt < 30 && !serialized; attempt++) {
++      if (retired) return;
+       serialized = await browser.runtime.sendMessage({ action: "getSerializedDoc", id: cacheId });
++      if (retired) return;
+       if (!serialized) await new Promise(resolve => setTimeout(resolve, 50));
+     }
+     if (!serialized) throw new Error("Reader cache unavailable");
+@@ -81,7 +93,7 @@ async function render() {
+     article.textContent = articleText;
+     native.postMessage({ type: "article", title: result.title?.slice(0, 300), text: articleText, language });
+   } catch (_failure) {
+-    native.postMessage({ type: "unavailable" });
++    if (!retired) native.postMessage({ type: "unavailable" });
+   }
+ }
+ 
+@@ -99,6 +111,8 @@ function highlight(start, end) {
+ }
+ 
+ native.onMessage.addListener(message => {
++  if (retired) return;
++  if (message.action === "close-port") return disconnect();
+   const settings = document.documentElement.dataset;
+   if (message.type === "style") {
+     settings.theme = message.theme;
+diff --git a/browser-shell/pagetools/reader/source-port.js b/browser-shell/pagetools/reader/source-port.js
+new file mode 100644
+index 00000000..e3caee43
+--- /dev/null
++++ b/browser-shell/pagetools/reader/source-port.js
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: MPL-2.0
++// Wrap only the native port in the packaged readerability script. The component calls
++// disconnect on pagehide and creates a new port on pageshow.
++function readerSourcePort(native) {
++  let retired = false;
++  function disconnect() {
++    if (retired) return;
++    retired = true;
++    native.disconnect();
++  }
++  return {
++    disconnect,
++    postMessage(message) {
++      if (!retired) native.postMessage(message);
++    },
++    onMessage: {
++      addListener(receive) {
++        native.onMessage.addListener(message => {
++          if (retired) return;
++          if (message.action === 'close-port') disconnect();
++          else receive(message);
++        });
++      },
++    },
++  };
++}
+diff --git a/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/PageTools.kt b/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/PageTools.kt
+index 32c6fa4d..a937b0fa 100644
+--- a/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/PageTools.kt
++++ b/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/PageTools.kt
+@@ -20,6 +20,7 @@ import android.widget.PopupWindow
+ import android.widget.TextView
+ import mozilla.components.concept.engine.manifest.WebAppManifest
+ import org.json.JSONObject
++import org.lemma.browser.shell.PortDrain
+ import org.lemma.browser.shell.R
+ import org.lemma.browser.shell.chrome.V12Icon
+ import org.lemma.browser.shell.chrome.V12Sheet
+@@ -33,6 +34,7 @@ import org.lemma.browser.shell.settings.TranslationSettings
+ import org.mozilla.geckoview.GeckoRuntime
+ import org.mozilla.geckoview.GeckoSession
+ import org.mozilla.geckoview.GeckoView
++import org.mozilla.geckoview.WebExtension
+ import org.mozilla.geckoview.TranslationsController.RuntimeTranslation
+ import java.util.Locale
+ 
+@@ -171,7 +173,12 @@ internal class PageTools(
+         refresh()
+     }
+ 
+-    fun createDocument(view: GeckoView, session: GeckoSession, runtime: GeckoRuntime): Document {
++    fun createDocument(
++        view: GeckoView,
++        session: GeckoSession,
++        runtime: GeckoRuntime,
++        drain: PortDrain<WebExtension.Port>,
++    ): Document {
+         if (supported == null) {
+             supported = false
+             RuntimeTranslation.isTranslationsEngineSupported().accept({
+@@ -181,7 +188,7 @@ internal class PageTools(
+                 }
+             }, {})
+         }
+-        return Document(view, session, runtime)
++        return Document(view, session, runtime, drain)
+     }
+ 
+     private fun available(): Document? = selected?.takeIf { isCurrent(it) && toolUrl(it.url) != null }
+@@ -466,6 +473,7 @@ internal class PageTools(
+         val view: GeckoView,
+         val session: GeckoSession,
+         val runtime: GeckoRuntime,
++        drain: PortDrain<WebExtension.Port>,
+     ) : AutoCloseable {
+         var url: String? = null
+             private set
+@@ -480,7 +488,7 @@ internal class PageTools(
+             session, GeckoDocumentTranslation(activity, session, runtime, privateMode, ::changed), settings, privateMode,
+             url = { url }, supported = { supported == true }, selected = { isCurrent(this) }, changed = ::changed,
+         )
+-        val source = ReaderSource(session, runtime, privateMode, { url }, ::changed)
++        val source = ReaderSource(session, runtime, privateMode, drain, { url }, ::changed)
+         val readerReady = source.install()
+ 
+         fun startNavigation(address: String) {
+diff --git a/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/ReaderEngine.kt b/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/ReaderEngine.kt
+index 1a3bf277..1ea0c269 100644
+--- a/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/ReaderEngine.kt
++++ b/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/ReaderEngine.kt
+@@ -3,6 +3,8 @@ package org.lemma.browser.shell.pagetools
+ 
+ import android.net.Uri
+ import org.json.JSONObject
++import org.lemma.browser.shell.PortDrain
++import org.lemma.browser.shell.retireWithSession
+ import org.mozilla.geckoview.GeckoResult
+ import org.mozilla.geckoview.GeckoRuntime
+ import org.mozilla.geckoview.GeckoSession
+@@ -14,6 +16,7 @@ internal class ReaderSource(
+     private val session: GeckoSession,
+     private val runtime: GeckoRuntime,
+     private val privateMode: Boolean,
++    private val drain: PortDrain<WebExtension.Port>,
+     private val currentUrl: () -> String?,
+     private val changed: () -> Unit,
+ ) : AutoCloseable {
+@@ -36,9 +39,9 @@ internal class ReaderSource(
+                             candidate.disconnect()
+                             return
+                         }
+-                        port?.disconnect()
++                        reset()
+                         port = candidate
+-                        readable = false
++                        drain.track(candidate)
+                         candidate.setDelegate(object : WebExtension.PortDelegate {
+                             override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
+                                 if (candidate !== matchingPort()) return
+@@ -50,6 +53,7 @@ internal class ReaderSource(
+                             }
+ 
+                             override fun onDisconnect(candidate: WebExtension.Port) {
++                                drain.disconnecting(candidate)
+                                 if (port === candidate) {
+                                     port = null
+                                     readable = false
+@@ -68,7 +72,8 @@ internal class ReaderSource(
+         readable = false
+         val old = port
+         port = null
+-        old?.disconnect()
++        // Ask the same peer that handles pagehide, including when a navigation is cancelled.
++        old?.retireWithSession(drain)
+     }
+ 
+     fun checkDocument() {
+diff --git a/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/ReaderWindow.kt b/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/ReaderWindow.kt
+index be6a6b57..c4f1203b 100644
+--- a/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/ReaderWindow.kt
++++ b/browser-shell/pagetools/src/main/java/org/lemma/browser/shell/pagetools/ReaderWindow.kt
+@@ -15,6 +15,8 @@ import android.widget.PopupWindow
+ import android.widget.TextView
+ import org.json.JSONObject
+ import org.lemma.browser.shell.R
++import org.lemma.browser.shell.retireWithSession
++import org.lemma.browser.shell.sessionPortDrain
+ import org.lemma.browser.shell.chrome.V12ButtonKind
+ import org.lemma.browser.shell.chrome.V12Icon
+ import org.lemma.browser.shell.chrome.V12IconDrawable
+@@ -74,6 +76,7 @@ internal class ReaderWindow(
+     private val onDismiss: () -> Unit,
+ ) : AutoCloseable {
+     private val ui = Handler(Looper.getMainLooper())
++    private val drain = sessionPortDrain()
+     /** B43 VP03: frame v9-b10 when the v12 look is on (read when the reader opens). */
+     private val v12 = activity.toolV12()
+     private val palette = V12Tokens.palette(activity)
+@@ -267,8 +270,13 @@ internal class ReaderWindow(
+                         return
+                     }
+                     port = candidate
+-                    sendStyle()
++                    drain.track(candidate)
+                     candidate.setDelegate(object : WebExtension.PortDelegate {
++                        override fun onDisconnect(candidate: WebExtension.Port) {
++                            drain.disconnecting(candidate)
++                            if (port === candidate) port = null
++                        }
++
+                         override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
+                             if (closed || candidate !== port || article != null) return
+                             val data = message as? JSONObject ?: return
+@@ -278,6 +286,7 @@ internal class ReaderWindow(
+                             }
+                         }
+                     })
++                    sendStyle()
+                 }
+             }, ReaderSource.VIEW_PORT)
+             viewer.setSession(session)
+@@ -544,11 +553,18 @@ internal class ReaderWindow(
+         narration?.close()
+         narration = null
+         article = null
+-        port?.disconnect()
++        val current = port
+         port = null
+         session.webExtensionController.setMessageDelegate(request.extension, null, ReaderSource.VIEW_PORT)
+-        viewer.releaseSession()
+-        if (session.isOpen) session.close()
++        // A natural disconnect may already be between delegate delivery and dispatcher shutdown.
++        // Leave that port tracked, but only ask a still-current peer to close.
++        drain.closeThen({ if (it === current) it.retireWithSession(drain) }) {
++            try {
++                viewer.releaseSession()
++            } finally {
++                if (session.isOpen) session.close()
++            }
++        }
+         secondaryDialog?.dismiss()
+         popover?.dismiss()
+         dialog.dismiss()
+diff --git a/browser-shell/src/debug/java/org/lemma/browser/shell/B3ProbePortDrain.kt b/browser-shell/src/debug/java/org/lemma/browser/shell/B3ProbePortDrain.kt
+new file mode 100644
+index 00000000..87c21a14
+--- /dev/null
++++ b/browser-shell/src/debug/java/org/lemma/browser/shell/B3ProbePortDrain.kt
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: MPL-2.0
++package org.lemma.browser.shell
++
++import org.mozilla.geckoview.WebExtension
++
++/** The sample's instrumented probe uses the same session drain without adding a release API. */
++class B3ProbePortDrain {
++    private val drain = sessionPortDrain()
++
++    fun track(port: WebExtension.Port) = drain.track(port)
++    fun disconnecting(port: WebExtension.Port) = drain.disconnecting(port)
++    fun retire(port: WebExtension.Port) = port.retireWithSession(drain)
++    fun closeThen(close: () -> Unit) = drain.closeThen({}, close)
++}
+diff --git a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/PortDrain.kt b/browser-shell/src/main/java/org/lemma/browser/shell/PortDrain.kt
+similarity index 74%
+rename from browser-shell/tabs/src/main/java/org/lemma/browser/shell/PortDrain.kt
+rename to browser-shell/src/main/java/org/lemma/browser/shell/PortDrain.kt
+index 15d74570..7b69053d 100644
+--- a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/PortDrain.kt
++++ b/browser-shell/src/main/java/org/lemma/browser/shell/PortDrain.kt
+@@ -2,11 +2,9 @@
+ package org.lemma.browser.shell
+ 
+ /**
+- * B44 (#86): a GeckoView `WebExtension.Port` keeps a native EventDispatcher owned by its session. When the peer's
+- * disconnect is already queued on the UI thread and the session closes first, `Port.disconnected` shuts down a
+- * dispatcher that no longer exists and the app dies with `NativeException NullHandle()`. A page therefore asks every
+- * port it holds to close, and closes its session only once each of them has reported its disconnect (or after
+- * [TIMEOUT_MS], so a peer that never answers cannot keep a session alive).
++ * B44 (#86): a page asks its peers to close before closing the session. Each GeckoView port
++ * shuts down its own named dispatcher after the disconnect delegate returns. A silent peer
++ * cannot keep the session alive beyond [TIMEOUT_MS].
+  */
+ internal class PortDrain<P : Any>(
+     private val postDelayed: (Runnable, Long) -> Unit,
+@@ -22,6 +20,11 @@ internal class PortDrain<P : Any>(
+     /** A port that connected; it must disconnect before its session closes. */
+     fun track(port: P) { open += port }
+ 
++    /** Leave Gecko's onDisconnect stack before a final acknowledgement can run the session close. */
++    fun disconnecting(port: P) {
++        postDelayed(Runnable { gone(port) }, 0L)
++    }
++
+     /** The port's disconnect arrived (or it was never usable). */
+     fun gone(port: P) {
+         if (open.remove(port) && open.isEmpty()) fire()
+diff --git a/browser-shell/src/main/java/org/lemma/browser/shell/SessionPorts.kt b/browser-shell/src/main/java/org/lemma/browser/shell/SessionPorts.kt
+new file mode 100644
+index 00000000..8cfcf843
+--- /dev/null
++++ b/browser-shell/src/main/java/org/lemma/browser/shell/SessionPorts.kt
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: MPL-2.0
++package org.lemma.browser.shell
++
++import android.os.Handler
++import android.os.Looper
++import org.json.JSONObject
++import org.lemma.browser.core.retireWithDocument
++import org.mozilla.geckoview.WebExtension
++
++/** Separate from the owner's UI work. Cancelling that work must leave the drain queue intact. */
++internal fun sessionPortDrain(handler: Handler = Handler(Looper.getMainLooper())) =
++    PortDrain<WebExtension.Port>({ task, delay -> handler.postDelayed(task, delay) })
++
++/** Keep the tracked port pending even if its peer has already queued its disconnect. */
++internal fun WebExtension.Port.retireWithSession(drain: PortDrain<WebExtension.Port>) {
++    retireWithDocument(drain::disconnecting)
++    try {
++        postMessage(JSONObject().put("action", "close-port"))
++    } catch (_: IllegalStateException) {
++        // The request raced pagehide. Only the callback or the existing timeout can release it.
++    }
++}
+diff --git a/browser-shell/src/test/java/org/lemma/browser/shell/PortDrainTest.kt b/browser-shell/src/test/java/org/lemma/browser/shell/PortDrainTest.kt
+index 5863243c..38a868ff 100644
+--- a/browser-shell/src/test/java/org/lemma/browser/shell/PortDrainTest.kt
++++ b/browser-shell/src/test/java/org/lemma/browser/shell/PortDrainTest.kt
+@@ -47,4 +47,73 @@ class PortDrainTest {
+         assertEquals(listOf("close"), log)
+         assertTrue(drain.pending == 0)
+     }
++
++    @Test fun sessionCloseFollowsTheLastGeckoDispatcherShutdown() {
++        val drain = drain()
++        drain.track("icon")
++        drain.track("video")
++        drain.closeThen({}) { log += "close" }
++        for (port in listOf("icon", "video")) {
++            drain.disconnecting(port)
++            assertFalse("close" in log)
++            // GeckoView shuts down this port only after the delegate returns.
++            log += "shutdown $port"
++            scheduled.removeAt(1).also { assertEquals(0L, it.second) }.first.run()
++        }
++        scheduled.single().first.run()
++        assertEquals(listOf("shutdown icon", "shutdown video", "close"), log)
++    }
++
++    @Test fun closingDuringTheLastCallbackKeepsTheSameTimeoutAndClosesOnlyOnce() {
++        val drain = drain()
++        drain.track("menu")
++        drain.disconnecting("menu")
++        drain.closeThen({}) { log += "close" }
++        assertTrue(log.isEmpty())
++        assertEquals(listOf(0L, PortDrain.TIMEOUT_MS), scheduled.map { it.second })
++        scheduled.last().first.run()
++        scheduled.first().first.run()
++        assertEquals(listOf("close"), log)
++    }
++
++    @Test fun aRetiredSessionDrainsIndependentlyOfItsReplacementOnTheSameQueue() {
++        val retired = drain()
++        retired.track("menu")
++        retired.closeThen({}) { log += "old" }
++        retired.disconnecting("menu")
++        val replacement = drain()
++        replacement.track("menu")
++        replacement.closeThen({}) { log += "new" }
++        assertEquals(listOf(PortDrain.TIMEOUT_MS, 0L, PortDrain.TIMEOUT_MS), scheduled.map { it.second })
++        scheduled[1].first.run()
++        scheduled[0].first.run()
++        assertEquals(listOf("old"), log)
++        assertEquals(1, replacement.pending)
++        // This peer is silent. Its deadline still closes the replacement, once.
++        scheduled[2].first.run()
++        replacement.disconnecting("menu")
++        scheduled.last().first.run()
++        assertEquals(listOf("old", "new"), log)
++        assertEquals(0, retired.pending)
++        assertEquals(0, replacement.pending)
++    }
++
++    @Test fun replacedReaderSourcesStayInTheirSessionUntilBothCallbacksReturn() {
++        val drain = drain()
++        drain.track("old source")
++        drain.track("new source")
++        // Navigation retired the old source, and the new source's peer has just disconnected.
++        drain.disconnecting("new source")
++        drain.closeThen({}) { log += "close" }
++        scheduled.first().first.run()
++        assertEquals(1, drain.pending)
++        assertTrue(log.isEmpty())
++        drain.disconnecting("old source")
++        assertTrue(log.isEmpty())
++        assertEquals(listOf(0L, PortDrain.TIMEOUT_MS, 0L), scheduled.map { it.second })
++        scheduled.last().first.run()
++        assertEquals(listOf("close"), log)
++        scheduled[1].first.run()
++        assertEquals(listOf("close"), log)
++    }
+ }
+diff --git a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt
+index c46692d5..53816cd9 100644
+--- a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt
++++ b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt
+@@ -269,8 +269,9 @@ class ManualTabView private constructor(
+     private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
+     private val preferences = TabPreferences(activity)
+     private val uiHandler = Handler(Looper.getMainLooper())
+-    // Session drains outlive ordinary view callbacks during host teardown.
+-    private val portDrainHandler = Handler(Looper.getMainLooper())
++    // close() cancels the tray's UI work. A session already removed from pages still needs
++    // its queued disconnect acknowledgement or the original timeout to close that session.
++    private val drainHandler = Handler(Looper.getMainLooper())
+     private val style = TabSwitcherStyle(activity, privateMode)
+     private var privateLocked = privateMode && initiallyLocked
+     private var switcherOpen = showSwitcherInitially
+@@ -3207,6 +3208,7 @@ class ManualTabView private constructor(
+ 
+         private fun installMenuBridge() {
+             val engine = session?.takeIf { it.isOpen } ?: return
++            val drain = portDrain
+             if (menuExtension != null || menuInstalling) return
+             // The page still owns the engine while the mini view is rendering it.
+             val owner = browser
+@@ -3228,7 +3230,7 @@ class ManualTabView private constructor(
+                             return
+                         }
+                         menuPorts += port
+-                        portDrain.track(port)
++                        drain.track(port)
+                         port.setDelegate(object : WebExtension.PortDelegate {
+                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                 if (port !in menuPorts || closed) return
+@@ -3246,7 +3248,7 @@ class ManualTabView private constructor(
+                                 }
+                             }
+                             override fun onDisconnect(port: WebExtension.Port) {
+-                                portDrain.gone(port)
++                                drain.disconnecting(port)
+                                 menuPorts -= port
+                                 menuTargets.remove(port)
+                                 menuClaims.forget(port)
+@@ -3544,8 +3546,8 @@ class ManualTabView private constructor(
+         private var iconConnection: TabIconConnection.Reader? = null
+         private var iconHost: TabIconConnection? = null
+ 
+-        /** B44 (#86): every extension port this page holds; the session closes only after they disconnect. */
+-        private val portDrain = PortDrain<WebExtension.Port>({ task, delay -> portDrainHandler.postDelayed(task, delay) })
++        // A tab can bind a new session while the previous one's disconnect callbacks are still queued.
++        private lateinit var portDrain: PortDrain<WebExtension.Port>
+         private var retainedForUndo = false
+ 
+         fun setRetainedForUndo(retained: Boolean) {
+@@ -3667,6 +3669,7 @@ class ManualTabView private constructor(
+         }
+ 
+         fun bind(page: BrowserPage, firstAddress: String) {
++            portDrain = sessionPortDrain(drainHandler)
+             browser = page
+             val view = page.view as GeckoView
+             val session = checkNotNull(view.session)
+@@ -3718,7 +3721,7 @@ class ManualTabView private constructor(
+             val view = browser?.view as? GeckoView ?: return null
+             val session = view.session ?: return null
+             val runtime = pageToolRuntime(session) ?: return null
+-            val document = pageTools.createDocument(view, session, runtime)
++            val document = pageTools.createDocument(view, session, runtime, portDrain)
+             tools = document
+             (pendingAddress ?: location)?.let(document::startNavigation)
+             location?.let(document::location)
+diff --git a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabIconConnection.kt b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabIconConnection.kt
+index a520ba8f..a8cb4d45 100644
+--- a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabIconConnection.kt
++++ b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabIconConnection.kt
+@@ -109,7 +109,7 @@ internal class TabIconConnection private constructor(
+     }
+ 
+     override fun onDisconnect(port: WebExtension.Port) {
+-        drain?.gone(port)
++        drain?.disconnecting(port)
+         if (this.port === port) {
+             this.port = null
+             request.cancel()
+@@ -120,6 +120,10 @@ internal class TabIconConnection private constructor(
+     fun retire() {
+         cancelRequest()
+         port?.let(::closePort)
++        readers.clear()
++        // Gecko keeps a closed session reachable from native code. Leave nothing of this page registered on it.
++        val controller = session.webExtensionController
++        if (controller.getMessageDelegate(extension, NATIVE_APP) === this) controller.setMessageDelegate(extension, null, NATIVE_APP)
+     }
+ 
+     private fun closePort(port: WebExtension.Port) {
+diff --git a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabInlineVideo.kt b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabInlineVideo.kt
+index 8c33e9ab..4ed7184c 100644
+--- a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabInlineVideo.kt
++++ b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabInlineVideo.kt
+@@ -49,7 +49,7 @@ internal class TabInlineVideo private constructor(
+     }
+ 
+     override fun onDisconnect(port: WebExtension.Port) {
+-        drain?.gone(port)
++        drain?.disconnecting(port)
+         frames.remove(port)
+     }
+ 
+diff --git a/docs/current/BB107.md b/docs/current/BB107.md
+new file mode 100644
+index 00000000..6f4c5989
+--- /dev/null
++++ b/docs/current/BB107.md
+@@ -0,0 +1,35 @@
++# BB107 · Port teardown crash · bug #107
++
++Agent: chat-682216#2l5a, continuing chat-664746#qxbg's recovery 2ce9a24d
++
++## Failure and cause
++
++GeckoView 145.0.20251124145406 gives each native WebExtension port a named dispatcher. A peer disconnect can already have posted the listener to the UI queue when the Kit retires the same port. The old Reader source called `Port.disconnect()` on navigation, replacement and close. That method shuts down the dispatcher immediately. The posted listener still calls the current delegate, then unconditionally shuts down the same dispatcher a second time. Unregistering the listener cannot retract a posted callback and a null delegate would fail on delivery.
++
++A controlled replay of the pinned Java listener, shutdown and dispatch methods and the Kit's actual Reader reset counted two calls to the native shutdown boundary on main `8421b612` and one after this change. Delivering the callback first and retiring before the peer both counted one. This host check uses a queued scheduler and a counter in place of JNI. The Java stack in B48 run 49702193711 reaches this shutdown from the posted listener. It does not identify the port. The native SIGSEGV seen in other runs, including main B28 run 49702279794, has a different trace. A common cause remains unconfirmed.
++
++## Changes
++
++- Accepted document ports replace their owner with a receiver that discards stale traffic. A closing session's receiver forwards only a real peer disconnect to its drain. Stale traffic cannot reach the old activity or a new document. The peer owns the disconnect. A rejected connection that never registered a listener retains its existing refusal.
++- Reader source, payment and the B3 probe explicitly request peer closure. The packaged Reader's one native connection is wrapped at preparation time. The build checks that the exact expression occurs once. The peer closes on request even when navigation is cancelled, and later pagehide cannot close it again. The pinned readerability, serialization and caching code remains intact. The dedicated viewer now also closes on request or pagehide and ignores stale commands and late cache results.
++- Payment removes the old probe, resets peer mode, gestures and observers, and cancels startup retry on explicit closure. The B3 peer stops measurement. Normal page-map and Companion ports already ask their peers to close. Secure edit settlement and document checks are unchanged.
++- The menu, icon and inline video drain posts its acknowledgement to the UI queue. Gecko can finish the last port's shutdown before the session close runs. Each bound session gets its own drain, so a replacement cannot consume the old close. The one-second bound and one-shot timeout stay unchanged.
++- The drain uses a separate Handler on the main Looper. Closing the tray still cancels ordinary UI callbacks. If a page left the tray before close, both its queued acknowledgement and the fallback survive cancellation and only the first one closes its session.
++- The packaged Reader manifest advances again from 1.0.1 to 1.0.2 for the viewer change. The network guard remains at 1.0.1. Gecko's `ensureBuiltIn` checks the installed version before refreshing scripts. IDs, permissions, dependency pins and verification metadata are unchanged.
++
++## Rework after 4ecc5520
++
++An inert delegate alone still allowed a second unsafe order. A viewer could destroy its session before a queued disconnect returned and Gecko finished shutting down the port's dispatcher. A request to disconnect provides no evidence that shutdown has finished.
++
++- ReaderWindow tracks an accepted viewer port before installing its listener. Close dismisses the UI once and requests peer closure. Only the drain can release the view and close the session. A natural disconnect already unwinding remains tracked until the next main-queue turn. The dedicated drain Handler survives cancellation of the window's UI work.
++- ReaderSource registers every accepted port with the B29 drain belonging to its browser session. Navigation and replacement drop the old owner immediately. The previous source stays tracked until its own callback returns, even with another document already connected.
++- The B3 instrumentation probe also tracks replacements, drains before releasing its view and closing its private session, and uninstalls the extension after that close within the original wait budget. A debug-only adapter keeps this probe out of the release API.
++- The shared PortDrain implementation moved unchanged from the optional tabs source set into the shell's main source set so PageTools and the debug adapter can use it independently of that feature. Package, one-shot behavior and 1,000 ms fallback are unchanged.
++
++## Regression checks
++
++The new packaged Reader and payment regressions fail on the original scripts. They check a single closure, stale command refusal and normal Reader reconnection. `BB107PortTest` models a posted callback using GeckoView's test Port API and exercises the production retirement helper. The additional `PortDrainTest` cases cover callback order, close during delivery and timeout races. Existing tests and budgets are unchanged.
++
++The sample registers `BB107PortTest` and `BB107ReaderWindowTest` in the default device run. The Gradle registration check requires exactly one occurrence each and preserves explicit selections. The latter test opens the actual ReaderWindow, connects a controlled port through the registered viewer delegate and queues its disconnect before two closes in one UI turn. It requires the session to stay open both before delivery and through callback return, then close on the following turn. The viewer script tests exercise explicit closure, pagehide, peer-first disconnect, stale messages and cache completion after retirement. The drain tests also cover a replaced Reader source. `aRetiredSessionDrainsIndependentlyOfItsReplacementOnTheSameQueue` covers a queued old close alongside a silent replacement and late acknowledgement.
++
++Control must run the unchanged B28 class on the PR head and the full unfiltered API 35 x86_64 suite. Check process completion and retain XML and crash logs. A narrow success alone cannot establish that the full suite completes. The separate managed-heap failures remain under investigation.
+diff --git a/docs/current/BB109.md b/docs/current/BB109.md
+new file mode 100644
+index 00000000..a71ab3e0
+--- /dev/null
++++ b/docs/current/BB109.md
+@@ -0,0 +1,9 @@
++## BB109 · Keep mini menu actions available across look changes
++
++The mini browser used its original palette to decide whether to ask for host actions. A window opened in legacy mode could display a v12 sheet with none of those actions. The legacy popup also omitted rows supplied by the host.
++
++1. `MiniBrowserView.showMenu` reads the current look on each open and asks the host for the selected tab's rows before focus moves. `MiniMainMenu` carries that look to the renderer. The sheet and popup share the divider, row order, enabled state and one close notification before a permitted action runs. The mounted title, toolbar, palette and geometry stay together so the button stays reachable in its original row. Secondary menus receive no host rows or notifications.
++2. `BB109MiniMenuTest.testHostRowsSurviveLiveLookChanges` mounts a legacy mini browser with a Personal tab, changes to v12 and back, and clicks the visible menu button each time. It checks the four rendered host rows, divider, disabled Watch row and look-specific kit action. It scrolls to Send to Tutor, clicks it and checks the open, close and action order. On the original code the first switch omits all four rows. A local JVM check of the menu assembly reproduced that omission on main and retained all four rows after the fix. Device rendering still needs the API 35 emulator run.
++3. The existing sample device suite includes the fixture through `mini.gradle`. The change adds no dependency, flag or manifest edit and leaves the other fixtures, thresholds and gate files intact. `A35MiniHostRowsTest` covers row conversion, disabled and unusable choices and duplicate dismissal.
++
++The implementation is complete. The mounted fixture requires the hosted device check.
+diff --git a/guard-extension/guard/src/main/assets/lemma-guard/manifest.json b/guard-extension/guard/src/main/assets/lemma-guard/manifest.json
+index eaf4c90f..94578a28 100644
+--- a/guard-extension/guard/src/main/assets/lemma-guard/manifest.json
++++ b/guard-extension/guard/src/main/assets/lemma-guard/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 2,
+   "name": "Lemma network guard",
+-  "version": "1.0",
++  "version": "1.0.1",
+   "browser_specific_settings": {"gecko": {"id": "network-guard@lemma.invalid"}},
+   "background": {"page": "background.html", "persistent": true},
+   "content_scripts": [{
+diff --git a/guard-extension/guard/src/main/assets/lemma-guard/payment.js b/guard-extension/guard/src/main/assets/lemma-guard/payment.js
+index 8efa2d5a..74284a0e 100644
+--- a/guard-extension/guard/src/main/assets/lemma-guard/payment.js
++++ b/guard-extension/guard/src/main/assets/lemma-guard/payment.js
+@@ -362,6 +362,24 @@
+     }, 40);
+   }
+ 
++  function retire() {
++    port = undefined;
++    mode = undefined;
++    pressed = new WeakMap();
++    gatewayCheckout = false;
++    lastReport = undefined;
++    observer.disconnect();
++    frameVisibility?.disconnect();
++  }
++
++  // Local disconnect need not fire this side's onDisconnect. Retire before closing the peer.
++  function closePort() {
++    clearTimeout(retry);
++    const previous = port;
++    retire();
++    previous?.disconnect();
++  }
++
+   function connect() {
+     if (port) return;
+     const owner = browser.runtime.connectNative(app);
+@@ -369,6 +387,7 @@
+     identifyTab(owner);
+     owner.onMessage.addListener(message => {
+       if (port !== owner) return;
++      if (message.type === 'close-port') return closePort();
+       if (message.type === 'mode' && ['observing', 'driving', 'owner'].includes(message.mode)) {
+         if (!mode) scheduleStartup();
+         gatewayHosts = Array.isArray(message.gatewayHosts) ? message.gatewayHosts : [];
+@@ -386,14 +405,7 @@
+       }
+     });
+     owner.onDisconnect.addListener(() => {
+-      if (port !== owner) return;
+-      port = undefined;
+-      mode = undefined;
+-      pressed = new WeakMap();
+-      gatewayCheckout = false;
+-      lastReport = undefined;
+-      observer.disconnect();
+-      frameVisibility?.disconnect();
++      if (port === owner) retire();
+     });
+   }
+ 
+@@ -489,15 +501,7 @@
+   });
+   window.addEventListener('pagehide', event => {
+     if (!event.isTrusted) return;
+-    clearTimeout(retry);
+-    port?.disconnect();
+-    port = undefined;
+-    mode = undefined;
+-    pressed = new WeakMap();
+-    gatewayCheckout = false;
+-    lastReport = undefined;
+-    observer.disconnect();
+-    frameVisibility?.disconnect();
++    closePort();
+   });
+   if (typeof browser !== 'undefined') {
+     connect();
+diff --git a/sample/build.gradle b/sample/build.gradle
+index f3d2e773..299d3b50 100644
+--- a/sample/build.gradle
++++ b/sample/build.gradle
+@@ -79,7 +79,7 @@ androidComponents.finalizeDsl { sample ->
+     // Feature setup also registers SecureFillDeviceTest. Keep all classes in the default suite.
+     def arguments = sample.defaultConfig.testInstrumentationRunnerArguments
+     arguments.put('class', arguments.get('class') + ',org.lemma.browser.sample.B28FixtureTest,org.lemma.browser.sample.B32FixtureTest' +
+-        ',org.lemma.browser.sample.Bf6WindowCleanupTest,org.lemma.browser.sample.B45WorkflowTest' +
++        ',org.lemma.browser.sample.Bf6WindowCleanupTest,org.lemma.browser.sample.B45WorkflowTest,org.lemma.browser.sample.BB107PortTest,org.lemma.browser.sample.BB107ReaderWindowTest' +
+         ',org.lemma.browser.sample.B49ProfilesFixture,org.lemma.browser.sample.B49SwitchFixture,org.lemma.browser.sample.B49LinkFixture,org.lemma.browser.sample.B49SaveFixture' +
+         ',org.lemma.browser.sample.B50SetupFixture,org.lemma.browser.sample.B50PeopleFixture,org.lemma.browser.sample.B50DecisionFixture' +
+         ',org.lemma.browser.sample.B50SecurityFixture,org.lemma.browser.sample.B50SwitchDuringActionFixture,org.lemma.browser.sample.B50GroupFixture' +
+diff --git a/sample/src/androidTest/java/org/lemma/browser/sample/BB107PortTest.kt b/sample/src/androidTest/java/org/lemma/browser/sample/BB107PortTest.kt
+new file mode 100644
+index 00000000..332c4858
+--- /dev/null
++++ b/sample/src/androidTest/java/org/lemma/browser/sample/BB107PortTest.kt
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: MPL-2.0
++package org.lemma.browser.sample
++
++import junit.framework.TestCase
++import org.lemma.browser.core.retireWithDocument
++import org.mozilla.geckoview.WebExtension
++
++/** Exercise the production retirement helper against GeckoView's overridable Port test API. */
++class BB107PortTest : TestCase() {
++    private class QueuedPort : WebExtension.Port() {
++        private var receiver: WebExtension.PortDelegate? = null
++        var shutdowns = 0
++
++        override fun setDelegate(delegate: WebExtension.PortDelegate?) { receiver = delegate }
++        override fun disconnect() { shutdowns++ }
++
++        fun queuePeerDisconnect(): () -> Unit {
++            checkNotNull(receiver)
++            // Gecko 145 posts the listener, then looks up the delegate at delivery. It always
++            // shuts the dispatcher down after onDisconnect, even if the app already did.
++            return {
++                val current = checkNotNull(receiver)
++                current.onPortMessage("queued", this)
++                current.onDisconnect(this)
++                shutdowns++
++            }
++        }
++    }
++
++    fun testQueuedPeerDisconnectIsTheOnlyShutdownAndOldMessagesAreInert() {
++        val retired = QueuedPort()
++        val active = QueuedPort()
++        val callbacks = mutableListOf<WebExtension.Port>()
++        val owner = object : WebExtension.PortDelegate {
++            override fun onPortMessage(message: Any, port: WebExtension.Port) { callbacks += port }
++            override fun onDisconnect(port: WebExtension.Port) { callbacks += port }
++        }
++        retired.setDelegate(owner)
++        val deliverOld = retired.queuePeerDisconnect()
++        retired.retireWithDocument()
++        active.setDelegate(owner)
++        assertEquals(0, retired.shutdowns)
++        deliverOld()
++        assertEquals(1, retired.shutdowns)
++        assertTrue(callbacks.isEmpty())
++        active.queuePeerDisconnect().invoke()
++        assertEquals(1, active.shutdowns)
++        assertEquals(listOf(active, active), callbacks)
++    }
++
++    fun testRetirementForwardsOnlyTheRealPeerDisconnectToTheSessionDrain() {
++        val retired = QueuedPort()
++        val events = mutableListOf<String>()
++        retired.setDelegate(object : WebExtension.PortDelegate {
++            override fun onPortMessage(message: Any, port: WebExtension.Port) { events += "stale" }
++            override fun onDisconnect(port: WebExtension.Port) { events += "owner" }
++        })
++        val deliver = retired.queuePeerDisconnect()
++        retired.retireWithDocument { peer ->
++            assertSame(retired, peer)
++            assertEquals(0, retired.shutdowns)
++            events += "disconnect"
++        }
++        assertTrue(events.isEmpty())
++        deliver()
++        assertEquals(listOf("disconnect"), events)
++        assertEquals(1, retired.shutdowns)
++    }
++}
+diff --git a/sample/src/androidTest/java/org/lemma/browser/sample/BB107ReaderWindowTest.java b/sample/src/androidTest/java/org/lemma/browser/sample/BB107ReaderWindowTest.java
+new file mode 100644
+index 00000000..d55d0277
+--- /dev/null
++++ b/sample/src/androidTest/java/org/lemma/browser/sample/BB107ReaderWindowTest.java
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: MPL-2.0
++package org.lemma.browser.sample;
++
++import android.app.Activity;
++import android.content.Intent;
++import android.os.Handler;
++import android.os.Looper;
++import android.test.InstrumentationTestCase;
++
++import org.json.JSONObject;
++import org.lemma.browser.core.ProfileManager;
++import org.lemma.browser.shell.pagetools.NarrationCommands;
++import org.lemma.browser.shell.pagetools.NarrationNotification;
++import org.lemma.browser.shell.pagetools.ReaderRequest;
++import org.lemma.browser.shell.pagetools.ReaderStyle;
++import org.lemma.browser.shell.pagetools.ReaderWindow;
++import org.mozilla.geckoview.GeckoRuntime;
++import org.mozilla.geckoview.GeckoSession;
++import org.mozilla.geckoview.GeckoView;
++import org.mozilla.geckoview.WebExtension;
++
++import java.util.Arrays;
++import java.util.List;
++import java.util.concurrent.Callable;
++import java.util.concurrent.CompletableFuture;
++import java.util.concurrent.FutureTask;
++import java.util.concurrent.TimeUnit;
++
++import kotlin.Unit;
++
++/** The real viewer owns the Gecko session. Only the already-posted port listener is controlled. */
++public final class BB107ReaderWindowTest extends InstrumentationTestCase {
++    private static final String VIEWER = "about:blank";
++
++    private static final class Peer extends WebExtension.Port {
++        private WebExtension.PortDelegate receiver;
++        private int styles, closeRequests, localDisconnects;
++
++        Peer(WebExtension extension, GeckoSession session) throws ReflectiveOperationException {
++            // The pinned Port test constructor has no sender. Supply the exact viewer identity
++            // so the real message delegate performs all its normal acceptance checks.
++            var constructor = WebExtension.MessageSender.class.getDeclaredConstructor(
++                    WebExtension.class, GeckoSession.class, String.class, int.class, boolean.class);
++            constructor.setAccessible(true);
++            var identity = constructor.newInstance(extension, session, VIEWER,
++                    WebExtension.MessageSender.ENV_TYPE_EXTENSION, true);
++            var field = WebExtension.Port.class.getDeclaredField("sender");
++            field.setAccessible(true);
++            field.set(this, identity);
++        }
++
++        @Override public void setDelegate(WebExtension.PortDelegate delegate) { receiver = delegate; }
++        @Override public void disconnect() { localDisconnects++; }
++        @Override public void postMessage(JSONObject message) {
++            if ("style".equals(message.optString("type"))) styles++;
++            if ("close-port".equals(message.optString("action"))) closeRequests++;
++        }
++    }
++
++    public void testQueuedPeerDisconnectPrecedesReaderSessionClose() throws Exception {
++        var instrumentation = getInstrumentation();
++        var intent = new Intent(instrumentation.getTargetContext(), B31PageToolsHostActivity.class)
++                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
++                        | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
++        var activity = instrumentation.startActivitySync(intent);
++        try {
++            var runtime = onMain(() -> personalRuntime(activity));
++            var installed = new CompletableFuture<WebExtension>();
++            onMain(() -> runtime.getWebExtensionController().ensureBuiltIn(
++                    "resource://android/assets/extensions/lemma-reader/", "reader@lemma.invalid")
++                    .accept(installed::complete, installed::completeExceptionally));
++            var extension = installed.get(15, TimeUnit.SECONDS);
++            var turns = onMain(() -> queueThenClose(activity, runtime, extension));
++            for (var turn : turns) turn.get(5, TimeUnit.SECONDS);
++        } finally {
++            instrumentation.runOnMainSync(activity::finishAndRemoveTask);
++        }
++    }
++
++    private static List<FutureTask<Void>> queueThenClose(Activity activity, GeckoRuntime runtime,
++                                                         WebExtension extension) throws Exception {
++        var request = new ReaderRequest(extension, VIEWER, () -> true);
++        var silent = new NarrationNotification() {
++            @Override public void started(NarrationCommands commands, String title) {}
++            @Override public void paused(NarrationCommands commands, String title) {}
++            @Override public void clear(NarrationCommands commands) {}
++        };
++        int[] dismissals = { 0 };
++        var window = new ReaderWindow(activity, false, runtime, request, "https://reader.invalid/",
++                "Fixture", new ReaderStyle(), null, false, silent, () -> {
++                    dismissals[0]++;
++                    return Unit.INSTANCE;
++                });
++        try {
++            // A blank document leaves peer delivery under the fixture's control.
++            window.show();
++            var field = ReaderWindow.class.getDeclaredField("session");
++            field.setAccessible(true);
++            var session = (GeckoSession) field.get(window);
++            assertTrue("Reader failed to open", session.isOpen());
++            var peer = new Peer(extension, session);
++            var viewer = session.getWebExtensionController().getMessageDelegate(extension, "lemmaReaderView");
++            assertNotNull(viewer);
++            viewer.onConnect(peer);
++            assertNotNull("Viewer did not accept its document port", peer.receiver);
++            assertEquals(1, peer.styles);
++            var main = new Handler(Looper.getMainLooper());
++            var afterReturn = new FutureTask<Void>(() -> {
++                assertFalse("Reader must close after Gecko returns", session.isOpen());
++                var article = ReaderWindow.class.getDeclaredField("article");
++                article.setAccessible(true);
++                assertNull("Late message reached a closed Reader", article.get(window));
++                assertEquals(1, dismissals[0]);
++                assertEquals(1, peer.closeRequests);
++                assertEquals(0, peer.localDisconnects);
++                return null;
++            });
++            var posted = new FutureTask<Void>(() -> {
++                // Gecko resolves the current delegate at delivery, then shuts down its
++                // dispatcher after onDisconnect returns, all in this one main-queue turn.
++                assertTrue("Reader closed before delivery", session.isOpen());
++                assertNotNull(peer.receiver);
++                peer.receiver.onPortMessage(new JSONObject().put("type", "article").put("text", "late"), peer);
++                peer.receiver.onDisconnect(peer);
++                assertTrue("Reader closed on Gecko's callback stack", session.isOpen());
++                assertTrue(main.post(afterReturn));
++                return null;
++            });
++            assertTrue(main.post(posted));
++            window.close();
++            assertTrue("Reader closed ahead of its queued disconnect", session.isOpen());
++            return Arrays.asList(posted, afterReturn);
++        } finally {
++            // Exercise a second close in the same UI turn before the listener runs.
++            window.close();
++        }
++    }
++
++    private static GeckoRuntime personalRuntime(Activity activity) throws Exception {
++        try (var page = new ProfileManager(activity).openPersonal(activity, VIEWER, title -> Unit.INSTANCE)) {
++            var getter = GeckoSession.class.getDeclaredMethod("getRuntime");
++            getter.setAccessible(true);
++            return (GeckoRuntime) getter.invoke(((GeckoView) page.getView()).getSession());
++        }
++    }
++
++    private <T> T onMain(Callable<T> action) throws Exception {
++        var task = new FutureTask<>(action);
++        getInstrumentation().runOnMainSync(task);
++        return task.get();
++    }
++}
+diff --git a/sample/src/androidTest/java/org/lemma/browser/sample/Bf6WindowCleanupTest.java b/sample/src/androidTest/java/org/lemma/browser/sample/Bf6WindowCleanupTest.java
+index 7e8fbdc1..7d28b6fb 100644
+--- a/sample/src/androidTest/java/org/lemma/browser/sample/Bf6WindowCleanupTest.java
++++ b/sample/src/androidTest/java/org/lemma/browser/sample/Bf6WindowCleanupTest.java
+@@ -8,6 +8,7 @@ import android.view.ViewGroup;
+ import android.view.ViewTreeObserver;
+ import android.widget.FrameLayout;
+ import androidx.core.os.HandlerCompat;
++import java.lang.ref.WeakReference;
+ import java.lang.reflect.Field;
+ import java.util.ArrayList;
+ import java.util.HashSet;
+@@ -125,6 +126,32 @@ public final class Bf6WindowCleanupTest extends GuardedBrowserFixtureTest {
+         }
+     }
+ 
++    public void testClosedPersonalPageLetsItsOwnerBeCollected() throws Throwable {
++        // Gecko keeps a closed session reachable from native code. Before the fix every page's callbacks
++        // stayed on it, so each finished MainActivity and its views lived until the process died.
++        MainActivity activity = getActivity();
++        WeakReference<Object> owner = onMain(() -> {
++            Object pageOwner = new Object();
++            BrowserPage page = new ProfileManager(activity).openPersonal(activity, "about:blank", title -> {
++                pageOwner.hashCode();
++                return Unit.INSTANCE;
++            });
++            ViewGroup content = activity.findViewById(android.R.id.content);
++            View view = page.getView();
++            content.addView(view, new FrameLayout.LayoutParams(48, 48));
++            content.removeView(view);
++            page.close();
++            return new WeakReference<>(pageOwner);
++        });
++        long deadline = SystemClock.elapsedRealtime() + 10_000;
++        while (owner.get() != null && SystemClock.elapsedRealtime() < deadline) {
++            Runtime.getRuntime().gc();
++            System.runFinalization();
++            SystemClock.sleep(100);
++        }
++        assertNull("A closed page kept its owner reachable through its Gecko session", owner.get());
++    }
++
+     private void awaitPendingChannels(WebExtensionController controller, List<GeckoSession> sessions,
+             Set<String> expected) throws Exception {
+         long deadline = SystemClock.elapsedRealtime() + 10_000;
+diff --git a/sample/src/debug/assets/b3-probe/probe.js b/sample/src/debug/assets/b3-probe/probe.js
+index 7b741e33..790a6f85 100644
+--- a/sample/src/debug/assets/b3-probe/probe.js
++++ b/sample/src/debug/assets/b3-probe/probe.js
+@@ -60,7 +60,19 @@ function stopMeasurement() {
+   measurement = null;
+ }
+ 
++let retired = false;
++function retire() {
++  retired = true;
++  stopMeasurement();
++}
++
+ port.onMessage.addListener(({request, action, selector, option}) => {
++  if (retired) return;
++  if (action === 'close-port') {
++    retire();
++    port.disconnect();
++    return;
++  }
+   const send = (kind, data = {}) => port.postMessage({request, kind, ...data});
+   if (action === 'stop' || action === 'validate' || action === 'authorize-editor' || action === 'finalize') {
+     if (measurement?.request !== request) return;
+@@ -201,4 +213,4 @@ function observeAction(send, action, type, target, scroller, option, isSelected)
+   };
+ }
+ 
+-port.onDisconnect.addListener(stopMeasurement);
++port.onDisconnect.addListener(retire);
+diff --git a/spikes/b3/androidTest/B3OwnerProbe.kt b/spikes/b3/androidTest/B3OwnerProbe.kt
+index 90bab54a..195d2df9 100644
+--- a/spikes/b3/androidTest/B3OwnerProbe.kt
++++ b/spikes/b3/androidTest/B3OwnerProbe.kt
+@@ -25,6 +25,7 @@ import android.widget.LinearLayout
+ import android.widget.TextView
+ import org.json.JSONObject
+ import org.lemma.browser.core.PersonalRuntimeFixture
++import org.lemma.browser.shell.B3ProbePortDrain
+ import org.mozilla.geckoview.GeckoResult
+ import org.mozilla.geckoview.GeckoSession
+ import org.mozilla.geckoview.GeckoSession.PromptDelegate.ChoicePrompt
+@@ -152,6 +153,8 @@ internal class B3OwnerProbe private constructor(
+     private lateinit var session: GeckoSession
+     private lateinit var status: TextView
+     private lateinit var button: Button
++    private val drain = B3ProbePortDrain()
++    private var closing = false
+     private var port: WebExtension.Port? = null
+     private var pageUrl: String? = null
+     private var pageLoaded = false
+@@ -184,30 +187,43 @@ internal class B3OwnerProbe private constructor(
+             }
+             exercise()
+         } finally {
+-            try {
+-                instrumentation.onUi { closeProbe(extension) }
+-            } finally {
+-                awaitExtension { controller.uninstall(extension) }
++            // Keep the original wait budget for the entire teardown. Uninstalling the extension
++            // while the session is draining can destroy the peer before it can acknowledge.
++            awaitExtension {
++                closeProbe(extension).then(
++                    { controller.uninstall(extension) },
++                    { failure -> controller.uninstall(extension).then { GeckoResult.fromException<Void>(failure) } },
++                )
+             }
+         }
+     }
+ 
+-    private fun closeProbe(extension: WebExtension) {
+-        if (!::session.isInitialized) return
+-        try {
++    private fun closeProbe(extension: WebExtension): GeckoResult<Void> {
++        if (!::session.isInitialized) return GeckoResult.fromValue(null)
++        closing = true
++        val done = GeckoResult<Void>()
++        val retired = runCatching {
+             closePort()
+             session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
+-        } finally {
++        }
++        drain.closeThen {
+             try {
+-                if (view.session === session) view.releaseSession()
+-            } finally {
+                 try {
+-                    session.close()
++                    if (view.session === session) view.releaseSession()
+                 } finally {
+-                    activity.finish()
++                    try {
++                        session.close()
++                    } finally {
++                        activity.finish()
++                    }
+                 }
++                retired.getOrThrow()
++                done.complete(null)
++            } catch (failure: Throwable) {
++                done.completeExceptionally(failure)
+             }
+         }
++        return done
+     }
+ 
+     private fun attachToView() {
+@@ -265,17 +281,19 @@ internal class B3OwnerProbe private constructor(
+ 
+     override fun onConnect(port: WebExtension.Port) {
+         val sender = port.sender
+-        if (sender.session !== session || !sender.isTopLevel || !site.includes(sender.url)) {
++        if (closing || sender.session !== session || !sender.isTopLevel || !site.includes(sender.url)) {
+             port.disconnect()
+             return
+         }
+         closePort()
+         this.port = port
++        drain.track(port)
+         port.setDelegate(this)
+         if (awaitingOwner) button.isEnabled = true
+     }
+ 
+     override fun onDisconnect(port: WebExtension.Port) {
++        drain.disconnecting(port)
+         if (port === this.port) {
+             this.port = null
+             if (awaitingOwner) button.isEnabled = false
+@@ -283,9 +301,10 @@ internal class B3OwnerProbe private constructor(
+     }
+ 
+     private fun closePort() {
+-        port?.disconnect()
++        val previous = port
+         port = null
+         if (awaitingOwner) button.isEnabled = false
++        previous?.let(drain::retire)
+     }
+ 
+     override fun onPortMessage(message: Any, port: WebExtension.Port) {
+diff --git a/testing/build.gradle b/testing/build.gradle
+index 6b46ffc9..1044855e 100644
+--- a/testing/build.gradle
++++ b/testing/build.gradle
+@@ -535,6 +535,10 @@ def registerB40ScreenshotFixture = {
+                     'org.lemma.browser.sample.B48HardSitesTest',
+                     'org.lemma.browser.sample.B48FramesFixture',
+                 ]): 'The default device run is missing a required fixture class'
++                assert actual.split(',').toList().count('org.lemma.browser.sample.BB107PortTest') == 1:
++                    'The default device run must include BB107PortTest exactly once'
++                assert actual.split(',').toList().count('org.lemma.browser.sample.BB107ReaderWindowTest') == 1:
++                    'The default device run must include BB107ReaderWindowTest exactly once'
+             }
+         }
+     }
+diff --git a/tests/b31/reader-view.test.mjs b/tests/b31/reader-view.test.mjs
+index e17bc762..233a8c59 100644
+--- a/tests/b31/reader-view.test.mjs
++++ b/tests/b31/reader-view.test.mjs
+@@ -8,6 +8,54 @@ import test from 'node:test';
+ const assets = process.env.B31_READER_COMPONENT_ASSETS ??
+   'browser-shell/build/generated/assets/prepareReaderAssets/extensions/lemma-reader';
+ 
++test('the packaged Reader closes once on retirement or pagehide and ignores retired commands', () => {
++  const source = readFileSync(join(assets, 'readerview-content.js'), 'utf8');
++  for (const hideFirst of [false, true]) {
++    const listeners = {};
++    const ports = [];
++    const replies = [];
++    const runtime = {
++      connectNative(name) {
++        assert.equal(name, 'mozacReaderview');
++        const port = {
++          closes: 0,
++          disconnect() { this.closes++; },
++          onMessage: { addListener(handler) { port.receive = handler; } },
++          postMessage(message) { replies.push(message); },
++        };
++        ports.push(port);
++        return port;
++      },
++      getURL: () => 'moz-extension://reader/',
++      sendMessage() { assert.fail('a retired reader cached a page'); },
++    };
++    vm.runInNewContext(source, {
++      browser: { runtime }, window: { addEventListener(type, handler) { listeners[type] = handler; } },
++      location: new URL('https://fixture.test/'), console,
++    });
++    const old = ports[0];
++    const check = { action: 'checkReaderState' };
++    const close = { action: 'close-port' };
++    old.receive(check);
++    assert.equal(replies.length, 1);
++    if (hideFirst) listeners.pagehide();
++    old.receive(close);
++    // A cancelled navigation may never generate pagehide.
++    assert.equal(old.closes, 1);
++    old.receive(close);
++    if (!hideFirst) listeners.pagehide();
++    listeners.pageshow();
++    assert.equal(ports.length, 2);
++    old.receive(check);
++    old.receive({ action: 'cachePage', id: 'stale' });
++    assert.equal(replies.length, 1);
++    ports[1].receive(check);
++    assert.equal(replies.length, 2);
++    listeners.pagehide();
++    assert.deepEqual(ports.map(port => port.closes), [1, 1]);
++  }
++});
++
+ test('the isolated reader renders and highlights the pinned component’s cleaned article', async () => {
+   const fixture = readFileSync('testing/fixtures/b31-reader.html', 'utf8')
+     .replace('<!DOCTYPE html>', '')
+diff --git a/tests/b31/reader-viewer-close.test.mjs b/tests/b31/reader-viewer-close.test.mjs
+new file mode 100644
+index 00000000..47051953
+--- /dev/null
++++ b/tests/b31/reader-viewer-close.test.mjs
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: MPL-2.0
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import test from 'node:test';
++import vm from 'node:vm';
++
++const filename = 'browser-shell/pagetools/reader/reader.js';
++const source = readFileSync(filename, 'utf8');
++const close = { action: 'close-port' };
++const style = { type: 'style', theme: 'sepia', size: 'large', spacing: 'wide' };
++const flush = () => new Promise(resolve => setImmediate(resolve));
++
++// Drive the viewer's own listeners and render continuation. The host controls when cache reads settle.
++function viewer() {
++  const requests = [];
++  const replies = [];
++  const retries = [];
++  const window = new EventTarget();
++  const root = { dataset: {} };
++  const title = { textContent: '' };
++  const article = {
++    textContent: '', marks: [],
++    replaceChildren(before, mark, after) { this.marks.push([before, mark.textContent, after]); },
++  };
++  const port = {
++    closes: 0,
++    disconnect() { this.closes++; },
++    postMessage(message) { replies.push(message); },
++    onMessage: { addListener(fn) { port.receive = fn; } },
++    onDisconnect: { addListener(fn) { port.peerClosed = fn; } },
++  };
++  const runtime = {
++    connectNative(name) {
++      assert.equal(name, 'lemmaReaderView');
++      return port;
++    },
++    sendMessage(message) {
++      assert.equal(message.action, 'getSerializedDoc');
++      assert.equal(message.id, 'queued');
++      return new Promise((resolve, reject) => requests.push({ resolve, reject }));
++    },
++  };
++  vm.runInNewContext(source, {
++    window, browser: { runtime }, URL, URLSearchParams, innerHeight: 100,
++    location: { search: '?id=queued&url=https%3A%2F%2Fbook.example%2Fread' },
++    setTimeout(callback) { retries.push(callback); },
++    document: {
++      documentElement: root,
++      getElementById: id => ({ title, article })[id],
++      createElement: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 10 }) }),
++    },
++    JSDOMParser: class {
++      parse() { return { getElementsByTagName: () => [] }; }
++    },
++    Readability: class {
++      parse() { return { title: 'Chapter', content: { nodeType: 3, textContent: 'Library' } }; }
++    },
++  }, { filename });
++  assert.equal(requests.length, 1);
++  const hide = () => window.dispatchEvent(new Event('pagehide'));
++  return { port, hide, requests, replies, retries, root, title, article };
++}
++
++for (const first of ['close-port', 'pagehide', 'peer disconnect']) {
++  test(`Reader viewer retires once on ${first} and ignores queued commands`, async () => {
++    const { port, hide, requests, replies, root, article } = viewer();
++    const receive = port.receive;
++    requests[0].resolve('<p>Library</p>');
++    await flush();
++    assert.equal(replies[0].type, 'article');
++    assert.equal(article.textContent, 'Library');
++    receive(style);
++    receive({ type: 'highlight', start: 0, end: 3 });
++    assert.equal(root.dataset.theme, 'sepia');
++    assert.deepEqual(article.marks, [['', 'Lib', 'rary']]);
++
++    if (first === 'close-port') receive(close);
++    if (first === 'pagehide') hide();
++    if (first === 'peer disconnect') port.peerClosed();
++    const expected = first === 'peer disconnect' ? 0 : 1;
++    assert.equal(port.closes, expected);
++    receive(close);
++    hide();
++    receive({ ...style, theme: 'stale' });
++    receive({ type: 'highlight', start: 3, end: 7 });
++    assert.equal(port.closes, expected);
++    assert.equal(root.dataset.theme, 'sepia');
++    assert.deepEqual(article.marks, [['', 'Lib', 'rary']]);
++    assert.equal(replies.length, 1);
++  });
++}
++
++for (const outcome of ['success', 'rejection', 'queued retry']) {
++  test(`Reader viewer ignores cache ${outcome} after close-port`, async () => {
++    const { port, requests, replies, retries, article, title } = viewer();
++    if (outcome === 'queued retry') {
++      requests[0].resolve(null);
++      await flush();
++      assert.equal(retries.length, 1);
++    }
++    port.receive(close);
++    if (outcome === 'success') requests[0].resolve('<p>Library</p>');
++    if (outcome === 'rejection') requests[0].reject(new Error('cache read failed'));
++    if (outcome === 'queued retry') retries[0]();
++    await flush();
++    assert.deepEqual(replies, []);
++    assert.equal(article.textContent, '');
++    assert.equal(title.textContent, '');
++    assert.equal(requests.length, 1);
++    assert.equal(port.closes, 1);
++  });
++}
++
++test('Reader viewer still reports an unavailable cache while live', async () => {
++  const { requests, replies, port } = viewer();
++  requests[0].reject(new Error('cache read failed'));
++  await flush();
++  assert.deepEqual(replies.map(message => message.type), ['unavailable']);
++  assert.equal(port.closes, 0);
++});
+diff --git a/tests/payment/payment.test.mjs b/tests/payment/payment.test.mjs
+index aa2022bd..ccc34f00 100644
+--- a/tests/payment/payment.test.mjs
++++ b/tests/payment/payment.test.mjs
+@@ -38,6 +38,31 @@ function fixtureNativePort() {
+ }
+ const adapter = '(' + fixtureNativePort.toString() + ')();';
+ 
++test('retiring a payment document closes from the peer once and refuses queued scans', { timeout: 16000 }, async t => {
++  const recordCloses = `
++    const connect = browser.runtime.connectNative;
++    globalThis.closes = 0;
++    browser.runtime.connectNative = name => {
++      const port = connect(name);
++      // Local disconnect does not notify the same endpoint's onDisconnect.
++      port.disconnect = () => { closes++; };
++      return port;
++    };
++  `;
++  const page = await fixtureBrowser(t, fixtures, [adapter, recordCloses, paymentScript]);
++  await page.load('/b24-redirect.html');
++  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
++  assert.equal((await scan(page, 1)).id, 1);
++  const result = await page.evaluate(`
++    respond({ type: 'close-port' });
++    respond({ type: 'close-port' });
++    respond({ type: 'mode', mode: 'owner' });
++    respond({ type: 'scan', id: 2 });
++    ({ closes, stale: events.some(event => event.id === 2) })
++  `, true);
++  assert.deepEqual(result, { closes: 1, stale: false });
++});
++
+ async function scan(page, id = 1, reader = false) {
+   return page.evaluate("respond({ type: 'scan', id:" + id + ",reader:" + reader +
+     " }); events.find(event => event.id === " + id + ")", true);
+diff --git a/tests/tabs/test_tab_migration.py b/tests/tabs/test_tab_migration.py
+index 48f9bece..3155b302 100644
+--- a/tests/tabs/test_tab_migration.py
++++ b/tests/tabs/test_tab_migration.py
+@@ -20,6 +20,16 @@ def schema(version):
+     return json.loads((SCHEMAS / f"{version}.json").read_text())["database"]
+ 
+ 
++def not_null(field):
++    # Room 2.7 writes schemas with kotlinx.serialization, which leaves out values equal to their
++    # default; FieldBundle declares `notNull` with default false, so a nullable column has no key.
++    # Exports from older Room versions (1.json here) still write "notNull": false explicitly.
++    value = field.get("notNull", False)
++    if not isinstance(value, bool):
++        raise AssertionError(f"notNull must be a boolean: {field}")
++    return value
++
++
+ def migration_sql():
+     source = DATABASE.read_text()
+     constants = {}
+@@ -80,7 +90,7 @@ class TabMigrationTest(unittest.TestCase):
+             for field in entity["fields"]:
+                 actual = columns[field["columnName"]]
+                 self.assertEqual(field["affinity"], actual[2], (table, field))
+-                self.assertEqual(field["notNull"], bool(actual[3]), (table, field))
++                self.assertEqual(not_null(field), bool(actual[3]), (table, field))
+             expected_key = entity["primaryKey"]["columnNames"]
+             self.assertEqual(expected_key, [row[1] for row in sorted(columns.values(), key=lambda c: c[5]) if row[5]])
+ 
