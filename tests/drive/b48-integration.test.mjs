@@ -247,6 +247,10 @@ test('cross-origin frames are stitched with one ref counter, offset rects and th
   assert.equal(book.frame, 'https://booking.example');
   assert.equal(guests.frame, 'https://booking.example');
   assert.ok(!entries.some(entry => entry.name === 'nested'), 'a nested frame has no independent proof');
+  const placeholder = entries.find(entry => entry.name === 'Frame (not readable)' && entry.role === 'frame');
+  assert.ok(placeholder?.unreadable, 'Part E Done 5: an unproved nested frame still has a generic placeholder');
+  assert.equal(placeholder.frame, undefined, 'the parent origin must not be reported as the nested origin');
+  assert.equal(await browser.evaluate(`lemmaPageMap.frameRoute(${JSON.stringify(placeholder.ref)}, ${JSON.stringify(map.id)})`, true), null);
   assert.deepEqual(book.rect.map(Math.round), [10, 20, 90, 50].map((value, index) => Math.round(value + (index % 2 ? top : left))));
   assert.ok(!entries.find(entry => entry.name === 'Details').frame, 'the top document has no frame origin');
   assert.equal(JSON.stringify(map).includes('FixturePass'), false, 'the top document screens what a frame sends');
@@ -279,6 +283,65 @@ test('a frame that did not answer is listed as not readable with no children', {
   const unknown = await browser.evaluate(`lemmaPageMap.read({ scope: 'page', screenshotMarks: true, frameReports: [] })`, true);
   assert.equal(unknown.frames[0].origin, null);
   assert.equal(unknown.elements.find(entry => entry.role === 'frame').name, 'Frame (not readable)');
+});
+
+test('Part D Done 4: the viewport budget keeps in-view frame targets ahead of below-viewport top targets', {
+  timeout: 30_000,
+}, async t => {
+  const filler = Array.from({ length: 300 }, (_, i) =>
+    `<button aria-label="Long page option ${i}: Mumbai to Pune via the main station">Option ${i}</button>`).join('');
+  const browser = await fixtureBrowser(t, { '/': `<!doctype html>
+    <button>Top action</button><iframe sandbox src="/frame" style="display:block;width:300px;height:160px"></iframe>
+    <div style="margin-top:1200px">${filler}</div>`, '/frame': '<button>Frame action</button>' }, scripts);
+  await browser.load('/');
+  const map = await browser.evaluate(`lemmaPageMap.read({ scope: 'page', frameReports: [{
+    node: document.querySelector('iframe'), origin: 'https://booking.example', frameId: 7, documentId: 'doc',
+    reply: { id: '1-2-3:1', elements: [{ ref: 'e1', role: 'button', name: 'Frame action', rect: [10, 10, 120, 40] }] }
+  }] })`, true);
+  assert.equal(map.truncated, true);
+  const frame = map.elements.findIndex(entry => entry.name === 'Frame action');
+  const below = map.elements.findIndex(entry => entry.where === 'below');
+  assert.ok(frame >= 0 && below > frame, 'the frame action must precede spending tokens below the viewport');
+  assert.equal(map.elements[frame].where, 'in_view');
+});
+
+test('Part D Done 1–2: a mapped label clicks its proved ordinary input and refuses private or ambiguous associations', {
+  timeout: 30_000,
+}, async t => {
+  const browser = await fixtureBrowser(t, { '/': `<!doctype html>
+    <style>label{display:inline-block;width:200px;height:25px} div{margin:10px}</style>
+    <div><label for="direct">Direct trains only</label><input id="direct" aria-label="Direct option" type="checkbox"></div>
+    <div><label for="password">Private field label</label><input id="password" type="password"></div>
+    <div><label for="ambiguous">Ambiguous choice</label>
+      <input id="ambiguous" aria-label="First choice" type="checkbox"><input id="ambiguous" type="checkbox"></div>` }, scripts);
+  await browser.load('/');
+  const map = await browser.evaluate("lemmaPageMap.read({ scope: 'page' })", true);
+  const prepare = name => {
+    const entry = map.elements.find(entry => entry.name === name && entry.role === 'clickable');
+    assert.ok(entry, `the map exposes ${name}`);
+    return call(browser, 'input-prepare', { action: 'click', snapshot: map.id, ref: entry.ref });
+  };
+  assert.equal((await prepare('Ambiguous choice'))?.eligible, false);
+  const privateLabel = map.elements.find(entry => entry.name === 'Private field label' && entry.role === 'clickable');
+  if (privateLabel) {
+    const privateTarget = await call(browser, 'input-prepare', { action: 'click', snapshot: map.id, ref: privateLabel.ref });
+    assert.equal(privateTarget?.eligible === true, false);
+  } else {
+    const point = await call(browser, 'input-point-prepare', { kind: 'tap', ...await fraction(browser, 'label[for=password]') });
+    assert.equal(point?.eligible === true, false);
+  }
+  const ordinary = await prepare('Direct trains only');
+  assert.equal(ordinary.eligible, true);
+  assert.equal(ordinary.role, 'checkbox');
+  assert.equal(ordinary.type, 'checkbox');
+  const hit = await call(browser, 'input-validate', { ticket: ordinary.ticket });
+  assert.ok(hit?.eligible);
+  const [left, top, right, bottom] = hit.rect;
+  const pointer = { x: (left + right) / 2, y: (top + bottom) / 2, button: 'left', clickCount: 1 };
+  await browser.command('Input.dispatchMouseEvent', { ...pointer, type: 'mousePressed', buttons: 1 });
+  await browser.command('Input.dispatchMouseEvent', { ...pointer, type: 'mouseReleased', buttons: 0 });
+  assert.equal(await browser.evaluate("document.querySelector('#direct').checked"), true);
+  assert.equal((await call(browser, 'input-effect', { ticket: ordinary.ticket })).effective, true);
 });
 
 test('editor zoom changes settlement even without a DOM mutation and settles only on stable geometry', async t => {

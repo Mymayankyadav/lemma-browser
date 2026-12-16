@@ -274,7 +274,7 @@ const lemmaPageInput = (() => {
     active.stopWatchingDocuments = stopWatchingDocuments;
     const clearBoundary = document.lemmaInputBoundary.arm((path, doc, eventType, event) => {
       if (active.gestureRevoked || doc !== owner) return false;
-      const item = map.currentTarget(active.options.ref, active.options.snapshot);
+      const item = inputItem(active.options);
       if (item?.node !== active.item.node) return false;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
@@ -529,6 +529,27 @@ const lemmaPageInput = (() => {
       if (++inspected > 128 || interactive(child) || pagePrivacy.shadowTree(child)) return false;
     }
     return true;
+  }
+
+  // A mapped label names its associated input. Send the ordinary click to
+  // that input, so both classification and the native fence see its action.
+  function inputItem(options) {
+    const item = map.currentTarget(options.ref, options.snapshot);
+    if (options.action !== 'click' || options.point || item?.role !== 'clickable' || item.node.localName !== 'label') return item;
+    const label = item.node;
+    const control = label.control;
+    const root = label.getRootNode();
+    if (!control?.matches('input:not([type="file" i]):not([type="hidden" i])') || control.getRootNode() !== root ||
+        pagePrivacy.sensitive(label) || pagePrivacy.sensitive(control) ||
+        label.matches(':disabled,[aria-disabled="true"]') ||
+        [...label.querySelectorAll('a[href],label,button,input,select,textarea,[contenteditable]')].some(node => node !== control)) return item;
+    const explicit = label.htmlFor;
+    if (label.hasAttribute('for') && (!explicit || root.querySelectorAll('#' + CSS.escape(explicit)).length !== 1)) return item;
+    const view = map.viewport();
+    const rect = map.viewportRect(label, item.frames, view);
+    if (!rect || !validHit(item, rect, view)) return item;
+    const role = map.roleOf(control);
+    return role ? { ...item, node: control, role } : item;
   }
 
   function inspect(item, options, { screenTypeText = false, currentSecrets, confirmChoice = false, confirmEditor = false } = {}) {
@@ -948,6 +969,10 @@ const lemmaPageInput = (() => {
   // ref step on that element would get. `kind` is tap, drag or scroll; a drag also names where it ends.
   function pointPrepare(options) {
     const view = map.viewport();
+    if (options.expectedWidth !== undefined || options.expectedHeight !== undefined) {
+      if (!(Math.abs(view.width - options.expectedWidth) <= 1 && Math.abs(view.height - options.expectedHeight) <= 1 &&
+          Math.abs(view.left) <= 0.5 && Math.abs(view.top) <= 0.5)) return null;
+    }
     const inside = value => Number.isFinite(value) && value >= 0 && value <= 1;
     if (!inside(options.fx) || !inside(options.fy) || !['tap', 'drag', 'scroll'].includes(options.kind)) return null;
     if (!map.redactionSecrets('map')) return null;
@@ -1172,7 +1197,7 @@ const lemmaPageInput = (() => {
     }
     if (operation === 'input-prepare') {
       clear();
-      const item = map.currentTarget(options.ref, options.snapshot);
+      const item = inputItem(options);
       const result = inspect(item, options, { screenTypeText: options.action === 'type' });
       if (!result) return null;
       preparation = { ticket: ++serial, item, options, proof: result.proof };
@@ -1184,7 +1209,7 @@ const lemmaPageInput = (() => {
       return operation === 'input-prove' || operation === 'input-commit' ? 'sensitive' : null;
     }
     const { node } = active.item;
-    const current = map.currentTarget(active.options.ref, active.options.snapshot);
+    const current = inputItem(active.options);
     if (operation === 'input-clear') {
       clear();
       return null;
@@ -1337,5 +1362,9 @@ const lemmaPageInput = (() => {
     }
     return null;
   }
-  return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor };
+  function pointFrame(x, y) {
+    return resolvePointTarget(x, y, map.viewport()).frameNode ?? null;
+  }
+
+  return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor, pointFrame };
 })();

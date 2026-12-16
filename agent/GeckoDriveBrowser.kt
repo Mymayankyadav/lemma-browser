@@ -829,16 +829,14 @@ class GeckoDriveBrowser(
             source.mapper.input("point-prepare", options).thenApply<PreparedBrowserStep?> { reply ->
                 val data = reply.optJSONObject("data")
                 if (!current() || data == null) return@thenApply null
-                if (data.optBoolean("unresolved")) {
-                    // Nothing in this document is under the point: a cross-origin frame. Only a payment, sign-in or
-                    // human-check frame can be acted on (with its hand-off). The origin is the browser's, not iframe.src.
-                    val origin = data.opt("frameOrigin") as? String
-                    if (origin == null || ProviderOrigins.kind(origin) == null) {
-                        refusal = "site_not_allowed"
-                        return@thenApply null
-                    }
+                val frameOrigin = data.opt("frameOrigin") as? String
+                if (frameOrigin != null && ProviderOrigins.kind(frameOrigin) != null) {
                     return@thenApply Prepared(StepContext(step, source.id, page,
-                        displaySourceOrigin = page.screenedDriveOrigin(), frameOrigin = origin), source, initial.id, revision)
+                        displaySourceOrigin = page.screenedDriveOrigin(), frameOrigin = frameOrigin), source, initial.id, revision)
+                }
+                if (data.optBoolean("unresolved")) {
+                    refusal = "site_not_allowed"
+                    return@thenApply null
                 }
                 val ref = runCatching { ElementRef(data.getString("snapshot"), data.getString("ref")) }.getOrNull()
                     ?: return@thenApply null
@@ -869,18 +867,14 @@ class GeckoDriveBrowser(
             if (source.navigation != revision || source.uri != page || initial.id != activeId || data == null) {
                 return@thenApply null
             }
+            val frameOrigin = data.opt("frameOrigin") as? String
+            if (data.has("code") && frameOrigin != null && ProviderOrigins.kind(frameOrigin) != null) {
+                return@thenApply Prepared(StepContext(step, source.id, page,
+                    displaySourceOrigin = page.screenedDriveOrigin(), frameOrigin = frameOrigin), source, initial.id, revision)
+            }
             when (data.opt("code")) {
                 "secure_field" -> { refusal = "secure_field"; return@thenApply null }
-                "not_focused" -> { refusal = "not_focused"; return@thenApply null }
-                "unreadable_frame" -> {
-                    val origin = data.opt("frameOrigin") as? String
-                    if (origin != null && ProviderOrigins.kind(origin) != null) {
-                        return@thenApply Prepared(StepContext(step, source.id, page,
-                            displaySourceOrigin = page.screenedDriveOrigin(), frameOrigin = origin), source, initial.id, revision)
-                    }
-                    refusal = "not_focused"
-                    return@thenApply null
-                }
+                "not_focused", "unreadable_frame" -> { refusal = "not_focused"; return@thenApply null }
             }
             val ref = runCatching { ElementRef(data.getString("snapshot"), data.getString("ref")) }.getOrNull()
                 ?: return@thenApply null
@@ -986,17 +980,22 @@ class GeckoDriveBrowser(
         val tracker = PageSettle(SystemClock.uptimeMillis())
         var startedEpoch = -1L
         var startedTab: Tab? = null
+        var lastSample: JSONObject? = null
         fun report(settled: Boolean, last: JSONObject?) {
+            if (result.isDone) return
             val tab = tabs[activeId]
             val before = prepared.baseline?.takeIf { it.isDone && !it.isCompletedExceptionally }?.getNow(null)
             val urlChanged = tab == null || tab.id != prepared.source.id || tab.uri != prepared.context.page ||
                 (before?.has("url") == true && last?.has("url") == true && before.optString("url") != last.optString("url"))
-            val titleChanged = before != null && last != null && before.optString("title") != last.optString("title")
-            val contentChanged = before != null && last != null && before.optString("digest") != last.optString("digest")
+            val titleChanged = before?.has("title") == true && last?.has("title") == true &&
+                before.optString("title") != last.optString("title")
+            val contentChanged = before?.has("digest") == true && last?.has("digest") == true &&
+                before.optString("digest") != last.optString("digest")
             runCatching { tab?.mapper?.settle("stop") }
             result.complete(StepSettlement(StepChanges(urlChanged, titleChanged, contentChanged), settled))
         }
         fun sampleLoop() {
+            if (result.isDone) return
             if (closed || !stillAuthorized()) {
                 result.complete(StepSettlement())
                 return
@@ -1005,7 +1004,7 @@ class GeckoDriveBrowser(
             val now = SystemClock.uptimeMillis()
             if (tab == null || tab.loading || !tab.mapper.isReady) {
                 when (tracker.observe(now, null)) {
-                    PageSettle.Status.TIMED_OUT -> report(false, null)
+                    PageSettle.Status.TIMED_OUT -> report(false, lastSample)
                     else -> scheduler.after(100, ::sampleLoop)
                 }
                 return
@@ -1014,6 +1013,7 @@ class GeckoDriveBrowser(
             val operation = if (startedTab === tab && startedEpoch == epoch) "sample" else "start"
             tab.mapper.settle(operation).whenComplete { data, _ ->
                 scheduler.dispatch {
+                    if (result.isDone) return@dispatch
                     if (closed || !stillAuthorized()) {
                         result.complete(StepSettlement())
                         return@dispatch
@@ -1022,19 +1022,27 @@ class GeckoDriveBrowser(
                         startedTab = tab
                         startedEpoch = epoch
                     }
-                    val observation = data?.takeIf { operation == "sample" || startedTab === tab && startedEpoch == epoch }?.let {
+                    val sample = data?.takeIf { tabs[activeId] === tab && tab.mapper.documentEpoch == epoch &&
+                        startedTab === tab && startedEpoch == epoch }
+                    if (sample?.has("digest") == true) lastSample = sample
+                    val observation = sample?.let {
                         if (!it.has("mutationRevision") || !it.has("requestRevision") || !it.has("requestsInFlight")) null
                         else PageSettle.Observation(epoch, it.optLong("mutationRevision"), it.optLong("requestRevision"),
                             it.optInt("requestsInFlight"))
                     }
                     when (tracker.observe(SystemClock.uptimeMillis(), observation)) {
-                        PageSettle.Status.SETTLED -> report(true, data)
-                        PageSettle.Status.TIMED_OUT -> report(false, data)
+                        PageSettle.Status.SETTLED -> report(true, sample)
+                        PageSettle.Status.TIMED_OUT -> report(false, lastSample)
                         PageSettle.Status.WAITING -> scheduler.after(100, ::sampleLoop)
                     }
                 }
             }
         }
+        val deadline = scheduler.after(PageSettle.CAP_MS) {
+            if (closed || !stillAuthorized()) result.complete(StepSettlement())
+            else report(false, lastSample)
+        }
+        result.whenComplete { _, _ -> deadline.close() }
         sampleLoop()
         return result
     }
@@ -1128,9 +1136,19 @@ class GeckoDriveBrowser(
         fun beforeDispatch() = stillAuthorized() && isAvailable() && activeId == prepared.originalActive &&
             tabs[tab.id] === tab && tab.navigation == prepared.revision && tab.uri == context.page
         if (!beforeDispatch()) return done(false)
+        val baseline = tab.mapper.settle("start")
+        prepared.baseline = baseline
+        return baseline.thenCompose {
+            if (beforeDispatch()) performPrepared(prepared, ::beforeDispatch, stillAuthorized) else done(false)
+        }
+    }
+
+    private fun performPrepared(
+        prepared: Prepared, beforeDispatch: () -> Boolean, stillAuthorized: () -> Boolean,
+    ): CompletableFuture<Boolean> {
+        val context = prepared.context
+        val tab = prepared.source
         val destination = context.destination
-        // B48 Part C: the page's state before this input, so settling can say what the step changed.
-        prepared.baseline = tab.mapper.settle("start")
         return when (val action = context.step) {
             is DriveStep.Wait -> sleep(action.millis, stillAuthorized)
             is DriveStep.Navigate -> load(tab, stillAuthorized, target = action.uri) { tab.session.loadUri(action.uri.toASCIIString()) }
@@ -1176,7 +1194,7 @@ class GeckoDriveBrowser(
             else -> {
                 val target = prepared.context.target
                 val request = stagedRequest?.takeIf { it.step === prepared }?.lease
-                if (request == null || target == null) elementInput(prepared, ::beforeDispatch, stillAuthorized)
+                if (request == null || target == null) elementInput(prepared, beforeDispatch, stillAuthorized)
                 else tab.mapper.crop(view, target.ref, target.rect, request).thenCompose { bitmap ->
                     if (bitmap == null || !beforeDispatch()) {
                         bitmap?.recycle()
@@ -1184,7 +1202,7 @@ class GeckoDriveBrowser(
                     } else {
                         // The old document can become unavailable as soon as Gecko stages the request.
                         formCrop = FormCrop(tab.id, target.ref, request, bitmap)
-                        elementInput(prepared, ::beforeDispatch, stillAuthorized)
+                        elementInput(prepared, beforeDispatch, stillAuthorized)
                     }
                 }
             }

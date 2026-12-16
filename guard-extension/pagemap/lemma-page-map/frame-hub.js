@@ -136,9 +136,9 @@ function installFrameHub(api) {
       // Input into a cross-origin frame is the frame's own script's work. It is accepted only for the exact frame,
       // origin and document the top document routed to, and the answer names the same three.
       const frame = Number.isInteger(message.frameId) && message.frameId > 0 ? frames(tab).get(message.frameId) : null;
-      // The one operation that has no earlier map to name its frame is the focused-element prepare (a key or typing
-      // into whichever frame holds focus): it names the frame by id only, and learns the origin and document here.
-      const learning = message.operation === 'input-key-prepare' && message.origin === null && message.documentId === null;
+      // A focused or point prepare names the frame the top actually hit, and learns its current origin and document here.
+      const learning = (message.operation === 'input-key-prepare' || message.operation === 'input-point-prepare') &&
+        message.origin === null && message.documentId === null;
       if (!frame || frame.origin === null || typeof message.operation !== 'string' || !message.operation.startsWith('input-') ||
           !learning && (frame.origin !== message.origin || typeof message.documentId !== 'string')) {
         return Promise.resolve({ ok: false });

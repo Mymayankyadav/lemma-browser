@@ -5,6 +5,7 @@ import android.os.SystemClock
 import org.json.JSONObject
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveGeckoView
+import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.DriveLifecycle
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
@@ -14,8 +15,10 @@ import org.lemma.browser.agent.PageMapper
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
 import org.lemma.browser.agent.PauseReason
+import org.lemma.browser.agent.ScreenPoint
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
@@ -31,15 +34,26 @@ import java.util.concurrent.TimeUnit
 class B48FramesFixture : GuardedBrowserFixtureTest() {
     fun testCrossOriginForm() = crossOriginForm(publish = false)
     fun testPublishedFrameRefsSurviveRepeatedReads() = crossOriginForm(publish = true)
+    fun testFocusedSecretInChildReportsSecureField() = crossOriginForm(publish = false, secureFocus = true)
+    fun testPointTapInAdmittedFrameApplies() = crossOriginForm(publish = false, admitPoint = true)
+    fun testPointTapInUnlistedFrameIsRefused() = crossOriginForm(publish = false, admitPoint = false)
 
-    private fun crossOriginForm(publish: Boolean) {
+    private fun crossOriginForm(publish: Boolean, secureFocus: Boolean = false, admitPoint: Boolean? = null) {
         val childOrigin = "http://127.0.0.1:8766"
+        val secureControls = if (secureFocus) """
+            <button type="button" onclick="document.getElementById('secret').focus()">Focus field</button>
+            <input id="secret" type="password" aria-label="Fixture secret">
+        """ else ""
+        val pointControls = if (admitPoint != null) """
+            <button type="button" style="height:60px;width:160px" onclick="document.getElementById('result')
+                .textContent='Frame point applied'">Child point</button>
+        """ else ""
         val childHtml = """
             <!doctype html><title>Child form</title>
             <form><label for="city">Frame city</label><input id="city" type="text">
             <button type="button" onclick="document.getElementById('result').textContent =
                 document.getElementById('city').value === 'Pune' ? 'Frame form applied' : 'Wrong input'">
-                Apply frame form</button></form><p id="result">Frame form pending</p>
+                Apply frame form</button></form>$pointControls<p id="result">Frame form pending</p>$secureControls
         """.trimIndent()
         FixturePage(8766, childHtml).use {
             FixturePage(0, """
@@ -47,12 +61,12 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                 <button>Top control</button>
                 <iframe title="Fixture child" src="$childOrigin/" width="300" height="250"></iframe>
             """.trimIndent()).use { top ->
-                exercise(URI("http://127.0.0.1:${top.port}/"), childOrigin, publish)
+                exercise(URI("http://127.0.0.1:${top.port}/"), childOrigin, publish, secureFocus, admitPoint)
             }
         }
     }
 
-    private fun exercise(top: URI, childOrigin: String, publish: Boolean) {
+    private fun exercise(top: URI, childOrigin: String, publish: Boolean, secureFocus: Boolean, admitPoint: Boolean?) {
         val activity = activity
         val instrumentation = instrumentation
         val installed = CompletableFuture<WebExtension>()
@@ -78,7 +92,7 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
             // never by the top document's page address (StepContext.page stays the top document).
             runner = StepRunner(browser, { context ->
                 if (allowed(context.page) && context.destination?.let(::allowed) != false &&
-                    (context.target == null || context.target?.frameOrigin == childOrigin)) StepPermission.Allow
+                    (context.target == null || context.target?.frameOrigin == childOrigin && admitPoint != false)) StepPermission.Allow
                 else StepPermission.Block
             }, { context ->
                 // This synthetic fixture must never approve a child step under the top site's identity.
@@ -130,15 +144,49 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
             val refs = entries(mapped).mapNotNull { it.optString("ref").takeIf(String::isNotEmpty) }
             check(refs.toSet().size == refs.size)
 
-            fun applied(step: DriveStep) {
-                check(instrumentation.onUi { runner.run(listOf(step)) }.get(35, TimeUnit.SECONDS)
-                    .single().outcome == StepOutcome.APPLIED) { "${step.kind} did not apply" }
+            fun run(step: DriveStep): StepResult = instrumentation.onUi { runner.run(listOf(step)) }
+                .get(35, TimeUnit.SECONDS).single()
+            fun applied(step: DriveStep): StepResult = run(step).also { result ->
+                check(result.outcome == StepOutcome.APPLIED) { "${step.kind} did not apply" }
+            }
+            if (admitPoint != null) {
+                val page = instrumentation.onUi { browser.read(PageRead(PageScope.VIEWPORT, screenshot = true, marks = true)) }
+                    .get(8, TimeUnit.SECONDS)
+                val shot = checkNotNull(page.visual)
+                val buttonRef = ref(page.data, "Child point").ref
+                val mark = shot.marks.single { it.ref == buttonRef }
+                val result = run(DriveStep.PointTap(shot.ref, ScreenPoint(mark.left + 12, mark.top + 12)))
+                if (admitPoint) {
+                    check(result.outcome == StepOutcome.APPLIED && result.changed.content) {
+                        "Part B Done 3–4: the admitted child point must apply and report its effect: $result"
+                    }
+                    awaitMap { map -> entries(map).any { it.optString("name") == "Frame point applied" } }
+                } else {
+                    check(result.outcome == StepOutcome.BLOCKED && result.code == "site_not_allowed") {
+                        "The unlisted frame must refuse the point: $result"
+                    }
+                    check(entries(read()).none { it.optString("name") == "Frame point applied" })
+                }
+                return
+            }
+            if (secureFocus) {
+                applied(DriveStep.Click(ref(mapped, "Focus field")))
+                for (step in listOf(DriveStep.Key(DriveKey.ENTER), DriveStep.TypeFocused("Pune"))) {
+                    val result = run(step)
+                    check(result.outcome == StepOutcome.BLOCKED && result.code == "secure_field") {
+                        "Part C Done 3: focused secret refusals must survive the child and runner: $result"
+                    }
+                }
+                return
             }
             if (publish) repeat(9) { read() }
             applied(DriveStep.Type(ref(mapped, "Frame city"), "Pune"))
             val afterType = read()
             if (publish) repeat(9) { read() }
-            applied(DriveStep.Click(ref(if (publish) mapped else afterType, "Apply frame form")))
+            val result = applied(DriveStep.Click(ref(if (publish) mapped else afterType, "Apply frame form")))
+            check(result.changed.content && !result.changed.url && !result.changed.title) {
+                "Part C Done 5: child-only text must change the step's content receipt: $result"
+            }
             awaitMap { map -> entries(map).any { it.optString("name") == "Frame form applied" } }
         } finally {
             instrumentation.onUi {

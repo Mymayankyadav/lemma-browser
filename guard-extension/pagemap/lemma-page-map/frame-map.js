@@ -57,7 +57,7 @@
   // Allocate from the TOP map's counter. Reserve existing refs (including
   // option refs); never trust the child's numbering as a top-level reference.
   // Failure is atomic: no entries or bindings are returned on partial failure.
-  function stageFrame({ origin, frameId, documentId, snapshot, contentBox, elements, allocate, reserved }) {
+  function stageFrame({ origin, frameId, documentId, snapshot, contentBox, elements, allocate, reserved, unreadableChildren = false }) {
     if (!webOrigin(origin) || !Number.isSafeInteger(frameId) || frameId <= 0 ||
         typeof documentId !== 'string' || !documentId ||
         typeof snapshot !== 'string' || !snapshot || !validRect(contentBox) ||
@@ -79,8 +79,15 @@
       for (const entry of elements) {
         // Nested embedding requires its own independent origin and clipping
         // proof; do not flatten a nested frame under the outer frame's origin.
-        if (!entry || typeof entry !== 'object' || Array.isArray(entry) ||
-            entry.frame != null || entry.role === 'frame' || entry.kind === 'frame') return null;
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry) || entry.frame != null) return null;
+        if (entry.role === 'frame' || entry.kind === 'frame') {
+          if (!unreadableChildren || entry.unreadable !== true) return null;
+          const ref = bind(entry.ref);
+          bindings.delete(ref);
+          const rect = offsetRect(entry.rect, contentBox);
+          entries.push({ ...unreadable(), ref, unreadable: true, ...(rect ? { rect } : {}) });
+          continue;
+        }
         const ref = bind(entry.ref);
         const projected = { ...entry, ref, frame: origin };
         delete projected.rect;

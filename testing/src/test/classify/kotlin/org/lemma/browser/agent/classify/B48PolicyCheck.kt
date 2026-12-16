@@ -343,15 +343,62 @@ object B48PolicyCheck {
             !it.changed.title && it.code == null }) { "settlement reported: $results" }
         val quiet = runner(Browser()).run(listOf(DriveStep.Wait(100))).get().single()
         check(quiet.outcome == StepOutcome.APPLIED && !quiet.settled) { "no evidence of quiet is not settled: $quiet" }
+        staleScreenshotBetweenPreparationAndDispatch()
         heldFormSettlement("GET")
-        heldFormSettlement("POST")
+        heldWriteUsesBoundedSettlement()
     }
+
+    private fun staleScreenshotBetweenPreparationAndDispatch() {
+        val browser = Browser()
+        val prepared = CompletableFuture<PreparedBrowserStep?>()
+        var revision = 1
+        val capturedRevision = revision
+        val tap = DriveStep.PointTap(shot, at)
+        val guarded = object : DriveBrowser by browser {
+            override fun prepare(step: DriveStep) = if (step === tap) prepared else browser.prepare(step)
+
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+                if (step.context.step === tap && revision != capturedRevision) {
+                    browser.refusal = "stale_screenshot"
+                    return CompletableFuture.completedFuture(false)
+                }
+                return browser.perform(step, stillAuthorized)
+            }
+        }
+        val runner = StepRunner(guarded, { StepPermission.Allow }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }, {}, scheduler)
+        check(runner.giveBack()) { "The point runner must start" }
+        val result = runner.run(listOf(tap, DriveStep.Wait(100)))
+        check(!result.isDone) { "Preparation must be pending before the region changes" }
+        val target = object : PreparedBrowserStep {
+            override val context = StepContext(tap, "t1", page)
+        }
+        revision++
+        prepared.complete(target)
+        val refused = result.get().single()
+        check(refused.outcome == StepOutcome.FAILED && refused.code == "stale_screenshot") {
+            "Part B Done 2: dispatch must report the stale screenshot: $refused"
+        }
+        check(browser.performed.isEmpty()) { "Neither the stale tap nor the queued wait may dispatch" }
+        val followUp = runner.run(listOf(DriveStep.Wait(100))).get().single()
+        check(followUp.outcome == StepOutcome.APPLIED && followUp.code == null) {
+            "The stale refusal must be consumed before a subsequent action: $followUp"
+        }
+    }
+
+    private fun heldWriteUsesBoundedSettlement() = heldFormSettlement("POST")
 
     private fun heldFormSettlement(method: String) {
         val search = page.resolve("/results")
         val recipient = target("textbox", "Search", "search", form = method, destination = search)
         val submitted = if (method == "GET") page.resolve("/results?q=pune") else search
         var settling = false
+        val observed = CompletableFuture<StepSettlement>()
+        val postCheck = CompletableFuture<Boolean>()
         lateinit var gate: RequestApprovalLease
         lateinit var released: CompletableFuture<Boolean>
         var checked = false
@@ -370,22 +417,30 @@ object B48PolicyCheck {
             override fun settle(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<StepSettlement> {
                 settling = true
                 check(checked && released.getNow(false) && stillAuthorized()) { "Settle only after guarded release" }
-                return CompletableFuture.completedFuture(StepSettlement(StepChanges(url = true, content = true), true))
+                return observed
             }
         }
         val runner = StepRunner(browser, { StepPermission.Allow }, { context ->
             gate = RequestApprovalLease(context, object : GuardLease {
-                override fun finish() = CompletableFuture.completedFuture(true).also { checked = true }
+                override fun finish() = postCheck.also { checked = true }
                 override fun cancel() = Unit
             })
             CompletableFuture.completedFuture(gate)
         }, {}, scheduler)
         check(runner.giveBack()) { "The search runner must start" }
-        val result = runner.run(listOf(DriveStep.Key(DriveKey.ENTER))).get().single()
+        val pending = runner.run(listOf(DriveStep.Key(DriveKey.ENTER)))
         check(checked && released.getNow(false)) { "The $method must pass the gate and post-check" }
+        if (method == "GET") postCheck.complete(true)
+        check(settling && !pending.isDone) { "Part C Done 5: the receipt waits for the bounded observation" }
+        observed.complete(StepSettlement(StepChanges(url = method == "GET", content = true), settled = method == "GET"))
         if (method == "POST") {
-            check(result.outcome == StepOutcome.APPLIED && !result.settled && !settling) {
-                "The approved write receipt must not wait for the response: $result"
+            check(!pending.isDone) { "The write receipt still waits for the guard's post-check" }
+            postCheck.complete(true)
+        }
+        val result = pending.get().single()
+        if (method == "POST") {
+            check(result.outcome == StepOutcome.APPLIED && !result.settled && result.changed.content) {
+                "The approved write receipt reports observed changes without waiting for its response: $result"
             }
             return
         }

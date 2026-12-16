@@ -42,6 +42,7 @@ function harness(overrides = {}) {
   };
   const replies = {
     'input-prepare': { ticket: 4, role: 'textbox', name: 'Frame city', eligible: true, rect: [20, 30, 120, 60], view: {}, snapshot: 'f:1', ref: 'e2' },
+    'input-point-prepare': { ticket: 4, role: 'button', name: 'Book', eligible: true, rect: [20, 30, 120, 60], snapshot: 'p:1', ref: 'e1' },
     'input-key-prepare': { ticket: 5, role: 'textbox', name: 'Frame city', eligible: true, rect: [20, 30, 120, 60], snapshot: 'f:1', ref: 'e2', plainEditor: true },
     'input-validate': { ticket: 4, eligible: true, rect: [20, 30, 120, 60], name: 'Frame city' },
     'input-hit': { ticket: 4, eligible: true, rect: [20, 30, 120, 60], durableCapture: true },
@@ -63,6 +64,7 @@ function harness(overrides = {}) {
       frameRoute: (ref, snapshot) => (snapshot === 'top:1' ? routes.get(ref) ?? null : null),
     },
     frameMaps,
+    pointFrame: () => state.hit ? node : null,
     boundary: () => gate,
     paint: async () => {},
     retireLocal: () => log.push({ type: 'retire-local' }),
@@ -73,6 +75,33 @@ function harness(overrides = {}) {
 }
 
 const frameMessages = log => log.filter(message => message.type === 'lemma-frame-input');
+
+test('Part B Done 3–4: the proved point is hit-tested and fenced in the authenticated child', async () => {
+  const { api, log, state, node } = harness();
+  const aim = { kind: 'tap', fx: 70 / 400, fy: 145 / 600 };
+  const target = await api.preparePoint(node, aim);
+  assert.equal(target.name, 'Book');
+  assert.equal(target.frameOrigin, ORIGIN);
+  assert.deepEqual(plain(target.rect), [30, 130, 130, 160]);
+  const [prepare] = frameMessages(log);
+  assert.deepEqual([prepare.frameId, prepare.origin, prepare.documentId, prepare.operation],
+    [7, null, null, 'input-point-prepare']);
+  assert.equal(prepare.options.fx, 60 / 300);
+  assert.equal(prepare.options.fy, 45 / 250);
+  const validated = await api.operate('input-validate', { ticket: target.ticket });
+  assert.equal(validated.durableCapture, true);
+  assert.ok(log.some(entry => entry.type === 'lemma-input-fence' && entry.frames[0] === 7));
+  state.hit = false;
+  assert.equal(await api.operate('input-hit', { ticket: target.ticket }), null);
+  await api.operate('input-clear', { ticket: target.ticket });
+
+  state.hit = true;
+  const fresh = await api.preparePoint(node, aim);
+  state.answerDocument = 'replacement';
+  assert.equal(await api.operate('input-validate', { ticket: fresh.ticket }), null);
+  await api.operate('input-clear', { ticket: fresh.ticket });
+  assert.equal(await api.preparePoint(node, { ...aim, kind: 'drag', toFx: 0.95, toFy: 0.95 }), null);
+});
 
 test('a frame target is prepared by the frame under its own ref and the description is stitched to the top viewport', async () => {
   const { api, log } = harness();
@@ -260,6 +289,17 @@ test('focused input is refused when the iframe is not the active element or the 
   const secure = harness();
   secure.state.answer = () => ({ code: 'secure_field', sensitive: true });
   assert.equal(await secure.api.prepareFocused(secure.node, { text: 'x' }), null);
+});
+
+test('Part C Done 3: a focused secret in an authenticated frame reports secure_field for keys and typing', async () => {
+  const { api, node, state } = harness();
+  state.answer = () => ({ code: 'secure_field', sensitive: true, ticket: 5, name: 'Private value' });
+  for (const options of [{ key: 'Enter' }, { text: 'Pune' }]) {
+    const refusals = [];
+    assert.equal(await api.prepareFocused(node, options, refusal => refusals.push(plain(refusal))), null);
+    assert.deepEqual(refusals, [{ code: 'secure_field', frameOrigin: ORIGIN }]);
+    assert.equal(api.active(), false, 'a refusal must not arm a child gesture');
+  }
 });
 
 // ------------------------------------------------------------------------------- the background: hub and registry

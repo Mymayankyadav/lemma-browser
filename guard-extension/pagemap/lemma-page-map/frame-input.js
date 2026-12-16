@@ -20,7 +20,7 @@
   const ARMED_LIFETIME_MS = 8_000;
 
   function create(deps) {
-    const { frameIdOf, send, map, frameMaps, boundary, paint, retireLocal, bindWidget, widget } = deps;
+    const { frameIdOf, send, map, frameMaps, boundary, paint, retireLocal, bindWidget, widget, pointFrame } = deps;
     let gesture = null;
 
     function release() {
@@ -43,9 +43,9 @@
         console.warn('B48: frame input relay missing authenticated response');
         return null;
       }
-      // Only the focused-element prepare learns the frame's origin and document, from the browser's own answer.
+      // Fresh focus and point prepares learn the frame's origin and document from the browser's own answer.
       if (learning) {
-        if (operation !== 'input-key-prepare') return null;
+        if (operation !== 'input-key-prepare' && operation !== 'input-point-prepare') return null;
         route.origin = answer.origin;
         route.documentId = answer.documentId;
       }
@@ -69,6 +69,11 @@
       if (!box || box.some((value, index) => Math.abs(value - current.box[index]) > 0.5)) {
         console.warn('B48: frame input content box unavailable or changed');
         return false;
+      }
+      if (current.points) {
+        const [[x, y]] = current.points;
+        return x >= rect[0] && y >= rect[1] && x < rect[2] && y < rect[3] &&
+          current.points.every(([px, py]) => pointFrame(px, py) === node);
       }
       const x = (rect[0] + rect[2]) / 2 + view.left;
       const y = (rect[1] + rect[3]) / 2 + view.top;
@@ -132,7 +137,7 @@
 
     // A key or focused typing whose recipient is inside the cross-origin frame that holds focus. The iframe element
     // is the top document's active element; the frame's own script proves the focused element inside it.
-    async function prepareFocused(node, options) {
+    async function prepareFocused(node, options, refuse = () => {}) {
       release();
       retireLocal?.();
       const frameId = node?.isConnected ? frameIdOf(node) : -1;
@@ -142,7 +147,12 @@
         ticket: null, token: null, revoked: false, focus: true };
       const answer = await relay(current, 'input-key-prepare', options);
       const data = answer?.data;
-      if (!data || data.code || !Number.isSafeInteger(data.ticket) || data.ticket < 1 || !focusedFrame(node)) return null;
+      if (!data || !focusedFrame(node)) return null;
+      if (data.code === 'secure_field') {
+        refuse({ code: 'secure_field', frameOrigin: current.route.origin });
+        return null;
+      }
+      if (data.code || !Number.isSafeInteger(data.ticket) || data.ticket < 1) return null;
       current.ticket = data.ticket;
       current.ref = data.ref;
       current.snapshot = data.snapshot;
@@ -151,6 +161,40 @@
       // A key is not aimed. The rectangle is the stitched one when the target is placeable, else none.
       const placed = box && stitched(current, data);
       return placed ?? { ...data, rect: null, view: map.viewport(), frameOrigin: current.route.origin, frameInput: true };
+    }
+
+    async function preparePoint(node, options) {
+      release();
+      retireLocal?.();
+      const frameId = node?.isConnected ? frameIdOf(node) : -1;
+      if (!(frameId > 0) || !frameMaps || !pointFrame) return null;
+      const view = map.viewport();
+      const box = map.frameContentBox(node, view);
+      if (!box) return null;
+      const points = [[options.fx * view.width, options.fy * view.height]];
+      if (options.kind === 'drag') points.push([options.toFx * view.width, options.toFy * view.height]);
+      if (points.some(([x, y]) => !(x >= box[0] && y >= box[1] && x < box[2] && y < box[3]) ||
+          pointFrame(x, y) !== node)) return null;
+      await bindWidget?.();
+      const current = { route: { frameId, origin: null, documentId: null }, node, box, points,
+        ref: null, snapshot: null, ticket: null, token: null, revoked: false };
+      const width = box[2] - box[0], height = box[3] - box[1];
+      const [start, end] = points.map(([x, y]) => [(x - box[0]) / width, (y - box[1]) / height]);
+      const answer = await relay(current, 'input-point-prepare', {
+        kind: options.kind, fx: start[0], fy: start[1], expectedWidth: width, expectedHeight: height,
+        ...(end ? { toFx: end[0], toFy: end[1] } : {}),
+      });
+      const data = answer?.data;
+      if (!data || data.unresolved || !Number.isSafeInteger(data.ticket) || data.ticket < 1 ||
+          typeof data.snapshot !== 'string' || typeof data.ref !== 'string') return null;
+      current.ticket = data.ticket;
+      current.ref = data.ref;
+      current.snapshot = data.snapshot;
+      const proved = stitched(current, data);
+      if (!proved) return null;
+      gesture = current;
+      current.timer = setTimeout(() => { if (gesture === current) release(); }, GESTURE_LIFETIME_MS);
+      return proved;
     }
 
     function focusedFrame(node) {
@@ -231,7 +275,7 @@
       return { event: 'editor-invalidated', ticket: current.ticket };
     }
 
-    return Object.freeze({ prepare, prepareFocused, owns, operate, accept, release, active: () => gesture !== null });
+    return Object.freeze({ prepare, prepareFocused, preparePoint, owns, operate, accept, release, active: () => gesture !== null });
   }
 
   const api = Object.freeze({ create });

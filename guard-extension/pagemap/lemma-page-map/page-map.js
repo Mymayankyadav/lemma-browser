@@ -1780,13 +1780,18 @@ const lemmaPageMap = (() => {
   }
 
   // A frame's entries were screened by that frame's own document. This document screens them again with its own
-  // credentials, drops nested frames (no independent origin proof) and keeps only the fields of a public map entry.
+  // credentials, represents unproved nested frames without a name or origin from the child, and keeps only public fields.
   function frameElements(elements, secrets) {
     if (!Array.isArray(elements)) return [];
     const clean = value => typeof value === 'string' ? pagePrivacy.clean(value, secrets) : value;
     const kept = [];
     for (const entry of elements) {
-      if (!entry || typeof entry !== 'object' || entry.role === 'frame' || typeof entry.ref !== 'string') continue;
+      if (!entry || typeof entry !== 'object' || typeof entry.ref !== 'string') continue;
+      if (entry.role === 'frame') {
+        kept.push({ ref: entry.ref, role: 'frame', unreadable: true, rect: entry.rect });
+        if (kept.length >= 150) break;
+        continue;
+      }
       const copy = { ref: entry.ref, role: String(entry.role), name: clean(entry.name ?? '') };
       for (const key of ['type', 'autocomplete', 'where', 'rect', 'states', 'value', 'href']) {
         if (entry[key] !== undefined) copy[key] = key === 'value' || key === 'href' ? clean(entry[key]) : entry[key];
@@ -1819,7 +1824,7 @@ const lemmaPageMap = (() => {
   }
 
   function buildMap({ scope = 'viewport', element, sinceLast, snapshot, semanticOnly = false, companion = false, screenshotMarks = false,
-    frameReports = [] }, credentials) {
+    frameReports = [], contentOnly = false }, credentials) {
     // Capture fresh glyph evidence even after an asynchronous visibility probe.
     glyphInk.clear();
     resetListenerEvidence();
@@ -1866,6 +1871,10 @@ const lemmaPageMap = (() => {
     let used = tokens(JSON.stringify(map)) + 2;
     const buckets = { in_view: [], below: [], above: [] };
     const reviewItems = [];
+    const frameRoutes = new Map();
+    const byNode = new Map(frameReports.map(report => [report.node, report]));
+    const frameMaps = typeof lemmaFrameMaps === 'undefined' ? null : lemmaFrameMaps;
+    const viewBox = [0, 0, view.width, view.height];
     for (const item of semanticOnly ? candidates : mappedItems(distinctCandidates, secrets, runs, scope, view)) {
       if (semanticOnly && !item.role) continue;
       if (item.node.nodeType !== Node.TEXT_NODE && !item.role && item !== anchor && item.node !== anchor?.node) continue;
@@ -1873,29 +1882,58 @@ const lemmaPageMap = (() => {
       if (!pageRect) continue;
       const where = whereInView(item.node, item.frames, view, pageRect);
       if (scope === 'viewport' && where !== 'in_view') continue;
-      if (semanticOnly) reviewItems.push({ item, where });
-      else buckets[where].push({ item, where });
-    }
-    // Spend the unchanged token budget on the visible page first. Preserve
-    // document order inside each band; semantic review retains its original order.
-    const ordered = semanticOnly ? reviewItems : [...buckets.in_view, ...buckets.below, ...buckets.above];
-    for (const { item, where } of ordered) {
-      const entry = item.role || item.node.nodeType === Node.TEXT_NODE
-        ? describe(item, secrets, runs)
-        : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) };
-      if (entry.role === 'text' && !entry.name) continue;
-      if (semanticOnly && dialog?.contains(item.node) && dialogReviewRoles.has(entry.role) &&
-          !provedDialogLabel(entry.name)) map.truncated = true;
-      if (screenshotMarks && item.node.nodeType === Node.ELEMENT_NODE) {
-        const rect = viewportRect(item.node, item.frames, view);
-        if (rect) entry.rect = rect;
+      if (semanticOnly) {
+        reviewItems.push({ item, where });
+        continue;
       }
-      if (!semanticOnly && entry.role !== 'text') entry.where = where;
-      // The review classifier already recognizes buttons. Keep the discovery
-      // role on public maps, but provide exactly button semantics to review.
-      if (semanticOnly && entry.role === 'clickable') {
-        entry.role = 'button';
-        entry.type = 'button';
+      const candidate = { item, where };
+      (contentOnly ? reviewItems : buckets[where]).push(candidate);
+      if (item.role !== 'frame' || item.node.localName !== 'iframe' || item.node.contentDocument) continue;
+
+      const report = byNode.get(item.node);
+      const contentBox = report?.reply && frameMaps ? frameContentBox(item.node, view) : null;
+      const staged = contentBox ? frameMaps.stageFrame({
+        origin: report.origin, frameId: report.frameId, documentId: report.documentId, snapshot: report.reply.id,
+        contentBox, elements: frameElements(report.reply.elements, secrets),
+        allocate: () => 'e' + (++refSequence), reserved: new Set(), unreadableChildren: true,
+      }) : null;
+      if (!staged) {
+        candidate.unreadable = frameMaps ? frameMaps.unreadable(report?.origin).label : 'Frame (not readable)';
+        continue;
+      }
+      for (const child of staged.entries) {
+        const visible = child.rect && intersect(child.rect, viewBox);
+        child.where = child.rect ? (visible ? 'in_view' : child.rect[3] <= 0 ? 'above' : 'below') : where;
+        if (scope === 'viewport' && child.where !== 'in_view') continue;
+        if (screenshotMarks && visible) child.rect = visible;
+        else delete child.rect;
+        (contentOnly ? reviewItems : buckets[child.where]).push({ child, node: item.node, bindings: staged.bindings });
+      }
+    }
+    // Top-document and authenticated frame entries share each band and the same token budget.
+    // Semantic review retains its original order.
+    const ordered = semanticOnly || contentOnly ? reviewItems : [...buckets.in_view, ...buckets.below, ...buckets.above];
+    for (const { item, where, child, node, bindings, unreadable } of ordered) {
+      const entry = child ?? (item.role || item.node.nodeType === Node.TEXT_NODE
+        ? describe(item, secrets, runs)
+        : { ref: refFor(item.node), role: 'region', name: nameOf(item.node, 'region', false, secrets, runs) });
+      if (entry.role === 'text' && !entry.name) continue;
+      if (!child) {
+        if (unreadable) {
+          entry.name = unreadable;
+          entry.unreadable = true;
+        }
+        if (semanticOnly && dialog?.contains(item.node) && dialogReviewRoles.has(entry.role) &&
+            !provedDialogLabel(entry.name)) map.truncated = true;
+        if (screenshotMarks && item.node.nodeType === Node.ELEMENT_NODE) {
+          const rect = viewportRect(item.node, item.frames, view);
+          if (rect) entry.rect = rect;
+        }
+        if (!semanticOnly && entry.role !== 'text') entry.where = where;
+        if (semanticOnly && entry.role === 'clickable') {
+          entry.role = 'button';
+          entry.type = 'button';
+        }
       }
       const cost = tokens(JSON.stringify(entry)) + 1;
       if (used + cost > MAX_TOKENS) {
@@ -1904,6 +1942,13 @@ const lemmaPageMap = (() => {
       }
       used += cost;
       map.elements.push(entry);
+      if (child) {
+        for (const ref of [entry.ref, ...(entry.options ?? []).map(option => option.ref)]) {
+          const binding = bindings.get(ref);
+          if (binding) frameRoutes.set(ref, { ...binding, node });
+        }
+        continue;
+      }
       targets.set(entry.ref, item);
       if (entry.options) {
         for (const option of visibleOptions(item.node)) {
@@ -1914,7 +1959,7 @@ const lemmaPageMap = (() => {
     // A heading can repeat an editor's accessible name verbatim. Keep both
     // entries, but place the unique actionable match first within its band.
     // Never substitute one ref for another when handling an input operation.
-    if (!semanticOnly && !companion) {
+    if (!semanticOnly && !companion && !contentOnly) {
       for (const heading of map.elements.filter(entry => entry.role === 'heading' && entry.name)) {
         const matches = map.elements.filter(entry => ['textbox', 'searchbox'].includes(entry.role) &&
           entry.name === heading.name && entry.where === heading.where && !entry.states?.disabled);
@@ -1927,56 +1972,8 @@ const lemmaPageMap = (() => {
         }
       }
     }
-    // B48 Part E: stitch each cross-origin frame's elements where its iframe is, with refs from this
-    // document's one counter, offset rects, and the origin the browser reported for that frame. A frame that
-    // did not answer in time, or whose embedding cannot be proved, stays a placeholder with no children.
-    const frameRoutes = new Map();
-    if (!semanticOnly) {
-      const byNode = new Map(frameReports.map(report => [report.node, report]));
-      const reserved = new Set(targets.keys());
-      const stitched = [];
-      for (const entry of map.elements) {
-        stitched.push(entry);
-        const owner = entry.role === 'frame' ? targets.get(entry.ref) : null;
-        if (!owner) continue;
-        const report = byNode.get(owner.node) ?? null;
-        if (entry.opaque !== true) continue;
-        const frameMaps = typeof lemmaFrameMaps === 'undefined' ? null : lemmaFrameMaps;
-        const contentBox = report?.reply && frameMaps ? frameContentBox(owner.node, view) : null;
-        const staged = contentBox ? frameMaps.stageFrame({
-          origin: report.origin, frameId: report.frameId, documentId: report.documentId, snapshot: report.reply.id,
-          contentBox, elements: frameElements(report.reply.elements, secrets),
-          allocate: () => 'e' + (++refSequence), reserved }) : null;
-        if (!staged) {
-          entry.name = frameMaps ? frameMaps.unreadable(report?.origin).label : 'Frame (not readable)';
-          entry.unreadable = true;
-          continue;
-        }
-        const viewBox = [0, 0, view.width, view.height];
-        for (const child of staged.entries) {
-          if (child.rect) {
-            const visible = intersect(child.rect, viewBox);
-            child.where = visible ? 'in_view' : child.rect[3] <= 0 ? 'above' : 'below';
-            if (!screenshotMarks) delete child.rect;
-            else if (visible) child.rect = visible;
-            else delete child.rect;
-          } else child.where = entry.where ?? 'in_view';
-          const cost = tokens(JSON.stringify(child)) + 1;
-          if (used + cost > MAX_TOKENS) {
-            map.truncated = true;
-            break;
-          }
-          used += cost;
-          stitched.push(child);
-        }
-        // The route also keeps the live iframe element: input into the frame is routed through it, and the top
-        // document re-proves, at the moment of input, that this element still is that frame and still sits there.
-        for (const [ref, binding] of staged.bindings) frameRoutes.set(ref, { ...binding, node: owner.node });
-      }
-      map.elements = stitched;
-      // Every iframe in view, so a screenshot and the fresh capture compared with it black out the same frames.
-      if (screenshotMarks) map.frames = frameBoxes(frameReports);
-    }
+    if (!semanticOnly && screenshotMarks) map.frames = frameBoxes(frameReports);
+    if (contentOnly) return map;
     // Where a control sits (`where`, `rect`) changes with every scroll and reflow. It is not content: a delta
     // lists what was added, removed or changed in what a control is or says, not where it now is.
     const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify({ ...entry, where: undefined, rect: undefined })]));
