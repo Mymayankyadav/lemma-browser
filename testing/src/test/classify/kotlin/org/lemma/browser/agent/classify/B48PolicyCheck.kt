@@ -351,6 +351,8 @@ object B48PolicyCheck {
     private fun staleScreenshotBetweenPreparationAndDispatch() {
         val browser = Browser()
         val prepared = CompletableFuture<PreparedBrowserStep?>()
+        val armed = CompletableFuture<GuardLease>()
+        var arming = false
         var revision = 1
         val capturedRevision = revision
         val tap = DriveStep.PointTap(shot, at)
@@ -366,10 +368,8 @@ object B48PolicyCheck {
             }
         }
         val runner = StepRunner(guarded, { StepPermission.Allow }, {
-            CompletableFuture.completedFuture(object : GuardLease {
-                override fun finish() = CompletableFuture.completedFuture(true)
-                override fun cancel() = Unit
-            })
+            arming = true
+            armed
         }, {}, scheduler)
         check(runner.giveBack()) { "The point runner must start" }
         val result = runner.run(listOf(tap, DriveStep.Wait(100)))
@@ -377,8 +377,13 @@ object B48PolicyCheck {
         val target = object : PreparedBrowserStep {
             override val context = StepContext(tap, "t1", page)
         }
-        revision++
         prepared.complete(target)
+        check(arming && !result.isDone) { "A prepared tap must wait for its guard before dispatch" }
+        revision++
+        armed.complete(object : GuardLease {
+            override fun finish() = CompletableFuture.completedFuture(true)
+            override fun cancel() = Unit
+        })
         val refused = result.get().single()
         check(refused.outcome == StepOutcome.FAILED && refused.code == "stale_screenshot") {
             "Part B Done 2: dispatch must report the stale screenshot: $refused"
