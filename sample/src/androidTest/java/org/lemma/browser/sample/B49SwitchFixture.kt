@@ -23,6 +23,7 @@ import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
+import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R
 
 /** The real mode button, native confirmation and two-process replacement. */
@@ -172,6 +173,65 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    fun testClosedShadowDraftRequiresStayOrExplicitSwitch() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, snapshot ->
+            FormPage(shadow = true).use { form ->
+                val task = onMain(test) { activity.taskId }
+                check(task >= 0)
+                val peer = onMain(test) { checkNotNull(activity.tray.selectedPersonalTab()).id }
+                onMain(test) { assertTrue(activity.tray.openPersonalAddress(form.address)) }
+                await("The shadow form loads") { onMain(test) { activity.title.toString() == "B49 shadow form" } }
+                assertTrue(PersonalTabsFixture.findMatchingControl(test, 15_000, EditText::class.java) { node ->
+                    node.isEditable && listOf(node.hintText, node.text, node.contentDescription)
+                        .any { it?.toString() == "Shadow draft" } &&
+                        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                            putString(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep shadow draft")
+                        })
+                })
+                await("A trusted input reaches the window with only the host visible") {
+                    onMain(test) { activity.title.toString() == "B49 trusted shadow edit" }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    onMain(test) { activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true }) {
+                    test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                }
+                val edited = onMain(test) { checkNotNull(activity.tray.selectedPersonalTab()) }
+                assertTrue(edited.id != peer)
+                val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+                AutoCloseable {
+                    AutoCloseable { test.removeMonitor(monitor) }.use {
+                        onMain(test) { PrivateTabsActivity.stop(context) }
+                        PersonalTabsFixture.awaitWindow(activity, {
+                            val host = if (activity.isDestroyed) monitor.lastActivity as? MainActivity else activity
+                            if (host == null || host.isDestroyed || host.isFinishing || host.taskId != task) false else {
+                                if (host !== activity) setActivity(host)
+                                host.hasWindowFocus()
+                            }
+                        }, "return to the remaining Personal tab")
+                    }
+                }.use {
+                    fun tapMode() {
+                        onMain(test) { assertTrue(activity.findViewById<View>(R.id.b49_profile_switch).performClick()) }
+                        assertTrue(control(test, "Switch to Private?", false))
+                    }
+                    tapMode()
+                    assertTrue(control(test, "Stay", true))
+                    await("Stay keeps the shadow form") { onMain(test) { activity.hasWindowFocus() } }
+                    assertEquals(edited, onMain(test) { activity.tray.selectedPersonalTab() })
+                    assertTrue(control(test, "Keep shadow draft", false))
+                    tapMode()
+                    assertTrue(control(test, "Switch to Private", true, Button::class.java))
+                    assertTrue(control(test, "Private, switch to Personal", false))
+                    await("Only the edited tab leaves the persisted Personal tabs") {
+                        val live = snapshot.readLines().drop(1).map { it.substringBefore('\t') }
+                        peer in live && edited.id !in live
+                    }
+                }
+            }
+        }
+    }
+
     private fun resourcesDensity(activity: MainActivity) = activity.resources.displayMetrics.density
 
     private fun control(test: Instrumentation, label: String, click: Boolean, type: Class<*>? = null): Boolean =
@@ -192,7 +252,23 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
         return value.get().getOrThrow()
     }
 
-    private class FormPage : AutoCloseable {
+    private class FormPage(private val shadow: Boolean = false) : AutoCloseable {
+        private fun shadowForm() = """
+            <!doctype html><meta name="viewport" content="width=device-width">
+            <title>B49 shadow form</title><draft-editor></draft-editor>
+            <script>
+              const host = document.querySelector('draft-editor');
+              const root = host.attachShadow({ mode: 'closed' });
+              const editor = document.createElement('input');
+              editor.setAttribute('aria-label', 'Shadow draft');
+              root.append(editor);
+              addEventListener('input', event => {
+                if (event.isTrusted && event.target === host && event.composedPath()[0] === host &&
+                    editor.value === 'Keep shadow draft') document.title = 'B49 trusted shadow edit';
+              });
+            </script>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val address = "http://127.0.0.1:${listener.localPort}/form"
         private val worker = thread(name = "B49 form fixture", isDaemon = true) {
@@ -202,7 +278,7 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                         socket.soTimeout = 2_000
                         val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
                         while (reader.readLine()?.isNotEmpty() == true) Unit
-                        val body = ("""
+                        val body = if (shadow) shadowForm() else ("""
                             <!doctype html><meta name="viewport" content="width=device-width">
                             <title>B49 unsaved form</title>
                             <label for="draft">Unsaved draft</label><input id="draft" name="draft">
