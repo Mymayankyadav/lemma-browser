@@ -7,7 +7,10 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.ExtractedTextRequest
 import android.widget.EditText
 import org.lemma.browser.agent.BoundDriveStep
 import org.lemma.browser.agent.DriveStep
@@ -174,10 +177,22 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                 }
                 B49DeviceControls.visible(test, "Marked before Stop")
                 B49DeviceControls.click(test, "Edit Personal note")
-                tapPersonalNote(test, page)
-                b50Await(test, "ordinary Personal editor") {
-                    page.view.hasFocus() && page.view.onCreateInputConnection(EditorInfo()) != null
+                val input = test.onUi { session.textInput }
+                val ordinary = test.onUi { input.delegate }
+                val focus = EditorFocus(session, ordinary)
+                try {
+                    tapPersonalNote(test, page) {
+                        check(input.view === page.view && input.delegate === ordinary)
+                        input.setDelegate(focus)
+                    }
+                    b50Await(test, "ordinary Personal editor") {
+                        focus.focused && input.delegate === focus && input.view === page.view &&
+                            page.view.hasFocus() && page.view.onCreateInputConnection(EditorInfo()) != null
+                    }
+                } finally {
+                    test.onUi { if (input.delegate === focus) input.setDelegate(ordinary) }
                 }
+                test.onUi { check(input.delegate === ordinary && input.view === page.view) }
                 test.sendStringSync("owner")
                 b50Await(test, "trusted input in the adopted document") { events.title == "Ordinary input received" }
                 test.onUi {
@@ -200,8 +215,37 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    /** Gecko can expose an Android input connection before it has focused the page's editor.
+     * Forward even the Java default methods so observing focus never replaces ordinary keyboard behavior.
+     */
+    private class EditorFocus(
+        private val adopted: GeckoSession,
+        private val ordinary: GeckoSession.TextInputDelegate,
+    ) : GeckoSession.TextInputDelegate {
+        var focused = false
+            private set
+
+        override fun restartInput(session: GeckoSession, reason: Int) {
+            ordinary.restartInput(session, reason)
+            if (session !== adopted) return
+            when (reason) {
+                GeckoSession.TextInputDelegate.RESTART_REASON_FOCUS -> focused = true
+                GeckoSession.TextInputDelegate.RESTART_REASON_BLUR -> focused = false
+            }
+        }
+
+        override fun showSoftInput(session: GeckoSession) = ordinary.showSoftInput(session)
+        override fun hideSoftInput(session: GeckoSession) = ordinary.hideSoftInput(session)
+        override fun updateSelection(session: GeckoSession, start: Int, end: Int, compositionStart: Int, compositionEnd: Int) =
+            ordinary.updateSelection(session, start, end, compositionStart, compositionEnd)
+        override fun updateExtractedText(session: GeckoSession, request: ExtractedTextRequest, text: ExtractedText) =
+            ordinary.updateExtractedText(session, request, text)
+        override fun updateCursorAnchorInfo(session: GeckoSession, info: CursorAnchorInfo) =
+            ordinary.updateCursorAnchorInfo(session, info)
+    }
+
     /** GeckoView requests Android focus on a native DOWN. A virtual button click alone skips that path. */
-    private fun tapPersonalNote(test: Instrumentation, page: BrowserPage) {
+    private fun tapPersonalNote(test: Instrumentation, page: BrowserPage, beforeDown: () -> Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) test.uiAutomation.clearCache()
         val target = Rect()
         check(PersonalTabsFixture.findMatchingControl(test, 15_000, EditText::class.java) { node ->
@@ -216,6 +260,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
         test.onUi {
             val visible = Rect()
             check(page.view.getGlobalVisibleRect(visible) && visible.contains(target.centerX(), target.centerY()))
+            beforeDown()
         }
         val down = SystemClock.uptimeMillis()
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
