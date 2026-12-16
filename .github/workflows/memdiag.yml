@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: MPL-2.0
+# Diagnostic only, on claude/project-thread-y96lpg; never merged. Runs the full sample device suite
+# exactly as full-e2e does, on the heads listed below, and watches the app's memory: meminfo every
+# 30 s, ART GC lines, and heap dumps at fixed test counts, summarised into the job log because the
+# artifacts of this repository cannot be downloaded from the session that reads the results.
+name: memdiag
+on:
+  push:
+    branches: [claude/project-thread-y96lpg]
+    paths: ['.github/workflows/memdiag.yml', 'spikes/memdiag/**']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 140
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: main
+            sha: fe535a3ff0af166c65119fab5d912148bbd7ee92
+          - label: B49
+            sha: cd8498e02211f75d989b46027b7456a5e22224b8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: diag
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ matrix.sha }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Use Google's Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'GRADLE'
+          def central = ~/^https?:\/\/repo(1)?\.maven\.(apache\.)?org\/maven2\/?$/
+          def mirror = URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+          def redirect = { RepositoryHandler repositories ->
+              repositories.withType(MavenArtifactRepository).configureEach { repository ->
+                  if (repository.url.toString() ==~ central) repository.url = mirror
+              }
+          }
+          beforeSettings { settings ->
+              redirect(settings.pluginManagement.repositories)
+              redirect(settings.dependencyResolutionManagement.repositories)
+              redirect(settings.buildscript.repositories)
+          }
+          allprojects { project ->
+              redirect(project.buildscript.repositories)
+              redirect(project.repositories)
+          }
+          GRADLE
+      - name: Install Android SDK packages
+        run: |
+          if ! dpkg-query -W -f='${Status}' libpulse0 2>/dev/null | grep -q 'install ok installed'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpulse0
+          fi
+          echo "ANDROID_USER_HOME=$RUNNER_TEMP/b5-android" >>"$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/b5-android/avd" >>"$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >>"$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >>"$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' 'emulator' 'system-images;android-35;default;x86_64'
+      - name: Build
+        working-directory: src
+        run: scripts/ci/gradle-retry.sh --dependency-verification strict :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest
+      - name: Run the full suite and watch memory
+        working-directory: src
+        timeout-minutes: 75
+        run: |
+          mkdir -p "$RUNNER_TEMP/ev" && ev="$RUNNER_TEMP/ev"
+          java -cp testing/build/libs/testing.jar org.lemma.browser.testing.FixtureServer >"$ev/fixture.log" 2>&1 &
+          server=$!
+          ./gradlew --dependency-verification strict :testing:checkFixtureServer
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n b5 --path "$ANDROID_AVD_HOME/b5.avd" -k 'system-images;android-35;default;x86_64' --device pixel_2
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd b5 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect >"$ev/emulator.log" 2>&1 &
+          emulator=$!
+          deadline=$((SECONDS + 300))
+          until [[ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
+            (( SECONDS < deadline )) || { echo 'emulator did not boot'; exit 1; }
+            sleep 2
+          done
+          adb logcat -v threadtime >"$ev/logcat.txt" 2>&1 &
+          logcat=$!
+          adb reverse tcp:8765 tcp:8765
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          ( ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest 2>&1 \
+              | while IFS= read -r line; do printf '%s %s\n' "$(date -u +%H:%M:%S)" "$line"; done >"$ev/gradle.txt" ) &
+          tests=$!
+          # Heap dumps when the completed-test count first reaches each mark.
+          marks=(25 100 170 225)
+          next=0
+          {
+            while kill -0 "$tests" 2>/dev/null; do
+              done_n=$(grep -o 'Tests [0-9]*/' "$ev/gradle.txt" | tail -1 | tr -dc 0-9)
+              pid=$(timeout 10 adb shell pidof org.lemma.browser.sample 2>/dev/null | tr -d '\r' | awk '{print $1}')
+              if [[ -n $pid ]]; then
+                mi=$(timeout 20 adb shell dumpsys meminfo "$pid" 2>/dev/null | tr -d '\r')
+                summary=$(grep -E 'Java Heap:|Native Heap:|Graphics:|TOTAL PSS:|Views:|AppContexts:|Activities:|WebViews:|Binders:|Death Recipients:|ViewRootImpl:' <<<"$mi" | tr -s ' ' | tr '\n' '|')
+                echo "$(date -u +%H:%M:%S) done=${done_n:-0} pid=$pid $summary"
+                if (( next < ${#marks[@]} )) && (( ${done_n:-0} >= ${marks[next]} )); then
+                  m=${marks[next]}
+                  timeout 120 adb shell am dumpheap "$pid" "/data/local/tmp/h$m.hprof" || true
+                  prev=-1
+                  for _ in $(seq 60); do
+                    size=$(timeout 10 adb shell stat -c %s "/data/local/tmp/h$m.hprof" 2>/dev/null | tr -d '\r')
+                    [[ -n $size && $size == "$prev" && $size != 0 ]] && break
+                    prev=$size; sleep 2
+                  done
+                  timeout 300 adb pull "/data/local/tmp/h$m.hprof" "$ev/h$m-$done_n.hprof" >/dev/null && adb shell rm -f "/data/local/tmp/h$m.hprof"
+                  echo "$(date -u +%H:%M:%S) heap dump at done=$done_n: $(stat -c %s "$ev/h$m-$done_n.hprof" 2>/dev/null)"
+                  next=$((next + 1))
+                fi
+              else
+                echo "$(date -u +%H:%M:%S) done=${done_n:-0} no app process"
+              fi
+              sleep 30
+            done
+          } >"$ev/memory.txt" 2>&1 &
+          watcher=$!
+          wait "$tests" || true
+          kill "$watcher" "$logcat" 2>/dev/null || true
+          kill "$emulator" "$server" 2>/dev/null || true
+          echo '::group::gradle'; cat "$ev/gradle.txt"; echo '::endgroup::'
+      - name: Memory over time
+        if: always()
+        run: cat "$RUNNER_TEMP/ev/memory.txt" || true
+      - name: GC, OOM and test-boundary lines from logcat
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/ev/logcat.txt"
+          echo "logcat lines: $(wc -l <"$f")"
+          grep -E 'OutOfMemory|Throwing OutOfMemoryError|FATAL EXCEPTION|ANR in|lowmemorykiller|am_low_memory' "$f" | head -80 || true
+          echo '--- ART GC lines of the app (every 20th)'
+          pid_lines=$(grep -E ' (art|ArtRuntime|zygote64)?.*GC freed' "$f" | grep -F 'lemma.browser' -v || true)
+          grep -E 'GC freed' "$f" | awk 'NR % 20 == 1' | cut -c1-260 | head -400 || true
+          echo '--- test boundaries'
+          grep -E 'TestRunner|B47-device|FixtureDeadline|timed out after' "$f" | cut -c1-220 | head -600 || true
+          echo '--- StrictMode / leaked closables / unclosed'
+          grep -E 'StrictMode|A resource was acquired|leaked|not closed|close\(\) was never|SQLiteConnectionPool|IntentReceiverLeaked|ServiceConnectionLeaked|WindowLeaked' "$f" | cut -c1-260 | sort | uniq -c | sort -rn | head -80 || true
+      - name: Heap dump reports
+        if: always()
+        run: |
+          shopt -s nullglob
+          for d in "$RUNNER_TEMP"/ev/h*.hprof; do
+            echo "::group::$(basename "$d")"
+            timeout 1200 python3 diag/spikes/memdiag/hprof_report.py "$d" --top 40 || echo "report failed: $?"
+            echo '::endgroup::'
+          done
