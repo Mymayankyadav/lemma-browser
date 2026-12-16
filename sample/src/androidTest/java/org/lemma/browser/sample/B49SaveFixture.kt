@@ -4,6 +4,7 @@ package org.lemma.browser.sample
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -37,7 +38,7 @@ class B49SaveFixture : GuardedBrowserFixtureTest() {
         val test = instrumentation
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             MediaPage(test).use { page ->
-                try {
+                PersonalReturn(test, activity, context).use {
                     test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/image") }
                     B49DeviceControls.visible(test, "Private, switch to Personal")
                     B49DeviceControls.longPress(test, "B49 fixture image")
@@ -54,9 +55,6 @@ class B49SaveFixture : GuardedBrowserFixtureTest() {
                         assertFalse("Private video leaked " + label,
                             PersonalTabsFixture.findControl(test, label, false, 1_000, null))
                     }
-                } finally {
-                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
-                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private save fixture")
                 }
             }
         }
@@ -97,7 +95,9 @@ class B49SaveFixture : GuardedBrowserFixtureTest() {
                             result
                         }
                     }
-                    try {
+                    PersonalReturn(test, activity, context) {
+                        published()?.let { assertEquals(1, resolver.delete(it, null, null)) }
+                    }.use { personal ->
                         assertNull(published())
                         // Create the real Private Gecko session before the one-shot debug fixture pin.
                         test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/image") }
@@ -142,19 +142,55 @@ class B49SaveFixture : GuardedBrowserFixtureTest() {
                         val saved = checkNotNull(uri) { "Private HTTPS image was not published in Downloads" }
                         assertTrue("Saved image has the actual fixture bytes",
                             resolver.openInputStream(saved)!!.use { it.readBytes() }.contentEquals(page.image))
-                        test.runOnMainSync { PrivateTabsActivity.stop(context) }
-                        PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close Private after saving")
+                        personal.stopAndAwait("close Private after saving")
                         assertEquals(saved, published())
                         assertFalse("Personal Downloads must not list a Private save",
                             downloads.records().any { it.name == filename })
                         val after = snapshot()
                         assertTrue("The durable Personal download index is unchanged",
                             if (before == null) after == null else after != null && before.contentEquals(after))
-                    } finally {
-                        test.runOnMainSync { PrivateTabsActivity.stop(context) }
-                        PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private save fixture")
-                        published()?.let { assertEquals(1, resolver.delete(it, null, null)) }
                     }
+                }
+            }
+        }
+    }
+
+    private inner class PersonalReturn(
+        private val test: Instrumentation,
+        private var host: MainActivity,
+        private val context: Context,
+        private val removeSavedFile: () -> Unit = {},
+    ) : AutoCloseable {
+        private var task = -1
+
+        init {
+            test.runOnMainSync { task = host.taskId }
+            check(task >= 0) { "The Personal host must own a live task" }
+        }
+
+        private val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+
+        // Android may reclaim the stopped Personal host while Private owns the foreground.
+        private fun hasPersonalFocus(): Boolean {
+            if (host.isDestroyed) {
+                val resumed = monitor.lastActivity as? MainActivity ?: return false
+                if (resumed.isDestroyed || resumed.isFinishing || resumed.taskId != task) return false
+                host = resumed
+                setActivity(resumed) // Destroy the live host before withFreshTabs resets its store.
+            }
+            return !host.isDestroyed && !host.isFinishing && host.taskId == task && host.hasWindowFocus()
+        }
+
+        fun stopAndAwait(stage: String) {
+            test.runOnMainSync { PrivateTabsActivity.stop(context) }
+            PersonalTabsFixture.awaitWindow(host, ::hasPersonalFocus, stage)
+        }
+
+        override fun close() {
+            // Keep the first failure and still remove the file and monitor if the return fails.
+            AutoCloseable { test.removeMonitor(monitor) }.use {
+                AutoCloseable { removeSavedFile() }.use {
+                    stopAndAwait("finish the Private save fixture")
                 }
             }
         }

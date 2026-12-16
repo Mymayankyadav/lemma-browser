@@ -3,6 +3,7 @@ package org.lemma.browser.sample
 
 import android.Manifest.permission.POST_NOTIFICATIONS
 import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Instrumentation
@@ -65,8 +66,19 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     }
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "return to Personal before killing Private")
                     assertTrue("The old Private process still exists", pid() == before)
+                    val killedAt = System.currentTimeMillis()
                     Process.killProcess(before)
-                    await("Old Private process exited") { pid() != before }
+                    await("Old Private process exited") {
+                        // Android 15 can drop the PID from runningAppProcesses while the old
+                        // process record can still cancel a pending same-name activity start.
+                        pid() != before && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                            manager.getHistoricalProcessExitReasons(context.packageName, before, 1).any { exit ->
+                                exit.pid == before && exit.realUid == Process.myUid() &&
+                                    exit.processName == context.packageName + ":lemma_private" &&
+                                    exit.timestamp >= killedAt && exit.reason == ApplicationExitInfo.REASON_SIGNALED &&
+                                    exit.status == Process.SIGNAL_KILL
+                            })
+                    }
                     open("/read")
                     visible(test, "B49 cookie=no storage=no")
                     assertTrue("A fresh process owns the new tab", checkNotNull(pid()) != before)
