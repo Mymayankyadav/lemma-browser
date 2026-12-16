@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import org.json.JSONObject
+import org.lemma.browser.core.retireWithDocument
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
@@ -269,6 +270,10 @@ internal class ReaderWindow(
                     port = candidate
                     sendStyle()
                     candidate.setDelegate(object : WebExtension.PortDelegate {
+                        override fun onDisconnect(candidate: WebExtension.Port) {
+                            if (port === candidate) port = null
+                        }
+
                         override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                             if (closed || candidate !== port || article != null) return
                             val data = message as? JSONObject ?: return
@@ -544,7 +549,7 @@ internal class ReaderWindow(
         narration?.close()
         narration = null
         article = null
-        port?.disconnect()
+        port?.retireWithDocument()
         port = null
         session.webExtensionController.setMessageDelegate(request.extension, null, ReaderSource.VIEW_PORT)
         viewer.releaseSession()

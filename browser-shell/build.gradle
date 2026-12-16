@@ -102,8 +102,16 @@ abstract class PrepareReaderAssets extends DefaultTask {
                 }
                 includeEmptyDirs = false
             }
-            from readerAssets
+            from(readerAssets) { exclude 'source-port.js' }
         }
+        // Keep the pinned Reader code and isolate its port lifetime. A cancelled navigation
+        // can retire the source before pagehide, while a normal one can already have queued it.
+        def source = outputDirectory.file('extensions/lemma-reader/readerview-content.js').get().asFile
+        def script = source.getText('UTF-8')
+        def connect = 'browser.runtime.connectNative("mozacReaderview")'
+        if (script.count(connect) != 1) throw new GradleException('Reader source port changed')
+        def wrapper = readerAssets.file('source-port.js').get().asFile.getText('UTF-8')
+        source.setText(script.replace(connect, "(\n${wrapper}\n)(${connect})"), 'UTF-8')
     }
 }
 

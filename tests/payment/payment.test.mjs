@@ -38,6 +38,31 @@ function fixtureNativePort() {
 }
 const adapter = '(' + fixtureNativePort.toString() + ')();';
 
+test('retiring a payment document closes from the peer once and refuses queued scans', { timeout: 16000 }, async t => {
+  const recordCloses = `
+    const connect = browser.runtime.connectNative;
+    globalThis.closes = 0;
+    browser.runtime.connectNative = name => {
+      const port = connect(name);
+      // Local disconnect does not notify the same endpoint's onDisconnect.
+      port.disconnect = () => { closes++; };
+      return port;
+    };
+  `;
+  const page = await fixtureBrowser(t, fixtures, [adapter, recordCloses, paymentScript]);
+  await page.load('/b24-redirect.html');
+  await page.evaluate("respond({ type: 'mode', mode: 'driving' })", true);
+  assert.equal((await scan(page, 1)).id, 1);
+  const result = await page.evaluate(`
+    respond({ type: 'close-port' });
+    respond({ type: 'close-port' });
+    respond({ type: 'mode', mode: 'owner' });
+    respond({ type: 'scan', id: 2 });
+    ({ closes, stale: events.some(event => event.id === 2) })
+  `, true);
+  assert.deepEqual(result, { closes: 1, stale: false });
+});
+
 async function scan(page, id = 1, reader = false) {
   return page.evaluate("respond({ type: 'scan', id:" + id + ",reader:" + reader +
     " }); events.find(event => event.id === " + id + ")", true);

@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
 import org.lemma.browser.core.PersonalRuntimeFixture
+import org.lemma.browser.core.retireWithDocument
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.ChoicePrompt
@@ -283,9 +284,11 @@ internal class B3OwnerProbe private constructor(
     }
 
     private fun closePort() {
-        port?.disconnect()
+        val previous = port
         port = null
         if (awaitingOwner) button.isEnabled = false
+        previous?.retireWithDocument()
+        previous?.postMessage(JSONObject().put("action", "close-port"))
     }
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
