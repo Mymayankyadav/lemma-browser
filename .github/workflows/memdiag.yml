@@ -41,10 +41,6 @@ jobs:
             sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
             pick: c8e62fc360ecde6c01c67eae26592620dbe00a1e 8847e81ae1e089436d3a693991bea8ca80aa992e
             marks: '230'
-          - label: B52-with-fix
-            sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
-            pick: c8e62fc360ecde6c01c67eae26592620dbe00a1e 8847e81ae1e089436d3a693991bea8ca80aa992e
-            marks: '230'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -124,10 +120,12 @@ jobs:
           adb logcat -v threadtime >"$ev/logcat.txt" 2>&1 &
           logcat=$!
           adb reverse tcp:8765 tcp:8765
-          adb shell input keyevent KEYCODE_WAKEUP
-          adb shell wm dismiss-keyguard
+          sleep 10
+          adb shell input keyevent KEYCODE_WAKEUP || true
+          adb shell wm dismiss-keyguard || true
           filter=()
-          [[ -n "${{ matrix.classes }}" ]] && filter=("-Pandroid.testInstrumentationRunnerArguments.class=${{ matrix.classes }}")
+          # One class only: skip browser-core's own device tests, which the class filter would empty.
+          [[ -n "${{ matrix.classes }}" ]] && filter=("-Pandroid.testInstrumentationRunnerArguments.class=${{ matrix.classes }}" -x :browser-core:connectedDebugAndroidTest)
           ( ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest "${filter[@]}" 2>&1 \
               | while IFS= read -r line; do printf '%s %s\n' "$(date -u +%H:%M:%S)" "$line"; done >"$ev/gradle.txt" ) &
           tests=$!
