@@ -162,4 +162,40 @@ final class B49SwitchRecoveryFixture {
             records.discardUnpublished(hiddenRow, identity);
         }
     }
+
+    static void verifyDeferredMetadataEventOrder(ManualTabView tray) throws Exception {
+        var tabsField = tray.getClass().getDeclaredField("tabs");
+        tabsField.setAccessible(true);
+        ManualTabs tabs = (ManualTabs) tabsField.get(tray);
+        String id = tabs.getSnapshot().getSelected();
+        var profilesField = tray.getClass().getDeclaredField("tabProfiles");
+        profilesField.setAccessible(true);
+        TabProfile profile = (TabProfile) ((java.util.Map<?, ?>) profilesField.get(tray)).get(id);
+        var enqueue = tray.getClass().getDeclaredMethod("rememberMetadata", String.class,
+                boolean.class, kotlin.jvm.functions.Function0.class);
+        enqueue.setAccessible(true);
+        var flush = tray.getClass().getDeclaredMethod("flushSwitchMetadata");
+        flush.setAccessible(true);
+        try (AutoCloseable cleanup = () -> {
+            if (tabs.getSwitchPending()) tabs.settleHeldSwitch(false);
+            flush.invoke(tray);
+        }) {
+            // A popup hold blocks the same tray mutations without removing the peer row.
+            assertTrue(tabs.holdForSwitch(null, new SwitchAdmission(UUID.randomUUID().toString(), 120_000L), profile));
+            enqueue.invoke(tray, id, true, (kotlin.jvm.functions.Function0<Unit>) () -> {
+                tabs.rememberTitle(id, "Old title"); return Unit.INSTANCE;
+            });
+            enqueue.invoke(tray, id, false, (kotlin.jvm.functions.Function0<Unit>) () -> {
+                tabs.remember(id, START + "new-document"); return Unit.INSTANCE;
+            });
+            enqueue.invoke(tray, id, true, (kotlin.jvm.functions.Function0<Unit>) () -> {
+                tabs.rememberTitle(id, "Latest peer title"); return Unit.INSTANCE;
+            });
+            tabs.settleHeldSwitch(false);
+            flush.invoke(tray);
+            var row = tabs.getSnapshot().getTabs().stream().filter(tab -> tab.getId().equals(id)).findFirst().get();
+            assertEquals(START + "new-document", row.getAddress());
+            assertEquals("Latest peer title", row.getTitle());
+        }
+    }
 }

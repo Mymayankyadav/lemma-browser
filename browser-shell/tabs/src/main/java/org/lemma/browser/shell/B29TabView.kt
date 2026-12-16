@@ -4201,7 +4201,12 @@ class ManualTabView private constructor(
 
     private fun rememberMetadata(id: String, title: Boolean, action: () -> Unit) {
         // Coalesce metadata for existing peers while the reservation holds the tray's disk revision.
-        if (tabs.switchPending) switchMetadata[id to title] = action else rememberMetadata(action)
+        if (tabs.switchPending) {
+            // Keep the final event's position as well as its value. A navigation clears
+            // the old title, so a later title must still run after that navigation.
+            switchMetadata.remove(id to title)
+            switchMetadata[id to title] = action
+        } else rememberMetadata(action)
     }
 
     private fun rememberMetadata(action: () -> Unit) {

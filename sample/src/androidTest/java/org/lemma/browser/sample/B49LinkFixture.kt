@@ -44,6 +44,12 @@ class B49LinkFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    fun testPendingSwitchMetadataKeepsLatestPeerTitle() {
+        PersonalTabsFixture.withFreshB49Tabs(instrumentation, this::getActivity) { activity, _, _ ->
+            instrumentation.runOnMainSync { B49SwitchRecoveryFixture.verifyDeferredMetadataEventOrder(activity.tray) }
+        }
+    }
+
     fun testLinkOverridesUseTheBadgedDestination() {
         val test = instrumentation
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
