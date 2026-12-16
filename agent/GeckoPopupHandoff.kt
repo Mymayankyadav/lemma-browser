@@ -38,11 +38,28 @@ internal class GeckoPopupHandoff {
 
     fun close(session: GeckoSession) {
         if (session in pending) retired.add(session)
-        else if (session.isOpen) session.close()
+        else release(session)
     }
 
     private fun finish(session: GeckoSession) {
         pending.remove(session)
-        if (retired.remove(session) && session.isOpen) session.close()
+        if (retired.remove(session)) release(session)
+    }
+
+    /**
+     * Gecko keeps a session it has opened reachable from native code after close(). Drop the Drive tab's callbacks,
+     * and the payment guard's wrapper around them, so a closed tab cannot keep its browser or activity alive.
+     */
+    private fun release(session: GeckoSession) {
+        if (session.isOpen) session.close()
+        session.contentDelegate = null
+        session.progressDelegate = null
+        session.navigationDelegate = null
+        session.scrollDelegate = null
+        session.historyDelegate = null
+        session.promptDelegate = null
+        session.permissionDelegate = null
+        session.mediaSessionDelegate = null
+        session.selectionActionDelegate = null
     }
 }
