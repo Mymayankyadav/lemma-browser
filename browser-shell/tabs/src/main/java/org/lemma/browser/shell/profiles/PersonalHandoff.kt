@@ -15,8 +15,10 @@ import android.os.Parcel
 import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
+import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.webAddress
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** An explicit native owner hand-off; never an implicit external VIEW or an agent action. */
 object PersonalHandoff {
@@ -24,7 +26,6 @@ object PersonalHandoff {
     private const val EXTRA = "org.lemma.browser.personalHandoff"
     private const val DESCRIPTOR = "org.lemma.browser.shell.PersonalHandoff"
     private const val READ = IBinder.FIRST_CALL_TRANSACTION
-    private const val REPORT = READ + 1
     private const val TIMEOUT_MS = 10_000L
     private val hosts = WeakHashMap<Activity, ComponentName>()
 
@@ -49,7 +50,7 @@ object PersonalHandoff {
     }
 
     internal fun open(activity: Activity, component: ComponentName?, url: String,
-        onOpened: ((Boolean) -> Unit)? = null, origin: TabTransferOrigin? = null): Boolean {
+        onOpened: HoldSource? = null, origin: TabTransferOrigin? = null): Boolean {
         if (component == null || !isHost(activity, component) || activity.isFinishing || activity.isDestroyed) return false
         val target = canonical(url) ?: return false
         val capability = UrlCapability(target, onOpened).also { it.origin = origin }
@@ -68,9 +69,14 @@ object PersonalHandoff {
     }
 
     /** Call only from the registered, non-exported host activity. The returned URL is one-use. */
-    fun receive(intent: Intent): String? = receiveRequest(intent)?.url
+    fun receive(intent: Intent): String? = receiveRequest(intent)?.let { request ->
+        if (request.origin?.switching == true) {
+            request.complete(false)
+            null
+        } else request.url
+    }
 
-    /** Receiving hosts acknowledge only after their fresh tab has actually been selected. */
+    /** Hosts call openIn on the receiving UI thread, including after a mailbox delay. */
     fun receiveRequest(intent: Intent): ReceivedPersonalOpen? {
         if (intent.action != ACTION || intent.data != null || intent.clipData != null) return null
         val extras = intent.extras ?: return null
@@ -84,28 +90,13 @@ object PersonalHandoff {
             reply.readException()
             val url = reply.readString()?.let(::canonical) ?: return null
             val origin = reply.readTabOrigin()
-            ReceivedPersonalOpen(url, origin) { opened -> report(endpoint, opened) }
+            val deadline = reply.readLong()
+            if (reply.dataAvail() != 0 || SystemClock.elapsedRealtime() >= deadline) return null
+            ReceivedPersonalOpen(url, origin, deadline, endpoint)
         } catch (_: RemoteException) {
             null
         } catch (_: RuntimeException) {
             null
-        } finally {
-            request.recycle()
-            reply.recycle()
-        }
-    }
-
-    private fun report(endpoint: IBinder, opened: Boolean) {
-        val request = Parcel.obtain()
-        val reply = Parcel.obtain()
-        try {
-            request.writeInterfaceToken(DESCRIPTOR)
-            request.writeInt(if (opened) 1 else 0)
-            if (endpoint.transact(REPORT, request, reply, 0)) reply.readException()
-        } catch (_: RemoteException) {
-            // The sender has exited; no source tab remains to retire.
-        } catch (_: RuntimeException) {
-            // The sender will time out without retiring its tab.
         } finally {
             request.recycle()
             reply.recycle()
@@ -113,13 +104,25 @@ object PersonalHandoff {
     }
 
     class ReceivedPersonalOpen internal constructor(
-        val url: String, val origin: TabTransferOrigin?, private val report: (Boolean) -> Unit,
+        val url: String, val origin: TabTransferOrigin?, val expiresAtElapsed: Long, private val endpoint: IBinder,
     ) {
-        private var completed = false
+        private val completed = AtomicBoolean()
+
+        /** True means a link opened or a blank was reserved. Only a positive source receipt publishes its ref. */
+        fun openIn(tray: ManualTabView): Boolean {
+            if (Looper.myLooper() != Looper.getMainLooper() || !completed.compareAndSet(false, true)) return false
+            if (origin?.switching != true) {
+                return SystemClock.elapsedRealtime() < expiresAtElapsed && tray.openPersonalAddress(url, origin)
+            }
+            return switchDestination(endpoint, DESCRIPTOR, expiresAtElapsed).admit { deadline ->
+                if (url == "about:blank" && tray.canReceivePersonalTab()) tray.stageProfileSwitch(origin, deadline) else null
+            }
+        }
+
+        /** A trailing host callback after openIn is a no-op. Neither value of [opened] can commit a switch. */
         fun complete(opened: Boolean) {
-            if (completed) return
-            completed = true
-            report(opened)
+            if (!completed.compareAndSet(false, true)) return
+            if (origin?.switching == true) switchDestination(endpoint, DESCRIPTOR, expiresAtElapsed).admit { null }
         }
     }
 
@@ -129,45 +132,42 @@ object PersonalHandoff {
         else -> webAddress(url)?.toASCIIString()?.takeIf { it.length <= 8192 }
     }
 
-    private class UrlCapability(url: String, onOpened: ((Boolean) -> Unit)?) : Binder() {
+    private class UrlCapability(url: String, onOpened: HoldSource?) : Binder() {
         private val main = Handler(Looper.getMainLooper())
         private val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
         private val value = OneUsePersonalUrl(url, deadline)
         private val timeout = Runnable { clear() }
-        private var callback = onOpened
+        private val source = onOpened?.let { SwitchSource(deadline, it) }
         private var claimed = false
         internal var origin: TabTransferOrigin? = null
 
         init { main.postDelayed(timeout, TIMEOUT_MS) }
 
-        @Synchronized fun clear() = finish(false)
-
-        private fun finish(opened: Boolean) {
+        @Synchronized fun clear() {
             value.clear()
+            claimed = false
             main.removeCallbacks(timeout)
-            val listener = callback
-            callback = null
-            if (listener != null) main.post { listener(opened) }
+            source?.let { main.post { it.decide(false, SystemClock.elapsedRealtime()) } }
         }
 
         @Synchronized override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code != READ && code != REPORT) return super.onTransact(code, data, reply, flags)
+            if (code != READ && code != REPORT_SWITCH) return super.onTransact(code, data, reply, flags)
             if (reply == null || Binder.getCallingUid() != Process.myUid()) return false
             data.enforceInterface(DESCRIPTOR)
-            if (SystemClock.elapsedRealtime() >= deadline) finish(false)
+            if (SystemClock.elapsedRealtime() >= deadline) clear()
             if (code == READ) {
                 if (data.dataAvail() != 0) return false
                 val url = value.take(SystemClock.elapsedRealtime())
                 if (url != null) claimed = true
-                if (callback == null) finish(false)
+                if (source == null) clear()
                 reply.writeNoException()
                 reply.writeString(url)
                 reply.writeTabOrigin(if (url != null) origin else null)
+                reply.writeLong(deadline)
             } else {
-                val opened = data.readInt()
-                if (data.dataAvail() != 0 || opened !in 0..1 || !claimed) return false
-                finish(opened == 1)
-                reply.writeNoException()
+                if (!claimed || origin?.switching != true || source == null || !source.receiveReport(data, reply, main)) return false
+                claimed = false
+                main.removeCallbacks(timeout)
             }
             return true
         }

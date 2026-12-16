@@ -32,22 +32,20 @@ class PersonalHandoffActivity : Activity() {
 internal object PendingPersonalOpen {
     private val main = Handler(Looper.getMainLooper())
     private var pending: PersonalHandoff.ReceivedPersonalOpen? = null
-    private var deadline = 0L
     private val expiry = Runnable { clear() }
 
     fun offer(request: PersonalHandoff.ReceivedPersonalOpen) {
         clear()
         pending = request
-        deadline = SystemClock.elapsedRealtime() + 10_000L
-        main.postDelayed(expiry, 10_000L)
+        main.postDelayed(expiry, (request.expiresAtElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
     }
 
     fun take(): PersonalHandoff.ReceivedPersonalOpen? {
-        if (SystemClock.elapsedRealtime() >= deadline) {
+        val request = pending ?: return null
+        if (SystemClock.elapsedRealtime() >= request.expiresAtElapsed) {
             clear()
             return null
         }
-        val request = pending
         pending = null
         main.removeCallbacks(expiry)
         return request

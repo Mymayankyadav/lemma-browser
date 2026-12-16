@@ -13,6 +13,7 @@ internal class PersonalTabStore(
     private val file: File,
     private val startPage: String,
     private val persistence: Persistence? = null,
+    private val restoreSwitchProfile: (PersonalSwitchRecovery) -> Unit = {},
 ) : AutoCloseable {
     interface Persistence : AutoCloseable {
         fun load(): TabSnapshot?
@@ -27,27 +28,49 @@ internal class PersonalTabStore(
 
     @Throws(IOException::class)
     fun load(): TabSnapshot? = synchronized(disk) {
-        if (persistence == null) loadLegacy() else persistence.load()
+        val snapshot = if (persistence == null) loadLegacy() else persistence.load()
+        val recovery = snapshot?.switchRecovery ?: return@synchronized snapshot
+        // Restore identity first. If either write is interrupted the recovery row remains;
+        // reapplying the same Personal identity is safe and never publishes Private state.
+        try {
+            restoreSwitchProfile(recovery)
+        } catch (failure: RuntimeException) {
+            throw IOException("Could not restore the Personal tab identity", failure)
+        }
+        val restored = recoverPersonalSwitch(snapshot)
+        save(snapshot, restored)
+        restored
     }
 
     private fun loadLegacy(): TabSnapshot? {
         if (!file.isFile || file.length() !in 1..MAX_BYTES) return null
         val content = file.readText()
-        if (!content.endsWith('\n')) return null
+        val hasRecovery = content.lineSequence().any { it.startsWith(PERSONAL_SWITCH_LEGACY_PREFIX) }
+        fun invalid(): TabSnapshot? {
+            if (hasRecovery) throw IOException("Invalid Personal snapshot with pending recovery")
+            return null
+        }
+        if (!content.endsWith('\n')) return invalid()
         val lines = content.dropLast(1).split('\n')
+        val pending = lines.withIndex().filter { it.value.startsWith(PERSONAL_SWITCH_LEGACY_PREFIX) }
+        if (pending.isNotEmpty() && (pending.size != 1 || pending.single().index != lines.lastIndex)) return invalid()
+        val recovery = pending.singleOrNull()?.value?.removePrefix(PERSONAL_SWITCH_LEGACY_PREFIX)
+            ?.let(::readPersonalSwitchRecovery)
         val header = lines.first().split('\t')
-        if (header.size != 4 || header[0] != VERSION) return null
-        val revision = header[1].toLongOrNull()?.takeIf { it in 1 until Long.MAX_VALUE } ?: return null
-        val rows = header[3].toIntOrNull()?.takeIf { it in 1..MAX_TABS } ?: return null
-        if (lines.size != rows + 1) return null
-        val tabs = lines.drop(1).asSequence().mapNotNull { row ->
+        if (header.size != 4 || header[0] != VERSION) return invalid()
+        val revision = header[1].toLongOrNull()?.takeIf { it in 1 until Long.MAX_VALUE } ?: return invalid()
+        val rows = header[3].toIntOrNull()?.takeIf { it in 1..MAX_TABS } ?: return invalid()
+        if (lines.size != rows + 1 + (if (recovery == null) 0 else 1)) return invalid()
+        val tabs = lines.drop(1).take(rows).asSequence().mapNotNull { row ->
             val fields = row.split('\t')
             if (fields.size != 2 || !TAB_ID.matches(fields[0])) null
             else ManualTab(fields[0], addressFor(fields[1]))
         }.distinctBy(ManualTab::id).take(MAX_TABS).toList()
-        if (tabs.isEmpty()) return null
+        if (tabs.isEmpty()) return invalid()
         val selected = tabs.firstOrNull { it.id == header[2] }?.id ?: tabs.first().id
-        return TabSnapshot(revision, tabs, selected)
+        return TabSnapshot(revision, tabs, selected, switchRecovery = recovery?.let {
+            it.copy(tab = safeTab(it.tab))
+        })
     }
 
     @Throws(IOException::class)
@@ -59,7 +82,8 @@ internal class PersonalTabStore(
         } else {
             val before = safeSnapshot(previous)
             persistence.save(before, after)
-            if (previous.revision == 0L || before.selected != after.selected || legacyTabs(before) != legacyTabs(after)) {
+            if (previous.revision == 0L || before.selected != after.selected || legacyTabs(before) != legacyTabs(after) ||
+                before.switchRecovery != after.switchRecovery) {
                 // Room is already committed. A failed compatibility write must not roll back the live state.
                 try {
                     writeLegacy(after)
@@ -73,6 +97,7 @@ internal class PersonalTabStore(
     private fun safeSnapshot(snapshot: TabSnapshot) = snapshot.copy(
         tabs = snapshot.tabs.map(::safeTab),
         recentlyClosed = snapshot.recentlyClosed.map { it.copy(tabs = it.tabs.map(::safeTab)) },
+        switchRecovery = snapshot.switchRecovery?.let { it.copy(tab = safeTab(it.tab)) },
     )
 
     private fun safeTab(tab: ManualTab): ManualTab {
@@ -89,6 +114,9 @@ internal class PersonalTabStore(
                 .append('\t').append(next.tabs.size).append('\n')
             next.tabs.forEach { tab ->
                 append(tab.id).append('\t').append(tab.address.orEmpty()).append('\n')
+            }
+            next.switchRecovery?.let { recovery ->
+                append(PERSONAL_SWITCH_LEGACY_PREFIX).append(writePersonalSwitchRecovery(recovery)).append('\n')
             }
         }
         val buffer = content.toByteArray(Charsets.UTF_8)

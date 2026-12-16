@@ -29,6 +29,21 @@ import org.lemma.browser.shell.profiles.TabProfileKind
 /** Real cross-process menu overrides and the production one-use Binder protocol. */
 @Suppress("DEPRECATION")
 class B49LinkFixture : GuardedBrowserFixtureTest() {
+    fun testPersonalRoomRecoversRemovalBeforeVote() {
+        B49SwitchRecoveryFixture.verify(instrumentation.targetContext, false, false)
+    }
+
+    fun testPersonalRoomRecoversQueuedReceiptAndClearsOnlyAfterCleanup() {
+        B49SwitchRecoveryFixture.verify(instrumentation.targetContext, true, false)
+        B49SwitchRecoveryFixture.verify(instrumentation.targetContext, true, true)
+    }
+
+    fun testFailedRestoreDoesNotPruneOriginalPersonalIdentities() {
+        PersonalTabsFixture.withFreshB49Tabs(instrumentation, this::getActivity) { activity, _, _ ->
+            instrumentation.runOnMainSync { B49SwitchRecoveryFixture.verifyFailedRestoreKeepsIdentities(activity.tray) }
+        }
+    }
+
     fun testLinkOverridesUseTheBadgedDestination() {
         val test = instrumentation
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
@@ -146,6 +161,72 @@ class B49LinkFixture : GuardedBrowserFixtureTest() {
         val expired = intent()
         SystemClock.sleep(10_001)
         assertNull(PersonalHandoff.receive(expired))
+    }
+
+    fun testPersonalSwitchNeedsSourceVoteAndSinglePublicationReceipt() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, _, _ ->
+            val tray = activity.tray
+            val type = Class.forName("org.lemma.browser.shell.profiles.PersonalHandoff\$UrlCapability")
+            val constructor = type.getDeclaredConstructor(String::class.java, Function1::class.java)
+                .apply { isAccessible = true }
+            val origin = TabTransferOrigin.switch(TabProfile("tab-6214", TabProfileKind.PRIVATE, 3,
+                "tab-8", 1, "private-disposable"))
+            val field = tray.javaClass.getDeclaredField("tabProfiles").apply { isAccessible = true }
+            fun live() = (field.get(tray) as Map<*, *>).values.map { it as TabProfile }.toSet()
+            var decision: Boolean? = null
+            var receipts = 0
+            var published: Boolean? = null
+            fun claim(accept: Boolean): PersonalHandoff.ReceivedPersonalOpen {
+                val hold: (Any?) -> ((Boolean) -> Unit)? = { admission ->
+                    decision = admission != null
+                    if (admission == null || !accept) null else { result -> receipts++; published = result }
+                }
+                val endpoint = constructor.newInstance("about:blank", hold) as IBinder
+                type.getDeclaredField("origin").apply { isAccessible = true }.set(endpoint, origin)
+                val intent = Intent(PersonalHandoff.ACTION).putExtras(Bundle().apply {
+                    putBinder("org.lemma.browser.personalHandoff", endpoint)
+                })
+                val request = checkNotNull(PersonalHandoff.receiveRequest(intent))
+                assertNull(PersonalHandoff.receiveRequest(intent))
+                return request
+            }
+            lateinit var before: Set<TabProfile>
+            test.runOnMainSync {
+                before = live()
+                assertTrue(before.isNotEmpty())
+                val legacy = claim(true)
+                assertTrue(!tray.openPersonalAddress(legacy.url, legacy.origin))
+                legacy.complete(true)
+                assertTrue(!legacy.openIn(tray))
+            }
+            PersonalTabsFixture.awaitWindow(activity, { decision == false }, "reject Boolean-only switch admission")
+            test.runOnMainSync {
+                assertEquals(before, live())
+                decision = null
+                val denied = claim(false)
+                assertTrue(denied.openIn(tray))
+                denied.complete(true)
+                assertEquals("Reservation must not publish the switched tab", before, live())
+            }
+            PersonalTabsFixture.awaitWindow(activity, { decision == true }, "deliver source refusal")
+            test.waitForIdleSync()
+            test.runOnMainSync {
+                assertEquals(before, live())
+                assertEquals(0, receipts)
+                val valid = claim(true)
+                assertTrue(valid.openIn(tray))
+                assertTrue(!valid.openIn(tray))
+                valid.complete(true)
+                valid.complete(false)
+                assertEquals(before, live())
+            }
+            PersonalTabsFixture.awaitWindow(activity, { published == true }, "confirm publication to the original source")
+            test.runOnMainSync {
+                assertEquals(1, receipts)
+                assertEquals(before + TabProfile("tab-6214", TabProfileKind.PERSONAL, 4, "tab-8", 1, "personal"), live())
+            }
+        }
     }
 }
 
