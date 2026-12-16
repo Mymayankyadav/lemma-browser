@@ -292,7 +292,14 @@ function connectFrame() {
       else if (op === 'approved-file') {
         if (options?.documentId !== documentId ||
             options.operation === 'probe' && options.options?.frame !== location.origin) throw new Error('stale-document');
-        data = await lemmaPageInput.approvedFile(options.operation, options.options);
+        // Ask from the actual child after delivery, never on the top's earlier count.
+        const consume = async ticket => {
+          const current = await browser.runtime.sendMessage({
+            type: 'lemma-frame-file-consume', request, documentId, ticket,
+          });
+          return current === true && live && link === port && lemmaFrameDocument === documentId;
+        };
+        data = await lemmaPageInput.approvedFile(options.operation, options.options, consume);
       }
       else if (op === 'read') data = await lemmaPageMap.read({ scope: 'viewport', screenshotMarks: true });
       else if (op === 'describe') data = lemmaPageInput.handle('input-frame-describe', options);
@@ -544,7 +551,8 @@ function connectLemmaPage() {
       else if (operation.startsWith('approved-file-')) {
         const op = operation.slice('approved-file-'.length);
         if (!['probe', 'chunk', 'commit', 'verify', 'retire'].includes(op)) throw new Error('file-operation');
-        const remote = op === 'probe' ? options?.frame !== 'top' : frameInput?.hasFile?.(options?.ticket);
+        const remote = op === 'probe' ? options?.frame !== 'top' && options?.frame !== location.origin
+          : frameInput?.hasFile?.(options?.ticket);
         data = remote ? await frameInput?.approvedFile(op, options) : await lemmaPageInput.approvedFile(op, options);
       }
       else if (operation === 'read-review') data = await lemmaPageMap.review();

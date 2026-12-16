@@ -37,10 +37,16 @@ function installFrameHub(api) {
         frame.pending.delete(request);
         resolve(null);
       }, deadline);
-      frame.pending.set(request, reply => {
+      const done = reply => {
         clearTimeout(timer);
         resolve(reply);
-      });
+      };
+      // A commit in transit is not an assignment permit. Only its destination may
+      // consume this check, once, while the original request is still pending.
+      if (op === 'approved-file' && options.operation === 'commit') {
+        done.file = { ticket: options.options?.ticket, documentId: options.documentId };
+      }
+      frame.pending.set(request, done);
       try { frame.port.postMessage({ request, op, options }); } catch {
         clearTimeout(timer);
         frame.pending.delete(request);
@@ -108,8 +114,24 @@ function installFrameHub(api) {
   }
   if (api.tabs?.onRemoved) api.tabs.onRemoved.addListener(tab => { tabs.delete(tab); traffic.delete(tab); });
 
+  function soleFileRoute(tab, frame, origin) {
+    return frame && origin?.startsWith('https://') && frame.origin === origin &&
+      ![...frames(tab).values()].some(other => other !== frame && other.origin === origin);
+  }
+
   api.runtime.onMessage.addListener((message, sender) => {
     const tab = sender.tab?.id;
+    if (message?.type === 'lemma-frame-file-consume') {
+      if (sender.id !== api.runtime.id || !Number.isInteger(tab) || tab < 0 ||
+          !Number.isInteger(sender.frameId) || sender.frameId <= 0) return undefined;
+      const frame = tabs.get(tab)?.get(sender.frameId);
+      const pending = frame?.pending.get(message.request);
+      const proof = pending?.file;
+      if (!proof || !proof.ticket || proof.ticket !== message.ticket ||
+          proof.documentId !== message.documentId) return Promise.resolve(false);
+      delete pending.file;
+      return Promise.resolve(Boolean(soleFileRoute(tab, frame, webOrigin(sender.url))));
+    }
     // Everything below is for the top document of a tab, from this extension's own content script.
     if (!message || sender.id !== api.runtime.id || sender.frameId !== 0 || !Number.isInteger(tab) || tab < 0) return undefined;
     if (message.type === 'lemma-frame-read') {
@@ -132,18 +154,25 @@ function installFrameHub(api) {
       return ask(frame, 'publication', { documentId, snapshot, release }).then(reply =>
         reply?.ok === true && reply.documentId === documentId && reply.data === true && frames(tab).get(frameId) === frame);
     }
+    if (message.type === 'lemma-frame-file-local') {
+      // The top script can inspect a same-origin document synchronously. Still
+      // require the browser to authenticate its embedding and the unique route.
+      const frame = tabs.get(tab)?.get(message.frameId);
+      const origin = webOrigin(sender.url);
+      return Promise.resolve(Boolean(origin && origin === message.origin && soleFileRoute(tab, frame, origin)));
+    }
     if (message.type === 'lemma-frame-file') {
       const { frameId, documentId, origin, operation, options } = message;
       const frame = Number.isInteger(frameId) && frameId > 0 ? frames(tab).get(frameId) : null;
       // A proposal names a child origin, not a caller-chosen frame id. Include siblings with no file fields.
       // Retiring the exact old ticket must remain possible if another frame appeared during the operation.
-      const unique = () => operation === 'retire' || ![...frames(tab).values()].some(other =>
-        other !== frame && other.origin === origin);
+      const unique = () => operation === 'retire' || soleFileRoute(tab, frame, origin);
       if (!frame || frame.origin !== origin || !origin?.startsWith('https://') || !unique() ||
           typeof documentId !== 'string' || !documentId ||
           !['probe', 'chunk', 'commit', 'verify', 'retire'].includes(operation)) return Promise.resolve({ ok: false });
       return ask(frame, 'approved-file', { operation, documentId, options }, INPUT_DEADLINE_MS).then(reply =>
-        reply?.ok === true && reply.documentId === documentId && frames(tab).get(frameId) === frame && unique()
+        reply?.ok === true && reply.documentId === documentId && frames(tab).get(frameId) === frame &&
+          (unique() || operation === 'commit' && reply.data?.assigned === false)
           ? { ok: true, data: reply.data, origin, documentId } : { ok: false });
     }
     if (message.type === 'lemma-frame-input') {

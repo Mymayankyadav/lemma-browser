@@ -196,3 +196,167 @@ test('read-only reconciliation requires the original unexpired ticket and exact 
   })()`);
   assert.equal((await probe(original)).proof, null);
 });
+
+const frameHub = await readFile(new URL('frame-hub.js', base), 'utf8');
+const bridge = await readFile(new URL('bridge.js', base), 'utf8');
+const remoteOrigin = 'https://files.admissions.example';
+
+async function appendFrame(browser, site, markup = html) {
+  await browser.command('Fetch.enable', { patterns: [{ urlPattern: site + '/*' }] });
+  const request = browser.event('Fetch.requestPaused');
+  const ready = browser.evaluate(`new Promise(resolve => {
+    const owner = document.createElement('iframe');
+    owner.width = 720;
+    owner.height = 180;
+    owner.onload = () => resolve(true);
+    owner.src = '${site}/child';
+    document.body.append(owner);
+  })`);
+  const { requestId } = await request;
+  await browser.command('Fetch.fulfillRequest', { requestId, responseCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+    body: Buffer.from(markup).toString('base64') });
+  await ready;
+}
+
+// Only the WebExtension transport is simulated. Use the real hub, maps, DOM and FileList setter.
+const ports = frameHub + `
+let connect, send, held;
+const topSender = { id: 'fixture', tab: { id: 1 }, frameId: 0, url: '${origin}/apply' };
+installFrameHub({ runtime: { id: topSender.id, onConnect: { addListener: fn => connect = fn },
+  onMessage: { addListener: fn => send = fn } } });
+function childPort(frameId) {
+  let deliver, answer;
+  const sender = { ...topSender, frameId, url: location.origin + '/child' };
+  connect({ name: 'lemma-frame', sender,
+    onDisconnect: { addListener() {} }, onMessage: { addListener: fn => answer = fn },
+    postMessage(message) {
+      if (message.op === 'approved-file' && message.options.operation === 'commit') {
+        held = () => deliver(message);
+      } else deliver(message);
+    },
+  });
+  return { onDisconnect: { addListener() {} }, onMessage: { addListener: fn => deliver = fn },
+    postMessage: message => answer(message) };
+}
+`;
+
+async function localChild(t) {
+  const f = await fixture(t);
+  await appendFrame(f.browser, origin);
+  await f.browser.evaluate(ports + `
+    const owner = document.querySelector('iframe');
+    const child = owner.contentDocument.querySelector('#record');
+    const received = [];
+    for (const type of ['input', 'change']) child.addEventListener(type, e => received.push(e.type));
+    let id = 7;
+    globalThis.browser = { runtime: { getFrameId: frame => frame === owner ? id : -1,
+      sendMessage: message => send(message, topSender) } };
+    childPort(id);
+  `, true);
+  return f;
+}
+
+test('the canonical HTTPS child origin binds only the authenticated local child, never top', async t => {
+  const { browser, probe, read } = await localChild(t);
+  const map = await read();
+  const files = map.elements.filter(row => row.type === 'file');
+  assert.equal(files.filter(row => !row.frame).length, 2);
+  assert.equal(files.filter(row => row.frame === origin).length, 2);
+  const topRefs = files.filter(row => !row.frame).map(row => row.ref);
+  const childRefs = files.filter(row => row.frame === origin).map(row => row.ref);
+  assert.equal((await probe({ frame: origin, refs: topRefs })).proof, null);
+  assert.equal((await probe({ frame: origin + '/' })).proof, null);
+  const { plan, op, proof, chunk } = await probe({ frame: origin, refs: childRefs });
+  assert.equal(proof.frame, origin);
+  assert.equal(proof.action, origin + '/receive');
+  assert.equal((await chunk()).accepted, true);
+  assert.equal((await op('commit')).assigned, true);
+  assert.deepEqual(await browser.evaluate('[child.files.length,received]', true), [1, ['input', 'change']]);
+  assert.deepEqual(await browser.evaluate('[field.files.length,events]'), [0, []]);
+  const fresh = await read();
+  const evidence = await op('verify', { snapshot: fresh.id });
+  assert.equal(evidence.name, plan.name);
+  assert.equal(evidence.acknowledgement, 'Transcript attached');
+  await op('retire');
+  await browser.evaluate('owner.remove()', true);
+  assert.equal((await probe({ frame: origin })).proof, null);
+});
+
+test('a changed local route, control, visibility or attachment refuses before assignment', async t => {
+  const { browser, probe } = await localChild(t);
+  for (const change of ['id = 8', "child.form.action = '/different'", 'owner.hidden = true',
+    'owner.remove()']) {
+    const { op, proof, chunk } = await probe({ frame: origin });
+    assert.ok(proof, change);
+    assert.equal((await chunk()).accepted, true);
+    await browser.evaluate(change, true);
+    assert.equal((await op('commit')).assigned, false, change);
+    assert.deepEqual(await browser.evaluate('[child.files.length,received]', true), [0, []]);
+    assert.deepEqual(await browser.evaluate('[field.files.length,events]'), [0, []]);
+    await op('retire');
+    await browser.evaluate(`id = 7; owner.hidden = false; child.form.action = '/receive?course=1'`, true);
+  }
+});
+
+for (const connected of [true, false]) test('an empty same-origin sibling blocks local assignment ' +
+    (connected ? 'at the hub' : 'even before connecting'), async t => {
+  const { browser, probe } = await localChild(t);
+  const { op, proof, chunk } = await probe({ frame: origin });
+  assert.ok(proof);
+  assert.equal((await chunk()).accepted, true);
+  if (connected) await browser.evaluate('childPort(8); true', true);
+  else await appendFrame(browser, origin, '<!doctype html><p>No controls here</p>');
+  assert.equal((await op('commit')).assigned, false);
+  assert.deepEqual(await browser.evaluate('[child.files.length,received]', true), [0, []]);
+  assert.deepEqual(await browser.evaluate('[field.files.length,events]'), [0, []]);
+  await op('retire');
+});
+
+for (const duplicate of [false, true]) test('held child commit ' + (duplicate
+  ? 'refuses a second authenticated route without a file field' : 'assigns once with one live route'), async t => {
+  const { browser } = await fixture(t);
+  await appendFrame(browser, remoteOrigin);
+  const { frameTree } = await browser.command('Page.getFrameTree');
+  const { executionContextId } = await browser.command('Page.createIsolatedWorld', {
+    frameId: frameTree.childFrames[0].frame.id, worldName: 'lemma-fixture',
+  });
+  async function child(expression) {
+    const { result, exceptionDetails } = await browser.command('Runtime.evaluate', {
+      expression, contextId: executionContextId, awaitPromise: true, returnByValue: true,
+    });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  }
+  await child(ports + `
+    const sender = { ...topSender, frameId: 7, url: location.href };
+    let assignments = 0;
+    const control = HTMLInputElement.prototype;
+    const files = Object.getOwnPropertyDescriptor(control, 'files');
+    Object.defineProperty(control, 'files', { ...files, set(value) { assignments++; files.set.call(this, value); } });
+    const received = [];
+    for (const type of ['input', 'change']) document.addEventListener(type, e => received.push(e.type));
+    const lemmaPageSettle = { start() {}, stop() {} };
+    globalThis.browser = { runtime: { id: sender.id, connect: () => childPort(7),
+      onMessage: { addListener() {} }, sendMessage: message => send(message, sender) } };
+    ${bridge}
+  `);
+  const { frames: [{ reply, documentId }] } = await child("send({type:'lemma-frame-read',frames:[7]},topSender)");
+  const plan = { origin, frame: remoteOrigin, field: 'transcript', recipient: 'admissions', ticket: randomUUID(),
+    name: 'document.pdf', mimeType: 'application/pdf', size: payload.length, sha256: digest(payload),
+    snapshot: reply.id, refs: reply.elements.filter(row => row.type === 'file').map(row => row.ref),
+    expires: Date.now() + 60_000 };
+  const call = (operation, options) => `send(${JSON.stringify({ type: 'lemma-frame-file', documentId, frameId: 7,
+    origin: remoteOrigin, operation, options: { ticket: plan.ticket, ...options } })}, topSender)`;
+  assert.equal((await child(call('probe', plan))).data.frame, remoteOrigin);
+  assert.equal((await child(call('chunk', { offset: 0, bytes: payload.toString('base64') }))).data.accepted, true);
+  assert.equal(await child(`const pending = ${call('commit')}; typeof held`), 'function');
+  assert.deepEqual(await child("[assignments, document.querySelector('#record').files.length, received]"), [0, 0, []]);
+  if (duplicate) await child('childPort(8); true');
+  const outcome = await child('held(); pending');
+  assert.equal(outcome.data.assigned, !duplicate);
+  assert.deepEqual(await child("[assignments, document.querySelector('#record').files.length, received]"),
+    duplicate ? [0, 0, []] : [1, 1, ['input', 'change']]);
+  assert.deepEqual(await browser.evaluate('[field.files.length,events]'), [0, []]);
+  assert.equal((await child(call('retire'))).ok, true);
+});

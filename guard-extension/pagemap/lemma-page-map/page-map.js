@@ -1619,6 +1619,11 @@ const lemmaPageMap = (() => {
       !pagePrivacy.containsCredential(token, secrets.map(secret => secret.toLowerCase()))).join(' ');
     if (autocomplete) entry.autocomplete = autocomplete;
     if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
+    // A locally mapped child is still a child. Supply the same screened frame
+    // origin the native file classifier uses for a stitched control.
+    if (entry.type === 'file' && item.frames.length && location.protocol === 'https:' &&
+        pagePrivacy.ownerDocument(node).location.origin === location.origin &&
+        pagePrivacy.safeUrl(location.origin, null, secrets)) entry.frame = location.origin;
     if (sensitive) entry.value = pagePrivacy.MASK;
     if (node.localName === 'select' && !sensitive && usesNativeOptionLabels(node)) {
       entry.options = visibleOptions(node).map(option => ({
@@ -2811,7 +2816,9 @@ const lemmaPageMap = (() => {
     if (!version || version.semanticOnly || version.point || !validateRead(id)?.originVisible) return null;
     const local = [];
     for (const [ref, entry] of version.targets) {
-      if (!entry.frames.length && entry.node.matches?.('input[type="file" i]')) {
+      if (entry.node.matches?.('input[type="file" i]')) {
+        // A detached document can still own a connected node, without a viewport.
+        if (!pagePrivacy.ownerDocument(entry.node).defaultView) continue;
         const item = currentTarget(ref, id);
         if (item) local.push({ ref, item });
       }
