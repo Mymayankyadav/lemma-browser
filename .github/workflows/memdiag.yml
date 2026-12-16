@@ -21,26 +21,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The single failures in the full runs with all fixes, each class alone with and without the fixes.
-          - label: B52-adoption-no-fixes
+          # B50 and B52 merged with main 6bdd259 (BB107 fix) plus all memory fixes, as one diff each. Diagnostic merge only:
+          # B29TabView takes main's port-drain handler, sample/build.gradle lists both sets of classes.
+          - label: B50-main-plus-fixes
+            sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
+            diff: merged/B50-main-6bdd259-fixes.diff
+            marks: '200'
+          - label: B52-main-plus-fixes
             sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
-            classes: org.lemma.browser.sample.B52PersonalDriveFixture
-            marks: ''
-          - label: B52-adoption-all-fixes
-            sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
-            pick: 'c8e62fc 8847e81'
-            patches: b50-b52
-            classes: org.lemma.browser.sample.B52PersonalDriveFixture
-            marks: ''
-          - label: B49-thumbnail-no-fixes
-            sha: cd8498e02211f75d989b46027b7456a5e22224b8
-            classes: org.lemma.browser.sample.B47TabsFixtureTest
-            marks: ''
-          - label: B49-thumbnail-all-fixes
-            sha: cd8498e02211f75d989b46027b7456a5e22224b8
-            pick: 'c8e62fc 8847e81 c9da977 67375580'
-            classes: org.lemma.browser.sample.B47TabsFixtureTest
-            marks: ''
+            diff: merged/B52-main-6bdd259-fixes.diff
+            marks: '200'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -89,8 +79,12 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >>"$GITHUB_PATH"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' 'emulator' 'system-images;android-35;default;x86_64'
       - name: Apply the fix commits
-        if: matrix.pick != ''
+        if: matrix.pick != '' || matrix.diff != ''
         run: |
+          if [[ -n "${{ matrix.diff }}" ]]; then
+            git -C src apply --index "$PWD/diag/spikes/memdiag/patches/${{ matrix.diff }}"
+            git -C src -c user.name=memdiag -c user.email=memdiag@invalid commit -q -m "memdiag merged diff"
+          fi
           for c in ${{ matrix.pick }}; do
             git -C diag format-patch -1 "$c" --stdout | git -C src -c user.name=memdiag -c user.email=memdiag@invalid am -3
           done
