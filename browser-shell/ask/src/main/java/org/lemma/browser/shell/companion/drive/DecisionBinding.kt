@@ -67,7 +67,7 @@ object DecisionBinding {
             ReceiptState.UNCERTAIN -> DecisionPresentation.UNCERTAIN
         }
         if (request.state == DecisionState.UNCERTAIN) return DecisionPresentation.UNCERTAIN
-        if (request.state != DecisionState.WAITING || pressed) return DecisionPresentation.AWAITING_RECEIPT
+        if (request.state != DecisionState.WAITING) return DecisionPresentation.AWAITING_RECEIPT
         if (now >= request.endsAt) return DecisionPresentation.EXPIRED
         if (snapshot == null || !matches(request, snapshot, now)) return DecisionPresentation.CHANGED
         if (!current(request, snapshot)) {
@@ -76,7 +76,8 @@ object DecisionBinding {
                 return DecisionPresentation.REPLACED
             return DecisionPresentation.CHANGED
         }
-        return DecisionPresentation.WAITING
+        // Pressing is a local latch, not evidence that the host accepted the request.
+        return if (pressed) DecisionPresentation.AWAITING_RECEIPT else DecisionPresentation.WAITING
     }
 }
 

@@ -78,6 +78,24 @@ class B50DecisionCardTest {
         assertNull(state.decisionSnapshot(event, confirmed.copy(liveTabs = emptyList()), now))
     }
 
+    @Test fun pressedWaitingDecisionStillTracksChangesExpiryAndReplacementWithoutRearming() {
+        val gate = DecisionPresses()
+        assertTrue(gate.claim(request, snapshot, now))
+        fun checkState(expected: DecisionPresentation, live: DriveTaskSnapshot, at: Instant = now) {
+            assertEquals(expected, DecisionBinding.presentation(request, live, null, gate.pressed(request), at))
+            assertFalse(gate.claim(request, live, at))
+        }
+        checkState(DecisionPresentation.AWAITING_RECEIPT, snapshot)
+        checkState(DecisionPresentation.CHANGED, snapshot.copy(liveTabs = listOf(tab.copy(version = 5))))
+        checkState(DecisionPresentation.CHANGED, snapshot.copy(liveTabs = listOf(tab.copy(fileVersions = mapOf("fixture-file" to 3)))))
+        val newer = event.copy(scope = scope.copy(sequence = 2), request = request.copy(revision = 2, digest = "b".repeat(64)))
+        checkState(DecisionPresentation.REPLACED, snapshot.copy(events = listOf(event, newer)))
+        checkState(DecisionPresentation.EXPIRED, snapshot, request.endsAt)
+        checkState(DecisionPresentation.AWAITING_RECEIPT, snapshot)
+        assertEquals(DecisionPresentation.CONFIRMED,
+            DecisionBinding.presentation(request, snapshot, receipt, gate.pressed(request), request.endsAt))
+    }
+
     @Test fun onlyMatchingSiteReceiptConfirms() {
         fun state(receipt: DriveTaskEvent.Receipt?, pressed: Boolean = false) =
             DecisionBinding.presentation(request, snapshot, receipt, pressed, now)
