@@ -692,14 +692,20 @@ private val knownMenuSlots = menuSlots.values.flatten().associateBy(MenuSlot::id
 internal object V12BrowserOverflow {
     val icons = listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage)
     val rows = listOf(MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History,
-        MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.AskAboutPage, MenuIds.Settings)
+        MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings)
 
     val moreTools = listOf(MenuIds.Bookmarks, MenuIds.ReadingList, MenuIds.RecentTabs,
         MenuIds.OpenPageInMiniBrowser, MenuIds.PageTranslate, MenuIds.PageListen, MenuIds.ReaderView,
         MenuIds.PagePictureInPicture, MenuIds.Zoom, MenuIds.Print, MenuIds.AddToHomeScreen,
         MenuIds.OpenInApp, MenuIds.PinnedAnswers, MenuIds.BrowsingMemories, MenuIds.DriveTasks, MenuIds.QuickDelete)
 
-    fun actions(offered: List<MenuAction>): List<MenuAction> = ordered(icons + rows, offered)
+    fun actions(offered: List<MenuAction>): List<MenuAction> {
+        val shared = ordered(icons + rows, offered)
+        // Only the live Private capability projects Ask into THIS_PAGE. Personal's
+        // ordinary Ask stays in WITH_CLAUDE, outside the v12 overflow.
+        val privateAsk = offered.singleOrNull { it.id == MenuIds.AskAboutPage && it.group == MenuGroup.THIS_PAGE }
+        return if (privateAsk == null) shared else shared + privateAsk
+    }
 
     fun moreActions(offered: List<MenuAction>): List<MenuAction> = ordered(moreTools, offered)
 

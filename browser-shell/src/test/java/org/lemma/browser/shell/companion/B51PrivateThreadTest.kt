@@ -12,6 +12,7 @@ import org.lemma.browser.shell.PrivateCompanionEvent
 import org.lemma.browser.shell.PrivateCompanionEventKind
 import org.lemma.browser.shell.PrivateCompanionLease
 import org.lemma.browser.shell.PrivateCompanionTab
+import org.lemma.browser.shell.V12BrowserOverflow
 
 class B51PrivateThreadTest {
     @Test fun privateEventsOnlyEnterTheLiveThread() {
@@ -95,5 +96,46 @@ class B51PrivateThreadTest {
         host.privateCompanionCanAsk = { false }
         assertFalse(registry.perform(MenuIds.SelectionAsk, selection))
         assertEquals(2, privateCount)
+    }
+
+    @Test fun v12OffersAskOnlyForTheLivePrivatePageAndRechecksOnPress() {
+        val registry = MenuRegistry()
+        var personalCalls = 0
+        var privateCalls = 0
+        registry.host.askAbout = { personalCalls++ }
+        val personal = MenuContext(MenuTarget.PAGE, false, url = "https://example.test")
+        val privatePage = personal.copy(isPrivate = true)
+        val rows = listOf(MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History,
+            MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings)
+        val icons = listOf(MenuIds.Forward, MenuIds.Reload, MenuIds.Bookmark, MenuIds.DownloadPage)
+        for (id in icons + rows + MenuIds.Zoom) registry.register(id) {}
+        val personalIds = icons + rows.dropLast(1) + MenuIds.MoreTools + MenuIds.Settings
+        val privateIds = icons + listOf(MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage,
+            MenuIds.SharePage, MenuIds.DesktopSite)
+        fun first(page: MenuContext) = V12BrowserOverflow.pageOneIds(registry.actions(page))
+        assertTrue(registry.perform(MenuIds.AskAboutPage, personal))
+        assertEquals(personalIds, first(personal))
+        assertEquals(privateIds + MenuIds.MoreTools, first(privatePage))
+        registry.host.privateCompanionCanAsk = { it == privatePage }
+        assertEquals(privateIds + MenuIds.MoreTools, first(privatePage))
+        registry.host.privateCompanionAsk = { privateCalls++ }
+        assertEquals(personalIds, first(personal))
+        assertEquals(privateIds + MenuIds.AskAboutPage + MenuIds.MoreTools, first(privatePage))
+        for (page in listOf(personal, privatePage)) {
+            assertEquals(listOf(MenuIds.Zoom), V12BrowserOverflow.moreActions(registry.actions(page)).map { it.id })
+        }
+        val ask = V12BrowserOverflow.actions(registry.actions(privatePage)).single { it.id == MenuIds.AskAboutPage }
+        ask.handler(privatePage)
+        assertEquals(1, privateCalls)
+        registry.host.privateCompanionCanAsk = { false }
+        assertEquals(privateIds + MenuIds.MoreTools, first(privatePage))
+        ask.handler(privatePage)
+        assertEquals(1, privateCalls)
+        assertEquals(1, personalCalls)
+    }
+
+    @Test fun sharedV12RowOrderContainsNoPrivateOnlySlot() {
+        assertEquals(listOf(MenuIds.NewTab, MenuIds.NewPrivateTab, MenuIds.FindInPage, MenuIds.History,
+            MenuIds.Downloads, MenuIds.SharePage, MenuIds.DesktopSite, MenuIds.Settings), V12BrowserOverflow.rows)
     }
 }
