@@ -276,7 +276,7 @@ class ClassifiedStepRunner internal constructor(
                             stepRunner.pause(PauseReason.TAKE_OVER)
                         }
                     } finally {
-                        if (batch === job) finishReview(job, outcome)
+                        if (batch === job) finishReview(job, outcome, evidence.action)
                     }
                 }
             }
@@ -315,15 +315,18 @@ class ClassifiedStepRunner internal constructor(
         }
     }
 
-    private fun finishReview(job: Batch, outcome: StepOutcome) {
+    private fun finishReview(job: Batch, outcome: StepOutcome, action: ClassifiedAction? = null) {
         cancelReading(job)
         if (outcome == StepOutcome.PAUSED && !job.alreadyApplied && !recordCheck(job, null, outcome)) return
         // The effect has its own audit record. A later handover or failed check must never invite a retry.
         val stepOutcome = if (job.alreadyApplied) StepOutcome.APPLIED else outcome
-        finishStep(job, stepOutcome, continueBatch = false)
+        val code = if (action == ClassifiedAction.HUMAN_CHECK) action.wireName else null
+        finishStep(job, stepOutcome, continueBatch = false, reviewCode = code)
     }
 
-    private fun finishStep(job: Batch, outcome: StepOutcome, continueBatch: Boolean = outcome == StepOutcome.APPLIED) {
+    private fun finishStep(
+        job: Batch, outcome: StepOutcome, continueBatch: Boolean = outcome == StepOutcome.APPLIED, reviewCode: String? = null,
+    ) {
         job.timer?.close()
         job.checking = false
         val step = job.current
@@ -332,12 +335,12 @@ class ClassifiedStepRunner internal constructor(
         // even if the Owner switched tabs while it was pending. Once dispatched,
         // preserve the inner runner's actual result (including a navigation).
         val page = if (inner != null) inner.page else job.binding ?: browser.currentTabBinding()
-        // What the effect did (changed, settled) and why a step was refused (code) come from the inner runner.
+        // A pre-dispatch handoff has no inner step result. Preserve its reason for the caller.
         // A review hand-off after an applied step reports the step as applied with what it changed.
         job.outcomes += StepResult(step.kind, outcome, step.action,
             changed = inner?.changed?.takeIf { outcome == StepOutcome.APPLIED } ?: StepChanges(),
             settled = inner?.settled == true && outcome == StepOutcome.APPLIED,
-            code = inner?.code.takeIf { outcome != StepOutcome.APPLIED }, page = page)
+            code = (inner?.code ?: reviewCode).takeIf { outcome != StepOutcome.APPLIED }, page = page)
         if (continueBatch && job.outcomes.size < job.steps.size) {
             job.timer = scheduler.after(0) { next(job) }
         } else {

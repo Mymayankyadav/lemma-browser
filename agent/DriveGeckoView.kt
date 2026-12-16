@@ -188,11 +188,14 @@ class DriveGeckoView(context: Context) : GeckoView(context) {
         super.onDetachedFromWindow()
     }
 
-    internal fun touch(downTime: Long, action: Int, point: PointF): Boolean {
+    internal fun touch(downTime: Long, action: Int, point: PointF): Boolean =
+        touch(downTime, action, point, SystemClock.uptimeMillis())
+
+    internal fun touch(downTime: Long, action: Int, point: PointF, eventTime: Long): Boolean {
         val location = IntArray(2)
         getLocationOnScreen(location)
         val event = MotionEvent.obtain(
-            downTime, SystemClock.uptimeMillis(), action, point.x + location[0], point.y + location[1], 0,
+            downTime, eventTime, action, point.x + location[0], point.y + location[1], 0,
         )
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         event.offsetLocation(-location[0].toFloat(), -location[1].toFloat())
