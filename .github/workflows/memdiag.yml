@@ -21,25 +21,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Full runs with all memory fixes, on main and on each task head; heap dump at 200 tests.
-          - label: main-all-fixes
-            sha: fe535a3ff0af166c65119fab5d912148bbd7ee92
-            pick: 'c8e62fc 8847e81 c9da977 67375580'
-            marks: '200'
-          - label: B49-all-fixes
-            sha: cd8498e02211f75d989b46027b7456a5e22224b8
-            pick: 'c8e62fc 8847e81 c9da977 67375580'
-            marks: '200'
-          - label: B50-all-fixes
+          # B50 with all fixes again, to read the native crash that stopped the first run at test 65.
+          - label: B50-all-fixes-crash
             sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
             pick: 'c8e62fc 8847e81'
             patches: b50-b52
-            marks: '200'
-          - label: B52-all-fixes
-            sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
-            pick: 'c8e62fc 8847e81'
-            patches: b50-b52
-            marks: '200'
+            marks: ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -185,6 +172,8 @@ jobs:
           f="$RUNNER_TEMP/ev/logcat.txt"
           echo "logcat lines: $(wc -l <"$f")"
           grep -aE 'OutOfMemory|Throwing OutOfMemoryError|FATAL EXCEPTION|ANR in|lowmemorykiller|am_low_memory' "$f" | head -80 || true
+          echo '--- crash lines'
+          grep -aE 'Fatal signal|F DEBUG|AndroidRuntime|E CrashReporter|Crash of app|FATAL|SIGSEGV|SIGABRT|Abort message' "$f" | cut -c1-260 | head -120 || true
           echo '--- ART GC lines of the app (every 20th)'
           grep -aE 'GC freed' "$f" | awk 'NR % 15 == 1' | cut -c1-260 | head -400 || true
           echo '--- test boundaries'
