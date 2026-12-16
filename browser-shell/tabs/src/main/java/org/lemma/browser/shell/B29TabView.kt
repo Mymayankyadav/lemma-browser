@@ -230,6 +230,9 @@ class ManualTabView private constructor(
     private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
     private val preferences = TabPreferences(activity)
     private val uiHandler = Handler(Looper.getMainLooper())
+    // close() cancels the tray's UI work. A session already removed from pages still needs
+    // its queued disconnect acknowledgement or the original timeout to close that session.
+    private val drainHandler = Handler(Looper.getMainLooper())
     private val style = TabSwitcherStyle(activity, privateMode)
     private var privateLocked = privateMode && initiallyLocked
     private var switcherOpen = showSwitcherInitially
@@ -3370,7 +3373,7 @@ class ManualTabView private constructor(
         }
 
         fun bind(page: BrowserPage, firstAddress: String) {
-            portDrain = PortDrain({ task, delay -> uiHandler.postDelayed(task, delay) })
+            portDrain = PortDrain({ task, delay -> drainHandler.postDelayed(task, delay) })
             browser = page
             val view = page.view as GeckoView
             val session = checkNotNull(view.session)

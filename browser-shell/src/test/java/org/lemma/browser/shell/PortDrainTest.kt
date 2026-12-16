@@ -75,4 +75,26 @@ class PortDrainTest {
         scheduled.first().first.run()
         assertEquals(listOf("close"), log)
     }
+
+    @Test fun aRetiredSessionDrainsIndependentlyOfItsReplacementOnTheSameQueue() {
+        val retired = drain()
+        retired.track("menu")
+        retired.closeThen({}) { log += "old" }
+        retired.disconnecting("menu")
+        val replacement = drain()
+        replacement.track("menu")
+        replacement.closeThen({}) { log += "new" }
+        assertEquals(listOf(PortDrain.TIMEOUT_MS, 0L, PortDrain.TIMEOUT_MS), scheduled.map { it.second })
+        scheduled[1].first.run()
+        scheduled[0].first.run()
+        assertEquals(listOf("old"), log)
+        assertEquals(1, replacement.pending)
+        // This peer is silent. Its deadline still closes the replacement, once.
+        scheduled[2].first.run()
+        replacement.disconnecting("menu")
+        scheduled.last().first.run()
+        assertEquals(listOf("old", "new"), log)
+        assertEquals(0, retired.pending)
+        assertEquals(0, replacement.pending)
+    }
 }
