@@ -169,6 +169,23 @@ object B50DriveTabsTest {
                 override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable {}
                 override fun dispatch(action: () -> Unit) = action()
             }
+            // A human check can complete after the selected tab has changed. Keep both the
+            // classified reason and the page that was reviewed, without dispatching the click.
+            run {
+                val review = CompletableFuture<ReviewPage?>()
+                val runner = ClassifiedStepRunner(browser, { error("Human check reached input policy") },
+                    { error("Human check armed a guard") }, {}, scheduler, { review }, {}, {})
+                check(runner.giveBack())
+                val click = DriveStep.Click(ElementRef("12345:1", "e1"))
+                val pending = runner.runBound(listOf(BoundDriveStep(click, original)))
+                check(!pending.isDone)
+                selected = DriveTabBinding("t2", 1L, DriveTabProfile.entries.single { it != profile })
+                review.complete(ReviewPage(URI("https://fixture.invalid"), ClassifiedAction.HUMAN_CHECK))
+                val result = pending.join().single()
+                check(result.outcome == StepOutcome.YOUR_TURN && result.code == "human_check")
+                check(result.page == original && !result.settled && result.changed == StepChanges())
+                selected = original
+            }
             for (outcome in listOf(StepOutcome.YOUR_TURN, StepOutcome.BLOCKED, StepOutcome.PAUSED)) {
                 val review = CompletableFuture<ReviewPage?>()
                 var inspections = 0
