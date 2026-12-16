@@ -316,3 +316,43 @@ test('a modal focus ring cannot hide a human-check label from classification', a
   const covered = await browser.evaluate('lemmaPageMap.read()', true);
   assert.doesNotMatch(JSON.stringify(covered), /Verify you are human/);
 });
+
+test('refusing a sensitive dialog still records the credential before the field disappears', async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><dialog>
+      <button type="button" autofocus>Dismiss</button><p>Public dialog</p>
+      <input type="password" value="FixtureRetiredSecret"><p>FixtureRetiredSecret</p>
+      <input type="hidden" autocomplete="one-time-code" value="742815"><p>742815</p>
+    </dialog>`,
+  }, scripts);
+  await browser.load('/');
+  const read = () => browser.evaluate("lemmaPageMap.read({scope:'page'})", true);
+  await browser.evaluate("document.querySelector('dialog').showModal()");
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  await browser.evaluate("document.querySelectorAll('dialog input').forEach(field => field.remove())");
+  const publicMap = await read();
+  assert.ok(publicMap.elements.some(e => e.name === 'Public dialog'));
+  assert.doesNotMatch(JSON.stringify(publicMap), /FixtureRetiredSecret|742815/);
+  assert.doesNotMatch(JSON.stringify(await browser.evaluate('lemmaPageMap.review()', true)), /FixtureRetiredSecret|742815/);
+
+  const insert = count => browser.evaluate(`{
+    const dialog = document.querySelector('dialog');
+    for (let i = 0; i < ${count}; i++) {
+      const field = document.createElement('input');
+      field.type = 'password';
+      field.value = 'FixturePrivate' + i + 'Value';
+      dialog.appendChild(field);
+    }
+  }`);
+  // Two retired values plus 126 others exactly fill the existing history.
+  await insert(126);
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  await browser.evaluate("document.querySelectorAll('dialog input').forEach(field => field.remove())");
+  assert.ok((await read()).elements.some(e => e.name === 'Public dialog'));
+  await insert(127);
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  await browser.evaluate("document.querySelectorAll('dialog input').forEach(field => field.remove())");
+  await assert.rejects(read(), /page-redaction-unavailable/);
+  await browser.evaluate("document.querySelector('dialog').close()");
+  await assert.rejects(read(), /page-redaction-unavailable/);
+});

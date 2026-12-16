@@ -208,7 +208,11 @@ const lemmaPageMap = (() => {
 
   function credentialState(paint, nativePicker) {
     if (historyOverflow) return null;
-    if (paint && (!pagePrivacy.canInspectShadows() || !documentPaintIsOrdinary(document))) return null;
+    if (paint && !pagePrivacy.canInspectShadows()) return null;
+    // A refused proof must still remember the credentials it can inspect.
+    // Otherwise removing a private control could reveal its echo on the next
+    // public read. Finish the same bounded walk, without accepting any paint.
+    let blockedPaint = paint && !documentPaintIsOrdinary(document);
     // A credential can be echoed in visible text even when its input lives in a hidden subtree.
     const secrets = new Set();
     let dialog;
@@ -224,20 +228,22 @@ const lemmaPageMap = (() => {
       inspected++;
       // Top-layer paint can escape hidden DOM ancestors. This walk visits
       // every connected author tree independently of the visible paint walk.
-      if (paint && node.isConnected) {
+      if (paint && !blockedPaint && node.isConnected) {
         const win = pagePrivacy.ownerDocument(node).defaultView;
         const topLayer = node.matches(node === nativePicker ? authorTopLayers : topLayerSelector);
         const style = (hasOverlayStyle || paint === 'pixels' || topLayer) && win?.getComputedStyle(node);
         if (topLayer || style?.overlay === 'auto') {
-          if (paint !== 'drive' || dialog || !ordinaryDialog(node, style)) return null;
-          dialog = node;
+          if (paint === 'drive' && !dialog && ordinaryDialog(node, style)) dialog = node;
+          else blockedPaint = true;
         }
         if (dialog?.contains(node) && (pagePrivacy.shadowTree(node) || node.matches('iframe,frame,object,embed') ||
-            pagePrivacy.sensitive(node) || node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node))) return null;
+            pagePrivacy.sensitive(node) || node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node))) {
+          blockedPaint = true;
+        }
         // The map omits native editor values. Pixel capture also needs to
         // account for selection and propagated backgrounds outside their boxes.
         if (paint === 'pixels' && (!style || unboundedBackgroundImage(node, style, win) ||
-            node.matches('input,textarea') && node.selectionStart !== node.selectionEnd)) return null;
+            node.matches('input,textarea') && node.selectionStart !== node.selectionEnd)) blockedPaint = true;
       }
       if (pagePrivacy.sensitive(node) ||
           node.matches('input[type="hidden" i]') && pagePrivacy.sensitiveMarker(node)) {
@@ -259,7 +265,7 @@ const lemmaPageMap = (() => {
       if (node.childElementCount) stack.push(node.children[Symbol.iterator]());
       const root = pagePrivacy.shadowTree(node);
       if (root) {
-        if (paint && selectionPaints(root)) return null;
+        if (paint && selectionPaints(root)) blockedPaint = true;
         if (root.childElementCount) stack.push(root.children[Symbol.iterator]());
       }
       if (node.localName === 'template' && node.content.childElementCount) {
@@ -267,7 +273,7 @@ const lemmaPageMap = (() => {
       }
       const embedded = node.matches('iframe,frame') && node.contentDocument;
       if (embedded?.documentElement) {
-        if (paint && !documentPaintIsOrdinary(embedded)) return null;
+        if (paint && !documentPaintIsOrdinary(embedded)) blockedPaint = true;
         stack.push([embedded.documentElement][Symbol.iterator]());
       }
     }
@@ -276,6 +282,7 @@ const lemmaPageMap = (() => {
       liveSecrets = secrets;
       liveRevision++;
     }
+    if (blockedPaint) return null;
     return { dialog, secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision };
   }
 
