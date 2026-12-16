@@ -1,0 +1,78 @@
+From a636ef2073fa0c184a377aa68c8aa83a6aeaa853 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 12:31:47 +0000
+Subject: [PATCH 2/2] Release text input and menu bridge delegates from closed
+ sessions
+
+Closed Gecko sessions stay reachable from GeckoView's accessibility
+provider, so a Drive tab's text input delegate and a tab's menu bridge
+message delegate kept the finished activity and its views alive.
+
+Agent: opus-memory-helper
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 67375580e0325a592bb7f24572d3f1ed4e399ce2)
+---
+ agent/GeckoPopupHandoff.kt                                  | 1 +
+ .../src/main/java/org/lemma/browser/core/BrowserPage.kt     | 1 +
+ .../src/main/java/org/lemma/browser/shell/B29TabView.kt     | 6 +++++-
+ 3 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/agent/GeckoPopupHandoff.kt b/agent/GeckoPopupHandoff.kt
+index 872ad2fb..467172a0 100644
+--- a/agent/GeckoPopupHandoff.kt
++++ b/agent/GeckoPopupHandoff.kt
+@@ -70,5 +70,6 @@ internal class GeckoPopupHandoff {
+         session.permissionDelegate = null
+         session.mediaSessionDelegate = null
+         session.selectionActionDelegate = null
++        session.textInput.setDelegate(null)
+     }
+ }
+diff --git a/browser-core/src/main/java/org/lemma/browser/core/BrowserPage.kt b/browser-core/src/main/java/org/lemma/browser/core/BrowserPage.kt
+index 6af2c90f..3f1d95db 100644
+--- a/browser-core/src/main/java/org/lemma/browser/core/BrowserPage.kt
++++ b/browser-core/src/main/java/org/lemma/browser/core/BrowserPage.kt
+@@ -201,6 +201,7 @@ class BrowserPage private constructor(
+         autofillDelegate = null
+         printDelegate = null
+         translationsSessionDelegate = null
++        textInput.setDelegate(null)
+     }
+ 
+     internal fun confirmPrivateFixtureBlock(context: Context, origin: String, onResult: (Boolean) -> Unit) =
+diff --git a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt
+index c46692d5..4518a534 100644
+--- a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt
++++ b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/B29TabView.kt
+@@ -2964,6 +2964,8 @@ class ManualTabView private constructor(
+         private var editorSelection: SelectionActionDelegate? = null
+         private var restoreDelegates: (() -> Unit)? = null
+         private var menuExtension: WebExtension? = null
++        // The session the menu bridge registered on; the page may have dropped its session by the time it closes.
++        private var menuEngine: GeckoSession? = null
+         private var menuInstalling = false
+         private val menuPorts = mutableSetOf<WebExtension.Port>()
+         private val menuTargets = mutableMapOf<WebExtension.Port, MenuEngineTarget>()
+@@ -3216,6 +3218,7 @@ class ManualTabView private constructor(
+                 if (extension == null || closed || released || !engine.isOpen) return
+                 // Gecko injects into existing documents and queues native connections until this delegate binds.
+                 menuExtension = extension
++                menuEngine = engine
+                 engine.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
+                     override fun onConnect(port: WebExtension.Port) {
+                         val sender = port.sender
+@@ -3396,8 +3399,9 @@ class ManualTabView private constructor(
+             val ports = menuPorts.toList()
+             menuPorts.clear()
+             releaseMenuTargets()
+-            menuExtension?.let { session?.webExtensionController?.setMessageDelegate(it, null, MENU_NATIVE_APP) }
++            menuExtension?.let { (menuEngine ?: session)?.webExtensionController?.setMessageDelegate(it, null, MENU_NATIVE_APP) }
+             menuExtension = null
++            menuEngine = null
+             ports.forEach(::closeMenuPort)
+             resetMediaPlayback()
+             restoreDelegates?.invoke()
+-- 
+2.43.0
+

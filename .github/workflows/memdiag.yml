@@ -21,11 +21,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # main with the fix: dump at 40 tests, then stop, to find what still keeps Activities alive.
-          - label: probe-main-with-fix-2
-            sha: c9da9772c8e36cfb49614cc8ee8ad1ca112ae282
-            marks: '40'
-            stop: 'yes'
+          # Full runs with all memory fixes, on main and on each task head; heap dump at 200 tests.
+          - label: main-all-fixes
+            sha: fe535a3ff0af166c65119fab5d912148bbd7ee92
+            pick: 'c8e62fc 8847e81 c9da977 67375580'
+            marks: '200'
+          - label: B49-all-fixes
+            sha: cd8498e02211f75d989b46027b7456a5e22224b8
+            pick: 'c8e62fc 8847e81 c9da977 67375580'
+            marks: '200'
+          - label: B50-all-fixes
+            sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
+            pick: 'c8e62fc 8847e81'
+            patches: b50-b52
+            marks: '200'
+          - label: B52-all-fixes
+            sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
+            pick: 'c8e62fc 8847e81'
+            patches: b50-b52
+            marks: '200'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -79,7 +93,12 @@ jobs:
           for c in ${{ matrix.pick }}; do
             git -C diag format-patch -1 "$c" --stdout | git -C src -c user.name=memdiag -c user.email=memdiag@invalid am -3
           done
-          git -C src log --oneline -4
+          if [[ -n "${{ matrix.patches }}" ]]; then
+            for f in diag/spikes/memdiag/patches/${{ matrix.patches }}/*.patch; do
+              git -C src -c user.name=memdiag -c user.email=memdiag@invalid am -3 "$PWD/$f"
+            done
+          fi
+          git -C src log --oneline -6
       - name: Build
         working-directory: src
         run: scripts/ci/gradle-retry.sh --dependency-verification strict :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest

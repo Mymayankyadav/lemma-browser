@@ -1,0 +1,96 @@
+From 3b32ce93e8c2331623a1de1839424eefe84b6e32 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 12:15:34 +0000
+Subject: [PATCH 1/2] BB-mem Drive tabs and tab icons leave nothing on their
+ closed sessions
+
+With BrowserPage fixed, a heap dump of main after 40 tests still held 36
+finished MainActivity instances through closed, Gecko-pinned sessions:
+- the tab icon bridge stayed registered as the session's message delegate,
+  and through its port drain kept the tab view and its activity;
+- Drive tabs kept their navigation callbacks, wrapped by the payment guard,
+  which holds the activity; the guard also left its message delegate on
+  closed sessions it forgot.
+Each owner now unregisters when its page or tab closes.
+
+Agent: opus-memory-helper
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit c9da9772c8e36cfb49614cc8ee8ad1ca112ae282)
+---
+ agent/GeckoPopupHandoff.kt                    | 21 +++++++++++++++++--
+ agent/payment/DrivePaymentBoundary.kt         |  2 ++
+ .../lemma/browser/shell/TabIconConnection.kt  |  4 ++++
+ 3 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/agent/GeckoPopupHandoff.kt b/agent/GeckoPopupHandoff.kt
+index cb918a67..872ad2fb 100644
+--- a/agent/GeckoPopupHandoff.kt
++++ b/agent/GeckoPopupHandoff.kt
+@@ -42,7 +42,7 @@ internal class GeckoPopupHandoff {
+             retired.add(session)
+             closeCallbacks.getOrPut(session) { mutableListOf() }.add(onClosed)
+         } else {
+-            if (session.isOpen) session.close()
++            release(session)
+             onClosed()
+         }
+     }
+@@ -50,8 +50,25 @@ internal class GeckoPopupHandoff {
+     private fun finish(session: GeckoSession) {
+         pending.remove(session)
+         if (retired.remove(session)) {
+-            if (session.isOpen) session.close()
++            release(session)
+             closeCallbacks.remove(session)?.forEach { it() }
+         }
+     }
++
++    /**
++     * Gecko keeps a session it has opened reachable from native code after close(). Drop the Drive tab's callbacks,
++     * and the payment guard's wrapper around them, so a closed tab cannot keep its browser or activity alive.
++     */
++    private fun release(session: GeckoSession) {
++        if (session.isOpen) session.close()
++        session.contentDelegate = null
++        session.progressDelegate = null
++        session.navigationDelegate = null
++        session.scrollDelegate = null
++        session.historyDelegate = null
++        session.promptDelegate = null
++        session.permissionDelegate = null
++        session.mediaSessionDelegate = null
++        session.selectionActionDelegate = null
++    }
+ }
+diff --git a/agent/payment/DrivePaymentBoundary.kt b/agent/payment/DrivePaymentBoundary.kt
+index a2199bb7..6fac6a0e 100644
+--- a/agent/payment/DrivePaymentBoundary.kt
++++ b/agent/payment/DrivePaymentBoundary.kt
+@@ -165,6 +165,8 @@ internal class DrivePaymentBoundary(
+                 retire(tab.document)
+                 tab.waitingForNetwork?.complete(false)
+             }
++            // The closed session stays reachable from Gecko; do not leave this guard (and its activity) on it.
++            old.webExtensionController.setMessageDelegate(extension, null, APP)
+         }
+         if (!hasUnboundTab()) pendingGateways.clear()
+         val tab = Tab()
+diff --git a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabIconConnection.kt b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabIconConnection.kt
+index a520ba8f..c03e28d8 100644
+--- a/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabIconConnection.kt
++++ b/browser-shell/tabs/src/main/java/org/lemma/browser/shell/TabIconConnection.kt
+@@ -120,6 +120,10 @@ internal class TabIconConnection private constructor(
+     fun retire() {
+         cancelRequest()
+         port?.let(::closePort)
++        readers.clear()
++        // Gecko keeps a closed session reachable from native code. Leave nothing of this page registered on it.
++        val controller = session.webExtensionController
++        if (controller.getMessageDelegate(extension, NATIVE_APP) === this) controller.setMessageDelegate(extension, null, NATIVE_APP)
+     }
+ 
+     private fun closePort(port: WebExtension.Port) {
+-- 
+2.43.0
+
