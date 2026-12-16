@@ -1174,6 +1174,14 @@ class ManualTabView private constructor(
         hideFind()
         viewport.removeAllViews()
         attached = null
+        // A locked or closed tray may not render another page to replace these bindings.
+        if (boundProfileSwitch === page) {
+            boundProfileSwitch = null
+            boundProfileFlag = null
+            toolbar.setProfileSwitch(null)
+        }
+        if (popupOrigin.hasOnClickListeners()) popupOrigin.setOnClickListener(null)
+        popupOrigin.visibility = GONE
         syncPageTools()
     }
 
@@ -2651,6 +2659,8 @@ class ManualTabView private constructor(
                     owner?.tabId?.let { selectFullTab(it) }
                 }
             }
+        } else if (popupOrigin.hasOnClickListeners()) {
+            popupOrigin.setOnClickListener(null)
         }
         val address = page?.actionAddress
         val loading = page?.isLoading == true
