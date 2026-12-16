@@ -279,6 +279,7 @@ def fmt(n):
 
 
 def main():
+    sys.stdout.reconfigure(line_buffering=True)
     path = sys.argv[1]
     top = int(sys.argv[sys.argv.index('--top') + 1]) if '--top' in sys.argv else 40
     h = Heap(path)
@@ -368,16 +369,20 @@ def main():
     counts = defaultdict(lambda: [0, 0])
     activities = []
     by_class_live = defaultdict(int)
+    interesting = set(INTERESTING)
+    hits = {}
     for oid in order:
         kind, off, a, ln, heap = h.objects[oid]
         if kind != 0:
             continue
-        sups = h.supers(a)
-        by_class_live[sups[0]] += 1
-        for name in INTERESTING:
-            if name in sups:
-                counts[name][0] += 1
-        if 'android.app.Activity' in sups:
+        hit = hits.get(a)
+        if hit is None:
+            sups = h.supers(a)
+            hit = hits[a] = (sups[0], [n for n in sups if n in interesting])
+        by_class_live[hit[0]] += 1
+        for name in hit[1]:
+            counts[name][0] += 1
+        if 'android.app.Activity' in hit[1]:
             activities.append(oid)
     print('\n-- live instances of key classes (incl. subclasses)')
     for name in INTERESTING:
@@ -396,6 +401,19 @@ def main():
         finished = f.get('mFinished', (None, None))[1]
         print('  %s @%x destroyed=%s finished=%s' % (h.type_name(oid), oid, destroyed, finished))
     destroyed = [o for o in activities if h.fields(o).get('mDestroyed', (0, False))[1]]
+
+    # Closed sessions that stay reachable mean Gecko pins them natively; open ones mean an owner never closed them.
+    sessions = defaultdict(int)
+    for oid in order:
+        kind, off, a, ln, heap = h.objects[oid]
+        if kind == 0 and h.class_name(a) == 'org.mozilla.geckoview.GeckoSession':
+            f = h.fields(oid)
+            window = f.get('mWindow', ('ref', 0))[1]
+            prompt = f.get('mPromptDelegate', ('ref', 0))[1]
+            sessions[('open' if window else 'closed', h.type_name(prompt) if prompt in h.objects else '-')] += 1
+    print('\n-- GeckoSession state (window, prompt delegate)')
+    for (state, prompt), c in sorted(sessions.items(), key=lambda kv: -kv[1]):
+        print('%6d  %-6s %s' % (c, state, prompt))
 
     # Dominator tree (Cooper, Harvey, Kennedy) over the reachable graph with a virtual root.
     n = len(order) + 1
@@ -418,7 +436,7 @@ def main():
         v, it = stack[-1]
         advanced = False
         for w in it:
-            if not visited[w]:
+            if not visited[w]:  # noqa
                 visited[w] = 1
                 stack.append((w, iter(succ[w])))
                 advanced = True
@@ -439,9 +457,10 @@ def main():
                 b2 = idom[b2]
         return b1
 
+    print('dominators: %d nodes' % n, flush=True)
     changed = True
     rounds = 0
-    while changed and rounds < 50:
+    while changed and rounds < 12:
         changed = False
         rounds += 1
         for v in rpo:
@@ -497,7 +516,7 @@ def main():
     print('\n-- retained size of key instances (each counted alone)')
     for name in ('android.app.Activity', 'org.mozilla.geckoview.GeckoSession', 'android.view.ViewRootImpl',
                  'junit.framework.TestCase', 'java.lang.Thread', 'android.database.sqlite.SQLiteDatabase'):
-        vs = [index[o] for o in order if h.objects[o][0] == 0 and name in h.supers(h.objects[o][2])]
+        vs = [index[o] for o in order if h.objects[o][0] == 0 and name in hits.get(h.objects[o][2], ('', ()))[1]]
         if vs:
             vs.sort(key=lambda v: -retained[v])
             print('  %s: %d live, largest %s' % (name, len(vs), ', '.join(fmt(retained[v]) for v in vs[:8])))

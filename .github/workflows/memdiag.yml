@@ -21,14 +21,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: main
-            sha: fe535a3ff0af166c65119fab5d912148bbd7ee92
-          - label: B49
+          # The regression test alone on main, without the fix: expected to fail.
+          - label: test-without-fix
+            sha: c8e62fc360ecde6c01c67eae26592620dbe00a1e
+            classes: org.lemma.browser.sample.Bf6WindowCleanupTest
+          # main with the test and the fix.
+          - label: test-with-fix
+            sha: 8847e81ae1e089436d3a693991bea8ca80aa992e
+            classes: org.lemma.browser.sample.Bf6WindowCleanupTest
+          - label: main-with-fix
+            sha: 8847e81ae1e089436d3a693991bea8ca80aa992e
+            marks: '60 200'
+          # Task heads with the test and the fix applied on top.
+          - label: B49-with-fix
             sha: cd8498e02211f75d989b46027b7456a5e22224b8
+            pick: c8e62fc360ecde6c01c67eae26592620dbe00a1e 8847e81ae1e089436d3a693991bea8ca80aa992e
+            marks: '230'
+          - label: B50-with-fix
+            sha: e40f7d5bfc1cba96359ce53167b292b8e6c38521
+            pick: c8e62fc360ecde6c01c67eae26592620dbe00a1e 8847e81ae1e089436d3a693991bea8ca80aa992e
+            marks: '230'
+          - label: B52-with-fix
+            sha: bf9e1c48ac4327a89407bf739c76b1dc4bdd2726
+            pick: c8e62fc360ecde6c01c67eae26592620dbe00a1e 8847e81ae1e089436d3a693991bea8ca80aa992e
+            marks: '230'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: diag
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -71,6 +92,13 @@ jobs:
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >>"$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >>"$GITHUB_PATH"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' 'emulator' 'system-images;android-35;default;x86_64'
+      - name: Apply the fix commits
+        if: matrix.pick != ''
+        run: |
+          for c in ${{ matrix.pick }}; do
+            git -C diag format-patch -1 "$c" --stdout | git -C src -c user.name=memdiag -c user.email=memdiag@invalid am -3
+          done
+          git -C src log --oneline -4
       - name: Build
         working-directory: src
         run: scripts/ci/gradle-retry.sh --dependency-verification strict :testing:jar :browser-core:assembleDebug :sample:assembleDebug :sample:assembleDebugAndroidTest
@@ -98,11 +126,13 @@ jobs:
           adb reverse tcp:8765 tcp:8765
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          ( ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest 2>&1 \
+          filter=()
+          [[ -n "${{ matrix.classes }}" ]] && filter=("-Pandroid.testInstrumentationRunnerArguments.class=${{ matrix.classes }}")
+          ( ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest "${filter[@]}" 2>&1 \
               | while IFS= read -r line; do printf '%s %s\n' "$(date -u +%H:%M:%S)" "$line"; done >"$ev/gradle.txt" ) &
           tests=$!
           # Heap dumps when the completed-test count first reaches each mark.
-          marks=(25 100 170 220)
+          read -r -a marks <<<"${{ matrix.marks }}"
           next=0
           touch "$ev/gradle.txt"
           {
@@ -138,6 +168,8 @@ jobs:
           kill "$watcher" "$logcat" 2>/dev/null || true
           kill "$emulator" "$server" 2>/dev/null || true
           echo '::group::gradle'; cat "$ev/gradle.txt"; echo '::endgroup::'
+          echo '--- result'
+          grep -aE 'Tests [0-9]+/[0-9]+ completed|FAILED|BUILD (SUCCESSFUL|FAILED)|Process crashed|Starting [0-9]+ tests' "$ev/gradle.txt" | tail -40 || true
       - name: Memory over time
         if: always()
         run: cat "$RUNNER_TEMP/ev/memory.txt" || true
