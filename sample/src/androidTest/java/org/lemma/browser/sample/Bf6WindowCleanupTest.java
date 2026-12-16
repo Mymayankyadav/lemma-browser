@@ -8,6 +8,7 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import androidx.core.os.HandlerCompat;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -123,6 +124,32 @@ public final class Bf6WindowCleanupTest extends GuardedBrowserFixtureTest {
                 return null;
             });
         }
+    }
+
+    public void testClosedPersonalPageLetsItsOwnerBeCollected() throws Throwable {
+        // Gecko keeps a closed session reachable from native code. Before the fix every page's callbacks
+        // stayed on it, so each finished MainActivity and its views lived until the process died.
+        MainActivity activity = getActivity();
+        WeakReference<Object> owner = onMain(() -> {
+            Object pageOwner = new Object();
+            BrowserPage page = new ProfileManager(activity).openPersonal(activity, "about:blank", title -> {
+                pageOwner.hashCode();
+                return Unit.INSTANCE;
+            });
+            ViewGroup content = activity.findViewById(android.R.id.content);
+            View view = page.getView();
+            content.addView(view, new FrameLayout.LayoutParams(48, 48));
+            content.removeView(view);
+            page.close();
+            return new WeakReference<>(pageOwner);
+        });
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        while (owner.get() != null && SystemClock.elapsedRealtime() < deadline) {
+            Runtime.getRuntime().gc();
+            System.runFinalization();
+            SystemClock.sleep(100);
+        }
+        assertNull("A closed page kept its owner reachable through its Gecko session", owner.get());
     }
 
     private void awaitPendingChannels(WebExtensionController controller, List<GeckoSession> sessions,

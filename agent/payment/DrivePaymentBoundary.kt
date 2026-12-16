@@ -167,6 +167,8 @@ internal class DrivePaymentBoundary(
                 retire(tab.document)
                 tab.waitingForNetwork?.complete(false)
             }
+            // The closed session stays reachable from Gecko; do not leave this guard (and its activity) on it.
+            old.webExtensionController.setMessageDelegate(extension, null, APP)
         }
         if (!hasUnboundTab()) pendingGateways.clear()
         val tab = Tab()
