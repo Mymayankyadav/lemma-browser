@@ -33,7 +33,35 @@ class B49LinkFixture : GuardedBrowserFixtureTest() {
         val test = instrumentation
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
             B49ProfilesFixture.RootPage().use { page ->
-                try {
+                var host = activity
+                var task = -1
+                test.runOnMainSync { task = host.taskId }
+                check(task >= 0) { "The Personal host must own a live task" }
+                val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+                fun followPersonalWindow() {
+                    // Android can reclaim the stopped Personal host while Private is in front.
+                    if (!host.isDestroyed) return
+                    val resumed = monitor.lastActivity as? MainActivity ?: return
+                    if (resumed.isDestroyed || resumed.isFinishing || resumed.taskId != task) return
+                    host = resumed
+                    setActivity(resumed) // withFreshTabs must destroy the live host before resetting Room.
+                }
+                fun hasPersonalFocus(): Boolean {
+                    followPersonalWindow()
+                    return !host.isDestroyed && !host.isFinishing && host.taskId == task && host.hasWindowFocus()
+                }
+                val cleanup = AutoCloseable {
+                    AutoCloseable { test.removeMonitor(monitor) }.use {
+                        test.runOnMainSync {
+                            try {
+                                PrivateTabsActivity.stop(context)
+                            } finally {
+                                followPersonalWindow()
+                            }
+                        }
+                    }
+                }
+                cleanup.use {
                     test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/seed")) }
                     B49DeviceControls.visible(test, "B49 seeded")
                     B49DeviceControls.longPress(test, "Read this root")
@@ -48,9 +76,7 @@ class B49LinkFixture : GuardedBrowserFixtureTest() {
                     B49DeviceControls.click(test, "Open in Personal tab, Personal")
                     B49DeviceControls.visible(test, "Personal, switch to Private")
                     B49DeviceControls.visible(test, "B49 cookie=yes storage=yes")
-                    PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "select the Personal handoff")
-                } finally {
-                    test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                    PersonalTabsFixture.awaitWindow(activity, ::hasPersonalFocus, "select the Personal handoff")
                 }
             }
         }
