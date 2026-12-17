@@ -154,16 +154,18 @@ class ClassifiedStepRunner internal constructor(
     internal fun runCommand(
         steps: List<DriveStep>, bindRenewed: ((DriveStep, DriveStep) -> Boolean)? = null,
     ): CompletableFuture<List<StepResult>> = when {
-        hasPendingWork() -> busy()
+        batch != null -> busy()
         bindRenewed == null -> stepRunner.run(steps)
+        stepRunner.hasPendingWork() -> busy()
         else -> runInternal(steps, steps.map { null }, bindRenewed)
     }
 
     internal fun runBoundCommand(
         steps: List<BoundDriveStep>, bindRenewed: ((DriveStep, DriveStep) -> Boolean)? = null,
     ): CompletableFuture<List<StepResult>> = when {
-        hasPendingWork() -> busy()
+        batch != null -> busy()
         bindRenewed == null -> stepRunner.runBound(steps)
+        stepRunner.hasPendingWork() -> busy()
         else -> runInternal(steps.map { it.step }, steps.map { it.binding }, bindRenewed)
     }
 

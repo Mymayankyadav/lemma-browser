@@ -310,25 +310,39 @@ class GeckoDriveSeat @JvmOverloads constructor(
     ) = runBoundSteps(steps, bindRenewed)
 
     private fun runSteps(steps: List<DriveStep>, bindRenewed: ((DriveStep, DriveStep) -> Boolean)?) =
-        command(bindRenewed) { protectPayment, bind ->
+        command(bindRenewed, bound = false) { protectPayment, bind ->
             runner.runCommand(if (protectPayment) steps.map(PaymentLink::forRunner) else steps, bind)
         }
 
     private fun runBoundSteps(steps: List<BoundDriveStep>, bindRenewed: ((DriveStep, DriveStep) -> Boolean)?) =
-        command(bindRenewed) { protectPayment, bind ->
+        command(bindRenewed, bound = true) { protectPayment, bind ->
             val batch = if (protectPayment) steps.map { it.copy(step = PaymentLink.forRunner(it.step)) } else steps
             runner.runBoundCommand(batch, bind)
         }
 
     private fun command(
         bindRenewed: ((DriveStep, DriveStep) -> Boolean)?,
+        bound: Boolean,
         dispatch: (Boolean, ((DriveStep, DriveStep) -> Boolean)?) -> CompletableFuture<List<StepResult>>,
     ): CompletableFuture<List<StepResult>> = reads.command start@{
         if (running != null) return@start failed("A Drive batch is already active")
+        fun startBatch(bind: ((DriveStep, DriveStep) -> Boolean)?): CompletableFuture<List<StepResult>> {
+            val boundary = payment
+            return if (boundary == null) dispatch(false, bind)
+            else paymentAudit.track { dispatch(true, bind) }.thenApply { outcomes ->
+                val last = outcomes.last()
+                if (boundary.publishedStatus != null && last.outcome != StepOutcome.APPLIED &&
+                    (!bound || last.code != "stale_tab")
+                ) {
+                    outcomes.dropLast(1) + last.copy(outcome = StepOutcome.YOUR_TURN)
+                } else outcomes
+            }
+        }
+        // Keep the original plain future, synchronous validation and pending-write refusal.
+        if (bindRenewed == null) return@start startBatch(null)
         val job = Run(bindRenewed)
         running = job
-        val classified = bindRenewed != null
-        val bind: ((DriveStep, DriveStep) -> Boolean)? = if (!classified) null else { original, renewed ->
+        val bind: (DriveStep, DriveStep) -> Boolean = { original, renewed ->
             running === job && !job.reply.isDone && !closed && job.bindRenewed?.invoke(original, renewed) == true
         }
         fun retire() {
@@ -339,14 +353,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
             }
         }
         val batch = try {
-            val boundary = payment
-            if (boundary == null) dispatch(false, bind)
-            else paymentAudit.track { dispatch(true, bind) }.thenApply { outcomes ->
-                val last = outcomes.last()
-                if (boundary.publishedStatus != null && last.outcome != StepOutcome.APPLIED && last.code != "stale_tab") {
-                    outcomes.dropLast(1) + last.copy(outcome = StepOutcome.YOUR_TURN)
-                } else outcomes
-            }
+            startBatch(bind)
         } catch (failure: RuntimeException) {
             retire()
             throw failure
@@ -357,7 +364,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
             else job.reply.completeExceptionally(failure)
         }
         job.reply.whenComplete { _, _ ->
-            if (classified && job.reply.isCancelled) scheduler.dispatch {
+            if (job.reply.isCancelled) scheduler.dispatch {
                 if (running === job) {
                     job.retireReferences()
                     runner.pause(PauseReason.TAKE_OVER)
