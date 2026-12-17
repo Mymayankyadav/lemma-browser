@@ -4,6 +4,15 @@ package org.lemma.browser.agent.classify
 import org.lemma.browser.agent.*
 import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.agent.tabs.DriveOpenSource
+import org.lemma.browser.agent.tabs.DriveTabs
+import org.lemma.browser.agent.tabs.PersonalDriveTabs
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Origin
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 
@@ -11,10 +20,14 @@ import java.util.concurrent.CompletableFuture
 internal object B52KitSeatCheck {
     private val first = DriveStep.Click(ElementRef("12345:1", "e1"))
     private val second = DriveStep.Click(ElementRef("12345:1", "e2"))
-    private val page = StepContext(DriveStep.ReadMap, "t1", URI("https://fixture.invalid"))
+    private val page = StepContext(DriveStep.ReadMap, "t1", URI("https://shop.test"))
 
-    private class Seat(override val requiresTabBinding: Boolean) : DriveBrowser, DriveScheduler {
-        val binding = DriveTabBinding("t1", 4L, DriveTabProfile.PERSONAL)
+    private class Seat(
+        override val requiresTabBinding: Boolean,
+        val binding: DriveTabBinding = DriveTabBinding("t1", 4L, DriveTabProfile.PERSONAL),
+        policy: DrivePolicy = DrivePolicy { StepPermission.Allow },
+    ) : DriveBrowser, DriveScheduler {
+        lateinit var reviewAllowed: (StepContext) -> Boolean
         var selected = binding
         val effects = mutableListOf<DriveStep>()
         val prepared = mutableListOf<DriveStep>()
@@ -48,7 +61,7 @@ internal object B52KitSeatCheck {
         }
         override fun cancelInput() = Unit
 
-        val runner = ClassifiedStepRunner(this, { StepPermission.Allow }, { context ->
+        val runner = ClassifiedStepRunner(this, policy, { context ->
             guards += context.step
             CompletableFuture.completedFuture(object : GuardLease {
                 override fun finish() = CompletableFuture.completedFuture(true)
@@ -56,6 +69,7 @@ internal object B52KitSeatCheck {
             })
         }, { audit += it }, this, { canRead ->
             check(canRead(page))
+            reviewAllowed = canRead
             CompletableFuture<ReviewPage?>().also { reviews += it }
         }, {}, {}, { steps, canRead ->
             refs.capture(steps) { step ->
@@ -121,6 +135,73 @@ internal object B52KitSeatCheck {
         }
         boundRefusals()
         renewal()
+        personalReview()
+    }
+
+    private fun personalReview() {
+        val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
+            .bufferedReader().use { RuleDefaults.parse(it.readText() + "  https://shop.test: general\n") }
+        val site = checkNotNull(Origin.parse("https://shop.test"))
+        for (case in listOf("live", "revoke-before", "expire-between", "revoke-before-dispatch")) {
+            val tabs = DriveTabs()
+            checkNotNull(tabs.open("t1", DriveOpenSource.STANDALONE, null, null))
+            check(tabs.select("t1"))
+            val owner = checkNotNull(tabs.switchOwner("t1", DriveTabProfile.PERSONAL)).after.binding
+            var now = 0L
+            val grants = PersonalDriveTabs(tabs) { now }
+            val requested = mutableListOf<Origin>()
+            val policy = DriveRulePolicy(RuleEngine(defaults), { origin, action ->
+                DriveRuleInputs(RuleRequest("owner", "fixture", "drive", defaults.revision, origin, action,
+                    Preset.STANDARD), approvedInSetup = true)
+            }) { _: StepTarget -> ActionClass.READ }
+                .withPersonalReadGate({ tabs.identity(it)?.binding }, grants::permitsRead) { _, origin -> requested += origin }
+            check(policy.evaluate(page) == StepPermission.Block)
+            check(requested == listOf(site))
+            requested.clear()
+            check(grants.allowAfterScreenLock(owner, site, verified = true))
+            with(Seat(true, owner, policy)) {
+                val calls = mutableListOf<Pair<DriveStep, DriveStep>>()
+                val pending = dispatchClicks { original, replacement ->
+                    calls += original to replacement
+                    true
+                }
+                check(!pending.isDone && reviews.size == 1 && reviewAllowed(page))
+                check(prepared == listOf(first, second) && effects.isEmpty())
+                if (case.startsWith("revoke")) {
+                    grants.revokeTab(owner.tabRef)
+                    check(!reviewAllowed(page) && requested == listOf(site))
+                    if (case == "revoke-before") reviews.single().completeExceptionally(ReviewReadUnavailable())
+                    else reviews.single().complete(null) // Even an already-cleared read cannot authorize input.
+                    check(pending.receipts().single().outcome == StepOutcome.BLOCKED)
+                    check(effects.isEmpty() && guards.isEmpty() && calls.isEmpty())
+                    check(audit.single().kind == first.kind && audit.single().outcome == StepOutcome.BLOCKED)
+                    return@with
+                }
+                showRenewal()
+                reviews.single().complete(null)
+                val (source, replacement) = calls.single()
+                check(source === first && replacement == first.copy(target = ElementRef("12345:2", "e1")))
+                check(effects.single() === replacement && !pending.isDone && reviews.size == 2)
+                check(reviewAllowed(page))
+                if (case == "expire-between") {
+                    now = PersonalDriveTabs.READ_MILLIS
+                    check(!reviewAllowed(page) && requested == listOf(site))
+                    reviews.last().completeExceptionally(ReviewReadUnavailable())
+                    val applied = pending.receipts().single()
+                    check(applied.outcome == StepOutcome.APPLIED && applied.page == owner)
+                    check(effects.single() === replacement && audit.last().outcome == StepOutcome.BLOCKED)
+                    check(audit.last().kind == StepKind.READ_MAP)
+                } else {
+                    reviews.last().complete(null)
+                    check(effects.size == 2 && effects.last() === second && reviews.size == 3)
+                    reviews.last().complete(null)
+                    val receipts = pending.receipts()
+                    check(requested.isEmpty())
+                    check(receipts.size == 2 && receipts.all { it.outcome == StepOutcome.APPLIED && it.page == owner })
+                }
+                check(calls.size == 1 && guards == effects)
+            }
+        }
     }
 
     private fun boundRefusals() {
