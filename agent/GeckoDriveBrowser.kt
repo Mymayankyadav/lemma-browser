@@ -350,8 +350,8 @@ class GeckoDriveBrowser(
     private var waiting: CompletableFuture<Boolean>? = null
 
     /**
-     * B48 Part F: called only after a native point or key input has been delivered, with the step and (for a
-     * point step) the screenshot it was aimed with. UI only: it never delivers input or grants permission.
+     * B48 Part F: report delivered native input or the start of an authorized wait. Only point steps
+     * carry the screenshot they were aimed with. UI only: never delivers input or grants permission.
      */
     internal var onTrustedDispatch: ((DriveStep, DriveScreenshot?) -> Unit)? = null
 
@@ -688,6 +688,8 @@ class GeckoDriveBrowser(
         refusal = null
         clearFormCrop()
         stagedRequest = null
+        // Navigation can leave the tab loading before the point-specific preparation path runs.
+        if (step.kind in StepRunner.POINT_KINDS && !knowsScreenshot(step)) return refused("stale_screenshot")
         val initial = tabs[activeId] ?: return done(null)
         if (!canExpose(initial)) return done(null)
         val source = when (step) {
@@ -826,22 +828,27 @@ class GeckoDriveBrowser(
             if (step is DriveStep.PointDrag) {
                 options.put("toFx", points[1].x.toDouble() / width).put("toFy", points[1].y.toDouble() / height)
             }
-            source.mapper.input("point-prepare", options).thenApply<PreparedBrowserStep?> { reply ->
-                val data = reply.optJSONObject("data")
-                if (!current() || data == null) return@thenApply null
+            source.mapper.input("point-prepare", options).handle<PreparedBrowserStep?> { reply, failure ->
+                // Document teardown also completes outstanding mapper requests exceptionally.
+                if (!current()) {
+                    refusal = "stale_screenshot"
+                    return@handle null
+                }
+                if (failure != null) throw failure
+                val data = reply?.optJSONObject("data") ?: return@handle null
                 val frameOrigin = providerFrame(data)
                 if (frameOrigin != null) {
-                    return@thenApply Prepared(StepContext(step, source.id, page,
+                    return@handle Prepared(StepContext(step, source.id, page,
                         displaySourceOrigin = page.screenedDriveOrigin(), frameOrigin = frameOrigin), source, initial.id, revision)
                 }
                 if (data.optBoolean("unresolved")) {
                     refusal = "site_not_allowed"
-                    return@thenApply null
+                    return@handle null
                 }
                 val ref = runCatching { ElementRef(data.getString("snapshot"), data.getString("ref")) }.getOrNull()
-                    ?: return@thenApply null
-                val target = parseTarget(ref, data) ?: return@thenApply null
-                if (target.destination?.let { !allowsUri(it) } == true) return@thenApply null
+                    ?: return@handle null
+                val target = parseTarget(ref, data) ?: return@handle null
+                if (target.destination?.let { !allowsUri(it) } == true) return@handle null
                 val plan = PointPlan(image, aim, PointF(points[0].x, points[0].y),
                     points.getOrNull(1)?.let { PointF(it.x, it.y) }, image.scale)
                 Prepared(StepContext(step, source.id, page, target.destination, target), source, initial.id, revision,
@@ -1136,14 +1143,29 @@ class GeckoDriveBrowser(
         val prepared = step as? Prepared ?: return done(false)
         val context = prepared.context
         val tab = prepared.source
-        fun beforeDispatch() = stillAuthorized() && isAvailable() && activeId == prepared.originalActive &&
-            tabs[tab.id] === tab && tab.navigation == prepared.revision && tab.uri == context.page
-        if (!beforeDispatch()) return done(false)
+        fun beforeDispatch(): Boolean {
+            if (!stillAuthorized()) return false
+            val samePage = activeId == prepared.originalActive && tabs[tab.id] === tab &&
+                tab.navigation == prepared.revision && tab.uri == context.page
+            if (!samePage && prepared.point != null) refusal = "stale_screenshot"
+            return samePage && isAvailable()
+        }
+        // Check before starting settlement and again on its reply. A swipe can itself change
+        // scroll position after DOWN, so the in-progress gesture keeps its own authority check.
+        fun ready() = pointStillBound(prepared) && beforeDispatch()
+        if (!ready()) return done(false)
         val baseline = tab.mapper.settle("start")
         prepared.baseline = baseline
         return baseline.thenCompose {
-            if (beforeDispatch()) performPrepared(prepared, ::beforeDispatch, stillAuthorized) else done(false)
+            if (ready()) performPrepared(prepared, ::beforeDispatch, stillAuthorized) else done(false)
         }
+    }
+
+    private fun pointStillBound(prepared: Prepared): Boolean {
+        val plan = prepared.point ?: return true
+        if (PointTarget.current(screenshotStore, plan.aim, pointBinding(prepared.source)) === plan.image) return true
+        refusal = "stale_screenshot"
+        return false
     }
 
     private fun performPrepared(
@@ -1153,7 +1175,9 @@ class GeckoDriveBrowser(
         val tab = prepared.source
         val destination = context.destination
         return when (val action = context.step) {
-            is DriveStep.Wait -> sleep(action.millis, stillAuthorized)
+            is DriveStep.Wait -> sleep(action.millis, stillAuthorized).also {
+                runCatching { onTrustedDispatch?.invoke(action, null) }
+            }
             is DriveStep.Navigate -> load(tab, stillAuthorized, target = action.uri) { tab.session.loadUri(action.uri.toASCIIString()) }
             DriveStep.Back -> if (tab.historyTarget(-1) == destination) {
                 load(tab, stillAuthorized, target = destination, historyOffset = -1) { tab.session.goBack() }
@@ -1253,6 +1277,7 @@ class GeckoDriveBrowser(
         }
         fun gestureCurrent(traceRefusal: Boolean = false): Boolean {
             val reason = when {
+                !pointStillBound(prepared) -> "stale_screenshot"
                 !current() -> "revoked"
                 elapsed() >= 2_500 -> "preflight-expired"
                 else -> return true
@@ -1284,8 +1309,8 @@ class GeckoDriveBrowser(
         }.thenCompose { ready ->
             if (ready && gestureCurrent(traceRefusal = true)) tab.mapper.input("validate", args) else done(JSONObject())
         }.thenCompose { response ->
-            val proof = response.optJSONObject("data") ?: return@thenCompose done(refuse("no-validation-proof"))
             if (!gestureCurrent(traceRefusal = true)) return@thenCompose done(false)
+            val proof = response.optJSONObject("data") ?: return@thenCompose done(refuse("no-validation-proof"))
             val bounds = toSurface(tab, proof) ?: return@thenCompose done(refuse("surface-unavailable"))
             // A point step taps where it was aimed, which must be inside the element the page resolved there.
             val point = plan?.from ?: PointF(bounds.centerX(), bounds.centerY())

@@ -830,8 +830,9 @@ class StepRunner(
                 val succeeded = applied == true && failure == null
                 if (!succeeded) batch.code = browser.takeRefusal()
                 val refusal = (failure as? CompletionException)?.cause ?: failure
+                val step = prepared.context.step
                 if (request == null) completeGuarded(batch, prepared, lease, succeeded, approved, remember,
-                    prepared.context.step is DriveStep.Type && refusal is SensitiveEditorRefusal)
+                    (step is DriveStep.Type || step is DriveStep.TypeFocused) && refusal is SensitiveEditorRefusal)
                 else if (succeeded) awaitRequest(batch, prepared, request, approved)
                 else finish(batch, StepOutcome.FAILED)
             }
