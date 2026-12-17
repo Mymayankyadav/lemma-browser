@@ -51,7 +51,11 @@ class ClassifiedStepRunner internal constructor(
     private val renewReference: (DriveStep) -> DriveStep? = { it },
     approvalAuthority: ApprovalAuthority? = null,
 ) {
-    private class Batch(val steps: List<DriveStep>, val bindings: List<DriveTabBinding?>) {
+    private class Batch(
+        val steps: List<DriveStep>,
+        val bindings: List<DriveTabBinding?>,
+        val bindRenewed: (DriveStep, DriveStep) -> Boolean,
+    ) {
         val binding get() = bindings[outcomes.size]
         val result = CompletableFuture<List<StepResult>>()
         val outcomes = mutableListOf<StepResult>()
@@ -143,12 +147,37 @@ class ClassifiedStepRunner internal constructor(
     fun runBound(steps: List<BoundDriveStep>): CompletableFuture<List<StepResult>> =
         runInternal(steps.map { it.step }, steps.map { it.binding })
 
-    private fun runInternal(steps: List<DriveStep>, bindings: List<DriveTabBinding?>): CompletableFuture<List<StepResult>> {
+    internal fun hasPendingWork() = batch != null || stepRunner.hasPendingWork()
+
+    /** Ordinary seat commands opt into review by supplying a command-scoped renewal fence. */
+    internal fun runCommand(
+        steps: List<DriveStep>, bindRenewed: ((DriveStep, DriveStep) -> Boolean)? = null,
+    ): CompletableFuture<List<StepResult>> = when {
+        hasPendingWork() -> busy()
+        bindRenewed == null -> stepRunner.run(steps)
+        else -> runInternal(steps, steps.map { null }, bindRenewed)
+    }
+
+    internal fun runBoundCommand(
+        steps: List<BoundDriveStep>, bindRenewed: ((DriveStep, DriveStep) -> Boolean)? = null,
+    ): CompletableFuture<List<StepResult>> = when {
+        hasPendingWork() -> busy()
+        bindRenewed == null -> stepRunner.runBound(steps)
+        else -> runInternal(steps.map { it.step }, steps.map { it.binding }, bindRenewed)
+    }
+
+    private fun busy() = CompletableFuture<List<StepResult>>().apply {
+        completeExceptionally(IllegalStateException("A Drive batch is already active"))
+    }
+
+    private fun runInternal(
+        steps: List<DriveStep>, bindings: List<DriveTabBinding?>,
+        // The standalone classified seat already trusts Kit's own reference proofs.
+        bindRenewed: (DriveStep, DriveStep) -> Boolean = { _, _ -> true },
+    ): CompletableFuture<List<StepResult>> {
         require(StepRunner.validBatch(steps)) { "A batch has 1 to ${StepRunner.MAX_BATCH} steps, at most one point step, and only key, type_focused and wait after it" }
-        if (batch != null) return CompletableFuture<List<StepResult>>().apply {
-            completeExceptionally(IllegalStateException("A Drive batch is already active"))
-        }
-        val job = Batch(steps.toList(), bindings.toList())
+        if (batch != null) return busy()
+        val job = Batch(steps.toList(), bindings.toList(), bindRenewed)
         batch = job
         job.checking = true
         if (!stepRunner.bindingCurrent(job.binding)) stale(job)
@@ -213,7 +242,12 @@ class ClassifiedStepRunner internal constructor(
             finishReview(job, StepOutcome.PAUSED)
             return
         }
-        val step = runCatching { renewReference(job.current) }.getOrNull()
+        val step = runCatching {
+            val original = job.current
+            renewReference(original)?.takeIf { renewed ->
+                renewed === original || job.bindRenewed(original, renewed)
+            }
+        }.getOrNull()
         if (step == null) {
             // A reused ref with changed meaning cannot receive this batch's next input.
             stepRunner.pause(PauseReason.TAKE_OVER)
