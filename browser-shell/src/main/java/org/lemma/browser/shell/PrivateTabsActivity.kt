@@ -126,6 +126,7 @@ class PrivateTabsActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) {
             authenticator.onHostPause()
             lock.leave(preferences.lockPrivateTabs, credentialHandoff = authenticator.waitingForCredential)
@@ -134,6 +135,7 @@ class PrivateTabsActivity : Activity() {
     }
 
     override fun onUserLeaveHint() {
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) lock.leave(preferences.lockPrivateTabs)
         super.onUserLeaveHint()
     }
@@ -147,6 +149,7 @@ class PrivateTabsActivity : Activity() {
             lock.enter(preferences.lockPrivateTabs)
             refreshForeground()
         } else {
+            tray?.setPrivateCompanionVisible(false)
             lock.leave(preferences.lockPrivateTabs, credentialHandoff = authenticator.waitingForCredential)
         }
     }
@@ -158,6 +161,12 @@ class PrivateTabsActivity : Activity() {
 
     private fun refreshForeground() {
         val foreground = isForeground()
+        // A same-activity popup may briefly own window focus while the Private tab
+        // remains top-resumed and visible. Actual backgrounding or top-resumed loss
+        // revokes the lease; onPause and onTopResumedActivityChanged do so directly.
+        if (!foreground && (!resumed || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed))) {
+            tray?.setPrivateCompanionVisible(false)
+        }
         if (foreground) authenticator.onHostFocus()
         lock.setForeground(foreground)
     }
@@ -236,6 +245,7 @@ class PrivateTabsActivity : Activity() {
     }
 
     private fun leavePrivate() {
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) lock.leave(preferences.lockPrivateTabs)
         dropLaunch()
         if (!moveTaskToBack(true)) finish()
@@ -245,6 +255,7 @@ class PrivateTabsActivity : Activity() {
         if (closed) return
         val surface = privateTabSurface(Build.VERSION.SDK_INT, lock.isLocked)
         if (surface == PrivateTabSurface.LOCKED) {
+            tray?.setPrivateCompanionVisible(false)
             tray?.let {
                 it.visibility = View.INVISIBLE
                 it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -270,6 +281,7 @@ class PrivateTabsActivity : Activity() {
             it.visibility = View.VISIBLE
             it.refreshPrivateThumbnails()
             lockScreen.visibility = View.GONE
+            it.setPrivateCompanionVisible(true)
         }
         drainSystemResult()
     }
@@ -365,6 +377,7 @@ class PrivateTabsActivity : Activity() {
         dropLaunch()
         if (::authenticator.isInitialized) authenticator.cancel()
         tray?.let {
+            it.setPrivateCompanionVisible(false)
             it.visibility = View.INVISIBLE
             it.close()
         }
@@ -404,10 +417,19 @@ class PrivateTabsActivity : Activity() {
         private var activeHost: WeakReference<PrivateTabsActivity>? = null
         internal const val STOP = "org.lemma.browser.shell.STOP_PRIVATE_TABS"
 
+        internal fun admitsCompanion(candidate: PrivateCompanionBridge): Boolean {
+            if (Looper.myLooper() !== Looper.getMainLooper()) return false
+            val host = activeHost?.get() ?: return false
+            return !host.closed && !host.isFinishing && !host.isDestroyed && host.resumed &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || host.topResumed) &&
+                !host.lock.isLocked && host.tray?.admitsPrivateCompanion(candidate) == true
+        }
+
         /** Host entry point for the owner's Private notification or a Drive holding Private tabs.
          * Does not launch a browser window, and is delivered only to the dedicated same-app receiver. */
         @JvmStatic
         fun stop(context: Context) {
+            PrivateCompanionService.stopAll()
             context.sendBroadcast(stopIntent(context))
         }
 

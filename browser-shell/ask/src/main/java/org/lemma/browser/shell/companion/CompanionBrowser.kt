@@ -46,6 +46,7 @@ import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PersonalTabStore
+import org.lemma.browser.shell.PrivateCompanionService
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.AskProvider
 import org.lemma.browser.shell.ask.AskSayAnswer
@@ -126,6 +127,9 @@ class CompanionBrowser private constructor(
     private var sheetHeight = SheetHeight.HALF
     private var sideWidth = 360
     private var side = false
+    private val privateRelayRegistration = host.privateRelay?.let {
+        PrivateCompanionService.installRelay(activity, it, host.askOffForSite)
+    }
     private val subscription: AutoCloseable?
     private val address = browser.findViewById<View>(R.id.browser_address)
     private val omnibox = browser.findViewById<View>(R.id.omnibox_overlay)
@@ -1889,6 +1893,7 @@ class CompanionBrowser private constructor(
         pageMarks = null
         deactivateAll()
         runCatching { subscription?.close() }
+        privateRelayRegistration?.close()
         activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
         toolbarAsk?.setOnLongClickListener(null)
         toolbarAsk?.companionEntry = null

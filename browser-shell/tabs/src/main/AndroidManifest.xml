@@ -25,6 +25,13 @@
         </intent>
     </queries>
     <application>
+        <service
+            android:name="org.lemma.browser.shell.PrivateCompanionService"
+            android:exported="false" />
+        <service
+            android:name="org.lemma.browser.shell.PrivateCompanionVisibilityService"
+            android:exported="false"
+            android:process=":lemma_private" />
         <activity
             android:name="org.lemma.browser.shell.features.BrowserSystemActivity"
             android:exported="false"

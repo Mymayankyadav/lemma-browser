@@ -4,6 +4,8 @@
         <!-- Synthetic loopback certificate pin: only this debug sample, never the shipping host. -->
         <receiver android:name="org.lemma.browser.shell.B49PrivateTlsFixtureReceiver"
             android:exported="false" android:process=":lemma_private" />
+        <service android:name="org.lemma.browser.shell.B51AdmissionPeer"
+            android:exported="false" android:process=":lemma_private" />
         <activity android:name=".B31PageToolsHostActivity" android:exported="false" />
         <activity
             android:name="org.lemma.browser.shell.features.B40BrowserFixtureActivity"
