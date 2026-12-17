@@ -8,3 +8,14 @@ plugins.withId('com.android.library') {
         java.srcDir(miniSources)
     }
 }
+
+// Exercise the mounted mini menu in the kit's existing device suite only.
+def sample = rootProject.findProject(':sample')
+def miniFixtures = file('mini/src/androidTest/java')
+sample?.plugins?.withId('com.android.application') {
+    sample.android.sourceSets.androidTest.java.srcDir(miniFixtures)
+    sample.androidComponents.finalizeDsl { app ->
+        def args = app.defaultConfig.testInstrumentationRunnerArguments
+        args.put('class', args.get('class') + ',org.lemma.browser.sample.BB109MiniMenuTest')
+    }
+}

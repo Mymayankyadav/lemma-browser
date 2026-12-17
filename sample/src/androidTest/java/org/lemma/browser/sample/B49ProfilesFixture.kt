@@ -30,6 +30,7 @@ import junit.framework.Assert.assertTrue
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertNull
+import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.profiles.TabProfile
 import org.lemma.browser.shell.profiles.TabProfileKind
@@ -317,8 +318,18 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     click(test, "Open B49 popup")
                     visible(test, "B49 popup loaded")
                     val number = switched.last().ref.removePrefix("tab-")
+                    lateinit var originBanner: View
+                    test.runOnMainSync {
+                        val tray = activity.tray
+                        originBanner = tray.javaClass.getDeclaredField("popupOrigin")
+                            .apply { isAccessible = true }.get(tray) as View
+                        assertTrue("The live popup owns a return action", originBanner.hasOnClickListeners())
+                    }
                     click(test, activity.getString(R.string.b49_popup_origin, number, number))
                     visible(test, "B49 cookie=no storage=no")
+                    test.runOnMainSync {
+                        assertFalse("The dismissed popup lost its return action", originBanner.hasOnClickListeners())
+                    }
                     // The opening gesture leaves the banner available. A later tap in the
                     // popup navigates that document and removes the banner, keeping the popup.
                     fun followPopupLink(open: String, loaded: String, link: String, destination: String) {
@@ -333,6 +344,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                             val banner = tray.javaClass.getDeclaredField("popupOrigin")
                                 .apply { isAccessible = true }.get(tray) as View
                             assertEquals("Navigation in the popup ends the opener banner", View.GONE, banner.visibility)
+                            assertFalse("The hidden banner released its popup action", banner.hasOnClickListeners())
                         }
                         click(test, "Close pop-up")
                         visible(test, "B49 cookie=no storage=no")
@@ -349,6 +361,9 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
 
     fun testLivePopupAdmissionRejectsStaleOpenerVersion() {
         val test = instrumentation
+        lateinit var trayUnderTest: ManualTabView
+        fun binding(owner: Any, name: String): Any? =
+            owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, _, _ ->
             RootPage().use { page ->
                 test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/read")) }
@@ -361,6 +376,9 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     // path. Reflection keeps the synthetic stale request out of public APIs.
                     val opener = checkNotNull(tray.javaClass.getDeclaredField("attached")
                         .apply { isAccessible = true }.get(tray))
+                    trayUnderTest = tray
+                    assertTrue("The switch is bound to the live page", binding(tray, "boundProfileSwitch") === opener)
+                    assertTrue("The toolbar has a switch", tray.findViewById<View>(R.id.b49_profile_switch) != null)
                     val profile = opener.javaClass.getDeclaredField("profile")
                         .apply { isAccessible = true }.get(opener) as TabProfile
                     val admit = tray.javaClass.getDeclaredMethod("openPopup", opener.javaClass,
@@ -383,6 +401,13 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     assertEquals(selected, tray.selectedPersonalTab())
                 }
             }
+        }
+        // Keep only the tray in test scope so these checks do not depend on GC scheduling.
+        test.runOnMainSync {
+            assertNull("Teardown released the last page binding", binding(trayUnderTest, "boundProfileSwitch"))
+            val toolbar = checkNotNull(binding(trayUnderTest, "toolbar"))
+            assertNull("Teardown released the switch host", binding(toolbar, "profileSwitch"))
+            assertNull("Teardown removed the button", trayUnderTest.findViewById<View>(R.id.b49_profile_switch))
         }
     }
 

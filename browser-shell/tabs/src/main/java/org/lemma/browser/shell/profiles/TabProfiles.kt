@@ -75,3 +75,24 @@ interface ProfileSwitchHost {
 interface ProfileLinkTarget {
     fun openLink(url: String, inGroup: Boolean, kind: TabProfileKind, source: OpenSource)
 }
+
+internal fun encodePersonalProfile(profile: TabProfile): String {
+    require(profile.kind == TabProfileKind.PERSONAL && profile.context == "personal")
+    return listOf(profile.ref, profile.version.toString(), profile.openerRef.orEmpty(),
+        profile.openerVersion?.toString().orEmpty()).joinToString("|")
+}
+
+internal fun decodePersonalProfile(record: String): TabProfile? {
+    val parts = record.split('|')
+    if (parts.size != 4) return null
+    val ref = parts[0]
+    val version = parts[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val validRef = Regex("tab-[1-9][0-9]*")
+    if (!validRef.matches(ref)) return null
+    val opener = parts[2].ifEmpty { null }
+    val openerVersion = parts[3].toIntOrNull()?.takeIf { it > 0 }
+    if (opener == null) {
+        if (parts[3].isNotEmpty()) return null
+    } else if (!validRef.matches(opener) || openerVersion == null) return null
+    return TabProfile(ref, TabProfileKind.PERSONAL, version, opener, openerVersion, "personal")
+}

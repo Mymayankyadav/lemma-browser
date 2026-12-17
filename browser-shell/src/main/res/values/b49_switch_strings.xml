@@ -9,6 +9,7 @@
     <string name="b49_close_personal_page">This closes the Personal page in tab %1$s. Any unsaved edits will be lost.</string>
     <string name="b49_close_private_page">This closes the Private page in tab %1$s. Any unsaved edits will be lost.</string>
     <string name="b49_cancel_pending">Cancel the pending request.</string>
+    <string name="b49_cancelled_question">%1$s · Cancelled</string>
     <string name="b49_keep_history">Keep your existing Personal history.</string>
     <string name="b49_leave_other_tabs">Leave the other tabs alone.</string>
     <string name="b49_stay">Stay</string>

@@ -14,20 +14,64 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.TextView
 import java.io.IOException
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertSame
 import junit.framework.Assert.assertTrue
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.companion.CompanionEvent
+import org.lemma.browser.shell.settings.AskSharing
+import org.lemma.browser.shell.settings.BrowserPreferences
 
 /** The real mode button, native confirmation and two-process replacement. */
 @Suppress("DEPRECATION")
 class B49SwitchFixture : GuardedBrowserFixtureTest() {
+    fun testPersonalRecreationAfterVoteThenPublication() = recreateAfterVote(publish = true)
+
+    fun testPersonalRecreationAfterVoteThenRejection() = recreateAfterVote(publish = false)
+
+    private fun recreateAfterVote(publish: Boolean) {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { initial, _, _ ->
+            val task = onMain(test) { initial.taskId }
+            val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+            var pending: B49SwitchRecoveryFixture.Recreation? = null
+            try {
+                val vote = onMain(test) { B49SwitchRecoveryFixture.Recreation(initial.tray) }
+                pending = vote
+                onMain(test) { initial.recreate() }
+                await("Personal host recreated in the original task") {
+                    onMain(test) {
+                        val current = monitor.lastActivity as? MainActivity
+                        if (!initial.isDestroyed || current == null || current === initial ||
+                            current.taskId != task || current.isDestroyed || current.isFinishing) false else {
+                            setActivity(current)
+                            current.hasWindowFocus()
+                        }
+                    }
+                }
+                val current = getActivity()
+                onMain(test) { vote.decide(current.tray, publish) }
+                test.waitForIdleSync()
+                onMain(test) { vote.checkResult(current.tray, publish) }
+            } finally {
+                test.removeMonitor(monitor)
+                pending?.cancel()
+                test.waitForIdleSync()
+            }
+        }
+    }
+
     fun testNarrowTargetsFilledFormStayAndBlankReplacement() {
         val test = instrumentation
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { initial, _, snapshot ->
@@ -172,6 +216,193 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    fun testClosedShadowDraftRequiresStayOrExplicitSwitch() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, snapshot ->
+            FormPage(shadow = true).use { form ->
+                val task = onMain(test) { activity.taskId }
+                check(task >= 0)
+                val peer = onMain(test) { checkNotNull(activity.tray.selectedPersonalTab()).id }
+                onMain(test) { assertTrue(activity.tray.openPersonalAddress(form.address)) }
+                await("The shadow form loads") { onMain(test) { activity.title.toString() == "B49 shadow form" } }
+                assertTrue(PersonalTabsFixture.findMatchingControl(test, 15_000, EditText::class.java) { node ->
+                    node.isEditable && listOf(node.hintText, node.text, node.contentDescription)
+                        .any { it?.toString() == "Shadow draft" } &&
+                        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                            putString(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep shadow draft")
+                        })
+                })
+                await("A trusted input reaches the window with only the host visible") {
+                    onMain(test) { activity.title.toString() == "B49 trusted shadow edit" }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    onMain(test) { activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true }) {
+                    test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                }
+                val edited = onMain(test) { checkNotNull(activity.tray.selectedPersonalTab()) }
+                assertTrue(edited.id != peer)
+                val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+                AutoCloseable {
+                    AutoCloseable { test.removeMonitor(monitor) }.use {
+                        onMain(test) { PrivateTabsActivity.stop(context) }
+                        PersonalTabsFixture.awaitWindow(activity, {
+                            val host = if (activity.isDestroyed) monitor.lastActivity as? MainActivity else activity
+                            if (host == null || host.isDestroyed || host.isFinishing || host.taskId != task) false else {
+                                if (host !== activity) setActivity(host)
+                                host.hasWindowFocus()
+                            }
+                        }, "return to the remaining Personal tab")
+                    }
+                }.use {
+                    fun tapMode() {
+                        onMain(test) { assertTrue(activity.findViewById<View>(R.id.b49_profile_switch).performClick()) }
+                        assertTrue(control(test, "Switch to Private?", false))
+                    }
+                    tapMode()
+                    assertTrue(control(test, "Stay", true))
+                    await("Stay keeps the shadow form") { onMain(test) { activity.hasWindowFocus() } }
+                    assertEquals(edited, onMain(test) { activity.tray.selectedPersonalTab() })
+                    assertTrue(control(test, "Keep shadow draft", false))
+                    tapMode()
+                    assertTrue(control(test, "Switch to Private", true, Button::class.java))
+                    assertTrue(control(test, "Private, switch to Personal", false))
+                    await("Only the edited tab leaves the persisted Personal tabs") {
+                        val live = snapshot.readLines().drop(1).map { it.substringBefore('\t') }
+                        peer in live && edited.id !in live
+                    }
+                }
+            }
+        }
+    }
+
+    fun testStayKeepsReplyAndSwitchRetiresOnlyTheAsk() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { owner, context, snapshot ->
+            val prefs = BrowserPreferences.from(owner)
+            val restore = onMain(test) { prefs.set(BrowserPreferences.AskShares, AskSharing.NOTHING) }
+            try {
+                // Keep a live ungrouped Personal peer while the question's source retires.
+                B34CompanionFixture.withHttpsPage(owner, test) { _, _ ->
+                    val peer = onMain(test) { checkNotNull(owner.tray.selectedPersonalTab()).id }
+                    onMain(test) { check(owner.tray.openPersonalAddress(CATALOGUE + "book.html")) }
+                    await("second Personal page") { onMain(test) {
+                        owner.title.toString() == "Sample book record" &&
+                            owner.tray.selectedPersonalTab()?.id?.let { it != peer } == true
+                    } }
+                    B34CompanionFixture.withHttpsPage(owner, test) { _, _ ->
+                        val source = onMain(test) { checkNotNull(owner.tray.selectedPersonalTab()).id }
+                        check(source != peer)
+                        val fake = checkNotNull(owner.companionFixture)
+                        val prompt = "Compare these plans"
+                        val answer = "Annual costs less [1]."
+                        val quote = "Annual plan"
+                        val citation = owner.getString(R.string.companion_reference, 1, quote)
+                        val question = "Which plan should I choose?"
+                        val cancelled = owner.getString(R.string.b49_cancelled_question, question)
+                        val choices = listOf("Use annual", "Use monthly")
+                        val attachment = onMain(test) { owner.companion.open(prompt); fake.confirm() }
+                        await("listening") { onMain(test) { B34CompanionFixture.header(owner).contains("listening") } }
+                        onMain(test) { check(owner.findViewById<View>(R.id.companion_send).performClick()) }
+                        fun visibleText(): List<TextView> {
+                            val panel = owner.findViewById<View>(R.id.companion_panel)
+                            val views = mutableListOf<TextView>()
+                            fun collect(v: View) {
+                                if (!v.isShown) return
+                                if (v is TextView) views.add(v)
+                                if (v is ViewGroup) for (i in 0 until v.childCount) collect(v.getChildAt(i))
+                            }
+                            collect(panel)
+                            return views
+                        }
+                        // The observer can see the send before the UI posts the owner's turn.
+                        await("sent turn in conversation") { onMain(test) {
+                            fake.messages.size == 1 && visibleText().any { it !is EditText && it.text.toString() == prompt }
+                        } }
+                        val step = JSONObject().put("kind", "say").put("text", answer)
+                            .put("refs", JSONArray().put(JSONObject().put("n", 1)
+                                .put("element_id", "pm:b49-plan").put("quote", quote)))
+                            .put("ask_owner", JSONObject().put("id", "b49-plan").put("question", question)
+                                .put("choices", JSONArray(choices)).put("allow_text", true)
+                                .put("expires_at", Instant.now().plusSeconds(600).toString()))
+                        // Deliver the reply through the same fixture observer used for conversation links.
+                        onMain(test) {
+                            val field = SampleCompanion::class.java.getDeclaredField("receiver").apply { isAccessible = true }
+                            @Suppress("UNCHECKED_CAST")
+                            val receive = field.get(fake) as (CompanionEvent) -> Unit
+                            receive(CompanionEvent.Say("ungrouped", attachment.sessionId, null, step.toString()))
+                        }
+                        fun expectHistory(retired: Boolean) = await("ordered conversation, retired=$retired") {
+                            onMain(test) {
+                                val views = visibleText()
+                                val expected = listOf(prompt, answer, citation, if (retired) cancelled else question)
+                                val labels = views.filterNot { it is EditText }.map { it.text.toString() }
+                                val reply = views.filterIsInstance<EditText>().filter {
+                                    it.hint?.toString() == owner.getString(R.string.b47e_reply_hint)
+                                }
+                                val buttons = views.filterIsInstance<Button>().filter { it.text.toString() in choices }
+                                labels.filter { it in expected } == expected &&
+                                    if (retired) question !in labels && buttons.isEmpty() && reply.isEmpty()
+                                    else cancelled !in labels && choices.all { choice ->
+                                        buttons.any { it.text.toString() == choice && it.isEnabled && it.isClickable }
+                                    } && reply.singleOrNull()?.isEnabled == true
+                            }
+                        }
+                        fun requestSwitch() {
+                            onMain(test) { check(owner.companion.hide()) }
+                            await("switch visible") { onMain(test) { owner.findViewById<View>(R.id.b49_profile_switch).isShown } }
+                            onMain(test) { check(owner.findViewById<View>(R.id.b49_profile_switch).performClick()) }
+                            check(control(test, "Switch to Private?", false))
+                        }
+                        expectHistory(false)
+                        requestSwitch()
+                        check(control(test, "Stay", true))
+                        await("Personal focus") { onMain(test) { owner.hasWindowFocus() } }
+                        onMain(test) {
+                            check(owner.tray.selectedPersonalTab()?.id == source)
+                            owner.companion.open()
+                        }
+                        expectHistory(false)
+                        val task = onMain(test) { owner.taskId }
+                        val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+                        try {
+                            requestSwitch()
+                            check(control(test, "Switch to Private", true, Button::class.java))
+                            check(control(test, "Private, switch to Personal", false))
+                            await("committed source removal") {
+                                val ids = snapshot.readLines().drop(1).map { it.substringBefore('\t') }
+                                source !in ids && peer in ids
+                            }
+                        } finally {
+                            try {
+                                onMain(test) { PrivateTabsActivity.stop(context) }
+                                await("Personal peer resumed") { onMain(test) {
+                                    // Teardown must target the live host even if Android discarded the conversation.
+                                    val current = if (owner.isDestroyed) monitor.lastActivity as? MainActivity else owner
+                                    if (current == null || current.taskId != task || current.isDestroyed || current.isFinishing) {
+                                        false
+                                    } else {
+                                        if (current !== owner) setActivity(current)
+                                        current.hasWindowFocus() && current.tray.selectedPersonalTab()?.id == peer
+                                    }
+                                } }
+                            } finally {
+                                test.removeMonitor(monitor)
+                            }
+                        }
+                        check(getActivity() === owner) { "Personal host recreated before in-memory history could be verified" }
+                        onMain(test) { owner.companion.open() }
+                        expectHistory(true)
+                    }
+                }
+            } finally {
+                onMain(test) {
+                    if (!owner.isDestroyed) owner.companion.hide()
+                    restore?.undo()
+                }
+            }
+        }
+    }
+
     private fun resourcesDensity(activity: MainActivity) = activity.resources.displayMetrics.density
 
     private fun control(test: Instrumentation, label: String, click: Boolean, type: Class<*>? = null): Boolean =
@@ -192,7 +423,23 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
         return value.get().getOrThrow()
     }
 
-    private class FormPage : AutoCloseable {
+    private class FormPage(private val shadow: Boolean = false) : AutoCloseable {
+        private fun shadowForm() = """
+            <!doctype html><meta name="viewport" content="width=device-width">
+            <title>B49 shadow form</title><draft-editor></draft-editor>
+            <script>
+              const host = document.querySelector('draft-editor');
+              const root = host.attachShadow({ mode: 'closed' });
+              const editor = document.createElement('input');
+              editor.setAttribute('aria-label', 'Shadow draft');
+              root.append(editor);
+              addEventListener('input', event => {
+                if (event.isTrusted && event.target === host && event.composedPath()[0] === host &&
+                    editor.value === 'Keep shadow draft') document.title = 'B49 trusted shadow edit';
+              });
+            </script>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val address = "http://127.0.0.1:${listener.localPort}/form"
         private val worker = thread(name = "B49 form fixture", isDaemon = true) {
@@ -202,7 +449,7 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                         socket.soTimeout = 2_000
                         val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
                         while (reader.readLine()?.isNotEmpty() == true) Unit
-                        val body = ("""
+                        val body = if (shadow) shadowForm() else ("""
                             <!doctype html><meta name="viewport" content="width=device-width">
                             <title>B49 unsaved form</title>
                             <label for="draft">Unsaved draft</label><input id="draft" name="draft">

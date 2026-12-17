@@ -55,6 +55,7 @@ import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.shell.profiles.OpenSource
+import org.lemma.browser.shell.profiles.PendingAdmission
 import org.lemma.browser.shell.profiles.PersonalProfileRecords
 import org.lemma.browser.shell.profiles.PrivateContexts
 import org.lemma.browser.shell.profiles.PrivateProfileRefs
@@ -64,6 +65,10 @@ import org.lemma.browser.shell.profiles.ProfileOpenRequest
 import org.lemma.browser.shell.profiles.ProfileResolution
 import org.lemma.browser.shell.profiles.ProfileRules
 import org.lemma.browser.shell.profiles.ProfileSwitchHost
+import org.lemma.browser.shell.profiles.PublishHome
+import org.lemma.browser.shell.profiles.SwitchAttempt
+import org.lemma.browser.shell.profiles.SwitchAdmission
+import org.lemma.browser.shell.profiles.SwitchSettlement
 import org.lemma.browser.shell.profiles.TabProfile
 import org.lemma.browser.shell.profiles.TabProfileKind
 import org.lemma.browser.shell.profiles.TabTransferOrigin
@@ -168,6 +173,9 @@ data class TabBadge(val contentDescription: String, val icon: Drawable? = null)
 fun interface TabBadgeProvider {
     fun badgeFor(tabId: String): TabBadge?
 }
+
+private fun ProfileLinkActions.register(view: ManualTabView, target: ProfileLinkTarget) =
+    register(view.menuRegistry, target, view::profileLinkAvailable)
 
 /** The foreground shell owns the switcher, live browser sessions, and their transient windows. */
 class ManualTabView private constructor(
@@ -274,11 +282,13 @@ class ManualTabView private constructor(
         startPage = startPage,
     )
     private val tabs = menuTabs.tabs
+    private val switchMetadata = mutableMapOf<Pair<String, Boolean>, () -> Unit>()
     private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
     private val preferences = TabPreferences(activity)
     private val uiHandler = Handler(Looper.getMainLooper())
-    // Session drains outlive ordinary view callbacks during host teardown.
-    private val portDrainHandler = Handler(Looper.getMainLooper())
+    // close() cancels the tray's UI work. A session already removed from pages still needs
+    // its queued disconnect acknowledgement or the original timeout to close that session.
+    private val drainHandler = Handler(Looper.getMainLooper())
     private val style = TabSwitcherStyle(activity, privateMode)
     private var privateLocked = privateMode && initiallyLocked
     private var switcherOpen = showSwitcherInitially
@@ -294,6 +304,8 @@ class ManualTabView private constructor(
     private var iconExtension: WebExtension? = null
     private var iconInstallStarted = false
     private val pages = mutableMapOf<String, Page>()
+    private var heldForSwitch: Page? = null
+    private var heldSwitchId: String? = null
     private class CitedPages(val addresses: List<String>, var readingTab: String? = null)
     private val citedGroups = mutableMapOf<String, CitedPages>()
     private val popups = mutableListOf<Page>()
@@ -690,7 +702,8 @@ class ManualTabView private constructor(
 
     /** Native owner hand-off only; the receiving activity must authenticate its capability first. */
     fun openPersonalAddress(location: String, origin: TabTransferOrigin? = null): Boolean {
-        if (closed || privateMode || (location == BLANK && popups.isNotEmpty())) return false
+        if (closed || privateMode || tabs.switchPending || origin?.switching == true ||
+            (location == BLANK && popups.isNotEmpty())) return false
         val target = if (location == BLANK) NATIVE_NEW_TAB_ADDRESS else webAddress(location)?.toASCIIString() ?: return false
         if (tabs.snapshot.tabs.size >= MAX_TABS) {
             showNotice(R.string.popup_capacity)
@@ -820,7 +833,12 @@ class ManualTabView private constructor(
         val pill = toolbar.address.parent as LinearLayout
         pill.addView(pageTools.readerIcon, pill.indexOfChild(toolbar.address) + 1, LayoutParams(dp(48), dp(48)))
         updatePlacement()
-        change { tabs.initialize() }
+        val followingSwitch = store?.followSwitch(tabs) { saved ->
+            flushSwitchMetadata()
+            syncViews()
+            if (!saved) showNotice(R.string.tab_save_failed)
+        } == true
+        if (followingSwitch) syncViews() else change { tabs.initialize() }
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
     }
 
@@ -1141,7 +1159,7 @@ class ManualTabView private constructor(
     }
 
     private fun change(action: () -> Unit): Boolean {
-        if (closed || privateLocked) return false
+        if (closed || privateLocked || tabs.switchPending) return false
         val saved = try {
             action()
             notices.visibility = GONE
@@ -1155,7 +1173,7 @@ class ManualTabView private constructor(
     }
 
     private fun syncViews() {
-        if (closed || privateLocked) return
+        if (closed || privateLocked || heldForSwitch != null) return
         val snapshot = tabs.snapshot
         snapshot.tabs.forEach { tab -> profileForTab(tab.id) }
         citedGroups.keys.removeAll { id -> snapshot.groups.none { it.id == id } }
@@ -1190,6 +1208,7 @@ class ManualTabView private constructor(
     }
 
     private fun prunePages() {
+        if (heldForSwitch != null) return
         val openId = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
         // B49 retires a root on last close. Legacy Undo keeps the live document until expiry.
         val retained = if (hasPrivateRoots) emptyList() else undo?.entry?.tabs?.map(ManualTab::id).orEmpty()
@@ -1202,7 +1221,11 @@ class ManualTabView private constructor(
             pages.remove(id)?.let(::closePage)
         }
         tabProfiles.keys.retainAll(openId + retained)
-        personalProfileRecords?.retain(openId + retained + tabs.snapshot.recentlyClosed.flatMap { entry -> entry.tabs.map(ManualTab::id) })
+        // A failed restore leaves the durable rows authoritative. The temporary fallback
+        // tray cannot decide that any of their original identities became obsolete.
+        if (!restoreFailed) personalProfileRecords?.retain(openId + retained +
+                tabs.snapshot.recentlyClosed.flatMap { entry -> entry.tabs.map(ManualTab::id) } +
+                listOfNotNull(tabs.snapshot.switchRecovery?.tab?.id))
     }
 
     private fun detachPage(retainOwner: ManualPageFeatures? = null) {
@@ -1217,6 +1240,14 @@ class ManualTabView private constructor(
         hideFind()
         viewport.removeAllViews()
         attached = null
+        // A locked or closed tray may not render another page to replace these bindings.
+        if (boundProfileSwitch === page) {
+            boundProfileSwitch = null
+            boundProfileFlag = null
+            toolbar.setProfileSwitch(null)
+        }
+        if (popupOrigin.hasOnClickListeners()) popupOrigin.setOnClickListener(null)
+        popupOrigin.visibility = GONE
         syncPageTools()
     }
 
@@ -1244,7 +1275,7 @@ class ManualTabView private constructor(
         updateUndo()
         // B7 ends the empty Private host. Keep the last page only for its Undo window,
         // then close the host so a later Private entry starts with a fresh session.
-        if (!closed && privateMode && tabs.snapshot.tabs.isEmpty()) activity.finish()
+        if (!closed && privateMode && heldForSwitch == null && tabs.snapshot.tabs.isEmpty()) activity.finish()
     }
 
     private fun restore(entry: ClosedTabs) {
@@ -1485,7 +1516,7 @@ class ManualTabView private constructor(
     }
 
     internal fun openPrivateAddresses(addresses: List<String>, origin: TabTransferOrigin? = null): Set<Int> {
-        if (!privateMode || closed || privateLocked) return emptySet()
+        if (!privateMode || closed || privateLocked || origin?.switching == true) return emptySet()
         val valid = addresses.mapIndexedNotNull { index, address ->
             webAddress(address)?.toASCIIString()?.let { index to it }
         }
@@ -1514,24 +1545,66 @@ class ManualTabView private constructor(
         return accepted
     }
 
-    /** A switch opens a new native home, not an address editor or an existing tab. */
-    internal fun openPrivateBlankForSwitch(reuseSeed: Boolean, origin: TabTransferOrigin): Boolean {
-        if (closed || privateLocked || !privateMode || popups.isNotEmpty() || !canOpenTab()) return false
-        val seed = vacantPrivateId.takeIf { reuseSeed }
-        val previous = tabs.snapshot.selected
-        val saved = change {
-            if (seed != null) tabs.remember(seed, NATIVE_NEW_TAB_ADDRESS)
-            else tabs.open(nativeHome = true)
-            val selected = tabs.snapshot.selected
-            if (selected != null && (seed != null || selected != previous)) {
-                pages.remove(selected)?.let(::closePage)
-                pages[selected] = Page(selected, profile = newProfile(incoming = origin))
-            }
+    /** Only a source held off-tray can transfer its ref. Both receiving trays use this path. */
+    internal fun stageProfileSwitch(origin: TabTransferOrigin, deadline: Long, sourceCurrent: () -> Boolean,
+        reuseSeed: Boolean = false): PublishHome? {
+        if (closed || privateLocked || activity.isFinishing || activity.isDestroyed || !origin.switching ||
+            !chromePreferences.profileRoutingEnabled() || (privateMode && !hasPrivateRoots) ||
+            popups.isNotEmpty() || !canOpenTab() || tabProfiles.values.any { it.ref == origin.ref } ||
+            pages.values.any { it.switchingProfile }) return null
+        val seed = if (reuseSeed) vacantPrivateId ?: return null else null
+        val previous = attached
+        val navigation = previous?.navigationRevision
+        val address = previous?.displayAddress
+        val reservation = try {
+            tabs.reserveSwitchHome(seed) ?: return null
+        } catch (_: IOException) {
+            showNotice(R.string.tab_save_failed)
+            return null
         }
-        if (!saved || (seed == null && previous == tabs.snapshot.selected)) return false
-        vacantPrivateId = null
-        closeSwitcher()
-        return attached?.let { it.tabId == tabs.snapshot.selected && it.navigation.atNativeHome } == true
+        return settle@{ commit ->
+            if (closed) return@settle false
+            val current = commit != null && sourceCurrent() && !activity.isFinishing && !activity.isDestroyed &&
+                !privateLocked && previous === attached && previous?.navigationRevision == navigation &&
+                previous?.displayAddress == address && chromePreferences.profileRoutingEnabled()
+            val id = checkNotNull(reservation.selected)
+            var incoming: TabProfile? = null
+            val committed = try {
+                tabs.commitSwitchHome(reservation, commit.takeIf { current }) prepare@{
+                    val next = newProfile(incoming = origin)
+                    incoming = next
+                    try {
+                        personalProfileRecords?.write(id, next)
+                    } catch (_: RuntimeException) {
+                        showNotice(R.string.tab_save_failed)
+                        return@prepare false
+                    }
+                    // Validate after storage. commitSwitchHome then requests a synchronous
+                    // source decision before making the blank visible in this UI turn.
+                    SystemClock.elapsedRealtime() < deadline && sourceCurrent()
+                }
+            } catch (_: IOException) {
+                showNotice(R.string.tab_save_failed)
+                false
+            }
+            flushSwitchMetadata()
+            if (!committed) {
+                incoming?.let { personalProfileRecords?.discardUnpublished(id, it) }
+                if (reuseSeed) activity.finish()
+                return@settle false
+            }
+            browserSettingsDialog?.dismiss()
+            siteInformationDialog?.dismiss()
+            navigationDialog?.dismiss()
+            dismissMenuSurfaces()
+            omnibox.dismiss()
+            vacantPrivateId = null
+            pages.remove(id)?.let(::closePage)
+            pages[id] = Page(id, profile = checkNotNull(incoming), identitySaved = !privateMode)
+            closeSwitcher()
+            if (tabs.switchNeedsSave) showNotice(R.string.tab_save_failed)
+            true
+        }
     }
 
     internal fun setPrivateStartPage(address: String) {
@@ -2774,7 +2847,7 @@ class ManualTabView private constructor(
     }
 
     private fun openPopup(opener: Page, openerVersion: Int, location: String, create: (BrowserPage.Events) -> BrowserPage): BrowserPage? {
-        if (closed || privateLocked || switcherOpen || !activity.hasWindowFocus()) return null
+        if (closed || privateLocked || tabs.switchPending || switcherOpen || !activity.hasWindowFocus()) return null
         val profilesEnabled = chromePreferences.profileRoutingEnabled()
         if (!profilesEnabled && attached !== opener) return null
         if (opener.released || opener.switchingProfile) {
@@ -2896,6 +2969,8 @@ class ManualTabView private constructor(
                     owner?.tabId?.let { selectFullTab(it) }
                 }
             }
+        } else if (popupOrigin.hasOnClickListeners()) {
+            popupOrigin.setOnClickListener(null)
         }
         val address = page?.actionAddress
         val loading = page?.isLoading == true
@@ -2980,6 +3055,14 @@ class ManualTabView private constructor(
         if (closed) return
         closed = true
         if (privateMode) retirePrivateCompanion()
+        switchMetadata.clear()
+        val recovery = tabs.snapshot.switchRecovery
+        if (recovery != null) store?.leaveSwitch(recovery.admissionId)
+        else heldSwitchId?.let { PendingAdmission.find(it)?.releasePage() }
+        heldSwitchId = null
+        if (tabs.switchPending) rememberMetadata { tabs.cancelSwitchHome() }
+        heldForSwitch?.let(::closePage)
+        heldForSwitch = null
         pageTools.close()
         navigationRules.close()
         privateMenuImages.forEach(::deleteMenuImage)
@@ -3029,9 +3112,9 @@ class ManualTabView private constructor(
         private var checkInitialAttachment: Boolean = false,
         profile: TabProfile = tabId?.let(::profileForTab) ?: newProfile(),
         private val openedBlankPopup: Boolean = false,
+        private val identitySaved: Boolean = false,
     ) : BrowserPage.Events, ProfileSwitchHost {
-        var profile = profile
-            private set
+        val profile = profile
         private val createdProfileVersion = profile.version
         var switchingProfile = false
             private set
@@ -3039,8 +3122,8 @@ class ManualTabView private constructor(
         private var formEdited = false
         init {
             if (tabId != null) {
+                if (!identitySaved) personalProfileRecords?.write(tabId, profile)
                 tabProfiles[tabId] = profile
-                personalProfileRecords?.write(tabId, profile)
             }
             privateContexts?.retain(profile.context)
         }
@@ -3086,50 +3169,65 @@ class ManualTabView private constructor(
         }
 
         override fun switchProfile() {
-            if (closed || released || switchingProfile || privateLocked || switcherOpen ||
+            if (closed || released || switchingProfile || tabs.switchPending || privateLocked || switcherOpen ||
                 attached !== this || activity.isFinishing || activity.isDestroyed) return
             switchingProfile = true
-            val previous = profile
-            val sourceRevision = navigationRevision
-            profile = profile.copy(version = profile.version + 1)
-            fun complete(opened: Boolean) {
-                if (closed || released || !switchingProfile) return
-                if (!opened || sourceRevision != navigationRevision) {
-                    profile = previous
-                    switchingProfile = false
-                    updateToolbar()
-                    showNotice(R.string.tab_open_failed)
-                    return
-                }
+            val attempt = SwitchAttempt(profile, navigationRevision, displayAddress)
+            var decided = false
+            fun reject(): SwitchSettlement? {
+                switchingProfile = false
+                updateToolbar()
+                showNotice(R.string.tab_open_failed)
+                return null
+            }
+            fun complete(admission: SwitchAdmission?): SwitchSettlement? {
+                if (decided || closed || released || !switchingProfile) return null
+                decided = true
+                if (admission == null || activity.isFinishing || activity.isDestroyed ||
+                    !attempt.current(profile, navigationRevision, displayAddress)) return reject()
                 if (tabId == null) {
                     // The selected popup is the last one. Do not retire any child opened later.
-                    if (popups.lastOrNull() === this) dismissPopup(this)
-                    else {
-                        profile = previous
-                        switchingProfile = false
-                    }
-                    return
+                    if (popups.lastOrNull() !== this) return reject()
+                } else if (pages[tabId] !== this) return reject()
+                try {
+                    if (!tabs.holdForSwitch(tabId, admission, profile)) return reject()
+                } catch (_: IOException) {
+                    return reject()
                 }
-                // Private may have locked while Personal was coming to the foreground.
-                // Retire the exact admitted source without unlocking or touching other tabs.
-                val removed = if (privateMode && privateLocked) {
-                    tabs.removeForPrivate(listOf(tabId))
-                    prunePages()
-                    true
-                } else change { tabs.removeForPrivate(listOf(tabId)) }
-                if (removed) {
-                    if (!privateMode) (parent as? CompanionBrowser)?.cancelPendingDecision(tabId)
+                // Hold the actual live page, never a reconstructed copy of its old document.
+                // Nothing else can claim its ref or mutate the tray before the decision.
+                heldForSwitch = this
+                heldSwitchId = admission.id
+                if (attached === this) detachPage()
+                if (tabId == null) popups.removeAt(popups.lastIndex) else {
+                    pages.remove(tabId)
+                    tabProfiles.remove(tabId)
+                }
+                return settle@{ published ->
+                    if (closed || heldForSwitch !== this) return@settle
+                    heldForSwitch = null
+                    heldSwitchId = null
+                    rememberMetadata { tabs.settleHeldSwitch(published) }
+                    if (published) {
+                        if (!privateMode && tabId != null) (parent as? CompanionBrowser)?.cancelPendingDecision(tabId)
+                        closePage(this)
+                    } else {
+                        switchingProfile = false
+                        if (tabId == null) popups.add(this) else {
+                            pages[tabId] = this
+                            tabProfiles[tabId] = profile
+                        }
+                        showNotice(R.string.tab_open_failed)
+                    }
+                    flushSwitchMetadata()
+                    if (privateMode && privateLocked) prunePages() else syncViews()
                     if (privateMode && tabs.snapshot.tabs.isEmpty()) activity.finish()
-                } else {
-                    profile = previous
-                    switchingProfile = false
-                    updateToolbar()
                 }
             }
-            val origin = TabTransferOrigin.switch(previous)
+            val origin = attempt.origin
             val launched = if (privateMode) (activity as? PrivateTabsActivity)?.openPersonal(BLANK, ::complete, origin) == true
                 else PrivateTabsActivity.open(activity, BLANK, ::complete, origin)
-            if (!launched) complete(false)
+            if (!launched) complete(null)
             else updateToolbar()
         }
         override val permissionDelegate get() = features.permissions
@@ -3212,6 +3310,8 @@ class ManualTabView private constructor(
         private var editorSelection: SelectionActionDelegate? = null
         private var restoreDelegates: (() -> Unit)? = null
         private var menuExtension: WebExtension? = null
+        // The session the menu bridge registered on; the page may have dropped its session by the time it closes.
+        private var menuEngine: GeckoSession? = null
         private var menuInstalling = false
         private val menuPorts = mutableSetOf<WebExtension.Port>()
         private val menuTargets = mutableMapOf<WebExtension.Port, MenuEngineTarget>()
@@ -3455,6 +3555,7 @@ class ManualTabView private constructor(
 
         private fun installMenuBridge() {
             val engine = session?.takeIf { it.isOpen } ?: return
+            val drain = portDrain
             if (menuExtension != null || menuInstalling) return
             // The page still owns the engine while the mini view is rendering it.
             val owner = browser
@@ -3464,6 +3565,7 @@ class ManualTabView private constructor(
                 if (extension == null || closed || released || !engine.isOpen) return
                 // Gecko injects into existing documents and queues native connections until this delegate binds.
                 menuExtension = extension
+                menuEngine = engine
                 engine.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
                     override fun onConnect(port: WebExtension.Port) {
                         val sender = port.sender
@@ -3476,7 +3578,7 @@ class ManualTabView private constructor(
                             return
                         }
                         menuPorts += port
-                        portDrain.track(port)
+                        drain.track(port)
                         port.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                 if (port !in menuPorts || closed) return
@@ -3494,7 +3596,7 @@ class ManualTabView private constructor(
                                 }
                             }
                             override fun onDisconnect(port: WebExtension.Port) {
-                                portDrain.gone(port)
+                                drain.disconnecting(port)
                                 menuPorts -= port
                                 menuTargets.remove(port)
                                 menuClaims.forget(port)
@@ -3648,8 +3750,9 @@ class ManualTabView private constructor(
             val ports = menuPorts.toList()
             menuPorts.clear()
             releaseMenuTargets()
-            menuExtension?.let { session?.webExtensionController?.setMessageDelegate(it, null, MENU_NATIVE_APP) }
+            menuExtension?.let { (menuEngine ?: session)?.webExtensionController?.setMessageDelegate(it, null, MENU_NATIVE_APP) }
             menuExtension = null
+            menuEngine = null
             ports.forEach(::closeMenuPort)
             resetMediaPlayback()
             restoreDelegates?.invoke()
@@ -3796,8 +3899,8 @@ class ManualTabView private constructor(
         private var iconConnection: TabIconConnection.Reader? = null
         private var iconHost: TabIconConnection? = null
 
-        /** B44 (#86): every extension port this page holds; the session closes only after they disconnect. */
-        private val portDrain = PortDrain<WebExtension.Port>({ task, delay -> portDrainHandler.postDelayed(task, delay) })
+        // A tab can bind a new session while the previous one's disconnect callbacks are still queued.
+        private lateinit var portDrain: PortDrain<WebExtension.Port>
         private var retainedForUndo = false
 
         fun setRetainedForUndo(retained: Boolean) {
@@ -3919,6 +4022,7 @@ class ManualTabView private constructor(
         }
 
         fun bind(page: BrowserPage, firstAddress: String) {
+            portDrain = sessionPortDrain(drainHandler)
             browser = page
             val view = page.view as GeckoView
             val session = checkNotNull(view.session)
@@ -3970,7 +4074,7 @@ class ManualTabView private constructor(
             val view = browser?.view as? GeckoView ?: return null
             val session = view.session ?: return null
             val runtime = pageToolRuntime(session) ?: return null
-            val document = pageTools.createDocument(view, session, runtime)
+            val document = pageTools.createDocument(view, session, runtime, portDrain)
             tools = document
             (pendingAddress ?: location)?.let(document::startNavigation)
             location?.let(document::location)
@@ -4164,7 +4268,7 @@ class ManualTabView private constructor(
             if (navigation.atNativeHome || failure != null) return
             val address = location
             if (store != null && address != startPage && (address == null || store.addressFor(address) == null)) return
-            rememberMetadata { tabs.rememberTitle(id, title) }
+            rememberMetadata(id, title = true) { tabs.rememberTitle(id, title) }
         }
 
         override fun onLocation(location: String) {
@@ -4196,7 +4300,7 @@ class ManualTabView private constructor(
             val id = tabId ?: return
             if (privateLocked || released) return
             // Keep the live address for Undo. PersonalTabStore strips sensitive addresses before disk writes.
-            rememberMetadata { tabs.remember(id, address) }
+            rememberMetadata(id, title = false) { tabs.remember(id, address) }
         }
 
         override fun onPageStart(location: String) {
@@ -4369,6 +4473,21 @@ class ManualTabView private constructor(
         override fun onCloseRequest() {
             if (tabId == null) dismissPopup(this)
         }
+    }
+
+    private fun flushSwitchMetadata() {
+        for (write in switchMetadata.values) rememberMetadata(write)
+        switchMetadata.clear()
+    }
+
+    private fun rememberMetadata(id: String, title: Boolean, action: () -> Unit) {
+        // Coalesce metadata for existing peers while the reservation holds the tray's disk revision.
+        if (tabs.switchPending) {
+            // Keep the final event's position as well as its value. A navigation clears
+            // the old title, so a later title must still run after that navigation.
+            switchMetadata.remove(id to title)
+            switchMetadata[id to title] = action
+        } else rememberMetadata(action)
     }
 
     private fun rememberMetadata(action: () -> Unit) {
