@@ -133,9 +133,64 @@ internal object B52KitSeatCheck {
                 check(renewals == 0 && guards == effects)
             }
         }
+        for (bound in listOf(false, true)) plainWrite(bound)
         boundRefusals()
         renewal()
         personalReview()
+    }
+
+    /** A delivered POST is still pending while the guard checks it, then fenced if that check fails. */
+    private fun plainWrite(bound: Boolean) {
+        val seat = Seat(bound)
+        val destination = page.page.resolve("/results")
+        val delivery = CompletableFuture<Boolean>()
+        val postCheck = CompletableFuture<Boolean>()
+        lateinit var lease: RequestApprovalLease
+        lateinit var released: CompletableFuture<Boolean>
+        var deliveries = 0
+        val browser = object : DriveBrowser by seat {
+            override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
+                val target = StepTarget(first.target, "textbox", "Search", "search", false, destination,
+                    "POST", emptyList(), true, TargetRect(0f, 0f, 20f, 20f))
+                return CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                    override val context = StepContext(step, "t1", page.page, destination, target)
+                })
+            }
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                deliveries++
+                released = lease.hold("t1", "POST", destination, body = emptyList()).toCompletableFuture()
+                return CompletableFuture.completedFuture(stillAuthorized())
+            }
+        }
+        val runner = ClassifiedStepRunner(browser, { StepPermission.Allow }, { context ->
+            lease = RequestApprovalLease(context, object : GuardLease {
+                override fun finish() = postCheck
+                override fun cancel() = Unit
+            }, delivery = delivery)
+            CompletableFuture.completedFuture(lease)
+        }, {}, seat, { error("Plain work entered review") }, {}, {})
+        check(runner.giveBack())
+        fun send(steps: List<DriveStep>) = if (bound) {
+            runner.runBoundCommand(steps.map { BoundDriveStep(it, seat.binding) })
+        } else runner.runCommand(steps)
+        val steps = listOf(DriveStep.Key(DriveKey.ENTER))
+        fun rejected(reason: String) {
+            val result = send(steps)
+            check(result.isCompletedExceptionally)
+            val failure = runCatching { result.join() }.exceptionOrNull()?.cause
+            check(failure is IllegalStateException && failure.message == reason)
+        }
+        val write = send(steps)
+        check(released.getNow(false) && !write.isDone)
+        delivery.complete(true)
+        check(lease.submissionDelivered() && !write.isDone)
+        check(runCatching { send(emptyList()) }.exceptionOrNull() is IllegalArgumentException)
+        rejected("A drive batch is already active")
+        postCheck.complete(false)
+        check(write.receipts().single().outcome == StepOutcome.APPLIED)
+        rejected("A confirmed write requires a successful guard check")
+        check(deliveries == 1 && !runner.giveBack())
+        runner.stop()
     }
 
     private fun personalReview() {
