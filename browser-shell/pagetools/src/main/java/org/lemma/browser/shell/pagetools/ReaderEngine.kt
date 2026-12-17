@@ -3,6 +3,8 @@ package org.lemma.browser.shell.pagetools
 
 import android.net.Uri
 import org.json.JSONObject
+import org.lemma.browser.shell.PortDrain
+import org.lemma.browser.shell.retireWithSession
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -14,6 +16,7 @@ internal class ReaderSource(
     private val session: GeckoSession,
     private val runtime: GeckoRuntime,
     private val privateMode: Boolean,
+    private val drain: PortDrain<WebExtension.Port>,
     private val currentUrl: () -> String?,
     private val changed: () -> Unit,
 ) : AutoCloseable {
@@ -36,9 +39,9 @@ internal class ReaderSource(
                             candidate.disconnect()
                             return
                         }
-                        port?.disconnect()
+                        reset()
                         port = candidate
-                        readable = false
+                        drain.track(candidate)
                         candidate.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                                 if (candidate !== matchingPort()) return
@@ -50,6 +53,7 @@ internal class ReaderSource(
                             }
 
                             override fun onDisconnect(candidate: WebExtension.Port) {
+                                drain.disconnecting(candidate)
                                 if (port === candidate) {
                                     port = null
                                     readable = false
@@ -68,7 +72,8 @@ internal class ReaderSource(
         readable = false
         val old = port
         port = null
-        old?.disconnect()
+        // Ask the same peer that handles pagehide, including when a navigation is cancelled.
+        old?.retireWithSession(drain)
     }
 
     fun checkDocument() {

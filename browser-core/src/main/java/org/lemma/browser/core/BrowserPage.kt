@@ -172,10 +172,36 @@ class BrowserPage private constructor(
     }
 
     private fun closeSessionIfUnused() {
-        if (!closed || popupHandoffs != 0 || !session.isOpen) return
-        val personalRuntime = if (profile === BrowserProfile.Personal) BrowserRuntime.engine(context, profile) else null
-        session.close()
-        if (personalRuntime != null) RetiredPageMapPorts.drainInstalled(personalRuntime, session)
+        if (!closed || popupHandoffs != 0) return
+        if (session.isOpen) {
+            val personalRuntime = if (profile === BrowserProfile.Personal) BrowserRuntime.engine(context, profile) else null
+            session.close()
+            if (personalRuntime != null) RetiredPageMapPorts.drainInstalled(personalRuntime, session)
+        }
+        releaseDelegates()
+    }
+
+    /**
+     * Gecko keeps a session it has opened reachable from native code after close(), through its
+     * accessibility provider. Drop every callback so a closed page cannot pin its owner, its
+     * activity or its views for the rest of the process.
+     */
+    private fun releaseDelegates() = with(session) {
+        contentDelegate = null
+        progressDelegate = null
+        navigationDelegate = null
+        promptDelegate = null
+        permissionDelegate = null
+        mediaSessionDelegate = null
+        mediaDelegate = null
+        contentBlockingDelegate = null
+        historyDelegate = null
+        scrollDelegate = null
+        selectionActionDelegate = null
+        autofillDelegate = null
+        printDelegate = null
+        translationsSessionDelegate = null
+        textInput.setDelegate(null)
     }
 
     internal fun confirmPrivateFixtureBlock(context: Context, origin: String, onResult: (Boolean) -> Unit) =

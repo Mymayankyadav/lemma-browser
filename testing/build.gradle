@@ -446,6 +446,9 @@ def registerB40ScreenshotFixture = {
     // :testing is evaluated after :sample's variants are finalized. AGP 8.11.1's
     // connected task owns the final runner map; changing defaultConfig here is too late.
     def selector = providers.gradleProperty('android.testInstrumentationRunnerArguments.class')
+    // BB111: CI passes the shard arguments; they must reach the runner and leave the class selector as it is.
+    def shardCount = providers.gradleProperty('android.testInstrumentationRunnerArguments.numShards')
+    def shardIndex = providers.gradleProperty('android.testInstrumentationRunnerArguments.shardIndex')
     def classes = [sample.defaultConfig.testInstrumentationRunnerArguments.get('class'),
         'org.lemma.browser.sample.B40SurfaceScreenshotTest'].findAll().join(',')
     def connected = sampleProject.tasks.named('connectedDebugAndroidTest')
@@ -456,7 +459,14 @@ def registerB40ScreenshotFixture = {
         group = 'verification'
         description = 'Checks the exact class selector passed by the sample connected test task.'
         doLast {
-            def actual = connected.get().testData.get().instrumentationRunnerArguments.get().get('class')
+            def runnerArguments = connected.get().testData.get().instrumentationRunnerArguments.get()
+            def actual = runnerArguments.get('class')
+            assert sample.defaultConfig.testInstrumentationRunner == 'org.lemma.browser.sample.ShardingTestRunner':
+                'The sample must run under the shard-aware platform runner'
+            if (shardCount.isPresent() || shardIndex.isPresent()) {
+                assert runnerArguments.get('numShards') == shardCount.getOrNull() &&
+                    runnerArguments.get('shardIndex') == shardIndex.getOrNull(): 'The shard arguments did not reach the connected task'
+            }
             if (selector.isPresent()) {
                 assert actual == selector.get(): 'Explicit instrumentation selector was changed'
             } else {
@@ -465,6 +475,10 @@ def registerB40ScreenshotFixture = {
                     'org.lemma.browser.sample.SecureFillDeviceTest',
                     'org.lemma.browser.sample.B40SurfaceScreenshotTest',
                 ]): 'The default device run is missing a required fixture class'
+                assert actual.split(',').toList().count('org.lemma.browser.sample.BB107PortTest') == 1:
+                    'The default device run must include BB107PortTest exactly once'
+                assert actual.split(',').toList().count('org.lemma.browser.sample.BB107ReaderWindowTest') == 1:
+                    'The default device run must include BB107ReaderWindowTest exactly once'
             }
         }
     }

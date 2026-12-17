@@ -60,7 +60,19 @@ function stopMeasurement() {
   measurement = null;
 }
 
+let retired = false;
+function retire() {
+  retired = true;
+  stopMeasurement();
+}
+
 port.onMessage.addListener(({request, action, selector, option}) => {
+  if (retired) return;
+  if (action === 'close-port') {
+    retire();
+    port.disconnect();
+    return;
+  }
   const send = (kind, data = {}) => port.postMessage({request, kind, ...data});
   if (action === 'stop' || action === 'validate' || action === 'authorize-editor' || action === 'finalize') {
     if (measurement?.request !== request) return;
@@ -201,4 +213,4 @@ function observeAction(send, action, type, target, scroller, option, isSelected)
   };
 }
 
-port.onDisconnect.addListener(stopMeasurement);
+port.onDisconnect.addListener(retire);

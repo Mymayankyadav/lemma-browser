@@ -109,7 +109,7 @@ internal class TabIconConnection private constructor(
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
-        drain?.gone(port)
+        drain?.disconnecting(port)
         if (this.port === port) {
             this.port = null
             request.cancel()
@@ -120,6 +120,10 @@ internal class TabIconConnection private constructor(
     fun retire() {
         cancelRequest()
         port?.let(::closePort)
+        readers.clear()
+        // Gecko keeps a closed session reachable from native code. Leave nothing of this page registered on it.
+        val controller = session.webExtensionController
+        if (controller.getMessageDelegate(extension, NATIVE_APP) === this) controller.setMessageDelegate(extension, null, NATIVE_APP)
     }
 
     private fun closePort(port: WebExtension.Port) {

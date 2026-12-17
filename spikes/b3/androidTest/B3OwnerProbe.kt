@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
 import org.lemma.browser.core.PersonalRuntimeFixture
+import org.lemma.browser.shell.B3ProbePortDrain
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.ChoicePrompt
@@ -152,6 +153,8 @@ internal class B3OwnerProbe private constructor(
     private lateinit var session: GeckoSession
     private lateinit var status: TextView
     private lateinit var button: Button
+    private val drain = B3ProbePortDrain()
+    private var closing = false
     private var port: WebExtension.Port? = null
     private var pageUrl: String? = null
     private var pageLoaded = false
@@ -184,30 +187,43 @@ internal class B3OwnerProbe private constructor(
             }
             exercise()
         } finally {
-            try {
-                instrumentation.onUi { closeProbe(extension) }
-            } finally {
-                awaitExtension { controller.uninstall(extension) }
+            // Keep the original wait budget for the entire teardown. Uninstalling the extension
+            // while the session is draining can destroy the peer before it can acknowledge.
+            awaitExtension {
+                closeProbe(extension).then(
+                    { controller.uninstall(extension) },
+                    { failure -> controller.uninstall(extension).then { GeckoResult.fromException<Void>(failure) } },
+                )
             }
         }
     }
 
-    private fun closeProbe(extension: WebExtension) {
-        if (!::session.isInitialized) return
-        try {
+    private fun closeProbe(extension: WebExtension): GeckoResult<Void> {
+        if (!::session.isInitialized) return GeckoResult.fromValue(null)
+        closing = true
+        val done = GeckoResult<Void>()
+        val retired = runCatching {
             closePort()
             session.webExtensionController.setMessageDelegate(extension, null, NATIVE_APP)
-        } finally {
+        }
+        drain.closeThen {
             try {
-                if (view.session === session) view.releaseSession()
-            } finally {
                 try {
-                    session.close()
+                    if (view.session === session) view.releaseSession()
                 } finally {
-                    activity.finish()
+                    try {
+                        session.close()
+                    } finally {
+                        activity.finish()
+                    }
                 }
+                retired.getOrThrow()
+                done.complete(null)
+            } catch (failure: Throwable) {
+                done.completeExceptionally(failure)
             }
         }
+        return done
     }
 
     private fun attachToView() {
@@ -265,17 +281,19 @@ internal class B3OwnerProbe private constructor(
 
     override fun onConnect(port: WebExtension.Port) {
         val sender = port.sender
-        if (sender.session !== session || !sender.isTopLevel || !site.includes(sender.url)) {
+        if (closing || sender.session !== session || !sender.isTopLevel || !site.includes(sender.url)) {
             port.disconnect()
             return
         }
         closePort()
         this.port = port
+        drain.track(port)
         port.setDelegate(this)
         if (awaitingOwner) button.isEnabled = true
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
+        drain.disconnecting(port)
         if (port === this.port) {
             this.port = null
             if (awaitingOwner) button.isEnabled = false
@@ -283,9 +301,10 @@ internal class B3OwnerProbe private constructor(
     }
 
     private fun closePort() {
-        port?.disconnect()
+        val previous = port
         port = null
         if (awaitingOwner) button.isEnabled = false
+        previous?.let(drain::retire)
     }
 
     override fun onPortMessage(message: Any, port: WebExtension.Port) {

@@ -341,6 +341,9 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 openSiteInformation()
                 click("Clipboard", scroll = true)
                 click(state)
+                // The sheet saves the choice only after Gecko returns the site's stored permissions. Wait for the row
+                // to show it, so the read below cannot reach the browser while the site is still on Ask.
+                assertControl("Clipboard", state, checkable = true)
                 dismissDialog()
                 onMain { activity.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("B32 fixture", "B32 synthetic clipboard")) }
@@ -367,6 +370,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             openSiteInformation()
             click("Clipboard", scroll = true)
             click("Off")
+            assertControl("Clipboard", "Off", checkable = true)
             dismissDialog()
             click("Read fixture clipboard")
             awaitTitle("B32 clipboard off NotAllowedError")
