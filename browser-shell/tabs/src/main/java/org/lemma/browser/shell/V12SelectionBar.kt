@@ -21,48 +21,6 @@ import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
 /**
- * B43 · the text selection bar of frame v9-b08: an inverse card (radius 12) with the actions four to a row, 13.5 text,
- * Ask in the accent, a faint line between the rows. Every action stays one tap away: the frame's "···" overflow is not
- * used, so Define, Share and Select all (and any extension row) follow Make a card in further cells.
- */
-internal object V12SelectionBar {
-    const val WIDTH = 330
-    const val COLUMNS = 4
-    const val CELL = 44
-    const val RADIUS = 12
-    const val ELEVATION = 6
-    const val TEXT_SP = 13.5f
-
-    /** The frame's snackbar colours: dark by day, light at night, with the accent of each for Ask. */
-    data class Colors(val fill: Int, val text: Int, val ask: Int)
-
-    val DAY = Colors(0xFF2B2A28.toInt(), 0xFFF5F3EF.toInt(), 0xFFE993B2.toInt())
-    val NIGHT = Colors(0xFFF2EFE7.toInt(), 0xFF1D1D1B.toInt(), 0xFFA8476D.toInt())
-
-    /** rgb(128 128 128 / 30 %), the frame's line between the rows. */
-    const val DIVIDER = 0x4D808080
-
-    fun colors(night: Boolean): Colors = if (night) NIGHT else DAY
-
-    /** The frame's order: Copy, Search, Ask, Explain, then Translate, Highlight, Make a card; the rest keep theirs. */
-    private val frameOrder = listOf(
-        MenuIds.SelectionCopy, MenuIds.SelectionSearch, MenuIds.SelectionAsk, MenuIds.SelectionExplain,
-        MenuIds.SelectionTranslate, MenuIds.Highlight, MenuIds.MakeCard,
-    )
-
-    fun order(ids: List<String>): List<String> =
-        ids.sortedBy { id -> frameOrder.indexOf(id).let { if (it < 0) frameOrder.size else it } }
-
-    fun rows(ids: List<String>): List<List<String>> = order(ids).chunked(COLUMNS)
-
-    /** The bar's width: the frame's 330, never wider than the page leaves. */
-    fun width(available: Int, density: Float): Int {
-        val frame = (WIDTH * density).toInt()
-        return if (available <= 0) frame else minOf(frame, available)
-    }
-}
-
-/**
  * B43: dresses [this] selection toolbar as the v12 bar and returns its grid, or null (and changes nothing) when the
  * v12 look is off. [available] is the width the page leaves; [perform] runs an action exactly as the old buttons did.
  */

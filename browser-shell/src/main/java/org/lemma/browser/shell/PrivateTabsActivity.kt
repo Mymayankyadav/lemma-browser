@@ -26,6 +26,7 @@ import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.profiles.HoldSource
 import org.lemma.browser.shell.profiles.PersonalHandoff
 import org.lemma.browser.shell.profiles.PersonalProfileRecords
 import org.lemma.browser.shell.profiles.PrivateProfileRefs
@@ -276,8 +277,9 @@ class PrivateTabsActivity : Activity() {
     private fun showLaunch() {
         val launch = incoming
         incoming = null
-        val (addresses, origin) = launch?.endpoint?.let(PrivateTabTransfer::receiveWithOrigin)
-            ?: (emptyList<String>() to null)
+        val opening = launch?.endpoint?.let(PrivateTabTransfer::receiveOpening)
+        val addresses = opening?.urls.orEmpty()
+        val origin = opening?.origin
         val creatingTray = tray == null
         val view = tray ?: ManualTabView.privateTabs(
             this,
@@ -295,9 +297,14 @@ class PrivateTabsActivity : Activity() {
         when (launch?.action) {
             NEW_TAB -> view.openNewTab(reusePrivateSeed = creatingTray)
             SWITCH_TAB -> {
-                val opened = addresses == listOf(BLANK) && origin?.switching == true &&
-                    view.openPrivateBlankForSwitch(creatingTray, origin)
-                launch.endpoint?.let { PrivateTabTransfer.report(it, if (opened) setOf(0) else emptySet()) }
+                val ready = opening?.destination?.let { destination ->
+                    destination.admit { deadline ->
+                        if (addresses == listOf(BLANK) && origin?.switching == true) {
+                            view.stageProfileSwitch(origin, deadline, destination::isCurrent, reuseSeed = creatingTray)
+                        } else null
+                    }
+                } == true
+                if (!ready && creatingTray && !closed) finish()
             }
             OPEN_PAGE -> {
                 view.openPrivateAddresses(addresses, origin)
@@ -318,7 +325,7 @@ class PrivateTabsActivity : Activity() {
 
     internal fun canOpenPersonal(): Boolean = personalHost?.let { PersonalHandoff.isHost(this, it) } == true
 
-    internal fun openPersonal(url: String, onOpened: ((Boolean) -> Unit)? = null,
+    internal fun openPersonal(url: String, onOpened: HoldSource? = null,
         origin: TabTransferOrigin? = null): Boolean {
         if (closed || !resumed || !::lock.isInitialized || lock.isLocked ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed)) return false
@@ -449,10 +456,10 @@ class PrivateTabsActivity : Activity() {
         }
 
         /** A profile switch carries only a blank marker and waits for admission by the destination. */
-        internal fun open(activity: Activity, startPage: String, onOpened: (Boolean) -> Unit,
+        internal fun open(activity: Activity, startPage: String, onOpened: HoldSource,
             origin: TabTransferOrigin? = null): Boolean {
-            if (startPage != BLANK || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
-            return launch(activity, SWITCH_TAB, listOf(BLANK), { onOpened(0 in it) }, origin = origin)
+            if (startPage != BLANK || origin?.switching != true || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+            return launch(activity, SWITCH_TAB, listOf(BLANK), origin = origin, onSwitch = onOpened)
         }
 
         fun openSwitcher(activity: Activity, startPage: String) {
@@ -479,12 +486,14 @@ class PrivateTabsActivity : Activity() {
             onMoved: ((Set<Int>) -> Unit)? = null,
             personalHost: ComponentName? = PersonalHandoff.hostFor(activity),
             origin: TabTransferOrigin? = null,
+            onSwitch: HoldSource? = null,
         ): Boolean {
             if (activity.isFinishing || activity.isDestroyed) {
                 onMoved?.invoke(emptySet())
                 return false
             }
             val request = addresses?.let { PrivateTabTransfer(it, onMoved, origin) }
+            if (onSwitch != null) checkNotNull(request).bindSwitch(onSwitch)
             val intent = Intent(activity, PrivateTabsActivity::class.java).setAction(action).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )

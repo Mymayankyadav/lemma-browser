@@ -729,6 +729,12 @@ internal class CompanionPanel(
             message.answer?.let { answer ->
                 if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page, message.linkTabs)
                 if (v12) answer.ask?.let { messages.addView(askCard(message, it, peek = false)) }
+                message.cancelledAsk?.let { cancelled ->
+                    messages.addView(text(13f).apply {
+                        text = context.getString(R.string.b49_cancelled_question, cancelled.question)
+                        palette?.let { v12Text(it.muted, 13f) }
+                    })
+                }
             }
         }
         scroll.post { scroll.fullScroll(FOCUS_DOWN) }

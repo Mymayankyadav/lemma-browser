@@ -9,6 +9,16 @@ const sourceUrl = request.get("url");
 const native = browser.runtime.connectNative("lemmaReaderView");
 const article = document.getElementById("article");
 let articleText = "";
+let retired = false;
+
+function disconnect() {
+  if (retired) return;
+  retired = true;
+  native.disconnect();
+}
+
+globalThis.window?.addEventListener("pagehide", disconnect);
+native.onDisconnect?.addListener(() => { retired = true; });
 
 const excluded = new Set([
   "form", "input", "button", "select", "option", "textarea", "output", "datalist",
@@ -61,7 +71,9 @@ async function render() {
     let serialized;
     // The component writes the cache on a separate extension port from the reader startup.
     for (let attempt = 0; attempt < 30 && !serialized; attempt++) {
+      if (retired) return;
       serialized = await browser.runtime.sendMessage({ action: "getSerializedDoc", id: cacheId });
+      if (retired) return;
       if (!serialized) await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (!serialized) throw new Error("Reader cache unavailable");
@@ -81,7 +93,7 @@ async function render() {
     article.textContent = articleText;
     native.postMessage({ type: "article", title: result.title?.slice(0, 300), text: articleText, language });
   } catch (_failure) {
-    native.postMessage({ type: "unavailable" });
+    if (!retired) native.postMessage({ type: "unavailable" });
   }
 }
 
@@ -99,6 +111,8 @@ function highlight(start, end) {
 }
 
 native.onMessage.addListener(message => {
+  if (retired) return;
+  if (message.action === "close-port") return disconnect();
   const settings = document.documentElement.dataset;
   if (message.type === "style") {
     settings.theme = message.theme;

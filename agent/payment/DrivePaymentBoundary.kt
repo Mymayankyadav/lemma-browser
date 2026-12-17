@@ -23,6 +23,8 @@ import org.lemma.browser.agent.DriveScheduler
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.PreparedBrowserStep
 import org.lemma.browser.agent.isWebUri
+import org.lemma.browser.agent.requestPeerClose
+import org.lemma.browser.core.retireWithDocument
 import org.lemma.browser.guard.NetworkGuard
 import org.json.JSONArray
 import org.mozilla.geckoview.AllowOrDeny
@@ -165,6 +167,8 @@ internal class DrivePaymentBoundary(
                 retire(tab.document)
                 tab.waitingForNetwork?.complete(false)
             }
+            // The closed session stays reachable from Gecko; do not leave this guard (and its activity) on it.
+            old.webExtensionController.setMessageDelegate(extension, null, APP)
         }
         if (!hasUnboundTab()) pendingGateways.clear()
         val tab = Tab()
@@ -819,9 +823,10 @@ internal class DrivePaymentBoundary(
 
     private fun retire(document: Document) {
         for ((port, probe) in document.ports.toMap()) {
-            document.ports.remove(port)
+            if (document.ports.remove(port) !== probe) continue
+            port.retireWithDocument()
+            port.requestPeerClose()
             probe.complete()
-            runCatching { port.disconnect() }
         }
     }
 
