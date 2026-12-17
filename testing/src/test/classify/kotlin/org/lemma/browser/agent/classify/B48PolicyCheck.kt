@@ -164,10 +164,39 @@ object B48PolicyCheck {
         check(policy.evaluate(StepContext(DriveStep.Type(ref, "x"), "t1", page, null, target("textbox", "City", frameOrigin = "not an origin"))) ==
             StepPermission.Block) { "a malformed frame origin is refused" }
         nestedRoutesAndHeldFormsFollowPolicy(policy, submit)
+        cartFramesFollowSiteList(policy)
 
         humanChecks(classifier, policy)
         runnerChecks()
         println("B48 point, key, wait and typed-text policy and runner checks passed")
+    }
+
+    private fun cartFramesFollowSiteList(policy: ClassifiedDrivePolicy) {
+        val cart = target("button", "Add to cart", type = "submit", form = "post",
+            destination = URI("https://shop.test/cart/add"), frameOrigin = "https://shop.test")
+            .copy(frameReceiver = FrameReceiver(7, "fixture-child"))
+        for (step in listOf(DriveStep.Click(ref), DriveStep.PointTap(shot, at))) {
+            fun evaluate(t: StepTarget) = policy.evaluate(StepContext(step, "t1", page, t.destination, t))
+            val admitted = evaluate(cart)
+            check(admitted is StepPermission.Ask && admitted.awaitRequest) {
+                "${step.kind} must ask for cart approval and hold the request"
+            }
+            for (origin in listOf("https://widget.example", "not an origin")) {
+                check(evaluate(cart.copy(frameOrigin = origin)) == StepPermission.Block) {
+                    "${step.kind} cart actions require an admitted child"
+                }
+                check(evaluate(cart.copy(frameAncestors = listOf("https://shop.test", origin))) == StepPermission.Block) {
+                    "${step.kind} cart actions require every ancestor to be admitted"
+                }
+            }
+            check(evaluate(cart.copy(frameReceiver = null)) == StepPermission.Block) {
+                "${step.kind} cart submissions require an authenticated receiver"
+            }
+            val provider = evaluate(cart.copy(frameAncestors = listOf("https://js.stripe.com")))
+            check(provider is StepPermission.YourTurn && provider.prompt == "Complete the payment yourself") {
+                "${step.kind} must preserve provider hand-off"
+            }
+        }
     }
 
     private fun nestedRoutesAndHeldFormsFollowPolicy(policy: ClassifiedDrivePolicy, submit: StepTarget) {
