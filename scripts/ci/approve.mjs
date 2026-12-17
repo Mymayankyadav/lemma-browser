@@ -6,7 +6,9 @@
 //      `Order: <id> · Head: H · Agent: codex-<id>` (or `claude-<id>`), from an order-reviewer issue in lemma-control, by an agent with no
 //      `Agent:` commit trailer in the PR, one per order; no standing Rework or Spec question on H;
 //   3. `gate` and `pr-gate` are green on H, and the commit status `full-e2e` is success on H. When 1-2 hold and the
-//      once-per-PR full run has not started for H, the bot dispatches full-e2e.yml for H;
+//      once-per-PR full run has not started for H, the bot dispatches full-e2e.yml for H, except on a PR whose body
+//      has a `Focused tests:` line: there focused-e2e.yml starts the full run, only after three passing focused runs
+//      on H (scripts/ci/focused.mjs), and the bot never starts one;
 //   4. the PR has the `ready` label and no `hold` label, is open, not a draft, targets the default branch from this repo;
 //   5. it is a board task's PR, not a rules: PR (the Owner or Control merges those).
 // Runs from the default branch only and never checks out or runs PR code. Without CI_BOT_TOKEN it refuses to merge.
@@ -15,6 +17,7 @@ import {
   CONFIG, api, paginate, repoPath, appendSummary, REPO, GhError, parseLine1, validAgentName, signalsFor, orderApprovals,
   commitTrailers, loadBoard, boardTaskFor, reviewerOrderIds, renderFeedback, upsertFeedback, parseReady, parseVerdict,
 } from './lib.mjs';
+import { parseFocused } from './focused.mjs';
 
 export const E2E = 'full-e2e';
 const STALE_E2E_MS = 2 * 3600e3; // a full run still pending after 2 hours lost its runner: one retry
@@ -65,7 +68,10 @@ export function evaluateMerge(ctx, cfg = CONFIG) {
   reasons.push(...waitingForApproval);
   if (!blocked) {
     const e = ctx.e2e;
-    if (!e) { dispatchE2e = true; reasons.push(`${E2E} has not run on this head: CI starts it now`); }
+    const focused = parseFocused(pr.body);
+    if (!e && focused?.problem) reasons.push(`${E2E} has not started: ${focused.problem}; fix the line or remove it`);
+    else if (!e && focused) reasons.push(`${E2E} starts on this head only after three passing focused runs (status e2e-focused, focused-e2e.yml)`);
+    else if (!e) { dispatchE2e = true; reasons.push(`${E2E} has not run on this head: CI starts it now`); }
     else if (e.state === 'pending') {
       const stale = ctx.now - Date.parse(e.updated_at) > STALE_E2E_MS;
       if (stale && !/attempt 2/.test(e.description || '')) { retryE2e = true; reasons.push(`${E2E} has been pending for over 2 hours (lost runner): CI retries it once`); }
