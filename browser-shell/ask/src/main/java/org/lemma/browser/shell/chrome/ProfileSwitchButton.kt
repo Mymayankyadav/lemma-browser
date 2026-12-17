@@ -8,7 +8,7 @@ import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
-import android.widget.ImageButton
+import androidx.appcompat.widget.AppCompatImageButton
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.profiles.ProfileSwitchHost
 import org.lemma.browser.shell.profiles.TabProfileKind
@@ -26,7 +26,7 @@ internal class ProfileSwitchButton(
     context: Context,
     private val host: ProfileSwitchHost,
     private val currentTab: () -> String?,
-) : ImageButton(context) {
+) : AppCompatImageButton(context, null, android.R.attr.imageButtonStyle) {
     private var sheet: ProfileSwitchSheet? = null
 
     init {
