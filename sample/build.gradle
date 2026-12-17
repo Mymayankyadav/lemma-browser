@@ -16,7 +16,8 @@ android {
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
         versionCode 1
         versionName '0.1'
-        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+        // BB111: the platform runner plus numShards/shardIndex; without them it runs exactly what the platform runner runs.
+        testInstrumentationRunner 'org.lemma.browser.sample.ShardingTestRunner'
         // The platform runner scans GeckoView's entire dex on the app main thread without a class.
         testInstrumentationRunnerArguments class: 'org.lemma.browser.sample.FixtureTest'
     }
