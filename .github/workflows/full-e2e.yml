@@ -233,9 +233,20 @@ jobs:
             fi
             return 1
           }
-          adb reverse tcp:8765 tcp:8765
-          adb shell input keyevent KEYCODE_WAKEUP
-          adb shell wm dismiss-keyguard
+          # Before instrumentation, check for a lost emulator and keep the failing command's exit code.
+          setup_adb() {
+            local phase=$1 rc
+            shift
+            adb "$@" || {
+              rc=$?
+              printf '::error::adb setup %s failed (exit %d)\n' "$phase" "$rc"
+              emulator_lost || true
+              exit "$rc"
+            }
+          }
+          setup_adb reverse reverse tcp:8765 tcp:8765
+          setup_adb wake shell input keyevent KEYCODE_WAKEUP
+          setup_adb dismiss-keyguard shell wm dismiss-keyguard
           if [[ -z $TESTS ]]; then
             # One shard of the suite (BB111w). browser-core's guard tests run once, in shard 0.
             shard_args=(
