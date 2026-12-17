@@ -350,8 +350,8 @@ class GeckoDriveBrowser(
     private var waiting: CompletableFuture<Boolean>? = null
 
     /**
-     * B48 Part F: called only after a native point or key input has been delivered, with the step and (for a
-     * point step) the screenshot it was aimed with. UI only: it never delivers input or grants permission.
+     * B48 Part F: report delivered native input or the start of an authorized wait. Only point steps
+     * carry the screenshot they were aimed with. UI only: never delivers input or grants permission.
      */
     internal var onTrustedDispatch: ((DriveStep, DriveScreenshot?) -> Unit)? = null
 
@@ -1175,7 +1175,9 @@ class GeckoDriveBrowser(
         val tab = prepared.source
         val destination = context.destination
         return when (val action = context.step) {
-            is DriveStep.Wait -> sleep(action.millis, stillAuthorized)
+            is DriveStep.Wait -> sleep(action.millis, stillAuthorized).also {
+                runCatching { onTrustedDispatch?.invoke(action, null) }
+            }
             is DriveStep.Navigate -> load(tab, stillAuthorized, target = action.uri) { tab.session.loadUri(action.uri.toASCIIString()) }
             DriveStep.Back -> if (tab.historyTarget(-1) == destination) {
                 load(tab, stillAuthorized, target = destination, historyOffset = -1) { tab.session.goBack() }
