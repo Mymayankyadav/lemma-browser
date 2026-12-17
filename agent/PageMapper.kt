@@ -405,7 +405,17 @@ class PageMapper(
     internal fun settle(operation: String): CompletableFuture<JSONObject?> {
         require(operation == "start" || operation == "sample" || operation == "stop")
         val active = port ?: return CompletableFuture.completedFuture(null)
-        return send(active, "settle-$operation").handle { reply, _ -> reply?.optJSONObject("data") }
+        // Stop is cleanup and must still run after revocation. Start and sample read page content.
+        if (operation == "stop") return send(active, "settle-stop").handle { reply, _ -> reply?.optJSONObject("data") }
+        val scope = personalScope?.let { it() ?: return CompletableFuture.completedFuture(null) }
+        val epoch = documentEpoch
+        val options = JSONObject()
+        if (scope != null) options.put("personalRead", scope.wire())
+        return send(active, "settle-$operation", options).handle { reply, _ ->
+            if (port === active && documentEpoch == epoch && scope == personalScope?.invoke()) {
+                reply?.optJSONObject("data")
+            } else null
+        }
     }
 
     internal fun mediaDownloadProof(destination: URI): CompletableFuture<MediaDownloadEvidence?> {
@@ -565,7 +575,8 @@ class PageMapper(
     internal fun holdRequest(token: String, target: StepTarget): CompletableFuture<Boolean> {
         val active = port ?: return CompletableFuture.completedFuture(false)
         val display = JSONObject().put("ref", target.ref.ref).put("snapshot", target.ref.snapshotId).put("name", target.name)
-        return send(active, "hold-request", JSONObject().put("token", token).put("target", display)).thenApply { it.optBoolean("data") }
+        return send(active, "hold-request", JSONObject().put("token", token).put("target", display)
+            .put("frame", target.frameReceiver != null)).thenApply { it.optBoolean("data") }
     }
 
     internal fun crop(view: GeckoView, target: ElementRef, rect: TargetRect, request: RequestApprovalLease? = null): CompletableFuture<Bitmap?> {

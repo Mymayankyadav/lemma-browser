@@ -6,6 +6,7 @@ import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.settle.PageSettle
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GuardLease
@@ -35,6 +36,7 @@ object B52PersonalTabsTest {
         preparedOpensReachBothTaskPolicies()
         siteGrantExpiresWithVersionAndClock()
         personalFrameScopeRequiresCurrentTopAndChildGrants()
+        settlementDeadlineRejectsRetiredAuthority()
         policyRequiresLiveGrant()
         guardedSeatRequiresLiveGrantBeforeClassification()
         screenLockCompletionIsBoundAndSingleUse()
@@ -223,6 +225,65 @@ object B52PersonalTabsTest {
         check(grants.scope(binding, top) == null && grants.scope(checkNotNull(tabs.binding()), top) == null)
         grants.stop()
         check(grants.scope(binding, top) == null)
+    }
+
+    private fun settlementDeadlineRejectsRetiredAuthority() {
+        var now = 0L
+        val tabs = DriveTabs { "private-context" }
+        tabs.open("t1", DriveOpenSource.STANDALONE, null, null)
+        tabs.select("t1")
+        val binding = checkNotNull(tabs.switchOwner("t1", DriveTabProfile.PERSONAL)).after.binding
+        val top = checkNotNull(Origin.parse("https://shop.test"))
+        val child = checkNotNull(Origin.parse("https://forms.test"))
+        val grants = PersonalDriveTabs(tabs) { now }
+        fun authority() = SettlementAuthority(true) { grants.scope(binding, top) }
+        fun atDeadline(baseline: SettlementAuthority, sample: SettlementAuthority, allowed: Boolean = true, change: () -> Unit): Boolean {
+            var pending: (() -> Unit)? = null
+            val scheduler = object : DriveScheduler {
+                override fun nowMillis() = now
+                override fun dispatch(action: () -> Unit) = action()
+                override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                    check(delayMillis == PageSettle.CAP_MS)
+                    pending = action
+                    return AutoCloseable { pending = null }
+                }
+            }
+            var discarded = false
+            var published = false
+            val timeout = sample.deadline(scheduler, PageSettle.CAP_MS, baseline, { allowed }, { discarded = true }) { published = true }
+            change()
+            now += PageSettle.CAP_MS
+            checkNotNull(pending).invoke()
+            timeout.close()
+            check(discarded != published)
+            return published
+        }
+        val unrestricted = SettlementAuthority(false) { error("Private sampling requires no Personal grant") }
+        check(atDeadline(unrestricted, unrestricted) {})
+        check(!atDeadline(unrestricted, unrestricted, allowed = false) {})
+        check(!atDeadline(authority(), authority()) {})
+        check(grants.allowAfterScreenLock(binding, child, true))
+        val expires = now + PersonalDriveTabs.READ_MILLIS
+        now += 100
+        check(grants.allowAfterScreenLock(binding, top, true))
+        check(atDeadline(authority(), authority()) {})
+        now = expires - PageSettle.CAP_MS
+        check(!atDeadline(authority(), authority()) {})
+        check(grants.permitsRead(binding, top) && !grants.permitsRead(binding, child))
+        check(grants.allowAfterScreenLock(binding, top, true))
+        check(grants.allowAfterScreenLock(binding, child, true))
+        val old = authority()
+        check(old.permits(old))
+        check(!atDeadline(old, old) { check(grants.allowAfterScreenLock(binding, child, true)) })
+        check(!authority().permits(old))
+        check(!atDeadline(old, authority()) {}) // Old baseline, new sample.
+        check(!atDeadline(unrestricted, authority()) { grants.revokeTab(binding.tabRef) })
+        check(grants.allowAfterScreenLock(binding, top, true))
+        now += PersonalDriveTabs.READ_MILLIS - PageSettle.CAP_MS
+        check(!atDeadline(authority(), authority()) {})
+        check(grants.scope(binding, top) == null)
+        check(grants.allowAfterScreenLock(binding, top, true))
+        check(!atDeadline(authority(), authority()) { grants.stop() })
     }
 
     private fun policyRequiresLiveGrant() {

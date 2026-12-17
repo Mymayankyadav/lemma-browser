@@ -134,7 +134,11 @@ class ClassifiedDrivePolicy(
         val destination = (expected?.uri ?: context.destination ?: target.destination)?.let {
             it.ruleOrigin() ?: return StepPermission.Block
         }
-        for (origin in listOfNotNull(source, destination).distinct()) {
+        val frame = target.frameOrigin?.let { Origin.parse(it) ?: return StepPermission.Block }
+        val ancestors = target.frameAncestors.map { Origin.parse(it) ?: return StepPermission.Block }
+        // As in DriveRulePolicy, only an authenticated native frame form can enter the request gate.
+        if (frame != null && (target.frameReceiver == null || target.formMethod == null)) return StepPermission.Block
+        for (origin in (listOfNotNull(source, frame, destination) + ancestors).distinct()) {
             val rules = inputs(origin, ActionClass.FORM_SUBMIT) ?: return StepPermission.Block
             if (rules.request.origin != origin || rules.request.action != ActionClass.FORM_SUBMIT) return StepPermission.Block
             when (engine.evaluate(rules.request, rules.site, rules.session, rules.relaxation)) {

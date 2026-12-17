@@ -17,6 +17,7 @@
   const attachedDocument = document;
   const inTop = window === window.top;
   let blocked = !inTop && typeof browser !== 'undefined';
+  let keysBlocked = false;
   const eventPath = Event.prototype.composedPath;
   const currentTarget = Object.getOwnPropertyDescriptor(Event.prototype, 'currentTarget').get;
 
@@ -44,13 +45,13 @@
   }
 
   function filterKey(event) {
-    if (!activeKeys || !event.isTrusted) return;
+    if (!event.isTrusted || !activeKeys && !keysBlocked) return;
     let allowed = false;
-    try { allowed = activeKeys.check(event, eventPath.call(event)); } catch { /* Deny when the recipient cannot be verified. */ }
+    try { allowed = !keysBlocked && activeKeys.check(event, eventPath.call(event)); } catch { /* Deny when the recipient cannot be verified. */ }
     if (allowed) return;
     Event.prototype.preventDefault.call(event);
     Event.prototype.stopImmediatePropagation.call(event);
-    activeKeys.reject();
+    activeKeys?.reject();
   }
 
   function intercept(event) {
@@ -145,6 +146,7 @@
       registration = port;
       port.onMessage.addListener(message => {
         if (registration !== port || typeof message?.blocked !== 'boolean') return;
+        keysBlocked = message.blockKeys === true;
         if (typeof message.token === 'string' && !captures()) {
           blocked = true;
           return;

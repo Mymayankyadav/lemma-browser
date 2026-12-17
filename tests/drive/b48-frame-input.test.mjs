@@ -42,6 +42,7 @@ function harness(overrides = {}) {
   };
   const replies = {
     'input-prepare': { ticket: 4, role: 'textbox', name: 'Frame city', eligible: true, rect: [20, 30, 120, 60], view: {}, snapshot: 'f:1', ref: 'e2' },
+    'input-point-prepare': { ticket: 4, role: 'button', name: 'Book', eligible: true, rect: [20, 30, 120, 60], snapshot: 'p:1', ref: 'e1' },
     'input-key-prepare': { ticket: 5, role: 'textbox', name: 'Frame city', eligible: true, rect: [20, 30, 120, 60], snapshot: 'f:1', ref: 'e2', plainEditor: true },
     'input-validate': { ticket: 4, eligible: true, rect: [20, 30, 120, 60], name: 'Frame city' },
     'input-hit': { ticket: 4, eligible: true, rect: [20, 30, 120, 60], durableCapture: true },
@@ -63,16 +64,103 @@ function harness(overrides = {}) {
       frameRoute: (ref, snapshot) => (snapshot === 'top:1' ? routes.get(ref) ?? null : null),
     },
     frameMaps,
+    pointFrame: () => state.hit ? node : null,
     boundary: () => gate,
     paint: async () => {},
     retireLocal: () => log.push({ type: 'retire-local' }),
     bindWidget: async () => {},
     widget: rect => ({ view: [0, 0, 400, 600], rect }),
   });
-  return { api, log, state, boundary, node };
+  return { api, log, state, boundary, node, routes };
 }
 
 const frameMessages = log => log.filter(message => message.type === 'lemma-frame-input');
+
+test('Part E Done 3: a nested ref rechecks each embedding and leases only the authenticated leaf', async () => {
+  const { api, node, log, state, routes } = harness();
+  const leaf = 'https://checkout-fixture.example';
+  const outer = [10, 100, 310, 350];
+  const childBox = [20, 30, 220, 190];
+  routes.set('e12', { frameId: 9, documentId: 'leaf', origin: leaf, snapshot: 'child:1', localRef: 'e1', node,
+    box: [30, 130, 230, 290], clip: [45, 135, 230, 260],
+    path: [{ frameId: 7, documentId: DOC, origin: ORIGIN, box: outer, childFrameId: 9, childBox }] });
+  const send = api.prepare({ action: 'click', ref: 'e12', snapshot: 'top:1' });
+  // The mock returns the identity named by each independent background request.
+  state.answer = message => {
+    state.answerOrigin = message.frameId === 9 ? leaf : ORIGIN;
+    state.answerDocument = message.frameId === 9 ? 'leaf' : DOC;
+    return message.operation === 'input-embedding' ? state.hitChild !== false : undefined;
+  };
+  const description = await send;
+  assert.deepEqual(plain(description.rect), [50, 160, 150, 190]);
+  assert.deepEqual(plain(description.frameAncestors), [ORIGIN]);
+  assert.equal(description.frameOrigin, leaf);
+  const proof = frameMessages(log).find(row => row.operation === 'input-embedding');
+  assert.deepEqual(proof.options, { x: 90, y: 75, frameId: 9, box: childBox });
+  const hit = await api.operate('input-validate', { ticket: description.ticket });
+  assert.equal(hit.durableCapture, true);
+  assert.deepEqual(plain(log.find(row => row.type === 'lemma-input-fence').frames), [9]);
+  state.hitChild = false;
+  assert.equal(await api.operate('input-hit', { ticket: description.ticket }), null, 'a moved or covered inner frame refuses input');
+  await api.operate('input-clear', { ticket: description.ticket });
+});
+
+test('Part B Done 3–4: the proved point is hit-tested and fenced in the authenticated child', async () => {
+  const { api, log, state, node } = harness();
+  const aim = { kind: 'tap', fx: 70 / 400, fy: 145 / 600 };
+  const target = await api.preparePoint(node, aim);
+  assert.equal(target.name, 'Book');
+  assert.equal(target.frameOrigin, ORIGIN);
+  assert.deepEqual(plain(target.rect), [30, 130, 130, 160]);
+  const [prepare] = frameMessages(log);
+  assert.deepEqual([prepare.frameId, prepare.origin, prepare.documentId, prepare.operation],
+    [7, null, null, 'input-point-prepare']);
+  assert.equal(prepare.options.fx, 60 / 300);
+  assert.equal(prepare.options.fy, 45 / 250);
+  const validated = await api.operate('input-validate', { ticket: target.ticket });
+  assert.equal(validated.durableCapture, true);
+  assert.ok(log.some(entry => entry.type === 'lemma-input-fence' && entry.frames[0] === 7));
+  state.hit = false;
+  assert.equal(await api.operate('input-hit', { ticket: target.ticket }), null);
+  await api.operate('input-clear', { ticket: target.ticket });
+
+  state.hit = true;
+  const fresh = await api.preparePoint(node, aim);
+  state.answerDocument = 'replacement';
+  assert.equal(await api.operate('input-validate', { ticket: fresh.ticket }), null);
+  await api.operate('input-clear', { ticket: fresh.ticket });
+  assert.equal(await api.preparePoint(node, { ...aim, kind: 'drag', toFx: 0.95, toFy: 0.95 }), null);
+});
+
+test('Part B Done 3: a point uses each nested frame’s own viewport and proves the same point through the chain', async () => {
+  const { api, node, log, state } = harness();
+  const leaf = 'https://leaf.example';
+  state.answer = message => {
+    state.answerOrigin = message.frameId === 8 ? leaf : ORIGIN;
+    state.answerDocument = message.frameId === 8 ? 'leaf-doc' : DOC;
+    if (message.operation === 'input-point-prepare' && message.frameId === 7) {
+      return { nextFrame: { frameId: 8, box: [20, 20, 220, 200], clip: [20, 20, 220, 200] } };
+    }
+    if (message.operation === 'input-embedding') return state.innerHit !== false;
+    if (message.operation === 'input-point-prepare' || message.operation === 'input-validate' || message.operation === 'input-hit') {
+      return { ticket: 4, snapshot: 'leaf:1', ref: 'e1', rect: [10, 10, 100, 70],
+        role: 'button', name: 'Nested action', eligible: true, durableCapture: true };
+    }
+  };
+  const result = await api.preparePoint(node, { kind: 'tap', fx: 70 / 400, fy: 145 / 600 });
+  assert.equal(result.frameOrigin, leaf);
+  assert.deepEqual(plain(result.frameAncestors), [ORIGIN]);
+  const messages = frameMessages(log);
+  assert.equal(messages[1].frameId, 8);
+  assert.equal(messages[1].options.fx, 40 / 200);
+  assert.equal(messages[1].options.fy, 25 / 180);
+  assert.equal(messages[2].options.x, 60, 'the parent rechecks the aimed point, independently of the control’s center');
+  assert.equal(messages[2].options.y, 45);
+  assert.equal((await api.operate('input-validate', { ticket: result.ticket })).durableCapture, true);
+  state.innerHit = false;
+  assert.equal(await api.operate('input-hit', { ticket: result.ticket }), null);
+  await api.operate('input-clear', { ticket: result.ticket });
+});
 
 test('a frame target is prepared by the frame under its own ref and the description is stitched to the top viewport', async () => {
   const { api, log } = harness();
@@ -262,6 +350,33 @@ test('focused input is refused when the iframe is not the active element or the 
   assert.equal(await secure.api.prepareFocused(secure.node, { text: 'x' }), null);
 });
 
+test('Part C Done 3: a focused secret in an authenticated frame reports secure_field for keys and typing', async () => {
+  const { api, node, state } = harness();
+  state.answer = () => ({ code: 'secure_field', sensitive: true, ticket: 5, name: 'Private value' });
+  for (const options of [{ key: 'Enter' }, { text: 'Pune' }]) {
+    const refusals = [];
+    assert.equal(await api.prepareFocused(node, options, refusal => refusals.push(plain(refusal))), null);
+    assert.deepEqual(refusals, [{ code: 'secure_field', frameOrigin: ORIGIN }]);
+    assert.equal(api.active(), false, 'a refusal must not arm a child gesture');
+  }
+});
+
+test('Part C Done 2–3: a protected focused field in a nested frame returns a refusal without an input ticket', async () => {
+  const { api, node, state } = harness();
+  const leaf = 'https://leaf.example';
+  state.answer = message => {
+    state.answerOrigin = message.frameId === 8 ? leaf : ORIGIN;
+    state.answerDocument = message.frameId === 8 ? 'leaf-doc' : DOC;
+    if (message.operation === 'input-embedding') return message.options.focused === true;
+    if (message.frameId === 7) return { nextFrame: { frameId: 8, box: [20, 20, 220, 200], clip: [20, 20, 220, 200] } };
+    return { code: 'secure_field' };
+  };
+  const refusals = [];
+  assert.equal(await api.prepareFocused(node, { key: 'Enter' }, refusal => refusals.push(plain(refusal))), null);
+  assert.deepEqual(refusals, [{ code: 'secure_field', frameOrigin: leaf, frameAncestors: [ORIGIN] }]);
+  assert.equal(api.active(), false);
+});
+
 // ------------------------------------------------------------------------------- the background: hub and registry
 
 async function background(file, extra = {}) {
@@ -285,8 +400,8 @@ async function background(file, extra = {}) {
     const posted = [];
     const fake = {
       name, posted, sender: { id: api.runtime.id, tab: { id: tab }, frameId, url },
-      postMessage: message => posted.push(message),
-      disconnect() { fake.disconnected = true; },
+      postMessage(message) { posted.push(message); fake.onPost?.(message); },
+      disconnect() { fake.disconnected = true; handlers.disconnect.forEach(fn => fn()); },
       onMessage: { addListener: fn => handlers.message.push(fn) },
       onDisconnect: { addListener: fn => handlers.disconnect.push(fn) },
       deliver: message => handlers.message.forEach(fn => fn(message)),
@@ -297,6 +412,50 @@ async function background(file, extra = {}) {
   const message = (body, sender) => listeners.message.map(fn => fn(body, { id: api.runtime.id, ...sender })).find(value => value !== undefined);
   return { api, port, message, sent };
 }
+
+test('Part E Done 1–2: a live parent report is composed only with its authenticated child port', async () => {
+  const { port, message } = await background('frame-hub.js');
+  const top = { tab: { id: 1 }, frameId: 0 };
+  const outer = port('lemma-frame', 1, 7, ORIGIN);
+  const otherTab = port('lemma-frame', 2, 9, 'https://elsewhere.example');
+  const leaf = port('lemma-frame', 1, 9, 'https://leaf.example/');
+  const read = () => message({ type: 'lemma-frame-read', frames: [7], op: 'read' }, top);
+  const outerReply = () => outer.deliver({ request: outer.posted.at(-1).request, ok: true, documentId: DOC, data: {
+    id: 'outer:1', elements: [{ ref: 'e2', role: 'frame' }], embeddings: [{ ref: 'e2', frameId: 9,
+      box: [10, 10, 90, 70], clip: [10, 10, 80, 60], origin: 'https://declared.example' }],
+  } });
+  const pending = read();
+  const requested = new Promise(resolve => { leaf.onPost = resolve; });
+  outerReply();
+  const request = await Promise.race([requested, pending.then(() => null)]);
+  assert.ok(request, 'the map must request the child before completing');
+  assert.equal(otherTab.posted.length, 0);
+  leaf.deliver({ request: request.request, documentId: 'leaf-doc', ok: true,
+    data: { id: 'leaf:1', elements: [{ ref: 'e1', role: 'button', name: 'Apply' }] } });
+  const first = (await pending).frames[0];
+  assert.equal(first.children[0].origin, 'https://leaf.example');
+  assert.equal(first.children[0].documentId, 'leaf-doc');
+  assert.equal(first.children[0].reply.elements[0].name, 'Apply');
+
+  const stale = read();
+  const requestedAgain = new Promise(resolve => { leaf.onPost = resolve; });
+  outerReply();
+  const nextRequest = await Promise.race([requestedAgain, stale.then(() => null)]);
+  assert.ok(nextRequest, 'the new map must request its own child report');
+  port('lemma-frame', 1, 7, 'https://replacement.example/');
+  leaf.deliver({ request: nextRequest.request, documentId: 'leaf-doc', ok: true, data: { id: 'leaf:2' } });
+  assert.equal((await stale).frames[0].reply, null);
+});
+
+test('a disconnected frame releases its pending reply immediately', async () => {
+  const { port, message } = await background('frame-hub.js');
+  const frame = port('lemma-frame', 1, 7, ORIGIN);
+  const pending = message({ type: 'lemma-frame-input', frameId: 7, origin: ORIGIN, documentId: DOC,
+    operation: 'input-hit' }, { tab: { id: 1 }, frameId: 0 });
+  frame.disconnect();
+  const outcome = await Promise.race([pending, new Promise(resolve => setImmediate(() => resolve('pending')))]);
+  assert.deepEqual(plain(outcome), { ok: false });
+});
 
 test('the hub relays input only to the exact frame, origin and document the top named, and learns them only for a focus prepare', async () => {
   const { port, message } = await background('frame-hub.js');
@@ -683,4 +842,38 @@ test('approved file routing requires one authenticated HTTPS child, even when a 
   const retire = ask({ operation:'retire' });
   answer(DOC);
   assert.equal((await retire).ok, true);
+});
+
+test('only the live destination can consume a pending approved-file commit, once', async () => {
+  const { port, message } = await background('frame-hub.js');
+  const origin = 'https://admissions.example';
+  const top = { tab: { id: 1 }, frameId: 0, url: origin + '/apply' };
+  const frame = port('lemma-frame', 1, 7, origin + '/child');
+  const local = { type: 'lemma-frame-file-local', frameId: 7, origin };
+  assert.equal(await message(local, top), true);
+  assert.equal(await message(local, { ...top, url: 'https://other.example/' }), false);
+  assert.equal(message(local, frame.sender), undefined);
+  port('lemma-frame', 1, 9, ORIGIN + '/http');
+  assert.equal(await message({ ...local, frameId: 9, origin: ORIGIN }, { ...top, url: ORIGIN }), false);
+  const commit = { type: 'lemma-frame-file', frameId: 7, origin, documentId: DOC,
+    operation: 'commit', options: { ticket: 'native' } };
+  const pending = message(commit, top);
+  const { request } = frame.posted.at(-1);
+  const proof = { type: 'lemma-frame-file-consume', request, documentId: DOC, ticket: 'native' };
+  for (const other of [top, { ...frame.sender, id: 'other' }, { ...frame.sender, frameId: 8 },
+    { ...frame.sender, tab: { id: 2 } }]) assert.notEqual(await message(proof, other), true);
+  for (const wrong of [{ request: request + 1 }, { documentId: 'different' }, { ticket: 'different' }]) {
+    assert.equal(await message({ ...proof, ...wrong }, frame.sender), false);
+  }
+  assert.equal(await message(proof, frame.sender), true);
+  assert.equal(await message(proof, frame.sender), false);
+  frame.deliver({ request, ok: true, documentId: DOC, data: { ticket: 'native', assigned: true } });
+  assert.equal((await pending).ok, true);
+  assert.equal(await message(proof, frame.sender), false);
+  const next = message(commit, top);
+  const replacement = { ...proof, request: frame.posted.at(-1).request };
+  port('lemma-frame', 1, 7, origin + '/replacement');
+  assert.equal(await message(replacement, frame.sender), false);
+  frame.deliver({ request: replacement.request, ok: true, documentId: DOC, data: { assigned: true } });
+  assert.equal((await next).ok, false);
 });

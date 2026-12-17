@@ -37,14 +37,37 @@ class B50PeopleTest {
         assertNull(RolePicker.questionAuthor(ari.ref, listOf(ari), now.plusSeconds(60)))
     }
 
+    @Test fun tablessQuestionsStayInSessionlessPlanning() {
+        val state = DriveTaskState()
+        val question = DriveTaskEvent.Question(DriveEventScope(task, 1), "q", ari.ref, "Which one?",
+            listOf("First"), true, false, now.plusSeconds(45))
+        val planning = DriveTaskSnapshot(task, "Application", DriveTaskHeaderState.Planning,
+            participants = listOf(ari), events = listOf(question))
+        state.update(planning, now)
+        val route = checkNotNull(RolePicker.questionRoute(question, planning, state, now))
+        assertEquals(listOf(ari.ref), route.recipients)
+        assertNull(route.session)
+        assertNull(route.tab)
+
+        val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 1, "https://fixture.invalid")
+        for (scope in listOf(question.scope, question.scope.copy(sessionRef = "session"),
+            question.scope.copy(sessionRef = "session", generation = 7, tabVersion = 1))) {
+            val tabless = question.copy(scope = scope)
+            val active = planning.copy(sessionRef = "session", generation = 7, liveTabs = listOf(tab),
+                events = listOf(tabless))
+            state.update(active, now)
+            assertNull(RolePicker.questionRoute(tabless, active, state, now))
+        }
+    }
+
     @Test fun authenticatedQuestionRoutesRequireCurrentScopeAuthorAndAppointment() {
         val state = DriveTaskState()
         val end = now.plusSeconds(45)
-        val scope = DriveEventScope(task, 2, true, "t1", TabProfileKind.PRIVATE, "session", end)
+        val scope = DriveEventScope(task, 2, true, "t1", TabProfileKind.PRIVATE, "session", end, generation = 7, tabVersion = 5)
         val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 5, "https://fixture.invalid")
         val question = DriveTaskEvent.Question(scope, "q", ari.ref, "Which one?", listOf("First"), true, false, end)
         val base = DriveTaskSnapshot(task, "Application", DriveTaskHeaderState.Planning, sessionRef = "session",
-            participants = listOf(ari), liveTabs = listOf(tab), events = listOf(question))
+            participants = listOf(ari), liveTabs = listOf(tab), events = listOf(question), generation = 7)
         state.update(base, now)
         fun route(event: DriveTaskEvent.Question, snapshot: DriveTaskSnapshot) =
             RolePicker.questionRoute(event, snapshot, state, now)
@@ -60,6 +83,14 @@ class B50PeopleTest {
             assertNull(route(question, live.copy(task = DriveTaskRef("other"))))
             assertNull(route(question, live.copy(liveTabs = emptyList())))
             assertNotEquals(bound, route(question, live.copy(liveTabs = listOf(tab.copy(version = 6)))))
+            assertNull(route(question, live.copy(liveTabs = listOf(tab.copy(version = 6)))))
+            assertNull(route(question, live.copy(generation = 8)))
+            assertNull(route(question, live.copy(generation = null)))
+            for (unbound in listOf(scope.copy(tabVersion = null), scope.copy(generation = null),
+                scope.copy(tabRef = null, profile = null, transient = false, tabVersion = null))) {
+                val old = question.copy(scope = unbound)
+                assertNull(route(old, live.copy(events = listOf(old))))
+            }
             assertNull(route(question, live.copy(events = listOf(question,
                 question.copy(scope = scope.copy(sequence = 3, expiresAt = now))))))
         }
@@ -88,6 +119,10 @@ class B50PeopleTest {
         assertNull(security(current = status.copy(appointment = appointment.copy(ref = NominationRef("new")))))
         assertNull(security(current = status.copy(scope = status.scope.copy(sessionRef = "expired"))))
         assertNull(security(current = status.copy(scope = status.scope.copy(expiresAt = now))))
+        assertNull(security(current = status.copy(scope = status.scope.copy(generation = 6))))
+        assertNull(security(current = status.copy(scope = status.scope.copy(tabVersion = 4))))
+        assertNull(security(clarification.copy(scope = scope.copy(generation = null))))
+        assertNull(security(clarification.copy(scope = scope.copy(tabVersion = null))))
     }
 
     @Test fun taskActionsCaptureOnlyTheRefAndTheHostCallback() {

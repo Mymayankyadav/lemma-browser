@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import org.lemma.browser.agent.*
+import org.lemma.browser.agent.tabs.DriveOpenSource
 import org.lemma.browser.agent.tabs.DriveTabProfile
 import org.lemma.browser.core.DriveRuntimeFixture
 import java.io.File
@@ -13,6 +14,55 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
+    fun testBoundOpenPreservesTheOpenerRefusalAndSharesOnlyTheNamedContext() {
+        val test = instrumentation
+        val uri = URI("http://127.0.0.1:8765/b50-stale-action.html")
+        B48HardSitesFixture.Seat(activity, test, uri, setOf(8765), taskTabs = true).use { seat ->
+            seat.start()
+            val first = test.onUi { checkNotNull(seat.browser.currentTabBinding()) }
+            test.onUi {
+                seat.runner.pause(PauseReason.TAKE_OVER)
+                check(seat.browser.openOwnerPrivateTab(uri))
+            }
+            seat.awaitText("Count 0")
+            val initial = test.onUi { seat.browser.tabs() }
+            val parent = checkNotNull(initial.single { !it.selected }.identity)
+            val selected = checkNotNull(initial.single { it.selected }.identity)
+            check(parent.binding.tabRef == first.tabRef && first.tabVersion < parent.binding.tabVersion)
+            check(parent.contextId != selected.contextId)
+            val link = DriveStep.OpenTab(uri, DriveOpenSource.LINK, first.tabRef, parent.binding.tabVersion)
+            fun run(step: DriveStep.OpenTab) = test.onUi {
+                seat.runner.runBound(listOf(BoundDriveStep(step, selected.binding)))
+            }.get(10, TimeUnit.SECONDS).single()
+            test.onUi { check(seat.runner.giveBack()) }
+            for ((step, reason) in listOf(
+                link.copy(openerRef = "missing") to "missing_opener",
+                link.copy(openerVersion = first.tabVersion) to "stale_opener",
+            )) {
+                val denied = run(step)
+                check(denied.code == reason && denied.outcome == StepOutcome.BLOCKED && denied.page == selected.binding)
+                check(test.onUi { seat.browser.tabs() == initial })
+            }
+            check(run(link).outcome == StepOutcome.APPLIED)
+            seat.awaitText("Count 0")
+            val child = test.onUi { checkNotNull(seat.browser.tabs().single { it.selected }.identity) }
+            check(child.binding.tabRef == "t3" && child.openerRef == first.tabRef && child.contextId == parent.contextId)
+            // The command tab stays current while its nonselected opener disappears.
+            test.onUi { seat.runner.pause(PauseReason.TAKE_OVER) }
+            val prepared = checkNotNull(test.onUi { seat.browser.prepare(link) }.get(10, TimeUnit.SECONDS))
+            val rejected = test.onUi {
+                check(seat.browser.closeOwnerTab(first.tabRef))
+                check(seat.browser.currentTabBinding() == child.binding)
+                seat.browser.perform(prepared) { true }
+            }.get(10, TimeUnit.SECONDS)
+            check(!rejected)
+            test.onUi {
+                check(seat.browser.takeRefusal() == "missing_opener" && seat.browser.takeRefusal() == null)
+                check(seat.browser.tabs().size == 2 && seat.browser.currentTabBinding() == child.binding)
+            }
+        }
+    }
+
     fun testQueuedClickIsRetiredWhenOwnerSwitchesAndStopClosesTabs() {
         val test = instrumentation
         val activity = getActivity()

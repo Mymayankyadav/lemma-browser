@@ -10,6 +10,44 @@ import java.net.URI
 /** B48 Part C. The existing enterOnlySearch case covers Enter and the resulting navigation. */
 internal object B48KeysFixture {
     @JvmStatic
+    fun lateSensitivity(activity: MainActivity, test: Instrumentation) {
+        B48HardSitesFixture.FramePage(8766, """
+            <!doctype html><title>Focused editor</title><meta name="viewport" content="width=device-width, initial-scale=1">
+            <button type="button">Focus editor</button><input aria-label="Shelf" autocomplete="off">
+            <p id="status">Ready</p>
+            <script>
+              const field = document.querySelector('input');
+              const line = document.querySelector('#status');
+              document.querySelector('button').onclick = () => field.focus();
+              field.onfocus = () => line.textContent = 'Plain editor focused';
+              let edits = 0;
+              function report() {
+                line.textContent = 'Reclassified with ' + field.value.length + ' characters and ' + edits + ' edits';
+              }
+              field.oninput = () => { edits++; report(); };
+              field.onbeforeinput = event => {
+                if (!event.isTrusted || event.inputType !== 'insertText') return;
+                field.autocomplete = 'one-time-code';
+                setTimeout(report, 0);
+              };
+            </script>
+        """.trimIndent()).use {
+            B48HardSitesFixture.Seat(activity, test, URI("http://127.0.0.1:8766/late"), setOf(8766)).use { seat ->
+                seat.start()
+                seat.at("focus a plain editor before it changes classification")
+                seat.applied(DriveStep.Click(seat.ref(seat.awaitText("Ready"), "Focus editor")))
+                seat.awaitText("Plain editor focused")
+                seat.at("the trusted beforeinput handler changes the recipient to a one-time-code field")
+                val result = seat.run(DriveStep.TypeFocused("Science")).single()
+                seat.expect(result.outcome == StepOutcome.YOUR_TURN && result.code == "secure_field") {
+                    "expected secure_field handoff, got ${result.outcome} (${result.code})"
+                }
+                seat.awaitText("Reclassified with 0 characters and 0 edits")
+            }
+        }
+    }
+
+    @JvmStatic
     fun dialogAndFocus(activity: MainActivity, test: Instrumentation) {
         B48HardSitesFixture.FramePage(8766, page).use {
             B48HardSitesFixture.Seat(activity, test, URI("http://127.0.0.1:8766/keys"), setOf(8766)).use { seat ->

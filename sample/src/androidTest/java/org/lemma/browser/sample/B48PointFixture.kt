@@ -8,6 +8,9 @@ import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ScreenPoint
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.classify.ProviderOrigins
+import org.lemma.browser.core.B48PointBoundaryFixture
+import java.net.URI
+import java.util.concurrent.TimeUnit
 
 /**
  * B48 Part B · the point-step device cases that need a second origin. The canvas button (applied, `changed.content`) and
@@ -18,6 +21,85 @@ import org.lemma.browser.agent.classify.ProviderOrigins
  */
 internal object B48PointFixture {
     private const val CHILD = "http://127.0.0.1:8766"
+
+    @JvmStatic
+    fun staleAtBrowserBoundary(activity: MainActivity, test: Instrumentation) =
+        stalePoint(activity, test, duringValidation = false)
+
+    @JvmStatic
+    fun staleDuringValidation(activity: MainActivity, test: Instrumentation) =
+        stalePoint(activity, test, duringValidation = true)
+
+    private fun stalePoint(activity: MainActivity, test: Instrumentation, duringValidation: Boolean) {
+        B48HardSitesFixture.FramePage(8766, """
+            <!doctype html><title>Point boundary</title><meta name="viewport" content="width=device-width, initial-scale=1">
+            <style>body{margin:0}button{width:100%;height:30vh;font:18px system-ui}</style>
+            <button type="button">Press here</button><p id="result">No input</p>
+            <script>
+              for (const kind of ['pointerdown', 'touchstart', 'click']) {
+                document.addEventListener(kind, () => document.querySelector('#result').textContent = 'Input received', true);
+              }
+            </script>
+        """.trimIndent()).use {
+            B48HardSitesFixture.Seat(activity, test, URI("$CHILD/point"), setOf(8766)).use { seat ->
+                seat.start()
+                seat.awaitText("No input")
+                val browser = seat.browser
+                val probe = test.onUi { B48PointBoundaryFixture(browser, seat.extension) }
+                fun tap(): DriveStep.PointTap {
+                    val shot = seat.screenshot()
+                    return DriveStep.PointTap(shot.ref, ScreenPoint(shot.width / 2, shot.height / 7))
+                }
+                fun assertStale() {
+                    val code = test.onUi { browser.takeRefusal() }
+                    seat.expect(code == "stale_screenshot") { "expected stale_screenshot, got $code" }
+                    seat.expect(test.onUi { probe.dispatches } == 0) { "a stale point was dispatched" }
+                }
+                try {
+                    seat.at("prepare a valid point before invalidating its document")
+                    val old = tap()
+                    val prepared = test.onUi { browser.prepare(old) }.get(15, TimeUnit.SECONDS)
+                        ?: seat.fail("point did not prepare before navigation")
+                    if (duringValidation) {
+                        seat.at("document detached while the last validation proof is pending")
+                        test.onUi { probe.invalidateDuringValidation() }
+                        val delivered = test.onUi { browser.perform(prepared) { true } }.get(15, TimeUnit.SECONDS)
+                        seat.expect(test.onUi { probe.invalidations } == 1) { "did not reach input-validate" }
+                        seat.expect(!delivered) { "dispatched after validation lost its document" }
+                        assertStale()
+                        return
+                    }
+                    seat.at("reload the same URL after a successful point preparation")
+                    seat.applied(DriveStep.Reload)
+                    seat.awaitText("No input")
+                    val applied = test.onUi { browser.perform(prepared) { true } }.get(15, TimeUnit.SECONDS)
+                    seat.expect(!applied) { "the old point survived reload" }
+                    assertStale()
+                    seat.expect(seat.hasText(checkNotNull(seat.read()), "No input")) { "input reached the new document" }
+
+                    seat.at("reject the old screenshot at prepare as well")
+                    seat.expect(test.onUi { browser.prepare(old) }.get(15, TimeUnit.SECONDS) == null) { "accepted stale shot" }
+                    assertStale()
+
+                    seat.at("document invalidated while point-prepare awaits its reply")
+                    val fresh = tap()
+                    val prior = test.onUi { browser.prepare(fresh) }.get(15, TimeUnit.SECONDS)
+                        ?: seat.fail("point did not prepare before document invalidation")
+                    test.onUi { probe.invalidateDuringPrepare() }
+                    seat.expect(test.onUi { browser.prepare(fresh) }.get(15, TimeUnit.SECONDS) == null) { "accepted detached reply" }
+                    seat.expect(test.onUi { probe.invalidations } == 1) { "did not reach point-prepare" }
+                    assertStale()
+
+                    seat.at("document epoch changed without a navigation callback")
+                    val delivered = test.onUi { browser.perform(prior) { true } }.get(15, TimeUnit.SECONDS)
+                    seat.expect(!delivered) { "the prior point survived document invalidation" }
+                    assertStale()
+                } finally {
+                    test.onUi { probe.close() }
+                }
+            }
+        }
+    }
 
     @JvmStatic
     fun humanCheckFrame(activity: MainActivity, test: Instrumentation) {

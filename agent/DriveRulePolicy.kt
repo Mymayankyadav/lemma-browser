@@ -180,7 +180,9 @@ class DriveRulePolicy private constructor(
                     mediaRules.grants, mediaRules.revokedGrantIds, hasMediaLicenceHint = evidence.hasLicenceHint) != Decision.ALLOW
             ) return StepPermission.Block
         }
-        if (action.requiresPasskey) return if (passkeyEnabled) evaluatePasskey(context, source, action) else StepPermission.Block
+        if (action.requiresPasskey) return if (passkeyEnabled && target?.frameOrigin == null) {
+            evaluatePasskey(context, source, action)
+        } else StepPermission.Block
         val awaitRequest = action == ActionClass.FORM_SUBMIT
         val expected = if (awaitRequest && target?.formMethod == null) {
             expectedScriptWrite(context) ?: return StepPermission.Block
@@ -188,9 +190,11 @@ class DriveRulePolicy private constructor(
         val destination = (expected?.uri ?: context.destination)?.let { it.httpsDriveOrigin() ?: return StepPermission.Block }
         // B48 Part E: a target in a cross-origin frame is also judged by the frame's own origin.
         val frame = target?.frameOrigin?.let { origin -> Origin.parse(origin) ?: return StepPermission.Block }
-        // A held request exists only for the top document's own form; a frame's submit is not supported yet.
-        if (frame != null && awaitRequest) return StepPermission.Block
-        val permissions = listOfNotNull(source, frame, destination).distinct().associateWith { evaluateOrigin(it, action) }
+        val ancestors = target?.frameAncestors.orEmpty().map { Origin.parse(it) ?: return StepPermission.Block }
+        if (frame != null && awaitRequest && (target?.frameReceiver == null || target.formMethod == null)) {
+            return StepPermission.Block
+        }
+        val permissions = (listOfNotNull(source, frame, destination) + ancestors).distinct().associateWith { evaluateOrigin(it, action) }
         if (permissions.values.any { it == StepPermission.Block }) return StepPermission.Block
         val asks = permissions.mapNotNull { (origin, permission) ->
             (permission as? StepPermission.Ask)?.let { origin to it }

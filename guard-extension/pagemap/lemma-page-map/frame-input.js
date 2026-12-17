@@ -20,7 +20,7 @@
   const ARMED_LIFETIME_MS = 8_000;
 
   function create(deps) {
-    const { frameIdOf, send, map, frameMaps, boundary, paint, retireLocal, bindWidget, widget } = deps;
+    const { frameIdOf, send, map, frameMaps, boundary, paint, retireLocal, bindWidget, widget, pointFrame } = deps;
     let gesture = null;
     let fileRoute = null;
 
@@ -104,9 +104,9 @@
         console.warn('B48: frame input relay missing authenticated response');
         return null;
       }
-      // Only the focused-element prepare learns the frame's origin and document, from the browser's own answer.
+      // Fresh focus and point prepares learn the frame's origin and document from the browser's own answer.
       if (learning) {
-        if (operation !== 'input-key-prepare') return null;
+        if (operation !== 'input-key-prepare' && operation !== 'input-point-prepare') return null;
         route.origin = answer.origin;
         route.documentId = answer.documentId;
       }
@@ -121,16 +121,23 @@
     // centre of the stitched rectangle must hit that iframe element and nothing above it.
     function stillThere(current, rect) {
       const { node, route } = current;
-      if (!node.isConnected || frameIdOf(node) !== route.frameId) {
+      const first = route.path?.[0];
+      if (!node.isConnected || frameIdOf(node) !== (first?.frameId ?? route.frameId)) {
         console.warn('B48: frame input embedding identity changed');
         return false;
       }
       const view = map.viewport();
       const box = map.frameContentBox(node, view);
-      if (!box || box.some((value, index) => Math.abs(value - current.box[index]) > 0.5)) {
+      if (!box || box.some((value, index) => Math.abs(value - (first?.box ?? current.box)[index]) > 0.5)) {
         console.warn('B48: frame input content box unavailable or changed');
         return false;
       }
+      if (current.points) {
+        const [[x, y]] = current.points;
+        return x >= rect[0] && y >= rect[1] && x < rect[2] && y < rect[3] &&
+          current.points.every(([px, py]) => pointFrame(px, py) === node);
+      }
+      if (first) return pointFrame?.((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2) === node;
       const x = (rect[0] + rect[2]) / 2 + view.left;
       const y = (rect[1] + rect[3]) / 2 + view.top;
       const scope = node.getRootNode();
@@ -144,17 +151,63 @@
       if (!data || typeof data !== 'object') return null;
       const view = map.viewport();
       const placed = Array.isArray(data.rect) ? frameMaps.offsetRect(data.rect, current.box) : null;
-      const rect = placed && [Math.max(0, placed[0]), Math.max(0, placed[1]),
-        Math.min(view.width, placed[2]), Math.min(view.height, placed[3])];
+      const clipped = placed && current.route.path?.length ? frameMaps.intersect(placed, current.route.clip) : placed;
+      const rect = clipped && [Math.max(0, clipped[0]), Math.max(0, clipped[1]),
+        Math.min(view.width, clipped[2]), Math.min(view.height, clipped[3])];
       if (!rect || !(rect[0] < rect[2] && rect[1] < rect[3]) || !stillThere(current, rect)) {
         console.warn('B48: frame input stitched target has no proved visible rectangle');
         return null;
       }
       const description = { ...data, ref: current.ref, snapshot: current.snapshot, rect, view,
-        frameOrigin: current.route.origin, frameInput: true };
+        frameOrigin: current.route.origin, frameInput: true, frameId: current.route.frameId, frameDocument: current.route.documentId,
+        ...(current.route.path?.length ? { frameAncestors: current.route.path.map(link => link.origin) } : {}) };
       const projected = widget?.(rect);
       if (projected) description.widget = projected;
       return description;
+    }
+
+    async function provedDescription(current, data) {
+      const result = stitched(current, data);
+      if (!result || !current.route.path?.length) return result;
+      const [left, top, right, bottom] = result.rect;
+      const points = current.points ?? [[(left + right) / 2, (top + bottom) / 2]];
+      return await proveEmbeddings(current, points) && stillThere(current, result.rect) ? result : null;
+    }
+
+    async function proveEmbeddings(current, points) {
+      const checks = await Promise.all((current.route.path ?? []).flatMap(link => points.map(([x, y]) =>
+        relay({ route: link }, 'input-embedding', { x: x - link.box[0], y: y - link.box[1],
+          ...(current.focus ? { focused: true } : {}), frameId: link.childFrameId, box: link.childBox }))));
+      return checks.every(check => check?.data === true);
+    }
+
+    async function prepareDescendant(current, operation, options) {
+      for (let depth = 0; depth < 4; depth++) {
+        const { route, box } = current;
+        let forward = options;
+        if (current.points) {
+          const width = box[2] - box[0], height = box[3] - box[1];
+          const [start, end] = current.points.map(([x, y]) => [(x - box[0]) / width, (y - box[1]) / height]);
+          forward = { kind: options.kind, fx: start[0], fy: start[1], expectedWidth: width, expectedHeight: height,
+            ...(end ? { toFx: end[0], toFy: end[1] } : {}) };
+        }
+        const data = (await relay(current, operation, forward))?.data;
+        const next = data?.nextFrame;
+        if (!next) return data;
+        const path = route.path ?? [];
+        if (depth === 3 || !Number.isInteger(next.frameId) || next.frameId <= 0 || next.frameId === route.frameId ||
+            path.some(link => link.frameId === next.frameId) || !box || !frameMaps.intersect(next.box, next.clip)) return null;
+        const translate = bounds => bounds.map((edge, index) => edge + box[index % 2]);
+        const childBox = translate(next.box);
+        const clip = frameMaps.intersect(frameMaps.intersect(translate(next.clip), childBox), route.clip ?? box);
+        if (!clip || current.points?.some(([x, y]) => x < clip[0] || y < clip[1] || x >= clip[2] || y >= clip[3])) return null;
+        current.route = { frameId: next.frameId, origin: null, documentId: null, clip, path: [...path, {
+          frameId: route.frameId, origin: route.origin, documentId: route.documentId, box,
+          childFrameId: next.frameId, childBox: next.box,
+        }] };
+        current.box = childBox;
+      }
+      return null;
     }
 
     async function prepare(options) {
@@ -163,8 +216,8 @@
       await bindWidget?.();
       const route = map.frameRoute?.(options.ref, options.snapshot);
       const node = route?.node;
-      if (!route || !frameMaps || !node?.isConnected || frameIdOf(node) !== route.frameId) return null;
-      const box = map.frameContentBox(node, map.viewport());
+      if (!route || !frameMaps || !node?.isConnected || frameIdOf(node) !== (route.path?.[0]?.frameId ?? route.frameId)) return null;
+      const box = route.path?.length ? route.box : map.frameContentBox(node, map.viewport());
       if (!box) return null;
       const current = { route, node, box, ref: options.ref, snapshot: options.snapshot, ticket: null, token: null, revoked: false };
       // A media download is the top document's own proof. A choice names an option of the same frame.
@@ -184,16 +237,17 @@
         return null;
       }
       current.ticket = data.ticket;
+      current.description = data;
       gesture = current;
       current.timer = setTimeout(() => { if (gesture === current) release(); }, GESTURE_LIFETIME_MS);
       // A description with no placeable rectangle is still a description: the host refuses on `eligible`.
-      return stitched(current, data) ?? { ...data, ref: options.ref, snapshot: options.snapshot, rect: null,
+      return await provedDescription(current, data) ?? { ...data, ref: options.ref, snapshot: options.snapshot, rect: null,
         eligible: false, frameOrigin: route.origin, frameInput: true };
     }
 
     // A key or focused typing whose recipient is inside the cross-origin frame that holds focus. The iframe element
     // is the top document's active element; the frame's own script proves the focused element inside it.
-    async function prepareFocused(node, options) {
+    async function prepareFocused(node, options, refuse = () => {}) {
       release();
       retireLocal?.();
       const frameId = node?.isConnected ? frameIdOf(node) : -1;
@@ -201,17 +255,92 @@
       const box = map.frameContentBox(node, map.viewport());
       const current = { route: { frameId, origin: null, documentId: null }, node, box, ref: null, snapshot: null,
         ticket: null, token: null, revoked: false, focus: true };
-      const answer = await relay(current, 'input-key-prepare', options);
-      const data = answer?.data;
-      if (!data || data.code || !Number.isSafeInteger(data.ticket) || data.ticket < 1 || !focusedFrame(node)) return null;
+      const data = await prepareDescendant(current, 'input-key-prepare', options);
+      if (!data || !focusedFrame(node)) return null;
+      if (data.code === 'secure_field') {
+        if (!await proveEmbeddings(current, [[0, 0]]) || !focusedFrame(node)) return null;
+        refuse({ code: 'secure_field', frameOrigin: current.route.origin,
+          ...(current.route.path?.length ? { frameAncestors: current.route.path.map(link => link.origin) } : {}) });
+        return null;
+      }
+      if (data.code || !Number.isSafeInteger(data.ticket) || data.ticket < 1) return null;
       current.ticket = data.ticket;
       current.ref = data.ref;
       current.snapshot = data.snapshot;
+      current.description = data;
       gesture = current;
       current.timer = setTimeout(() => { if (gesture === current) release(); }, GESTURE_LIFETIME_MS);
       // A key is not aimed. The rectangle is the stitched one when the target is placeable, else none.
-      const placed = box && stitched(current, data);
+      const placed = box && await provedDescription(current, data);
       return placed ?? { ...data, rect: null, view: map.viewport(), frameOrigin: current.route.origin, frameInput: true };
+    }
+
+    async function preparePoint(node, options) {
+      release();
+      retireLocal?.();
+      const frameId = node?.isConnected ? frameIdOf(node) : -1;
+      if (!(frameId > 0) || !frameMaps || !pointFrame) return null;
+      const view = map.viewport();
+      const box = map.frameContentBox(node, view);
+      if (!box) return null;
+      const points = [[options.fx * view.width, options.fy * view.height]];
+      if (options.kind === 'drag') points.push([options.toFx * view.width, options.toFy * view.height]);
+      if (points.some(([x, y]) => !(x >= box[0] && y >= box[1] && x < box[2] && y < box[3]) ||
+          pointFrame(x, y) !== node)) return null;
+      await bindWidget?.();
+      const current = { route: { frameId, origin: null, documentId: null }, node, box, points,
+        ref: null, snapshot: null, ticket: null, token: null, revoked: false };
+      const data = await prepareDescendant(current, 'input-point-prepare', options);
+      if (!data || data.unresolved || !Number.isSafeInteger(data.ticket) || data.ticket < 1 ||
+          typeof data.snapshot !== 'string' || typeof data.ref !== 'string') {
+        const { origin, path } = current.route;
+        return origin && points.every(([x, y]) => pointFrame(x, y) === node) && await proveEmbeddings(current, points)
+          ? { unresolved: true, frameOrigin: origin, frameAncestors: path?.map(link => link.origin) ?? [] } : null;
+      }
+      current.ticket = data.ticket;
+      current.ref = data.ref;
+      current.snapshot = data.snapshot;
+      current.description = data;
+      const proved = await provedDescription(current, data);
+      if (!proved) return null;
+      gesture = current;
+      current.timer = setTimeout(() => { if (gesture === current) release(); }, GESTURE_LIFETIME_MS);
+      return proved;
+    }
+
+    function heldGesture(target) {
+      const current = gesture;
+      return current && !current.revoked && target?.ref === current.ref && target.snapshot === current.snapshot &&
+        current.description?.form?.complete === true && current.description.form.sensitive === false ? current : null;
+    }
+
+    async function armRequest(target, token, hostPage) {
+      const current = heldGesture(target);
+      if (!current || !await provedDescription(current, current.description) || heldGesture(target) !== current) return null;
+      const { ticket, route, description } = current;
+      const answer = await relay(current, 'input-hold-arm', {
+        ticket, token, hostPage, target: { ref: route.localRef ?? description.ref,
+          snapshot: route.snapshot ?? description.snapshot, name: target.name },
+      });
+      if (answer?.data !== true || heldGesture(target) !== current) return null;
+      const path = route.path ?? [];
+      return async () => (await Promise.all(path.map(link => relay({ route: link }, 'input-hold-parent-screen', {}))))
+        .every(reply => reply?.data === true);
+    }
+
+    function requestCropNode(target, rect) {
+      const current = heldGesture(target);
+      if (!current) return null;
+      const description = stitched(current, current.description);
+      return description && rect?.length === 4 && description.rect.every((edge, index) =>
+        Math.fround(edge) === Math.fround(rect[index])) ? current.node : null;
+    }
+
+    async function requestCropProved(target, token, cropProof) {
+      const current = heldGesture(target);
+      if (!current || !await provedDescription(current, current.description) || heldGesture(target) !== current) return false;
+      const reply = await relay(current, 'input-hold-crop', { ticket: current.ticket, token, cropProof });
+      return reply?.data === true && heldGesture(target) === current;
     }
 
     function focusedFrame(node) {
@@ -243,7 +372,7 @@
         const first = await relay(current, 'input-validate', options);
         if (!first?.data) return reject('child-proof');
         if (current.revoked || gesture !== current) return reject('boundary');
-        if (first.data.already) return stitched(current, first.data) ?? reject('geometry');
+        if (first.data.already) return await provedDescription(current, first.data) ?? reject('geometry');
         await paint();
         const gate = boundary();
         if (current.revoked || gesture !== current || !gate) return reject('boundary');
@@ -265,9 +394,12 @@
         const hit = await relay(current, 'input-hit', { ...options, leased: true });
         if (!hit?.data) return reject('hit');
         if (current.revoked || gesture !== current) return reject('boundary');
-        return stitched(current, hit.data) ?? reject('geometry');
+        const proved = await provedDescription(current, hit.data);
+        if (current.revoked || gesture !== current) return reject('boundary');
+        return proved ?? reject('geometry');
       }
-      if (current.focus && (operation === 'input-key-verify' || operation === 'input-key-arm') && !focusedFrame(current.node)) {
+      if (current.focus && (operation === 'input-key-verify' || operation === 'input-key-arm') &&
+          (!focusedFrame(current.node) || !await proveEmbeddings(current, [[0, 0]]) || !focusedFrame(current.node))) {
         // Focus left the frame: the recipient proved in the frame is no longer where the keys go.
         return false;
       }
@@ -276,10 +408,20 @@
         current.disarmKeys?.();
         current.disarmKeys = boundary()?.armKeys?.(() => false, () => { current.revoked = true; });
         if (!current.disarmKeys) return false;
+        if ((options.requestClick === true || current.route.path?.length) && !current.token) {
+          current.token = `${current.snapshot}/frame/${current.ticket}`;
+          const locked = await Promise.resolve(send({ type: 'lemma-input-fence', token: current.token,
+            frames: [current.route.frameId], own: true, keys: true })).catch(() => false);
+          if (locked !== true) current.token = null;
+          if (locked !== true || current.revoked || gesture !== current || !focusedFrame(current.node)) return false;
+        }
       }
       const answer = await relay(current, operation, options);
       if (current.revoked || gesture !== current) return refused(operation);
-      if (operation === 'input-hit') return answer?.data ? stitched(current, answer.data) : null;
+      if (operation === 'input-hit') {
+        const proved = answer?.data ? await provedDescription(current, answer.data) : null;
+        return current.revoked || gesture !== current ? null : proved;
+      }
       return answer?.data ?? refused(operation);
     }
 
@@ -292,7 +434,8 @@
       return { event: 'editor-invalidated', ticket: current.ticket };
     }
 
-    return Object.freeze({ prepare, prepareFocused, owns, operate, accept, release, active: () => gesture !== null,
+    return Object.freeze({ prepare, prepareFocused, preparePoint, armRequest, requestCropNode, requestCropProved,
+      owns, operate, accept, release, active: () => gesture !== null,
       approvedFile, retireFile, hasFile: ticket => fileRoute !== null && fileRoute.ticket === ticket });
   }
 

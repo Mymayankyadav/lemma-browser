@@ -1,4 +1,5 @@
 {
+  "provenance": "derived from specs/OS-L64.md; the Revision 7 example was not available",
   "task": "synthetic-task",
   "session_ref": "synthetic-session",
   "participants": [
@@ -25,7 +26,7 @@
       "kind": "question",
       "task": "synthetic-task",
       "sequence": 2,
-      "ref": "question-1",
+      "ref": "259aeaf1-a81d-4318-96e1-bf475d013def",
       "from": "synthetic-worker",
       "question": "Which photo?",
       "choices": [
@@ -42,7 +43,12 @@
       "researcher": "Main",
       "public_brief": "Public programme details",
       "reported_pages": 20,
-      "reported_sites": 9
+      "reported_sites": 9,
+      "provider": "Main",
+      "claim": "A PDF transcript is accepted.",
+      "source": "https://example.org/admissions",
+      "observed": "2026-12-15",
+      "trust": "reported_by_chat"
     },
     {
       "kind": "participant",
@@ -84,13 +90,30 @@
         "ref": "decision-private",
         "revision": 1,
         "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "tier": "tap_once",
-        "site": "https://fixture.invalid",
+        "tier": "screen_lock",
+        "site": "https://example.org",
         "tab_version": 1,
         "field": "photo",
         "file": "photo.png",
         "file_version": 1,
-        "state": "waiting"
+        "state": "waiting",
+        "task": "synthetic-task",
+        "effect": "send",
+        "title": "Send a transcript",
+        "consequence": "Send this file to the named site.",
+        "ends_at": "2026-12-16T00:00:00Z",
+        "binding": {
+          "tab_ref": "t1",
+          "tab_version": 1,
+          "profile": "private",
+          "site": "https://example.org",
+          "recipient": "admissions",
+          "frame": "top",
+          "field": "photo",
+          "generation": 1,
+          "file_ref": "photo-123",
+          "file_version": 1
+        }
       }
     },
     {
@@ -104,12 +127,29 @@
         "revision": 1,
         "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "tier": "screen_lock",
-        "site": "https://fixture.invalid",
+        "site": "https://example.org",
         "tab_version": 1,
         "field": "transcript",
         "file": "transcript.pdf",
         "file_version": 1,
-        "state": "waiting"
+        "state": "waiting",
+        "task": "synthetic-task",
+        "effect": "send",
+        "title": "Send a transcript",
+        "consequence": "Send this file to the named site.",
+        "ends_at": "2026-12-16T00:00:00Z",
+        "binding": {
+          "tab_ref": "t2",
+          "tab_version": 1,
+          "profile": "personal",
+          "site": "https://example.org",
+          "recipient": "admissions",
+          "frame": "top",
+          "field": "transcript",
+          "generation": 1,
+          "file_ref": "transcript-123",
+          "file_version": 1
+        }
       }
     },
     {
@@ -119,9 +159,36 @@
       "request": {
         "ref": "decision-replaced",
         "revision": 1,
+        "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "tier": "screen_lock",
+        "site": "https://example.org",
+        "tab_version": 1,
+        "field": "transcript",
+        "file": "transcript.pdf",
+        "file_version": 1,
         "state": "replaced",
+        "task": "synthetic-task",
+        "effect": "send",
+        "title": "Send a transcript",
+        "consequence": "Send this file to the named site.",
+        "ends_at": "2026-12-16T00:00:00Z",
+        "binding": {
+          "tab_ref": "t2",
+          "tab_version": 1,
+          "profile": "personal",
+          "site": "https://example.org",
+          "recipient": "admissions",
+          "frame": "top",
+          "field": "transcript",
+          "generation": 1,
+          "file_ref": "transcript-123",
+          "file_version": 1
+        },
         "replacement_revision": 2
-      }
+      },
+      "profile": "personal",
+      "tab_ref": "t2",
+      "transient": false
     },
     {
       "kind": "decision",
@@ -130,8 +197,35 @@
       "request": {
         "ref": "decision-cancelled",
         "revision": 1,
-        "state": "cancelled"
-      }
+        "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "tier": "screen_lock",
+        "site": "https://example.org",
+        "tab_version": 1,
+        "field": "transcript",
+        "file": "transcript.pdf",
+        "file_version": 1,
+        "state": "cancelled",
+        "task": "synthetic-task",
+        "effect": "send",
+        "title": "Send a transcript",
+        "consequence": "Send this file to the named site.",
+        "ends_at": "2026-12-16T00:00:00Z",
+        "binding": {
+          "tab_ref": "t2",
+          "tab_version": 1,
+          "profile": "personal",
+          "site": "https://example.org",
+          "recipient": "admissions",
+          "frame": "top",
+          "field": "transcript",
+          "generation": 1,
+          "file_ref": "transcript-123",
+          "file_version": 1
+        }
+      },
+      "profile": "personal",
+      "tab_ref": "t2",
+      "transient": false
     },
     {
       "kind": "receipt",
@@ -143,7 +237,7 @@
       "state": "confirmed",
       "file": "transcript.pdf",
       "file_version": 1,
-      "site": "https://fixture.invalid",
+      "site": "https://example.org",
       "receipt_ref": "receipt-1"
     },
     {
@@ -164,7 +258,16 @@
       "observations": [
         "scope_unclear"
       ],
-      "destination": "expected_site"
+      "destination": "expected_site",
+      "sources": [
+        "task"
+      ],
+      "target_relation": "expected_site",
+      "data_class": "private",
+      "scope_match": "unknown",
+      "unknowns": [
+        "scope"
+      ]
     },
     {
       "kind": "assessment",
@@ -178,7 +281,8 @@
       "task": "synthetic-task",
       "sequence": 14,
       "assessment": "need_fact",
-      "verified": true
+      "verified": true,
+      "fact": "scope"
     },
     {
       "kind": "assessment",
@@ -203,6 +307,17 @@
         "Transcript located"
       ],
       "detail": "Draft saved"
+    },
+    {
+      "kind": "answer",
+      "task": "synthetic-task",
+      "sequence": 18,
+      "from": "owner",
+      "to": [
+        "synthetic-worker"
+      ],
+      "answer_to": "259aeaf1-a81d-4318-96e1-bf475d013def",
+      "text": "Two"
     }
   ]
 }

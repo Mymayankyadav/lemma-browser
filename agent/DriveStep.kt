@@ -143,7 +143,28 @@ data class StepTarget(
      * (never iframe.src). Null for the top document. Site list, provider and hand-off rules use it.
      */
     val frameOrigin: String? = null,
+    /** Browser-identified enclosing cross-origin frames, from the top toward the recipient. */
+    val frameAncestors: List<String> = emptyList(),
+    val frameReceiver: FrameReceiver? = null,
 )
+
+/** Gecko uses a 53-bit browsing context ID for a child. The top document has no FrameReceiver. */
+data class FrameReceiver(val id: Long, val document: String) {
+    init { require(childId(id) != null) }
+
+    internal fun matches(rawId: Any?, rawDocument: Any?): Boolean =
+        childId(rawId) == id && rawDocument == document
+
+    internal companion object {
+        // Both native ports carry JSON text. Android decodes these integer literals as Int or Long.
+        // optInt discards process bits and optLong also accepts strings and fractional numbers.
+        fun childId(value: Any?): Long? = when (value) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }?.takeIf { it in 1L..9_007_199_254_740_991L }
+    }
+}
 
 data class StepContext(
     val step: DriveStep,

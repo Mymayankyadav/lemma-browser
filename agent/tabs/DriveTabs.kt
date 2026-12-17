@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.tabs
 
+import org.lemma.browser.agent.DriveScheduler
 import java.util.UUID
 
 enum class DriveTabProfile(val wireName: String) { PERSONAL("personal"), PRIVATE("private") }
@@ -26,6 +27,11 @@ internal class DriveTabs(private val newContext: () -> String = { "lemma-drive-$
     fun identity(ref: String): DriveTabIdentity? = live[ref]
     fun contexts(): Set<String> = physical.values.filterTo(mutableSetOf()) { it != DriveTabRules.PERSONAL_CONTEXT }
     fun binding(): DriveTabBinding? = selected?.let(live::get)?.binding
+    /** Check a proposed open without allocating a context or registering a session. */
+    fun openRefusal(source: DriveOpenSource, opener: String?, version: Long?): String? =
+        (DriveTabRules.resolve(source, opener, version, live.values, freshContext = "")
+            as? DriveTabRules.Resolution.Reject)?.code
+
     fun open(ref: String, source: DriveOpenSource, opener: String?, version: Long?): DriveTabIdentity? =
         register(ref, source, opener, version, null)
 
@@ -96,4 +102,22 @@ internal class DriveTabs(private val newContext: () -> String = { "lemma-drive-$
     }
 
     fun permits(binding: DriveTabBinding?): Boolean = binding != null && binding == binding()
+}
+
+/** A Personal observation belongs to one exact live grant set, even while the last probe is pending. */
+internal class SettlementAuthority(
+    private val personal: Boolean,
+    private val scope: () -> PersonalDriveTabs.Scope?,
+) {
+    private val captured = if (personal) scope() else null
+
+    fun current(): Boolean = !personal || captured != null && captured == scope()
+
+    fun permits(baseline: SettlementAuthority?): Boolean = current() && baseline?.current() != false
+
+    fun deadline(scheduler: DriveScheduler, capMillis: Long, baseline: SettlementAuthority?, allowed: () -> Boolean,
+                 discard: () -> Unit, publish: () -> Unit): AutoCloseable =
+        scheduler.after(capMillis) {
+            if (allowed() && permits(baseline)) publish() else discard()
+        }
 }

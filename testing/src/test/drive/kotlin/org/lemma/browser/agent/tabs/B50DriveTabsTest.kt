@@ -20,6 +20,7 @@ object B50DriveTabsTest {
         registry()
         signingState()
         lateClick()
+        lateOpenRefusal()
         classifiedBeforeInput()
         classifiedReferenceBindings()
         println("B50 shared profile rules, contexts and stale action passed")
@@ -76,6 +77,17 @@ object B50DriveTabsTest {
         val b = checkNotNull(tabs.open("t3", DriveOpenSource.STANDALONE, null, null))
         check(a.contextId != b.contextId)
         check(tabs.select("t3") && !tabs.permits(old))
+        val selected = checkNotNull(tabs.binding())
+        val opener = checkNotNull(tabs.identity("t1")).binding
+        val contexts = tabs.contexts()
+        for (source in listOf(DriveOpenSource.LINK, DriveOpenSource.POPUP)) {
+            check(tabs.openRefusal(source, "missing", opener.tabVersion) == "missing_opener")
+            check(tabs.openRefusal(source, opener.tabRef, old.tabVersion) == "stale_opener")
+            check(tabs.openRefusal(source, opener.tabRef, opener.tabVersion) == null)
+        }
+        check(tabs.openRefusal(DriveOpenSource.STANDALONE, opener.tabRef, null) == "invalid_opener")
+        check(tabs.openRefusal(DriveOpenSource.STANDALONE, null, null) == null)
+        check(sequence == 2 && tabs.contexts() == contexts && tabs.binding() == selected)
         check(tabs.open("t4", DriveOpenSource.POPUP, "t1", old.tabVersion) == null)
         check(tabs.select("t1") && !tabs.permits(old))
         val current = checkNotNull(tabs.binding())
@@ -306,6 +318,60 @@ object B50DriveTabsTest {
                 check(result.outcome == outcome && result.page == original) { "Missing reviewed page: $result" }
                 check(!result.settled && result.changed == StepChanges())
             }
+        }
+    }
+
+    private fun lateOpenRefusal() {
+        for (code in listOf("missing_opener", "stale_opener")) {
+            val registry = DriveTabs()
+            val parent = checkNotNull(registry.open("t1", DriveOpenSource.STANDALONE, null, null))
+            checkNotNull(registry.open("t2", DriveOpenSource.STANDALONE, null, null))
+            check(registry.select("t2"))
+            val selected = checkNotNull(registry.binding())
+            val initial = registry.contexts()
+            val uri = URI("https://fixture.invalid")
+            val link = DriveStep.OpenTab(uri, DriveOpenSource.LINK, "t1", parent.binding.tabVersion)
+            val guard = CompletableFuture<GuardLease>()
+            var checked = false
+            val browser = object : DriveBrowser {
+                private var refusal: String? = null
+                override val requiresTabBinding = true
+                override fun currentTabBinding() = registry.binding()
+                override fun isAvailable() = true
+                override fun tabs() = listOf("t1", "t2").mapNotNull { ref ->
+                    registry.identity(ref)?.let { DriveTab(ref, "", false, ref == selected.tabRef, it) }
+                }
+                override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
+                    check(step === link && registry.openRefusal(link.sourceKind, link.openerRef, link.openerVersion) == null)
+                    return CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                        override val context = StepContext(step, "t3", uri, uri)
+                    })
+                }
+                override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                    check(stillAuthorized() && step.context.step === link)
+                    refusal = registry.openRefusal(link.sourceKind, link.openerRef, link.openerVersion)
+                    return CompletableFuture.completedFuture(refusal == null)
+                }
+                override fun takeRefusal() = refusal.also { refusal = null }
+                override fun cancelInput() = Unit
+            }
+            val scheduler = object : DriveScheduler {
+                override fun nowMillis() = 0L
+                override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable {}
+                override fun dispatch(action: () -> Unit) = action()
+            }
+            val runner = StepRunner(browser, { StepPermission.Allow }, { guard }, {}, scheduler, {}, {})
+            check(runner.giveBack())
+            val pending = runner.runBound(listOf(BoundDriveStep(link, selected)))
+            check(!pending.isDone)
+            if (code == "missing_opener") registry.retire("t1") else registry.replace("t1")
+            guard.complete(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true).also { checked = true }
+                override fun cancel() = Unit
+            })
+            val result = pending.join().single()
+            check(checked && result.code == code && result.outcome != StepOutcome.APPLIED && result.page == selected)
+            check(browser.takeRefusal() == null && registry.contexts() == initial && registry.identity("t3") == null)
         }
     }
 
