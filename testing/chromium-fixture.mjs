@@ -67,6 +67,7 @@ export async function evaluateFixture(expression, { observeStartup = false } = {
       phase, elapsedMs: Math.round(performance.now() - started), pid: chromeProcess.pid,
       exitCode: chromeProcess.exitCode, signal: chromeProcess.signalCode, killed: chromeProcess.killed,
       methodInFlight, frames, repliesWithId, matched, ended: replies.readableEnded,
+      stderr: 'unavailable (fd 2 ignored)',
     }));
   }
   if (observeStartup) {
