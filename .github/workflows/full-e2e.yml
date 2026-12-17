@@ -56,6 +56,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
+      refused: ${{ steps.runner.outputs.refused }}
     steps:
       - name: Mark full-e2e as running
         env:
@@ -68,6 +69,24 @@ jobs:
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context="$CONTEXT" \
             -f description="running (attempt $ATTEMPT)" -f target_url="$URL"
+      - name: Check the head can run one shard
+        # BB112 run 49914750424 (16 Dec 2026): a head that predates BB111 still names the platform runner, which ignores
+        # numShards/shardIndex and prints no LemmaShard line, so every leg ran the whole suite for 35 minutes and the
+        # merge job then refused the run. A full run now stops here, in seconds, until main is merged into the PR.
+        # An early check (tests set) runs one leg without shard arguments, so any head can still take one.
+        id: runner
+        if: inputs.tests == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          gradle=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/sample/build.gradle?ref=$SHA")
+          if ! grep -Eq "^[[:space:]]*testInstrumentationRunner[[:space:]]+'org\.lemma\.browser\.sample\.ShardingTestRunner'" <<<"$gradle"; then
+            reason='head predates the shardable runner (BB111): merge main into the PR, then dispatch again'
+            echo "refused=$reason" >>"$GITHUB_OUTPUT"
+            echo "::error::$reason"
+            exit 1
+          fi
       - name: Plan the shards
         id: plan
         env:
@@ -518,6 +537,7 @@ jobs:
           TESTS: ${{ inputs.tests }}
           SHARD_OFFSET: ${{ inputs.shard_offset }}
           CONTEXT: ${{ inputs.tests != '' && 'e2e-check' || 'full-e2e' }}
+          REFUSED: ${{ needs.start.outputs.refused }}
           INSTRUMENTATION: ${{ needs.instrumentation.result }}
           MERGE: ${{ needs.merge.result }}
           APK_SIZE: ${{ needs.apk-size.result }}
@@ -528,7 +548,10 @@ jobs:
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
           status() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context="$CONTEXT" -f description="${2:0:140}" -f target_url="$URL"; }
-          if [[ -n $TESTS && $INSTRUMENTATION == success ]]; then
+          if [[ -n $REFUSED ]]; then
+            # Not a test result and not infrastructure: never retried. The merge bot still hears the failure below.
+            status failure "$REFUSED"
+          elif [[ -n $TESTS && $INSTRUMENTATION == success ]]; then
             status success "selected instrumentation tests passed (attempt $ATTEMPT)"
           elif [[ -z $TESTS && $INSTRUMENTATION == success && $MERGE == success && $APK_SIZE == success ]]; then
             status success "$SUMMARY and APK size passed (attempt $ATTEMPT)"
