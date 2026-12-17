@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <item name="b49_profile_switch" type="id" />
+    <string name="b49_switch_from_private">Private, switch to Personal</string>
+    <string name="b49_switch_from_personal">Personal, switch to Private</string>
+    <string name="b49_switch_private_title">Switch to Private?</string>
+    <string name="b49_switch_personal_title">Switch to Personal?</string>
+    <string name="b49_close_personal_page">This closes the Personal page in tab %1$s. Any unsaved edits will be lost.</string>
+    <string name="b49_close_private_page">This closes the Private page in tab %1$s. Any unsaved edits will be lost.</string>
+    <string name="b49_cancel_pending">Cancel the pending request.</string>
+    <string name="b49_cancelled_question">%1$s · Cancelled</string>
+    <string name="b49_keep_history">Keep your existing Personal history.</string>
+    <string name="b49_leave_other_tabs">Leave the other tabs alone.</string>
+    <string name="b49_stay">Stay</string>
+    <string name="b49_switch_private">Switch to Private</string>
+    <string name="b49_switch_personal">Switch to Personal</string>
+    <string name="b49_popup_origin">Opened by tab %1$s · Close and return to tab %2$s</string>
+    <string name="b49_popup_blocked">Pop-up blocked</string>
+</resources>
