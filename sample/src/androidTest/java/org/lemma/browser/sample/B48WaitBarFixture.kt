@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveRulePolicy
@@ -89,7 +90,15 @@ internal object B48WaitBarFixture {
                 { installed.completeExceptionally(checkNotNull(it)) })
         }
         val extension = installed.get(90, TimeUnit.SECONDS)
-        val html = "<!doctype html><title>Bar fixture</title><button autofocus>First</button><button>Second</button>"
+        val html = """
+            <!doctype html><title>Bar fixture</title>
+            <button type="button" id="first">First</button><button type="button">Second</button>
+            <script>
+              const first = document.getElementById('first');
+              if (document.hasFocus()) first.focus();
+              else window.addEventListener('focus', () => first.focus(), { once: true });
+            </script>
+        """.trimIndent()
         B48HardSitesFixture.FramePage(8766, html).use {
             body(runtime, extension)
         }
@@ -109,9 +118,21 @@ internal object B48WaitBarFixture {
                 it.contentDescription?.toString() == "Start Claude's drive session"
             }.performClick())
         }
-        await("loaded fixture") {
-            runCatching { test.onUi { read() }.get(4, TimeUnit.SECONDS).data.optString("title") }
-                .getOrNull() == "Bar fixture"
+        // The setup button can own Android focus even after the page has loaded.
+        // Tab needs both the mounted GeckoView and a focused recipient in its document.
+        val gecko = test.onUi {
+            view.visibleViews().filterIsInstance<DriveGeckoView>().single().also {
+                check(it.requestFocus()) { "Mounted GeckoView refused focus" }
+            }
+        }
+        await("loaded fixture with First focused") {
+            val page = runCatching { test.onUi { read() }.get(4, TimeUnit.SECONDS).data }.getOrNull()
+            val elements = page?.optJSONArray("elements")
+            page?.optString("title") == "Bar fixture" && elements != null &&
+                (0 until elements.length()).any { index ->
+                    val entry = elements.getJSONObject(index)
+                    entry.optString("name") == "First" && entry.optJSONObject("states")?.optBoolean("focused") == true
+                } && test.onUi { gecko.isFocused }
         }
         fun bandStartsWith(prefix: String) = test.onUi {
             view.visibleViews().filterIsInstance<TextView>().any {
@@ -122,8 +143,16 @@ internal object B48WaitBarFixture {
         val key = activity.getString(R.string.b48_press_key, DriveKey.TAB.wireName)
         val wait = activity.getString(R.string.b48_wait)
         val batch = test.onUi { runBatch(listOf(DriveStep.Key(DriveKey.TAB), DriveStep.Wait(2000))) }
-        await("dispatched Tab") { bandStartsWith("$key · $task") }
-        await("Wait replacing Tab") { bandStartsWith("$wait · $task") }
+        fun dispatched(prefix: String): Boolean {
+            if (bandStartsWith("$prefix · $task")) return true
+            check(!batch.isDone) {
+                "Missing mounted label for $prefix. Batch ended with " +
+                    batch.join().joinToString { "${it.kind}=${it.outcome} (${it.code})" }
+            }
+            return false
+        }
+        await("dispatched Tab") { dispatched(key) }
+        await("Wait replacing Tab") { dispatched(wait) }
         check(!bandStartsWith("$key · $task"))
         await("restored task detail") { bandStartsWith(task) }
         check(!bandStartsWith("$wait · $task"))
