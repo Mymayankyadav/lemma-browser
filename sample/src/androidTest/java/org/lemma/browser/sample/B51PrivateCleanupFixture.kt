@@ -439,11 +439,57 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
                         visible(test, "Private, switch to Personal")
                         visible(test, "B49 cookie=no storage=no")
                     }
-                    try { run(test, activity, context, relay, open) }
-                    finally {
-                        test.runOnMainSync { PrivateTabsActivity.stop(context) }
-                        PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish private fixture")
+                    PersonalReturn(test, activity, context).use {
+                        run(test, activity, context, relay, open)
                     }
+                }
+            }
+        }
+    }
+
+    private inner class PersonalReturn(
+        private val test: Instrumentation,
+        private val initial: MainActivity,
+        private val context: Context,
+    ) : AutoCloseable {
+        private var host = initial
+        private var task = -1
+
+        init {
+            test.runOnMainSync { task = host.taskId }
+            check(task >= 0) { "The Personal host must own a live task" }
+        }
+
+        private val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+        private var state = "unobserved"
+
+        // As in the Private save fixture, Android may recreate the stopped
+        // Personal activity. Only its live replacement in the same task qualifies.
+        private fun hasPersonalFocus(): Boolean {
+            if (host.isDestroyed) {
+                val resumed = monitor.lastActivity as? MainActivity
+                if (resumed != null && !resumed.isDestroyed && !resumed.isFinishing && resumed.taskId == task) {
+                    host = resumed
+                    setActivity(resumed) // Destroy the live host before the Personal stores are reset.
+                }
+            }
+            val destroyed = host.isDestroyed
+            val finishing = host.isFinishing
+            val sameTask = host.taskId == task
+            val focused = host.hasWindowFocus()
+            state = "originalDestroyed=${initial.isDestroyed} destroyed=$destroyed finishing=$finishing sameTask=$sameTask focused=$focused"
+            return !destroyed && !finishing && sameTask && focused
+        }
+
+        override fun close() {
+            // use preserves a failed test as the primary error if cleanup also fails.
+            AutoCloseable { test.removeMonitor(monitor) }.use {
+                test.runOnMainSync { PrivateTabsActivity.stop(context) }
+                try {
+                    PersonalTabsFixture.awaitWindow(host, ::hasPersonalFocus, "finish private fixture")
+                } catch (failure: Throwable) {
+                    failure.addSuppressed(AssertionError("B51 Personal return: $state"))
+                    throw failure
                 }
             }
         }
