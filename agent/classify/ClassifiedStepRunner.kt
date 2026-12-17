@@ -54,12 +54,13 @@ class ClassifiedStepRunner internal constructor(
     private class Batch(
         val steps: List<DriveStep>,
         val bindings: List<DriveTabBinding?>,
-        val bindRenewed: (DriveStep, DriveStep) -> Boolean,
+        val bindRenewed: ((DriveStep, DriveStep) -> Boolean)?,
     ) {
         val binding get() = bindings[outcomes.size]
         val result = CompletableFuture<List<StepResult>>()
         val outcomes = mutableListOf<StepResult>()
         val current get() = steps[outcomes.size]
+        var reviewedRead: StepContext? = null
         var checking = false
         var alreadyApplied = false
         var timer: AutoCloseable? = null
@@ -173,7 +174,7 @@ class ClassifiedStepRunner internal constructor(
     private fun runInternal(
         steps: List<DriveStep>, bindings: List<DriveTabBinding?>,
         // The standalone classified seat already trusts Kit's own reference proofs.
-        bindRenewed: (DriveStep, DriveStep) -> Boolean = { _, _ -> true },
+        bindRenewed: ((DriveStep, DriveStep) -> Boolean)? = null,
     ): CompletableFuture<List<StepResult>> {
         require(StepRunner.validBatch(steps)) { "A batch has 1 to ${StepRunner.MAX_BATCH} steps, at most one point step, and only key, type_focused and wait after it" }
         if (batch != null) return busy()
@@ -245,7 +246,13 @@ class ClassifiedStepRunner internal constructor(
         val step = runCatching {
             val original = job.current
             renewReference(original)?.takeIf { renewed ->
-                renewed === original || job.bindRenewed(original, renewed)
+                if (renewed === original || job.bindRenewed == null) return@takeIf true
+                // Review completion can be queued across revocation. Recheck the live read
+                // before transferring the host's work identity, even before the effect gate.
+                val context = job.reviewedRead ?: return@takeIf false
+                stepRunner.canRead(context) && batch === job && !job.result.isDone &&
+                    state.mode == DriveMode.DRIVING && stepRunner.bindingCurrent(job.binding) &&
+                    job.bindRenewed(original, renewed)
             }
         }.getOrNull()
         if (step == null) {
@@ -292,7 +299,17 @@ class ClassifiedStepRunner internal constructor(
         }
         job.timer?.close()
         job.timer = scheduler.after(remaining) { if (batch === job) reviewFailed(job) }
-        val reading = runCatching { review(stepRunner::canRead) }.getOrElse { failure ->
+        // A late predicate from a retired attempt cannot update a newer review's proof.
+        var authorizedRead: StepContext? = null
+        val reading = runCatching {
+            review { context ->
+                val allowed = stepRunner.canRead(context)
+                if (job.bindRenewed != null && allowed && context.step === DriveStep.ReadMap) {
+                    authorizedRead = context
+                }
+                allowed
+            }
+        }.getOrElse { failure ->
             CompletableFuture<ReviewPage?>().apply { completeExceptionally(failure) }
         }
         if (batch !== job || !job.checking) {
@@ -303,6 +320,7 @@ class ClassifiedStepRunner internal constructor(
         reading.whenComplete { evidence, failure -> scheduler.dispatch {
             if (batch !== job || job.reading !== reading) return@dispatch
             job.reading = null
+            job.reviewedRead = if (failure == null && evidence == null) authorizedRead else null
             job.timer?.close()
             val cause = (failure as? CompletionException)?.cause ?: failure
             if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
