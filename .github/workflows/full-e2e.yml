@@ -243,9 +243,17 @@ jobs:
               "-Pandroid.testInstrumentationRunnerArguments.shardIndex=$SHARD"
               "-Pandroid.testInstrumentationRunnerArguments.shardOffset=$SHARD_OFFSET"
             )
-            (( SHARD == 0 )) || shard_args+=(-x :browser-core:connectedDebugAndroidTest)
             status=0
-            ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest "${shard_args[@]}" || status=$?
+            # The sample's connected task depends on browser-core's (guard-extension/guard/browser-host.gradle), so in
+            # one Gradle run a failed guard test skipped shard 0's sample cases, and --continue does not run a task
+            # whose dependency failed. Shard 0 runs the guard tests first, as before, in their own Gradle run; the
+            # sample cases run either way, and the leg fails at the end if either failed.
+            if (( SHARD == 0 )); then
+              ./gradlew --dependency-verification strict :browser-core:connectedDebugAndroidTest "${shard_args[@]}" ||
+                { status=$?; echo "::error::shard 0: browser-core guard tests failed (exit $status); the sample cases still run"; }
+            fi
+            ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest -x :browser-core:connectedDebugAndroidTest \
+              "${shard_args[@]}" || status=$?
             # The runner's one LemmaShard line: which shard, how many it chose, and the whole suite's size and digest.
             { grep -o 'LemmaShard: index=.*' evidence/logcat.txt || true; } | head -n 1 | sed 's/^LemmaShard: //' | tr -d '\r' >evidence/shard.txt
             (( status == 0 )) || emulator_lost
