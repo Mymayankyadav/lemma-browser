@@ -168,6 +168,11 @@ internal object B52KitSeatCheck {
                 check(!pending.isDone && reviews.size == 1 && reviewAllowed(page))
                 check(prepared == listOf(first, second) && effects.isEmpty())
                 if (case.startsWith("revoke")) {
+                    if (case == "revoke-before-dispatch") {
+                        // A verified replacement may be ready while the review completion is still queued.
+                        showRenewal()
+                        check(refs.renew(first) == first.copy(target = ElementRef("12345:2", "e1")))
+                    }
                     grants.revokeTab(owner.tabRef)
                     check(!reviewAllowed(page) && requested == listOf(site))
                     if (case == "revoke-before") reviews.single().completeExceptionally(ReviewReadUnavailable())
