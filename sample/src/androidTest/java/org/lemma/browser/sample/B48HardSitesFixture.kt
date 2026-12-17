@@ -59,6 +59,7 @@ internal object B48HardSitesFixture {
         taskTabs: Boolean = false, private val gate: (() -> CompletableFuture<GuardLease>)? = null,
     ) : AutoCloseable {
         private val scheduler = AndroidDriveScheduler()
+        val extension: WebExtension
         lateinit var browser: GeckoDriveBrowser
         lateinit var runner: StepRunner
         private lateinit var lifecycle: DriveLifecycle
@@ -72,7 +73,7 @@ internal object B48HardSitesFixture {
                 PageMapper.install(runtime).accept({ extension -> installed.complete(checkNotNull(extension)) },
                     { error -> installed.completeExceptionally(checkNotNull(error)) })
             }
-            val extension = installed.get(90, TimeUnit.SECONDS)
+            extension = installed.get(90, TimeUnit.SECONDS)
             test.onUi {
                 val view = DriveGeckoView(activity)
                 lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
@@ -192,6 +193,7 @@ internal object B48HardSitesFixture {
                 val page = runCatching {
                     test.onUi { browser.read(PageRead(PageScope.VIEWPORT, screenshot = true, marks = true)) }.get(8, TimeUnit.SECONDS)
                 }.getOrNull()
+                page?.screenshot?.recycle()
                 page?.visual?.let { return it }
                 SystemClock.sleep(150)
             }

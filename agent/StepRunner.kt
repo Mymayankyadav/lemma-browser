@@ -365,7 +365,12 @@ class StepRunner(
                     batch.approvalBinding = approvalAuthority?.let { ApprovalBinding() }
                     when (val permission = permission(prepared.context, batch)) {
                         StepPermission.Allow, is StepPermission.AllowRequest -> execute(batch, permission)
-                        StepPermission.Block, is SecureFillPermission -> finish(batch, StepOutcome.BLOCKED)
+                        StepPermission.Block, is SecureFillPermission -> {
+                            if (step.kind in POINT_KINDS && prepared.context.target?.frameOrigin != null) {
+                                batch.code = "site_not_allowed"
+                            }
+                            finish(batch, StepOutcome.BLOCKED)
+                        }
                         is StepPermission.Passkey -> askPasskey(batch, prepared, permission)
                         is StepPermission.Ask -> {
                             if (prepared.context.target?.formMethod != null || permission.awaitRequest ||
@@ -866,12 +871,14 @@ class StepRunner(
                 val succeeded = applied == true && failure == null
                 if (!succeeded) batch.code = browser.takeRefusal()
                 val refusal = (failure as? CompletionException)?.cause ?: failure
+                val step = prepared.context.step
                 if (request == null) completeGuarded(batch, prepared, lease, succeeded, approved, remember,
-                    prepared.context.step is DriveStep.Type && refusal is SensitiveEditorRefusal)
+                    (step is DriveStep.Type || step is DriveStep.TypeFocused) && refusal is SensitiveEditorRefusal)
                 else if (succeeded) awaitRequest(batch, prepared, request, approved)
                 else finish(batch, StepOutcome.FAILED)
             }
         } catch (_: RuntimeException) {
+            if (active === batch && batch.prepared === prepared) batch.code = browser.takeRefusal()
             finish(batch, StepOutcome.FAILED)
         }
     }
@@ -961,7 +968,7 @@ class StepRunner(
             finish(batch, StepOutcome.BLOCKED)
             return
         }
-        completeGuarded(batch, prepared, lease, applied = true, approved, remember, releasedMethod = held.method)
+        completeGuarded(batch, prepared, lease, applied = true, approved, remember, observeDuringCheck = held.method != "GET")
     }
 
     private fun releasePasskeyRequest(
@@ -993,11 +1000,13 @@ class StepRunner(
         approved: StepPermission,
         remember: Boolean,
         refusedEditor: Boolean = false,
-        releasedMethod: String? = null,
+        observeDuringCheck: Boolean = false,
     ) {
         try {
             val checked = lease.finish()
             batch.postCheckPending = true
+            // Observe while the approved write is still in flight. The receipt still waits for the guard's check.
+            val observation = if (observeDuringCheck) observeSettlement(batch, prepared) else null
             checked.deliver { safe, error ->
                 batch.postCheckPending = false
                 if (uncheckedWrite === lease) {
@@ -1026,7 +1035,7 @@ class StepRunner(
                     // B48 Part C: the one central settle hook. The input was delivered and the guard check passed;
                     // wait for the page to go quiet before reporting. It never extends authority: a stop, pause or
                     // expired deadline finishes the batch as before (an applied, checked step stays applied).
-                    settle(batch, prepared, releasedMethod) {
+                    settle(batch, prepared, observation) {
                         try {
                             prepared.screenAuditOrigin().deliver { origin, failure ->
                                 if (active === batch && batch.prepared === prepared) {
@@ -1046,18 +1055,20 @@ class StepRunner(
         }
     }
 
-    /** Settle [prepared] (500 ms quiet, 8 s cap), keep what it reports for the step result, then continue. */
-    private fun settle(batch: Batch, prepared: PreparedBrowserStep, releasedMethod: String?, next: () -> Unit) {
-        fun owns() = active === batch && batch.prepared === prepared
-        // The response to an approved write can be held until its receipt is delivered.
-        // A released GET form navigates normally. Observe its new document after the
-        // request gate and the post-check have both passed.
-        if (batch.guard is RequestApprovalLease && batch.requiresHeldSource && releasedMethod != "GET") {
-            if (owns()) next()
-            return
-        }
+    private fun observeSettlement(batch: Batch, prepared: PreparedBrowserStep): CompletionStage<StepSettlement> =
         try {
-            browser.settle(prepared, ::owns).deliver { settlement, error ->
+            browser.settle(prepared) { active === batch && batch.prepared === prepared }
+        } catch (_: RuntimeException) {
+            CompletableFuture.completedFuture(StepSettlement())
+        }
+
+    /** Keep the browser's bounded settlement evidence for the receipt. */
+    private fun settle(
+        batch: Batch, prepared: PreparedBrowserStep, observation: CompletionStage<StepSettlement>?, next: () -> Unit,
+    ) {
+        fun owns() = active === batch && batch.prepared === prepared
+        try {
+            (observation ?: observeSettlement(batch, prepared)).deliver { settlement, error ->
                 if (!owns()) return@deliver
                 if (error == null && settlement != null) batch.settlement = settlement
                 next()

@@ -274,7 +274,7 @@ const lemmaPageInput = (() => {
     active.stopWatchingDocuments = stopWatchingDocuments;
     const clearBoundary = document.lemmaInputBoundary.arm((path, doc, eventType, event) => {
       if (active.gestureRevoked || doc !== owner) return false;
-      const item = map.currentTarget(active.options.ref, active.options.snapshot);
+      const item = inputItem(active.options);
       if (item?.node !== active.item.node) return false;
       const view = map.viewport();
       const rect = map.viewportRect(item.node, item.frames, view);
@@ -531,6 +531,27 @@ const lemmaPageInput = (() => {
     return true;
   }
 
+  // A mapped label names its associated input. Send the ordinary click to
+  // that input, so both classification and the native fence see its action.
+  function inputItem(options) {
+    const item = map.currentTarget(options.ref, options.snapshot);
+    if (options.action !== 'click' || options.point || item?.role !== 'clickable' || item.node.localName !== 'label') return item;
+    const label = item.node;
+    const control = label.control;
+    const root = label.getRootNode();
+    if (!control?.matches('input:not([type="file" i]):not([type="hidden" i])') || control.getRootNode() !== root ||
+        pagePrivacy.sensitive(label) || pagePrivacy.sensitive(control) ||
+        label.matches(':disabled,[aria-disabled="true"]') ||
+        [...label.querySelectorAll('a[href],label,button,input,select,textarea,[contenteditable]')].some(node => node !== control)) return item;
+    const explicit = label.htmlFor;
+    if (label.hasAttribute('for') && (!explicit || root.querySelectorAll('#' + CSS.escape(explicit)).length !== 1)) return item;
+    const view = map.viewport();
+    const rect = map.viewportRect(label, item.frames, view);
+    if (!rect || !validHit(item, rect, view)) return item;
+    const role = map.roleOf(control);
+    return role ? { ...item, node: control, role, label } : item;
+  }
+
   function inspect(item, options, { screenTypeText = false, currentSecrets, confirmChoice = false, confirmEditor = false } = {}) {
     if (!item) return null;
     // The dialog exception proves a focused key recipient only. Never use
@@ -557,6 +578,12 @@ const lemmaPageInput = (() => {
     let name = confirmChoice ? map.confirmedChoiceName(node, liveRole, initial, secrets) :
       secrets ? map.liveNames(secrets, options.key && options.snapshot)(node, liveRole, initial) : 'Sensitive field';
     if (confirmEditor && name === '' && !initial && secrets) name = map.confirmedEditorName(node, liveRole, secrets);
+    if (item.label && secrets) {
+      const labelName = map.liveNames(secrets)(item.label, 'clickable', false);
+      if (!labelName || !name || labelName.includes(pagePrivacy.MASK) || name.includes(pagePrivacy.MASK)) return null;
+      if (name !== labelName) name = `${labelName}, ${name}`;
+      if (name.length > 160) return null;
+    }
     // A covered caption can hide a human check even before the first
     // ticket. A modal key needs a proved name for the existing classifier.
     if (name === null || (item.dialog && !name)) return null;
@@ -948,6 +975,10 @@ const lemmaPageInput = (() => {
   // ref step on that element would get. `kind` is tap, drag or scroll; a drag also names where it ends.
   function pointPrepare(options) {
     const view = map.viewport();
+    if (options.expectedWidth !== undefined || options.expectedHeight !== undefined) {
+      if (!(Math.abs(view.width - options.expectedWidth) <= 1 && Math.abs(view.height - options.expectedHeight) <= 1 &&
+          Math.abs(view.left) <= 0.5 && Math.abs(view.top) <= 0.5)) return null;
+    }
     const inside = value => Number.isFinite(value) && value >= 0 && value <= 1;
     if (!inside(options.fx) || !inside(options.fy) || !['tap', 'drag', 'scroll'].includes(options.kind)) return null;
     if (!map.redactionSecrets('map')) return null;
@@ -1141,6 +1172,21 @@ const lemmaPageInput = (() => {
   }
 
   function handle(operation, options, notify) {
+    if (operation === 'input-hold-check') {
+      const active = preparation;
+      if (!active || active.ticket !== options.ticket || active.gestureRevoked ||
+          active.options.ref !== options.ref || active.options.snapshot !== options.snapshot) return false;
+      const item = inputItem(active.options);
+      const form = item?.node.form;
+      if (!item || !form || item.node !== active.item.node || item.frames.length) return false;
+      const baseTarget = pagePrivacy.ownerDocument(form).querySelector('base[target]')?.getAttribute('target');
+      const formTarget = form.getAttribute('target') ?? baseTarget;
+      const overrides = active.keyPrepared ? Array.from(form.elements).filter(node =>
+        ['submit', 'image'].includes(node.type) && node.hasAttribute('formtarget')) :
+        item.node.hasAttribute('formtarget') ? [item.node] : [];
+      const sameFrame = target => !target || target.toLowerCase() === '_self';
+      return sameFrame(formTarget) && overrides.every(node => sameFrame(node.getAttribute('formtarget')));
+    }
     if (operation === 'input-point-prepare') return pointPrepare(options);
     if (operation === 'input-key-prepare') return keyPrepare(options);
     if (operation === 'input-key-verify') return keyVerify(options);
@@ -1172,7 +1218,7 @@ const lemmaPageInput = (() => {
     }
     if (operation === 'input-prepare') {
       clear();
-      const item = map.currentTarget(options.ref, options.snapshot);
+      const item = inputItem(options);
       const result = inspect(item, options, { screenTypeText: options.action === 'type' });
       if (!result) return null;
       preparation = { ticket: ++serial, item, options, proof: result.proof };
@@ -1184,7 +1230,7 @@ const lemmaPageInput = (() => {
       return operation === 'input-prove' || operation === 'input-commit' ? 'sensitive' : null;
     }
     const { node } = active.item;
-    const current = map.currentTarget(active.options.ref, active.options.snapshot);
+    const current = inputItem(active.options);
     if (operation === 'input-clear') {
       clear();
       return null;
@@ -1578,9 +1624,15 @@ const lemmaPageInput = (() => {
       acknowledgement: status !== active.before ? status : null };
   }
 
+  function pointFrame(x, y) {
+    return resolvePointTarget(x, y, map.viewport()).frameNode ?? null;
+  }
+
+  const focusedFrameNode = () => findFocused().frameNode ?? null;
+
   // The secure-fill build adds its own descriptor to the ordinary input bindings.
   function inputBindings() {
     return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor };
   }
-  return { ...inputBindings(), approvedFile, retireFile };
+  return { ...inputBindings(), approvedFile, retireFile, pointFrame, focusedFrameNode };
 })();
