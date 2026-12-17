@@ -14,17 +14,24 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.TextView
 import java.io.IOException
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertSame
 import junit.framework.Assert.assertTrue
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
+import org.json.JSONArray
+import org.json.JSONObject
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.companion.CompanionEvent
+import org.lemma.browser.shell.settings.AskSharing
+import org.lemma.browser.shell.settings.BrowserPreferences
 
 /** The real mode button, native confirmation and two-process replacement. */
 @Suppress("DEPRECATION")
@@ -263,6 +270,134 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                         val live = snapshot.readLines().drop(1).map { it.substringBefore('\t') }
                         peer in live && edited.id !in live
                     }
+                }
+            }
+        }
+    }
+
+    fun testStayKeepsReplyAndSwitchRetiresOnlyTheAsk() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { owner, context, snapshot ->
+            val prefs = BrowserPreferences.from(owner)
+            val restore = onMain(test) { prefs.set(BrowserPreferences.AskShares, AskSharing.NOTHING) }
+            try {
+                // Keep a live ungrouped Personal peer while the question's source retires.
+                B34CompanionFixture.withHttpsPage(owner, test) { _, _ ->
+                    val peer = onMain(test) { checkNotNull(owner.tray.selectedPersonalTab()).id }
+                    onMain(test) { check(owner.tray.openPersonalAddress(CATALOGUE + "book.html")) }
+                    await("second Personal page") { onMain(test) {
+                        owner.title.toString() == "Sample book record" &&
+                            owner.tray.selectedPersonalTab()?.id?.let { it != peer } == true
+                    } }
+                    B34CompanionFixture.withHttpsPage(owner, test) { _, _ ->
+                        val source = onMain(test) { checkNotNull(owner.tray.selectedPersonalTab()).id }
+                        check(source != peer)
+                        val fake = checkNotNull(owner.companionFixture)
+                        val prompt = "Compare these plans"
+                        val answer = "Annual costs less [1]."
+                        val quote = "Annual plan"
+                        val citation = owner.getString(R.string.companion_reference, 1, quote)
+                        val question = "Which plan should I choose?"
+                        val cancelled = owner.getString(R.string.b49_cancelled_question, question)
+                        val choices = listOf("Use annual", "Use monthly")
+                        val attachment = onMain(test) { owner.companion.open(prompt); fake.confirm() }
+                        await("listening") { onMain(test) { B34CompanionFixture.header(owner).contains("listening") } }
+                        onMain(test) { check(owner.findViewById<View>(R.id.companion_send).performClick()) }
+                        fun visibleText(): List<TextView> {
+                            val panel = owner.findViewById<View>(R.id.companion_panel)
+                            val views = mutableListOf<TextView>()
+                            fun collect(v: View) {
+                                if (!v.isShown) return
+                                if (v is TextView) views.add(v)
+                                if (v is ViewGroup) for (i in 0 until v.childCount) collect(v.getChildAt(i))
+                            }
+                            collect(panel)
+                            return views
+                        }
+                        // The observer can see the send before the UI posts the owner's turn.
+                        await("sent turn in conversation") { onMain(test) {
+                            fake.messages.size == 1 && visibleText().any { it !is EditText && it.text.toString() == prompt }
+                        } }
+                        val step = JSONObject().put("kind", "say").put("text", answer)
+                            .put("refs", JSONArray().put(JSONObject().put("n", 1)
+                                .put("element_id", "pm:b49-plan").put("quote", quote)))
+                            .put("ask_owner", JSONObject().put("id", "b49-plan").put("question", question)
+                                .put("choices", JSONArray(choices)).put("allow_text", true)
+                                .put("expires_at", Instant.now().plusSeconds(600).toString()))
+                        // Deliver the reply through the same fixture observer used for conversation links.
+                        onMain(test) {
+                            val field = SampleCompanion::class.java.getDeclaredField("receiver").apply { isAccessible = true }
+                            @Suppress("UNCHECKED_CAST")
+                            val receive = field.get(fake) as (CompanionEvent) -> Unit
+                            receive(CompanionEvent.Say("ungrouped", attachment.sessionId, null, step.toString()))
+                        }
+                        fun expectHistory(retired: Boolean) = await("ordered conversation, retired=$retired") {
+                            onMain(test) {
+                                val views = visibleText()
+                                val expected = listOf(prompt, answer, citation, if (retired) cancelled else question)
+                                val labels = views.filterNot { it is EditText }.map { it.text.toString() }
+                                val reply = views.filterIsInstance<EditText>().filter {
+                                    it.hint?.toString() == owner.getString(R.string.b47e_reply_hint)
+                                }
+                                val buttons = views.filterIsInstance<Button>().filter { it.text.toString() in choices }
+                                labels.filter { it in expected } == expected &&
+                                    if (retired) question !in labels && buttons.isEmpty() && reply.isEmpty()
+                                    else cancelled !in labels && choices.all { choice ->
+                                        buttons.any { it.text.toString() == choice && it.isEnabled && it.isClickable }
+                                    } && reply.singleOrNull()?.isEnabled == true
+                            }
+                        }
+                        fun requestSwitch() {
+                            onMain(test) { check(owner.companion.hide()) }
+                            await("switch visible") { onMain(test) { owner.findViewById<View>(R.id.b49_profile_switch).isShown } }
+                            onMain(test) { check(owner.findViewById<View>(R.id.b49_profile_switch).performClick()) }
+                            check(control(test, "Switch to Private?", false))
+                        }
+                        expectHistory(false)
+                        requestSwitch()
+                        check(control(test, "Stay", true))
+                        await("Personal focus") { onMain(test) { owner.hasWindowFocus() } }
+                        onMain(test) {
+                            check(owner.tray.selectedPersonalTab()?.id == source)
+                            owner.companion.open()
+                        }
+                        expectHistory(false)
+                        val task = onMain(test) { owner.taskId }
+                        val monitor = test.addMonitor(MainActivity::class.java.name, null, false)
+                        try {
+                            requestSwitch()
+                            check(control(test, "Switch to Private", true, Button::class.java))
+                            check(control(test, "Private, switch to Personal", false))
+                            await("committed source removal") {
+                                val ids = snapshot.readLines().drop(1).map { it.substringBefore('\t') }
+                                source !in ids && peer in ids
+                            }
+                        } finally {
+                            try {
+                                onMain(test) { PrivateTabsActivity.stop(context) }
+                                await("Personal peer resumed") { onMain(test) {
+                                    // Teardown must target the live host even if Android discarded the conversation.
+                                    val current = if (owner.isDestroyed) monitor.lastActivity as? MainActivity else owner
+                                    if (current == null || current.taskId != task || current.isDestroyed || current.isFinishing) {
+                                        false
+                                    } else {
+                                        if (current !== owner) setActivity(current)
+                                        current.hasWindowFocus() && current.tray.selectedPersonalTab()?.id == peer
+                                    }
+                                } }
+                            } finally {
+                                test.removeMonitor(monitor)
+                            }
+                        }
+                        check(getActivity() === owner) { "Personal host recreated before in-memory history could be verified" }
+                        onMain(test) { owner.companion.open() }
+                        expectHistory(true)
+                    }
+                }
+            } finally {
+                onMain(test) {
+                    if (!owner.isDestroyed) owner.companion.hide()
+                    restore?.undo()
                 }
             }
         }
