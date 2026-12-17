@@ -23,7 +23,16 @@ async function* readDevToolsMessages(pipe) {
   }
 }
 
-export async function evaluateFixture(expression) {
+export async function evaluateFixture(expression, { observeStartup = false } = {}) {
+  if (observeStartup) {
+    const probe = { encoding: 'utf8', timeout: 1_000, killSignal: 'SIGKILL', maxBuffer: 4096 };
+    const path = spawnSync('which', [chrome], probe).stdout?.trim().slice(0, 256);
+    const version = spawnSync(chrome, ['--version'], probe);
+    console.error('Chromium selection', JSON.stringify({
+      chrome, path, version: version.stdout?.trim().slice(0, 160),
+      status: version.status, signal: version.signal, error: version.error?.code,
+    }));
+  }
   const dir = await mkdtemp(join(tmpdir(), 'lemma-reader-'));
   const config = join(dir, 'config');
   const cache = join(dir, 'cache');
@@ -47,8 +56,26 @@ export async function evaluateFixture(expression) {
   let sequence = 0;
   let methodInFlight;
 
+  // Snapshot before cleanup can obscure a failed launch. Never log the expression or DevTools payloads.
+  let frames = 0;
+  let repliesWithId = 0;
+  let matched = 0;
+  let snapshot;
+  const started = performance.now();
+  function report(phase) {
+    console.error('Chromium startup', JSON.stringify({
+      phase, elapsedMs: Math.round(performance.now() - started), pid: chromeProcess.pid,
+      exitCode: chromeProcess.exitCode, signal: chromeProcess.signalCode, killed: chromeProcess.killed,
+      methodInFlight, frames, repliesWithId, matched, ended: replies.readableEnded,
+    }));
+  }
+  if (observeStartup) {
+    snapshot = setTimeout(() => report('pending'), STARTUP_TIMEOUT_MS - 5_000);
+  }
+
   function deadline(milliseconds) {
     return setTimeout(() => {
+      if (observeStartup && milliseconds === STARTUP_TIMEOUT_MS) report('deadline');
       replies.destroy(new Error(`Chromium DevTools timed out after ${milliseconds} ms waiting for ${methodInFlight}`));
       chromeProcess.kill('SIGKILL');
     }, milliseconds);
@@ -61,7 +88,10 @@ export async function evaluateFixture(expression) {
     while (true) {
       const { value: reply, done } = await messages.next();
       if (done) throw new Error(`Chromium closed its DevTools pipe during ${method}`);
+      ++frames;
+      if (reply.id != null) ++repliesWithId;
       if (reply.id !== id) continue;
+      ++matched;
       if (reply.error) throw new Error(`Chromium ${method}: ${reply.error.message}`);
       return reply.result;
     }
@@ -72,12 +102,16 @@ export async function evaluateFixture(expression) {
     const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
     clearTimeout(timer);
+    clearTimeout(snapshot);
+    if (observeStartup) report('attached');
     timer = deadline(EVALUATION_TIMEOUT_MS);
     const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
     assert.ok(Object.hasOwn(result.result ?? {}, 'value'), JSON.stringify(result.exceptionDetails));
     return result.result.value;
   } finally {
     clearTimeout(timer);
+    clearTimeout(snapshot);
+    if (observeStartup && methodInFlight !== 'Runtime.evaluate' && !chromeProcess.killed) report('failed');
     commands.destroy();
     replies.destroy();
     chromeProcess.kill();
