@@ -58,6 +58,7 @@ internal object B48HardSitesFixture {
         val activity: MainActivity, val test: Instrumentation, page: URI, private val allowedPorts: Set<Int>,
     ) : AutoCloseable {
         private val scheduler = AndroidDriveScheduler()
+        val extension: WebExtension
         lateinit var browser: GeckoDriveBrowser
         lateinit var runner: StepRunner
         private lateinit var lifecycle: DriveLifecycle
@@ -71,7 +72,7 @@ internal object B48HardSitesFixture {
                 PageMapper.install(runtime).accept({ extension -> installed.complete(checkNotNull(extension)) },
                     { error -> installed.completeExceptionally(checkNotNull(error)) })
             }
-            val extension = installed.get(90, TimeUnit.SECONDS)
+            extension = installed.get(90, TimeUnit.SECONDS)
             test.onUi {
                 val view = DriveGeckoView(activity)
                 lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
