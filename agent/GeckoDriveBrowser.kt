@@ -1285,6 +1285,16 @@ class GeckoDriveBrowser(
             if (traceRefusal) refuse(reason)
             return false
         }
+        // Detaching the document fails pending mapper requests before their normal proof checks.
+        // Preserve unrelated failures. A stale point gets no proof and cannot reach DOWN.
+        fun preflight(name: String): CompletableFuture<JSONObject> {
+            val reply = tab.mapper.input(name, args)
+            if (plan == null) return reply
+            return reply.exceptionally { failure ->
+                if (elementOperation !== operation || pointStillBound(prepared)) throw failure
+                JSONObject()
+            }
+        }
         fun running() = elementOperation === operation && authorized()
         // The JS viewport can update before Gecko publishes the compositor transform.
         fun aligned() = if (toSurface(tab, data) != null) done(true) else poll({ gestureCurrent() }, 2_000L) {
@@ -1307,7 +1317,7 @@ class GeckoDriveBrowser(
                 tab.mapper.mediaDownloadProof(uri).thenApply { it == evidence }
             } else done(ready)
         }.thenCompose { ready ->
-            if (ready && gestureCurrent(traceRefusal = true)) tab.mapper.input("validate", args) else done(JSONObject())
+            if (ready && gestureCurrent(traceRefusal = true)) preflight("validate") else done(JSONObject())
         }.thenCompose { response ->
             if (!gestureCurrent(traceRefusal = true)) return@thenCompose done(false)
             val proof = response.optJSONObject("data") ?: return@thenCompose done(refuse("no-validation-proof"))
@@ -1332,7 +1342,7 @@ class GeckoDriveBrowser(
                 }
                 return request.openDispatch().toCompletableFuture().thenCompose { open ->
                     if (!open || !gestureCurrent(traceRefusal = true)) done(false)
-                    else tab.mapper.input("hit", args).thenApply { reply ->
+                    else preflight("hit").thenApply { reply ->
                         val live = reply.optJSONObject("data")
                         when {
                             !gestureCurrent(traceRefusal = true) -> false

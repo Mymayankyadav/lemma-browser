@@ -5,7 +5,7 @@ import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.PageMapper
 import org.mozilla.geckoview.WebExtension
 
-/** Instrument the real mapper after posting point-prepare but before its reply can be consumed. */
+/** Instrument the real mapper after posting a proof request but before its reply can be consumed. */
 class B48PointBoundaryFixture(browser: GeckoDriveBrowser, extension: WebExtension) : AutoCloseable {
     private val session = checkNotNull(browser.view.session)
     private val mapper = session.webExtensionController.getMessageDelegate(extension, "lemma.page_map") as PageMapper
@@ -24,9 +24,12 @@ class B48PointBoundaryFixture(browser: GeckoDriveBrowser, extension: WebExtensio
         }
     }
 
-    fun invalidateDuringPrepare() {
+    fun invalidateDuringPrepare() = invalidateDuring("input-point-prepare")
+    fun invalidateDuringValidation() = invalidateDuring("input-validate")
+
+    private fun invalidateDuring(request: String) {
         mapper.proofReplyDelayMillis = { operation ->
-            if (operation == "input-point-prepare") {
+            if (operation == request) {
                 mapper.proofReplyDelayMillis = priorDelay
                 invalidations++
                 mapper.invalidateDocument()

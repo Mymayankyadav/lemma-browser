@@ -23,7 +23,14 @@ internal object B48PointFixture {
     private const val CHILD = "http://127.0.0.1:8766"
 
     @JvmStatic
-    fun staleAtBrowserBoundary(activity: MainActivity, test: Instrumentation) {
+    fun staleAtBrowserBoundary(activity: MainActivity, test: Instrumentation) =
+        stalePoint(activity, test, duringValidation = false)
+
+    @JvmStatic
+    fun staleDuringValidation(activity: MainActivity, test: Instrumentation) =
+        stalePoint(activity, test, duringValidation = true)
+
+    private fun stalePoint(activity: MainActivity, test: Instrumentation, duringValidation: Boolean) {
         B48HardSitesFixture.FramePage(8766, """
             <!doctype html><title>Point boundary</title><meta name="viewport" content="width=device-width, initial-scale=1">
             <style>body{margin:0}button{width:100%;height:30vh;font:18px system-ui}</style>
@@ -49,10 +56,20 @@ internal object B48PointFixture {
                     seat.expect(test.onUi { probe.dispatches } == 0) { "a stale point was dispatched" }
                 }
                 try {
-                    seat.at("reload the same URL after a successful point preparation")
+                    seat.at("prepare a valid point before invalidating its document")
                     val old = tap()
                     val prepared = test.onUi { browser.prepare(old) }.get(15, TimeUnit.SECONDS)
                         ?: seat.fail("point did not prepare before navigation")
+                    if (duringValidation) {
+                        seat.at("document detached while the last validation proof is pending")
+                        test.onUi { probe.invalidateDuringValidation() }
+                        val delivered = test.onUi { browser.perform(prepared) { true } }.get(15, TimeUnit.SECONDS)
+                        seat.expect(test.onUi { probe.invalidations } == 1) { "did not reach input-validate" }
+                        seat.expect(!delivered) { "dispatched after validation lost its document" }
+                        assertStale()
+                        return
+                    }
+                    seat.at("reload the same URL after a successful point preparation")
                     seat.applied(DriveStep.Reload)
                     seat.awaitText("No input")
                     val applied = test.onUi { browser.perform(prepared) { true } }.get(15, TimeUnit.SECONDS)
