@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Run: node --test scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs
+// Run: node --test scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs scripts/ci/test/focused-rules.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateMerge, mergeMessage } from '../approve.mjs';
@@ -134,4 +134,19 @@ test('verdict and Ready formats', () => {
   assert.match(s.ignored[0], /not a valid agent name/);
   assert.deepEqual(orderApprovals({ verdicts: s.verdicts, head: H, orders: new Set(['R-1']), trailers: new Set() }).ok.map((v) => v.order), ['R-1']);
   assert.deepEqual([...commitTrailers([{ commit: { message: 'x\n\nAgent: chat-2#k7q3' } }])], ['chat-2#k7q3']);
+});
+
+test('with a Focused tests line the merge bot never starts full-e2e itself', () => {
+  const body = 'Task: T1 · Agent: chat-2#k7q3\nFocused tests: B32FixtureTest';
+  const r = evaluateMerge(ctx({ ...withPr({ body }), e2e: null }));
+  assert.equal(r.dispatchE2e, false);
+  assert.equal(r.merge, false);
+  assert.ok(r.reasons.some((x) => /three passing focused runs/.test(x)), r.reasons.join('; '));
+  const bad = evaluateMerge(ctx({ ...withPr({ body: 'Task: T1 · Agent: chat-2#k7q3\nFocused tests: A; B' }), e2e: null }));
+  assert.equal(bad.dispatchE2e, false);
+  assert.ok(bad.reasons.some((x) => /fix the line or remove it/.test(x)));
+  const done = evaluateMerge(ctx({ ...withPr({ body }) }));
+  assert.equal(done.merge, true, 'a full-e2e success on the head still merges');
+  const plain = evaluateMerge(ctx({ e2e: null }));
+  assert.equal(plain.dispatchE2e, true, 'no line: unchanged');
 });

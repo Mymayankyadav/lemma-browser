@@ -47,4 +47,73 @@ class PortDrainTest {
         assertEquals(listOf("close"), log)
         assertTrue(drain.pending == 0)
     }
+
+    @Test fun sessionCloseFollowsTheLastGeckoDispatcherShutdown() {
+        val drain = drain()
+        drain.track("icon")
+        drain.track("video")
+        drain.closeThen({}) { log += "close" }
+        for (port in listOf("icon", "video")) {
+            drain.disconnecting(port)
+            assertFalse("close" in log)
+            // GeckoView shuts down this port only after the delegate returns.
+            log += "shutdown $port"
+            scheduled.removeAt(1).also { assertEquals(0L, it.second) }.first.run()
+        }
+        scheduled.single().first.run()
+        assertEquals(listOf("shutdown icon", "shutdown video", "close"), log)
+    }
+
+    @Test fun closingDuringTheLastCallbackKeepsTheSameTimeoutAndClosesOnlyOnce() {
+        val drain = drain()
+        drain.track("menu")
+        drain.disconnecting("menu")
+        drain.closeThen({}) { log += "close" }
+        assertTrue(log.isEmpty())
+        assertEquals(listOf(0L, PortDrain.TIMEOUT_MS), scheduled.map { it.second })
+        scheduled.last().first.run()
+        scheduled.first().first.run()
+        assertEquals(listOf("close"), log)
+    }
+
+    @Test fun aRetiredSessionDrainsIndependentlyOfItsReplacementOnTheSameQueue() {
+        val retired = drain()
+        retired.track("menu")
+        retired.closeThen({}) { log += "old" }
+        retired.disconnecting("menu")
+        val replacement = drain()
+        replacement.track("menu")
+        replacement.closeThen({}) { log += "new" }
+        assertEquals(listOf(PortDrain.TIMEOUT_MS, 0L, PortDrain.TIMEOUT_MS), scheduled.map { it.second })
+        scheduled[1].first.run()
+        scheduled[0].first.run()
+        assertEquals(listOf("old"), log)
+        assertEquals(1, replacement.pending)
+        // This peer is silent. Its deadline still closes the replacement, once.
+        scheduled[2].first.run()
+        replacement.disconnecting("menu")
+        scheduled.last().first.run()
+        assertEquals(listOf("old", "new"), log)
+        assertEquals(0, retired.pending)
+        assertEquals(0, replacement.pending)
+    }
+
+    @Test fun replacedReaderSourcesStayInTheirSessionUntilBothCallbacksReturn() {
+        val drain = drain()
+        drain.track("old source")
+        drain.track("new source")
+        // Navigation retired the old source, and the new source's peer has just disconnected.
+        drain.disconnecting("new source")
+        drain.closeThen({}) { log += "close" }
+        scheduled.first().first.run()
+        assertEquals(1, drain.pending)
+        assertTrue(log.isEmpty())
+        drain.disconnecting("old source")
+        assertTrue(log.isEmpty())
+        assertEquals(listOf(0L, PortDrain.TIMEOUT_MS, 0L), scheduled.map { it.second })
+        scheduled.last().first.run()
+        assertEquals(listOf("close"), log)
+        scheduled[1].first.run()
+        assertEquals(listOf("close"), log)
+    }
 }

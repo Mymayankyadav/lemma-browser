@@ -42,7 +42,7 @@ internal class GeckoPopupHandoff {
             retired.add(session)
             closeCallbacks.getOrPut(session) { mutableListOf() }.add(onClosed)
         } else {
-            if (session.isOpen) session.close()
+            release(session)
             onClosed()
         }
     }
@@ -50,8 +50,26 @@ internal class GeckoPopupHandoff {
     private fun finish(session: GeckoSession) {
         pending.remove(session)
         if (retired.remove(session)) {
-            if (session.isOpen) session.close()
+            release(session)
             closeCallbacks.remove(session)?.forEach { it() }
         }
+    }
+
+    /**
+     * Gecko keeps a session it has opened reachable from native code after close(). Drop the Drive tab's callbacks,
+     * and the payment guard's wrapper around them, so a closed tab cannot keep its browser or activity alive.
+     */
+    private fun release(session: GeckoSession) {
+        if (session.isOpen) session.close()
+        session.contentDelegate = null
+        session.progressDelegate = null
+        session.navigationDelegate = null
+        session.scrollDelegate = null
+        session.historyDelegate = null
+        session.promptDelegate = null
+        session.permissionDelegate = null
+        session.mediaSessionDelegate = null
+        session.selectionActionDelegate = null
+        session.textInput.setDelegate(null)
     }
 }

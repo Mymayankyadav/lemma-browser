@@ -20,6 +20,16 @@ def schema(version):
     return json.loads((SCHEMAS / f"{version}.json").read_text())["database"]
 
 
+def not_null(field):
+    # Room 2.7 writes schemas with kotlinx.serialization, which leaves out values equal to their
+    # default; FieldBundle declares `notNull` with default false, so a nullable column has no key.
+    # Exports from older Room versions (1.json here) still write "notNull": false explicitly.
+    value = field.get("notNull", False)
+    if not isinstance(value, bool):
+        raise AssertionError(f"notNull must be a boolean: {field}")
+    return value
+
+
 def migration_sql():
     source = DATABASE.read_text()
     constants = {}
@@ -80,7 +90,7 @@ class TabMigrationTest(unittest.TestCase):
             for field in entity["fields"]:
                 actual = columns[field["columnName"]]
                 self.assertEqual(field["affinity"], actual[2], (table, field))
-                self.assertEqual(field["notNull"], bool(actual[3]), (table, field))
+                self.assertEqual(not_null(field), bool(actual[3]), (table, field))
             expected_key = entity["primaryKey"]["columnNames"]
             self.assertEqual(expected_key, [row[1] for row in sorted(columns.values(), key=lambda c: c[5]) if row[5]])
 

@@ -8,6 +8,8 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.lemma.browser.shell.tabs.TabDatabase
+import org.lemma.browser.shell.profiles.PersonalProfileRecords
+import org.lemma.browser.shell.profiles.decodePersonalProfile
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -18,7 +20,12 @@ internal fun PersonalTabStore.Companion.personal(context: Context, startPage: St
     val app = context.applicationContext
     val file = File(app.noBackupFilesDir, LEGACY_FILE_NAME)
     val database = File(app.noBackupFilesDir, TabDatabase.FILE_NAME)
-    return PersonalTabStore(file, startPage, PersonalRoomTabStore(app, database, PersonalTabStore(file, startPage)))
+    val identities = PersonalProfileRecords(app)
+    val restoreIdentity: (PersonalSwitchRecovery) -> Unit = { recovery ->
+        identities.write(recovery.tab.id, checkNotNull(decodePersonalProfile(recovery.profileRecord)))
+    }
+    val legacy = PersonalTabStore(file, startPage, restoreSwitchProfile = restoreIdentity)
+    return PersonalTabStore(file, startPage, PersonalRoomTabStore(app, database, legacy), restoreIdentity)
 }
 
 private class PersonalRoomTabStore(
@@ -76,7 +83,18 @@ private class PersonalRoomTabStore(
         }
         if (tabs.isEmpty()) throw IOException("The personal tab snapshot has no open tabs")
         val selected = status.selected.takeIf { id -> tabs.any { it.id == id } } ?: tabs.first().id
-        TabSnapshot(status.revision, tabs, selected, groups, dao.recent().mapNotNull { readRecent(it) })
+        val recent = dao.recent()
+        val pending = recent.filter { it.id.startsWith(PERSONAL_SWITCH_ROW_PREFIX) }
+        if (pending.size > 1) throw IOException("Ambiguous Personal switch recovery")
+        val recovery = pending.singleOrNull()?.let { row ->
+            readPersonalSwitchRecovery(row.payload).also {
+                if (row.id != PERSONAL_SWITCH_ROW_PREFIX + it.admissionId) {
+                    throw IOException("Mismatched Personal switch recovery")
+                }
+            }
+        }
+        TabSnapshot(status.revision, tabs, selected, groups,
+            recent.filterNot { it.id.startsWith(PERSONAL_SWITCH_ROW_PREFIX) }.mapNotNull { readRecent(it) }, recovery)
     }
 
     override fun save(previous: TabSnapshot, next: TabSnapshot) = transaction {
@@ -99,11 +117,18 @@ private class PersonalRoomTabStore(
                 TabDatabase.Group(group.id, group.name, group.colour.name, group.badge, group.collapsed, position)
             })
         }
-        if (previous.recentlyClosed != next.recentlyClosed) {
+        if (previous.recentlyClosed != next.recentlyClosed || previous.switchRecovery != next.switchRecovery) {
             dao.clearRecent()
-            dao.putRecent(next.recentlyClosed.mapIndexed { position, closed ->
+            val rows = next.recentlyClosed.mapIndexed { position, closed ->
                 TabDatabase.Recent(closed.id, position, writeRecent(closed))
-            })
+            }.toMutableList()
+            // A tagged payload in the existing table keeps removal and its recovery
+            // atomic. It is excluded from Recently closed and never creates Undo.
+            next.switchRecovery?.let { recovery ->
+                rows.add(TabDatabase.Recent(PERSONAL_SWITCH_ROW_PREFIX + recovery.admissionId,
+                    Int.MAX_VALUE, writePersonalSwitchRecovery(recovery)))
+            }
+            dao.putRecent(rows)
         }
         dao.putStatus(TabDatabase.Status(1, next.revision, checkNotNull(next.selected)))
     }

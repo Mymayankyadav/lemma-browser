@@ -2,6 +2,9 @@
 package org.lemma.browser.shell
 
 import java.util.UUID
+import org.lemma.browser.shell.profiles.SwitchAdmission
+import org.lemma.browser.shell.profiles.TabProfile
+import org.lemma.browser.shell.profiles.encodePersonalProfile
 
 internal const val MAX_TABS = 24
 internal const val MAX_RECENTLY_CLOSED = 25
@@ -47,6 +50,7 @@ internal data class TabSnapshot(
     val selected: String?,
     val groups: List<TabGroup> = emptyList(),
     val recentlyClosed: List<ClosedTabs> = emptyList(),
+    val switchRecovery: PersonalSwitchRecovery? = null,
 )
 
 internal data class ClosedTabs(
@@ -87,6 +91,121 @@ internal class ManualTabs(
         insert(listOf(NATIVE_NEW_TAB_ADDRESS.takeIf { nativeHome }))
     }
 
+    private var preparedHome: TabSnapshot? = null
+    private data class Held(val before: TabSnapshot, val replacements: Set<String>)
+    private var held: Held? = null
+    private var pendingRollback: TabSnapshot? = null
+    val switchPending: Boolean get() = preparedHome != null || held != null || snapshot.switchRecovery != null
+    val switchNeedsSave: Boolean get() = pendingRollback != null && !switchPending
+
+    /**
+     * Reserve a revision and check storage before the source retires. The new blank stays
+     * out of both the live and durable trays until yes. A Personal destination that dies
+     * during identity preparation cannot reopen an uncommitted ref on restart.
+     */
+    fun reserveSwitchHome(seed: String?): TabSnapshot? {
+        if (switchPending) return null
+        val before = snapshot
+        if (seed == null) {
+            if (before.tabs.size >= MAX_TABS) return null
+            if (retainLastTab) {
+                val previous = pendingRollback ?: before
+                val reserved = before.copy(revision = Math.addExact(previous.revision, 1L))
+                val home = ManualTab(newId(), NATIVE_NEW_TAB_ADDRESS, lastTouchedAt = now())
+                val prepared = withInserted(listOf(home)).copy(revision = Math.addExact(reserved.revision, 1L))
+                save(previous, reserved)
+                pendingRollback = reserved
+                preparedHome = prepared
+                return prepared
+            }
+            open(nativeHome = true)
+        } else {
+            if (retainLastTab || before.tabs.singleOrNull()?.id != seed || before.selected != seed) return null
+            remember(seed, NATIVE_NEW_TAB_ADDRESS)
+        }
+        val prepared = snapshot
+        snapshot = before
+        preparedHome = prepared
+        return prepared
+    }
+
+    fun settleSwitchHome(prepared: TabSnapshot, committed: Boolean, prepare: () -> Boolean = { true }): Boolean =
+        commitSwitchHome(prepared, if (committed) ({ true }) else null, prepare)
+
+    /** Preparation may do storage work or cancel the reservation. Ask the source only after
+     * rechecking it. The in-memory assignment is the very next step after commit yes. */
+    fun commitSwitchHome(prepared: TabSnapshot, commit: (() -> Boolean)?, prepare: () -> Boolean): Boolean {
+        if (preparedHome !== prepared) return false
+        val ready = commit != null && prepare()
+        if (preparedHome !== prepared) return false
+        val accepted = ready && commit?.invoke() == true
+        preparedHome = null
+        if (accepted) {
+            snapshot = prepared
+            pendingRollback?.let { reserved ->
+                try {
+                    save(reserved, prepared)
+                    pendingRollback = null
+                } catch (_: java.io.IOException) {
+                    // A yes is final. Keep the live tab and use the reserved revision on
+                    // the next save, just like a failed source cleanup.
+                }
+            }
+        } else restoreSwitch(pendingRollback ?: prepared, snapshot)
+        return accepted
+    }
+
+    fun cancelSwitchHome() {
+        preparedHome?.let { settleSwitchHome(it, false) }
+    }
+
+    /** Popups have no stored row. The host keeps the exact Page alive outside its live maps. */
+    fun holdForSwitch(id: String?, admission: SwitchAdmission, profile: TabProfile): Boolean {
+        if (switchPending || snapshot.switchRecovery != null || (id != null && snapshot.tabs.none { it.id == id })) return false
+        val hold = Held(snapshot, unusedReplacements.toSet())
+        if (id != null) {
+            val recovery = if (retainLastTab) PersonalSwitchRecovery(admission.id, admission.expiresAtElapsed,
+                snapshot.tabs.single { it.id == id }, snapshot.tabs.indexOfFirst { it.id == id },
+                encodePersonalProfile(profile)) else null
+            remove(setOf(id), record = false, switchRecovery = recovery)
+        }
+        held = hold
+        return true
+    }
+
+    fun settleHeldSwitch(published: Boolean) {
+        val hold = held ?: return
+        held = null
+        if (published) {
+            snapshot.switchRecovery?.let {
+                // Publication already won. If cleanup storage fails, the live marker is
+                // still cleared; the next save compares against the actual disk snapshot
+                // and removes its recovery row together with that new change.
+                restoreSwitch(snapshot, finishPersonalSwitch(snapshot, true))
+            }
+            return
+        }
+        unusedReplacements.clear()
+        unusedReplacements.addAll(hold.replacements)
+        restoreSwitch(snapshot, hold.before)
+    }
+
+    /** The old Activity no longer has a Page to reattach. Use the held Personal row instead. */
+    fun settleRecreatedSwitch(admissionId: String, published: Boolean) {
+        if (snapshot.switchRecovery?.admissionId != admissionId || held != null) return
+        restoreSwitch(snapshot, finishPersonalSwitch(snapshot, published))
+    }
+
+    private fun restoreSwitch(prepared: TabSnapshot, before: TabSnapshot) {
+        if (prepared == before) return
+        // Apply the settled live state even on a failed compensating/cleanup write. The
+        // next save must use the actual stored revision and compare with the rows on disk.
+        snapshot = before
+        if (!retainLastTab) return
+        pendingRollback = prepared
+        commit(before)
+    }
+
     /** Returns accepted input indices so the sending Personal tray can remove exactly those tabs. */
     fun openAddresses(addresses: List<String>): Set<Int> = insert(addresses).indices.toSet()
 
@@ -105,12 +224,16 @@ internal class ManualTabs(
             ManualTab(newId(), it, lastTouchedAt = now(), groupId = groupId)
         }
         if (batch.isEmpty()) return batch
+        commit(withInserted(batch))
+        return batch
+    }
+
+    private fun withInserted(batch: List<ManualTab>): TabSnapshot {
         val ordered = snapshot.tabs.toMutableList()
         val selectedIndex = ordered.indexOfFirst { it.id == snapshot.selected }
         val pinnedCount = ordered.count(ManualTab::pinned)
         ordered.addAll(maxOf(selectedIndex + 1, pinnedCount), batch)
-        commit(snapshot.copy(tabs = ordered, selected = batch.last().id))
-        return batch
+        return snapshot.copy(tabs = ordered, selected = batch.last().id)
     }
 
     fun select(id: String) {
@@ -236,11 +359,15 @@ internal class ManualTabs(
         remove(ids.toSet(), record = false)
     }
 
-    private fun remove(ids: Set<String>, group: TabGroup? = null, record: Boolean = true): ClosedTabs? {
+    private fun remove(ids: Set<String>, group: TabGroup? = null, record: Boolean = true,
+        switchRecovery: PersonalSwitchRecovery? = null): ClosedTabs? {
         val removed = snapshot.tabs.withIndex().filter { it.value.id in ids }
         if (removed.isEmpty() && group == null) return null
         val remaining = snapshot.tabs.filterNot { it.id in ids }
-        val replacement = if (remaining.isEmpty() && retainLastTab) fresh().tabs.single() else null
+        val replacement = if (remaining.isEmpty() && retainLastTab) {
+            if (switchRecovery != null) ManualTab(switchRecovery.admissionId, lastTouchedAt = now())
+            else fresh().tabs.single()
+        } else null
         val open = replacement?.let(::listOf) ?: remaining
         val selectedIndex = snapshot.tabs.indexOfFirst { it.id == snapshot.selected }
         val selected = when {
@@ -251,7 +378,9 @@ internal class ManualTabs(
         }
         val affectedGroups = removed.mapNotNull { it.value.groupId }.toSet() + listOfNotNull(group?.id)
         val liveGroups = remaining.mapNotNull(ManualTab::groupId).toSet()
-        val groups = snapshot.groups.filter { it.id !in affectedGroups || it.id in liveGroups }
+        // Keep the original row's group in the same store while recovery may still need it.
+        val groups = if (switchRecovery != null) snapshot.groups else
+            snapshot.groups.filter { it.id !in affectedGroups || it.id in liveGroups }
         val undo = if (record) closed(removed, group, replacement?.id) else null
         val recent = when {
             !retainLastTab || undo == null -> snapshot.recentlyClosed
@@ -259,7 +388,8 @@ internal class ManualTabs(
             else -> (removed.map { closed(listOf(it), null, replacement?.id) } + snapshot.recentlyClosed)
                 .take(MAX_RECENTLY_CLOSED)
         }
-        commit(snapshot.copy(tabs = open, selected = selected, groups = groups, recentlyClosed = recent))
+        commit(snapshot.copy(tabs = open, selected = selected, groups = groups, recentlyClosed = recent,
+            switchRecovery = switchRecovery ?: snapshot.switchRecovery))
         unusedReplacements.removeAll(ids)
         replacement?.let { unusedReplacements.add(it.id) }
         if (undo != null) undoId = undo.id
@@ -330,9 +460,12 @@ internal class ManualTabs(
     private fun pinnedFirst(tabs: List<ManualTab>): List<ManualTab> = tabs.sortedByDescending(ManualTab::pinned)
 
     private fun commit(candidate: TabSnapshot) {
-        if (snapshot.revision != 0L && snapshot == candidate) return
-        val next = candidate.copy(revision = Math.addExact(snapshot.revision, 1))
-        if (retainLastTab) save(snapshot, next)
+        if (switchPending) throw java.io.IOException("Profile switch awaiting source retirement")
+        val previous = pendingRollback ?: snapshot
+        if (previous.revision != 0L && previous == candidate) return
+        val next = candidate.copy(revision = Math.addExact(previous.revision, 1))
+        if (retainLastTab) save(previous, next)
+        pendingRollback = null
         snapshot = next
     }
 

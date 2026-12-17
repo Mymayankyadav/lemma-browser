@@ -52,6 +52,11 @@ internal class MiniMenuShownReport(private val onShown: (Boolean) -> Unit) {
     fun closed() { if (open) { open = false; onShown(false) } }
 }
 
+/** One opening of the main menu. Its action list and its window use the same look. */
+internal class MiniMainMenu(val v12: Boolean, val hostItems: List<MiniMenuItem>, onShown: (Boolean) -> Unit) {
+    val report = MiniMenuShownReport(onShown)
+}
+
 /** A35 · a tap on a host row: the menu is reported closed first, then the row runs (only when usable and enabled). */
 internal fun chooseHostItem(item: MiniMenuItem, report: MiniMenuShownReport, canUse: () -> Boolean) {
     report.closed()
@@ -85,11 +90,11 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
     private var sheet: Dialog? = null
 
     fun show(anchor: View, width: Int, items: List<MiniMenuItem>, reducedMotion: Boolean, canUse: () -> Boolean,
-        mainMenu: Boolean = false, hostItems: List<MiniMenuItem> = emptyList(), onShown: (Boolean) -> Unit = {}) {
+        mainMenu: MiniMainMenu? = null) {
         dismiss()
         if (items.isEmpty() || !anchor.isAttachedToWindow || !canUse()) return
         val activity = context as? Activity
-        if (mainMenu && activity != null && BrowserChromePreferences(activity).v12Look) {
+        if (mainMenu?.v12 == true && activity != null) {
             val palette = V12Tokens.palette(activity)
             val secure = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
             val dialog = Dialog(activity)
@@ -124,7 +129,7 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
                     LinearLayout.LayoutParams.WRAP_CONTENT))
             })
             for (item in items) {
-                val view = if (item.segments.isEmpty()) row(item) {
+                val view = if (item.segments.isEmpty()) row(item, mainMenu.v12) {
                     dialog.dismiss()
                     if (canUse() && item.enabled) item.action()
                 } else segment(item.segments) { choice ->
@@ -141,34 +146,17 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
                     }
                 })
             }
-            val report = MiniMenuShownReport(onShown)
-            if (hostItems.isNotEmpty()) {
-                // A35: the host's rows follow the kit's own, under a divider.
-                content.addView(View(activity).apply {
-                    setBackgroundColor(palette.border)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.coerceAtLeast(context.miniPx(1) / 2)).apply {
-                    topMargin = context.miniPx(4)
-                    bottomMargin = context.miniPx(4)
-                })
-                for (item in hostItems) {
-                    content.addView(row(item) {
-                        dialog.dismiss()
-                        chooseHostItem(item, report, canUse)
-                    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT))
-                }
-            }
+            content.addHostRows(mainMenu, palette.border, dialog::dismiss, canUse)
             dialog.v12SheetWindow(activity, V12Sheet.wide(activity), secure)
             dialog.setCanceledOnTouchOutside(true)
             if (reducedMotion) dialog.window?.setWindowAnimations(0)
             sheet = dialog
             dialog.setOnDismissListener {
                 if (sheet === dialog) sheet = null
-                report.closed()
+                mainMenu.report.closed()
             }
             dialog.show()
-            report.opened()
+            mainMenu.report.opened()
             dialog.window?.apply {
                 val wide = V12Sheet.wide(activity)
                 val available = activity.window.decorView.width.takeIf { it > 0 }
@@ -199,15 +187,38 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
             elevation = context.miniPx(8).toFloat()
             if (reducedMotion) animationStyle = 0
         }
+        val v12 = mainMenu?.v12 ?: BrowserChromePreferences(context).v12Look
         for (item in items) {
-            list.addView(row(item) {
+            list.addView(row(item, v12) {
                 window.dismiss()
                 if (canUse()) item.action()
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
+        if (mainMenu != null) list.addHostRows(mainMenu, colors.border, window::dismiss, canUse)
         popup = window
-        window.setOnDismissListener { if (popup === window) popup = null }
+        window.setOnDismissListener {
+            if (popup === window) popup = null
+            mainMenu?.report?.closed()
+        }
         window.showAsDropDown(anchor, 0, 0, Gravity.END)
+        mainMenu?.report?.opened()
+    }
+
+    private fun LinearLayout.addHostRows(menu: MiniMainMenu, border: Int, dismiss: () -> Unit, canUse: () -> Boolean) {
+        if (menu.hostItems.isEmpty()) return
+        addView(View(context).apply {
+            setBackgroundColor(border)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.coerceAtLeast(context.miniPx(1) / 2)).apply {
+            topMargin = context.miniPx(4)
+            bottomMargin = context.miniPx(4)
+        })
+        for (item in menu.hostItems) {
+            addView(row(item, menu.v12) {
+                dismiss()
+                chooseHostItem(item, menu.report, canUse)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
     }
 
     private fun segment(items: List<MiniMenuItem>, choose: (MiniMenuItem) -> Unit): RadioGroup {
@@ -234,7 +245,7 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
         }
     }
 
-    private fun row(item: MiniMenuItem, run: () -> Unit): TextView {
+    private fun row(item: MiniMenuItem, v12: Boolean, run: () -> Unit): TextView {
         val checked = item.checked
         val view = if (checked == null) TextView(context) else CheckedTextView(context).apply {
             val mark = TypedValue()
@@ -245,13 +256,13 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
         }
         return view.apply {
             text = item.label
-            setTextColor(colors.ink)
+            setTextColor(if (item.enabled) colors.ink else colors.secondary)
             textSize = 14f
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = context.miniPx(48)
             setPadding(context.miniPx(16), context.miniPx(4), context.miniPx(16), context.miniPx(4))
             background = colors.ripple(context, Color.TRANSPARENT, 0)
-            if (BrowserChromePreferences(context).v12Look) {
+            if (v12) {
                 val palette = V12Tokens.palette(context)
                 v12Text(if (item.enabled) palette.text else palette.tertiary, 15f)
                 background = v12RowBackground(palette)
@@ -264,8 +275,8 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
                     compoundDrawablePadding = context.miniPx(12)
                 }
                 contentDescription = item.accessibilityLabel
-                isEnabled = item.enabled
             }
+            isEnabled = item.enabled
             isFocusable = true
             setOnClickListener { if (item.enabled) run() }
         }
