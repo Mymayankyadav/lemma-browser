@@ -752,7 +752,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun tabGroups(): Map<String, String> = runCatching {
-        groupStore?.load()?.tabs?.associate { it.id to (it.groupId ?: "ungrouped") }
+        groupStore?.readSnapshot()?.tabs?.associate { it.id to (it.groupId ?: "ungrouped") }
     }.getOrNull().orEmpty()
 
     private fun groupForTab(id: String, groups: Map<String, String>): String =
@@ -1441,6 +1441,21 @@ class CompanionBrowser private constructor(
         else open(false)
     }
 
+    /** Read only decisions belonging to the tab being replaced, not its group peers. */
+    internal fun hasPendingDecision(tabId: String): Boolean? {
+        if (closed || Looper.myLooper() != Looper.getMainLooper()) return null
+        val now = Instant.now()
+        return threads.values.any { it.hasPendingDecision(tabId, now) }
+    }
+
+    /** Called after the other browser has admitted the replacement, never on Stay. */
+    internal fun cancelPendingDecision(tabId: String) {
+        val now = Instant.now()
+        threads.values.forEach { it.cancelPendingDecision(tabId, now) }
+        refreshMessages()
+        panelDraft()
+    }
+
     private fun canReply(message: CompanionMessage): Boolean {
         val current = tab ?: return false
         val ask = message.answer?.ask ?: return false
@@ -1488,11 +1503,14 @@ class CompanionBrowser private constructor(
         }
         sender.answer(page, ask, reply, attachment, tabs, ::stillAllowed).whenCompleteAsync({ _, failure ->
             if (thread.topic != topic || closed) return@whenCompleteAsync
-            thread.answeringAsks.remove(ask.id)
-            if (failure == null) {
-                thread.answeredAsks.add(ask.id)
-                thread.messages.add(CompanionMessage(question = reply, page = page))
-            } else if (thread.liveReply == route) {
+            if (!thread.finishReply(ask.id, page, reply.takeIf { failure == null })) {
+                if (stamp == generation) {
+                    sending = false
+                    panelDraft()
+                }
+                return@whenCompleteAsync
+            }
+            if (failure != null && thread.liveReply == route) {
                 thread.liveReply = previous
             }
             if (stamp == generation) {
@@ -1773,7 +1791,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun refreshGroupSummary(page: CompanionTab) {
-        val name = runCatching { groupStore?.load()?.groups?.firstOrNull { it.id == page.group }?.name }.getOrNull()
+        val name = runCatching { groupStore?.readSnapshot()?.groups?.firstOrNull { it.id == page.group }?.name }.getOrNull()
             ?: activity.getString(R.string.b47e_ungrouped)
         val count = (personalTabs().filter { it.group == page.group }.map { it.id } + page.id).distinct().size
         panel.groupSummary(name, count)

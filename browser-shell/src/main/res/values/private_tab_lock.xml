@@ -14,4 +14,6 @@
     <string name="private_tab_lock_needs_screen_lock">Set a PIN, pattern, or password in Android Settings to lock Private tabs.</string>
     <string name="private_tab_unavailable">Private browsing is unavailable</string>
     <string name="private_tab_requires_android_10">Private browsing requires Android 10 or later.</string>
+    <string name="b49_private_notification_channel">Private tabs</string>
+    <string name="b49_private_notification_stop">Close private tabs</string>
 </resources>

@@ -140,6 +140,9 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     public void testB47ComposerSelectedInFullRun() {
         runB47DeviceSuite(B47ComposerFixtureTest.class);
     }
+    public void testB47ConversationComposerSelectedInFullRun() {
+        runB47DeviceSuite(B47ConversationComposerFixtureTest.class);
+    }
     public void testB47TabsSelectedInFullRun() {
         runB47DeviceSuite(B47TabsFixtureTest.class);
     }

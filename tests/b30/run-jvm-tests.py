@@ -51,6 +51,11 @@ def main():
             "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
             "-d", str(classes), str(tab_sources / "MenuRegistry.kt"), str(tab_sources / "MenuTabModel.kt"), str(shell_sources / "ManualTabs.kt"),
             str(shell_sources / "WebAddress.kt"), str(tab_sources / "TabGroups.kt"),
+            str(tab_sources / "V12SelectionModel.kt"),
+            str(shell_sources / "PersonalSwitchRecovery.kt"),
+            str(tab_sources / "profiles" / "SwitchAdmission.kt"),
+            str(tab_sources / "profiles" / "TabProfiles.kt"),
+            str(tab_sources / "profiles" / "ProfileLinkActions.kt"),
             *(str(test) for test in tests),
         ], check=True)
         subprocess.run([
