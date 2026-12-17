@@ -41,6 +41,7 @@ public final class B48HardSitesTest extends GuardedBrowserFixtureTest {
     public void testRangeSlider() throws Exception { drive(B48HardSitesFixture::slider); }
     public void testEnterOnlySearch() throws Exception { drive(B48HardSitesFixture::enterOnlySearch); }
     public void testStalePointAtBrowserBoundary() throws Exception { drive(B48PointFixture::staleAtBrowserBoundary); }
+    public void testStalePointDuringValidation() throws Exception { drive(B48PointFixture::staleDuringValidation); }
     public void testLateFocusedSensitivity() throws Exception { drive(B48KeysFixture::lateSensitivity); }
     public void testWaitReplacesKeyOnMountedBar() throws Exception { drive(B48WaitBarFixture::run); }
     public void testWaitReplacesKeyOnOrdinaryBar() throws Exception { drive(B48WaitBarFixture::ordinary); }
