@@ -15,6 +15,10 @@ name: full-e2e
 # The merge job checks every leg saw the same suite (LemmaShard line: total and digest) and that the legs together ran
 # every case exactly once, then the report posts one status. An early check runs one leg with no shard arguments.
 # Gradle dependencies and the API 35 system image and emulator are cached, so a leg downloads only what changed.
+# Focused chain (Mayank, 17 Dec 2026, scripts/ci/focused.mjs): focused-e2e.yml dispatches an early check with `chain`
+# 1, 2 or 3 for a PR body's `Focused tests:` line. Such a run posts `e2e-focused` (not `e2e-check`) as "K of 3 passed"
+# or "run K of 3 failed" and wakes focused-e2e.yml, which starts the next run or, after three passes, the full run.
+# An early check (any run with `tests`) is never cancelled by a newer one: it queues and every run finishes.
 on:
   workflow_dispatch:
     inputs:
@@ -36,13 +40,18 @@ on:
         description: Full run only. Regroups the shards (0 to 99) for Control's order-dependence trial
         required: false
         default: '0'
+      chain:
+        description: Set by focused-e2e.yml only. Which of the three focused runs this is (1, 2 or 3); empty otherwise
+        required: false
+        default: ''
 permissions:
   contents: read
   statuses: write
   actions: write
 concurrency:
   group: full-e2e-${{ inputs.pr }}${{ inputs.tests != '' && '-check' || '' }}
-  cancel-in-progress: true
+  # A full run for a newer head replaces the older one, as before. An early check is never cancelled: it waits its turn.
+  cancel-in-progress: ${{ inputs.tests == '' }}
 defaults:
   run:
     shell: bash
@@ -62,12 +71,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}
           ATTEMPT: ${{ inputs.attempt }}
-          CONTEXT: ${{ inputs.tests != '' && 'e2e-check' || 'full-e2e' }}
+          TESTS: ${{ inputs.tests }}
+          CHAIN: ${{ inputs.chain }}
+          CONTEXT: ${{ inputs.tests != '' && (inputs.chain != '' && 'e2e-focused' || 'e2e-check') || 'full-e2e' }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n $CHAIN ]] && [[ ! $CHAIN =~ ^[123]$ || -z $TESTS ]]; then
+            echo "::error::chain must be 1, 2 or 3, and only with tests"
+            exit 1
+          fi
+          description="running (attempt $ATTEMPT)"
+          [[ -z $CHAIN ]] || description="run $CHAIN of 3 running (attempt $ATTEMPT)"
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context="$CONTEXT" \
-            -f description="running (attempt $ATTEMPT)" -f target_url="$URL"
+            -f description="$description" -f target_url="$URL"
       - name: Plan the shards
         id: plan
         env:
@@ -509,7 +526,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Post the full-e2e (or e2e-check) status and wake the merge bot
+      - name: Post the full-e2e (or e2e-check, e2e-focused) status and wake the merge bot (or focused-e2e)
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}
@@ -517,7 +534,8 @@ jobs:
           ATTEMPT: ${{ inputs.attempt }}
           TESTS: ${{ inputs.tests }}
           SHARD_OFFSET: ${{ inputs.shard_offset }}
-          CONTEXT: ${{ inputs.tests != '' && 'e2e-check' || 'full-e2e' }}
+          CHAIN: ${{ inputs.chain }}
+          CONTEXT: ${{ inputs.tests != '' && (inputs.chain != '' && 'e2e-focused' || 'e2e-check') || 'full-e2e' }}
           INSTRUMENTATION: ${{ needs.instrumentation.result }}
           MERGE: ${{ needs.merge.result }}
           APK_SIZE: ${{ needs.apk-size.result }}
@@ -528,19 +546,40 @@ jobs:
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
           status() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context="$CONTEXT" -f description="${2:0:140}" -f target_url="$URL"; }
-          if [[ -n $TESTS && $INSTRUMENTATION == success ]]; then
+          # A focused chain run (CHAIN 1-3) words its status so focused-e2e.yml can read it (scripts/ci/focused.mjs).
+          wake_focused() {
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/focused-e2e.yml/dispatches" \
+              -f ref="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)" -f "inputs[pr]=$PR"
+          }
+          if [[ -n $CHAIN && $INSTRUMENTATION == success ]]; then
+            if [[ $CHAIN == 3 ]]; then
+              status success "3 of 3 passed (attempt $ATTEMPT)"
+            else
+              status pending "$CHAIN of 3 passed (attempt $ATTEMPT)"
+            fi
+          elif [[ -n $TESTS && $INSTRUMENTATION == success ]]; then
             status success "selected instrumentation tests passed (attempt $ATTEMPT)"
           elif [[ -z $TESTS && $INSTRUMENTATION == success && $MERGE == success && $APK_SIZE == success ]]; then
             status success "$SUMMARY and APK size passed (attempt $ATTEMPT)"
           elif [[ -n $INFRA && ${FAILED:-0} == 0 && $ATTEMPT == 1 && $APK_SIZE != failure ]]; then
             # One automatic retry of the whole run, never more: a leg's emulator failed and no case failed.
-            status pending "infrastructure failure ($INFRA): retrying, attempt 2"
+            if [[ -n $CHAIN ]]; then
+              status pending "run $CHAIN of 3 retrying after an infrastructure failure ($INFRA), attempt 2"
+            else
+              status pending "infrastructure failure ($INFRA): retrying, attempt 2"
+            fi
             gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/full-e2e.yml/dispatches" \
               -f ref="$GITHUB_REF_NAME" -f "inputs[pr]=$PR" -f "inputs[sha]=$SHA" -f "inputs[attempt]=2" -f "inputs[tests]=$TESTS" \
-              -f "inputs[shard_offset]=$SHARD_OFFSET"
+              -f "inputs[shard_offset]=$SHARD_OFFSET" -f "inputs[chain]=$CHAIN"
             exit 0
+          elif [[ -n $CHAIN ]]; then
+            status failure "run $CHAIN of 3 failed: instrumentation $INSTRUMENTATION${FAILED:+, $FAILED failed}${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
           else
             status failure "instrumentation $INSTRUMENTATION, shards $MERGE${FAILED:+, $FAILED failed}, APK size $APK_SIZE${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
+          fi
+          if [[ -n $CHAIN ]]; then
+            wake_focused
+            exit 0
           fi
           [[ -z $TESTS ]] || exit 0
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-merge.yml/dispatches" \
