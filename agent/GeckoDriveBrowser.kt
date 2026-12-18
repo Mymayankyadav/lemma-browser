@@ -459,6 +459,7 @@ class GeckoDriveBrowser(
     private var download: Download? = null
     private val downloadChecks = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var elementOperation: ElementOperation? = null
+    private val drivingDisplay = DrivingTargetDisplay()
     private var agentLoad: GeckoSession? = null
     private var opening: Opening? = null
     private var formCrop: FormCrop? = null
@@ -795,9 +796,8 @@ class GeckoDriveBrowser(
         val documentEpoch = tab.mapper.documentEpoch
         fun current() = isAvailable() && tabs[activeId] === tab && tab.navigation == navigation &&
             tab.mapper.documentEpoch == documentEpoch
-        if (!current()) return done(null)
-        return findTarget(tab, target.ref, describe = true).thenApply { data ->
-            data?.takeIf { current() && it.opt("snapshot") == target.ref.snapshotId &&
+        return drivingDisplay.locate(::current) { findTarget(tab, target.ref, describe = true) }.thenApply { data ->
+            data?.takeIf { it.opt("snapshot") == target.ref.snapshotId &&
                 it.opt("name") == target.name && it.opt("role") == target.role }?.let { toSurface(tab, it) }
         }
     }
@@ -1497,6 +1497,7 @@ class GeckoDriveBrowser(
             clearFence()
         }
         elementOperation = operation
+        drivingDisplay.reserve(operation, step, held = request != null)
         val validationStarted = SystemClock.uptimeMillis()
         fun current() = elementOperation === operation && before() && tab.mapper.documentEpoch == documentEpoch
         fun elapsed() = SystemClock.uptimeMillis() - validationStarted
@@ -2274,6 +2275,7 @@ class GeckoDriveBrowser(
     }
 
     private fun clearNativeInput() {
+        elementOperation?.let(drivingDisplay::release)
         elementOperation = null
         val gesture = touch
         touch = null

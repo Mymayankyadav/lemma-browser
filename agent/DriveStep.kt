@@ -148,6 +148,30 @@ data class StepTarget(
     val frameReceiver: FrameReceiver? = null,
 )
 
+/** UI thread. A held click needs the same page mapper as the periodic driving caption. */
+internal class DrivingTargetDisplay {
+    private var reservation: Any? = null
+    private var epoch = 0L
+
+    fun reserve(operation: Any, step: DriveStep, held: Boolean) {
+        if (!held || step !is DriveStep.Click) return
+        reservation = operation
+        // A pending caption can arrive even after the click finishes. Require a new lookup then.
+        epoch++
+    }
+
+    fun release(operation: Any) {
+        if (reservation === operation) reservation = null
+    }
+
+    fun <T> locate(current: () -> Boolean, lookup: () -> CompletableFuture<T?>): CompletableFuture<T?> {
+        val started = epoch
+        fun available() = reservation == null && started == epoch && current()
+        if (!available()) return CompletableFuture.completedFuture(null)
+        return lookup().thenApply { reply -> reply?.takeIf { available() } }
+    }
+}
+
 /** Gecko uses a 53-bit browsing context ID for a child. The top document has no FrameReceiver. */
 data class FrameReceiver(val id: Long, val document: String) {
     init { require(childId(id) != null) }
