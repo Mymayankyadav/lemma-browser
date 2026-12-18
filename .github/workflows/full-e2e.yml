@@ -429,6 +429,7 @@ jobs:
     outputs:
       infra: ${{ steps.check.outputs.infra }}
       failed: ${{ steps.check.outputs.failed }}
+      real_failed: ${{ steps.check.outputs.real_failed }}
       summary: ${{ steps.check.outputs.summary }}
     steps:
       - name: Download every shard's evidence
@@ -470,10 +471,34 @@ jobs:
           if missing:
               problems.append('no evidence from shard ' + ', '.join(map(str, missing)))
           summary = ''
+          # Parse the same evidence for focused and full runs. Previously only the
+          # full branch visited XML, so every focused failure was reported as zero.
+          cases_by_shard = {}
+          for i, d in sorted(dirs.items()):
+              cases_by_shard[i] = []
+              for path in d.rglob('TEST-*.xml'):
+                  core = 'browser-core' in path.parts
+                  try:
+                      cases = list(ElementTree.parse(path).iter('testcase'))
+                  except (ElementTree.ParseError, OSError) as error:
+                      problems.append(f'shard {i}: unreadable XML report {path.name}: {error}')
+                      continue
+                  for case in cases:
+                      bad = [k for k in ('failure', 'error', 'skipped') if case.find(k) is not None]
+                      cases_by_shard[i].append((case, core, bad))
+                      if bad:
+                          name = f"{case.get('classname')}#{case.get('name')}"
+                          failed.append(f'{name} ({bad[0]}, shard {i})')
+                          real_failures += i not in infra_shards
+                          sample_failures += not core
           if os.environ['TESTS']:
               # Early check: one leg, no shard arguments; the leg itself checked that the requested tests ran.
               if os.environ['INSTRUMENTATION'] != 'success':
                   problems.append('selected instrumentation tests did not pass')
+              total = sum(len(cases) for cases in cases_by_shard.values())
+              if total == 0:
+                  problems.append('selected instrumentation XML results are missing')
+              summary = f'{max(total - len(failed), 0)}/{total} selected device tests'
           else:
               seen, lines = {}, {}
               key_passed = False
@@ -487,23 +512,16 @@ jobs:
                   else:
                       lines[i] = fields
                   ran, seconds = 0, 0.0
-                  for path in d.rglob('TEST-*.xml'):
-                      core = 'browser-core' in path.parts
-                      for case in ElementTree.parse(path).iter('testcase'):
-                          name = f"{case.get('classname')}#{case.get('name')}"
-                          bad = [k for k in ('failure', 'error', 'skipped') if case.find(k) is not None]
-                          if bad:
-                              failed.append(f'{name} ({bad[0]}, shard {i})')
-                              real_failures += i not in infra_shards
-                              sample_failures += not core
-                          if core:
-                              core_shards.add(i)
-                              continue
-                          ran += 1
-                          seconds += float(case.get('time') or 0)
-                          seen.setdefault(name, []).append(i)
-                          if case.get('name') == 'testGuestReachesReadyFixtureAndGeckoLoadsTitle' and not bad:
-                              key_passed = True
+                  for case, core, bad in cases_by_shard.get(i, []):
+                      name = f"{case.get('classname')}#{case.get('name')}"
+                      if core:
+                          core_shards.add(i)
+                          continue
+                      ran += 1
+                      seconds += float(case.get('time') or 0)
+                      seen.setdefault(name, []).append(i)
+                      if case.get('name') == 'testGuestReachesReadyFixtureAndGeckoLoadsTitle' and not bad:
+                          key_passed = True
                   chosen = lines.get(i, {}).get('selected', '?')
                   rows.append(f'| {i} | {chosen} | {ran} | {seconds / 60:.1f} |')
                   if i in lines and str(ran) != chosen:
@@ -529,7 +547,8 @@ jobs:
                   out.write('\n'.join(rows) + '\n\n' + summary + '\n')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write('infra=' + '; '.join(infra)[:300] + '\n')
-              out.write(f'failed={real_failures}\n')
+              out.write(f'failed={len(failed)}\n')
+              out.write(f'real_failed={real_failures}\n')
               out.write('summary=' + summary + '\n')
           for f in failed[:50]:
               print(f'::error::failed: {f}')
@@ -566,6 +585,7 @@ jobs:
           APK_SIZE: ${{ needs.apk-size.result }}
           INFRA: ${{ needs.merge.outputs.infra }}
           FAILED: ${{ needs.merge.outputs.failed }}
+          REAL_FAILED: ${{ needs.merge.outputs.real_failed }}
           SUMMARY: ${{ needs.merge.outputs.summary }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -576,17 +596,17 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/focused-e2e.yml/dispatches" \
               -f ref="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)" -f "inputs[pr]=$PR"
           }
-          if [[ -n $CHAIN && $INSTRUMENTATION == success ]]; then
+          if [[ -n $CHAIN && $INSTRUMENTATION == success && $MERGE == success ]]; then
             if [[ $CHAIN == 3 ]]; then
               status success "3 of 3 passed (attempt $ATTEMPT)"
             else
               status pending "$CHAIN of 3 passed (attempt $ATTEMPT)"
             fi
-          elif [[ -n $TESTS && $INSTRUMENTATION == success ]]; then
+          elif [[ -n $TESTS && $INSTRUMENTATION == success && $MERGE == success ]]; then
             status success "selected instrumentation tests passed (attempt $ATTEMPT)"
           elif [[ -z $TESTS && $INSTRUMENTATION == success && $MERGE == success && $APK_SIZE == success ]]; then
             status success "$SUMMARY and APK size passed (attempt $ATTEMPT)"
-          elif [[ -n $INFRA && ${FAILED:-0} == 0 && $ATTEMPT == 1 && $APK_SIZE != failure ]]; then
+          elif [[ -n $INFRA && ${REAL_FAILED:-1} == 0 && $ATTEMPT == 1 && $APK_SIZE != failure ]]; then
             # One automatic retry of the whole run, never more: a leg's emulator failed and no case failed.
             if [[ -n $CHAIN ]]; then
               status pending "run $CHAIN of 3 retrying after an infrastructure failure ($INFRA), attempt 2"
