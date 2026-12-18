@@ -92,11 +92,15 @@ internal object B48WaitBarFixture {
         val extension = installed.get(90, TimeUnit.SECONDS)
         val html = """
             <!doctype html><title>Bar fixture</title>
-            <button type="button" id="first">First</button><button type="button">Second</button>
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <style>body { padding: 24px } button { font: 18px system-ui; padding: 12px; margin: 8px }</style>
+            <button type="button" id="first" aria-label="First">First</button>
+            <button type="button" aria-label="Second">Second</button>
             <script>
               const first = document.getElementById('first');
-              if (document.hasFocus()) first.focus();
-              else window.addEventListener('focus', () => first.focus(), { once: true });
+              // Android's setup sheet may own window focus while this document loads.
+              // Establish the DOM recipient now, without waiting for a window focus event.
+              first.focus();
             </script>
         """.trimIndent()
         B48HardSitesFixture.FramePage(8766, html).use {
@@ -125,14 +129,21 @@ internal object B48WaitBarFixture {
                 check(it.requestFocus()) { "Mounted GeckoView refused focus" }
             }
         }
-        await("loaded fixture with First focused") {
-            val page = runCatching { test.onUi { read() }.get(4, TimeUnit.SECONDS).data }.getOrNull()
+        var readiness = ""
+        await("loaded fixture with First focused", { readiness }) {
+            val result = runCatching { test.onUi { read() }.get(4, TimeUnit.SECONDS).data }
+            val page = result.getOrNull()
             val elements = page?.optJSONArray("elements")
-            page?.optString("title") == "Bar fixture" && elements != null &&
-                (0 until elements.length()).any { index ->
-                    val entry = elements.getJSONObject(index)
-                    entry.optString("name") == "First" && entry.optJSONObject("states")?.optBoolean("focused") == true
-                } && test.onUi { gecko.isFocused }
+            val loaded = page?.optString("title") == "Bar fixture"
+            val first = elements != null && (0 until elements.length()).any { index ->
+                val entry = elements.getJSONObject(index)
+                entry.optString("name") == "First" && entry.optJSONObject("states")?.optBoolean("focused") == true
+            }
+            val native = test.onUi { gecko.isFocused }
+            // Report only the failing condition, never page text or an exception message.
+            val error = result.exceptionOrNull()?.let { (it.cause ?: it).javaClass.simpleName }
+            readiness = "read=${error ?: "ok"} title=$loaded elements=${elements?.length()} first=$first native=$native"
+            loaded && first && native
         }
         fun bandStartsWith(prefix: String) = test.onUi {
             view.visibleViews().filterIsInstance<TextView>().any {
@@ -168,10 +179,12 @@ internal object B48WaitBarFixture {
         }
     }
 
-    private fun await(description: String, ready: () -> Boolean) {
+    private fun await(description: String, details: () -> String = { "" }, ready: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 30_000
         while (!ready()) {
-            check(SystemClock.elapsedRealtime() < deadline) { "Timed out waiting for $description" }
+            check(SystemClock.elapsedRealtime() < deadline) {
+                "Timed out waiting for $description" + details().let { if (it.isEmpty()) "" else " ($it)" }
+            }
             SystemClock.sleep(20)
         }
     }
