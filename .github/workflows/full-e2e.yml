@@ -189,18 +189,13 @@ jobs:
         timeout-minutes: 45
         env:
           TESTS: ${{ inputs.tests }}
-          PR: ${{ inputs.pr }}
           CHAIN: ${{ inputs.chain }}
           SHARD: ${{ matrix.shard }}
           SHARD_OFFSET: ${{ inputs.shard_offset }}
         run: |
-          # Only the complete, ordered browser integration list may exceed the usual limit.
-          if [[ $PR == 120 && $CHAIN =~ ^[123]$ && $TESTS =~ ^[A-Za-z0-9_.#,]{544}$ ]]; then
-            required=(FixtureTest B48PointSurfaceScreenshotTest B49SwitchFixture B49LinkFixture
-                      B50SetupFixture B50GroupFixture B50PeopleFixture B51PrivateCleanupFixture
-                      B52PersonalDriveFixture B50SecurityFixture B50SwitchDuringActionFixture B40SurfaceScreenshotTest)
-            qualified=("${required[@]/#/org.lemma.browser.sample.}")
-            [[ $TESTS == "$(IFS=,; echo "${qualified[*]}")" ]]
+          # Automatic focused runs expand bare class names with a package prefix.
+          if [[ $CHAIN =~ ^[123]$ ]]; then
+            [[ $TESTS =~ ^[A-Za-z0-9_.#,]{1,1000}$ ]]
           else
             [[ -z $TESTS || $TESTS =~ ^[A-Za-z0-9_.#,]{1,500}$ ]]
           fi
