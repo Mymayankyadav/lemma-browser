@@ -43,9 +43,13 @@ class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
                 check(denied.code == reason && denied.outcome == StepOutcome.BLOCKED && denied.page == selected.binding)
                 check(test.onUi { seat.browser.tabs() == initial })
             }
-            check(run(link).outcome == StepOutcome.APPLIED)
+            val opened = run(link)
+            check(opened.outcome == StepOutcome.APPLIED) {
+                "Bound open returned ${opened.outcome}, code=${opened.code}, mode=${test.onUi { seat.runner.state.mode }}"
+            }
             seat.awaitText("Count 0")
             val child = test.onUi { checkNotNull(seat.browser.tabs().single { it.selected }.identity) }
+            check(opened.page == child.binding)
             check(child.binding.tabRef == "t3" && child.openerRef == first.tabRef && child.contextId == parent.contextId)
             // The command tab stays current while its nonselected opener disappears.
             test.onUi { seat.runner.pause(PauseReason.TAKE_OVER) }
