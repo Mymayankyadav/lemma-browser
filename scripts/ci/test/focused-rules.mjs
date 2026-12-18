@@ -2,6 +2,8 @@
 // Run: node --test scripts/ci/test/focused-rules.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { parseFocused, parseChain, evaluateFocused } from '../focused.mjs';
 
 const H = 'f'.repeat(40);
@@ -107,4 +109,71 @@ test('integration/* PRs get the three focused runs but never the full run (rules
 });
 test('main still starts the full run after three passes', () => {
   assert.equal(evaluateFocused(ctx({ focused: st('success', '3 of 3 passed (attempt 1)') })).action, 'full');
+});
+
+// Exercise the workflow's actual Bash guard, without an emulator or a CI dispatch.
+const integrationClasses = [
+  'FixtureTest', 'B48PointSurfaceScreenshotTest', 'B49SwitchFixture', 'B49LinkFixture',
+  'B50SetupFixture', 'B50GroupFixture', 'B50PeopleFixture', 'B51PrivateCleanupFixture',
+  'B52PersonalDriveFixture', 'B50SecurityFixture', 'B50SwitchDuringActionFixture', 'B40SurfaceScreenshotTest',
+];
+const workflow = readFileSync(new URL('../../../.github/workflows/full-e2e.yml', import.meta.url), 'utf8');
+const instrumentation = workflow.split('      - name: Run fixture instrumentation on API 35\n')[1]
+  ?.split('      - name: Classify a failure\n')[0];
+assert.ok(instrumentation, 'the fixture instrumentation step must exist');
+const guard = instrumentation.match(/        run: \|\n([\s\S]+?)          \[\[ \$SHARD =~/)?.[1];
+assert.ok(guard?.includes('$TESTS'), 'exercise the actual selector guard before any device setup');
+const acceptsSelector = (tests, chain) => {
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', guard], {
+    env: { PATH: process.env.PATH, TESTS: tests, CHAIN: chain }, encoding: 'utf8', timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.ok(result.status === 0 || result.status === 1, result.stderr);
+  return result.status === 0;
+};
+
+test('all three automatic runs accept expanded selections on integration and task PRs', () => {
+  assert.match(instrumentation, /CHAIN: \$\{\{ inputs\.chain \}\}/);
+  const taskClasses = Array.from({ length: 15 }, (_, i) => `ExampleFixture#case_${i}`);
+  for (const [number, baseRef, classes, length] of [
+    [120, 'main', integrationClasses, 544],
+    [120, 'main', [...integrationClasses, 'B52SwitchFixture'], 586],
+    [123, 'integration/lemma-browser', taskClasses, 709],
+  ]) {
+    const pr = { ...ctx().pr, number, baseRef, body: `Focused tests: ${classes.join(',')}` };
+    for (const run of [1, 2, 3]) {
+      const focused = run === 1 ? null : st('pending', `${run - 1} of 3 passed (attempt 1)`);
+      const next = evaluateFocused(ctx({ pr, focused }));
+      assert.deepEqual([next.action, next.run, next.tests.length], ['focused', run, length]);
+      assert.ok(acceptsSelector(next.tests, String(next.run)), `PR ${number}, run ${run}`);
+    }
+  }
+});
+
+test('only automatic runs get up to 1000 expanded characters', () => {
+  for (const chain of ['1', '2', '3']) {
+    for (const length of [501, 1000]) assert.ok(acceptsSelector('A'.repeat(length), chain));
+    assert.equal(acceptsSelector('A'.repeat(1001), chain), false);
+  }
+  for (const chain of ['', '0', '4', '11', '1 ', '01']) {
+    assert.equal(acceptsSelector('A'.repeat(501), chain), false, `chain ${chain}`);
+  }
+});
+
+test('both routes keep the same character set and accept short selectors', () => {
+  assert.ok(acceptsSelector('', ''));
+  for (const chain of ['', '1', '2', '3']) {
+    for (const tests of ['A', 'A'.repeat(500), 'org.lemma.browser.sample.FixtureTest#test_X,Test2']) {
+      assert.ok(acceptsSelector(tests, chain));
+    }
+    for (const invalid of [';', ' ', '\n', '$', '-', '/']) {
+      assert.equal(acceptsSelector(`A${invalid}B`, chain), false);
+      assert.equal(acceptsSelector('A'.repeat(500) + invalid, chain), false);
+    }
+  }
+});
+
+test('the parser still limits raw selectors to 500 characters', () => {
+  assert.equal(parseFocused(`Focused tests: ${'A'.repeat(500)}`).tests.length, 525);
+  assert.ok(parseFocused(`Focused tests: ${'A'.repeat(501)}`).problem);
 });

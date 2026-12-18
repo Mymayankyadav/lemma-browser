@@ -189,10 +189,16 @@ jobs:
         timeout-minutes: 45
         env:
           TESTS: ${{ inputs.tests }}
+          CHAIN: ${{ inputs.chain }}
           SHARD: ${{ matrix.shard }}
           SHARD_OFFSET: ${{ inputs.shard_offset }}
         run: |
-          [[ -z $TESTS || $TESTS =~ ^[A-Za-z0-9_.#,]{1,500}$ ]]
+          # Automatic focused runs expand bare class names with a package prefix.
+          if [[ $CHAIN =~ ^[123]$ ]]; then
+            [[ $TESTS =~ ^[A-Za-z0-9_.#,]{1,1000}$ ]]
+          else
+            [[ -z $TESTS || $TESTS =~ ^[A-Za-z0-9_.#,]{1,500}$ ]]
+          fi
           [[ $SHARD =~ ^[0-9]$ && $SHARD_OFFSET =~ ^[0-9]{1,2}$ ]]
           mkdir -p evidence
           java -cp testing/build/libs/testing.jar org.lemma.browser.testing.FixtureServer >evidence/fixture.log 2>&1 &
