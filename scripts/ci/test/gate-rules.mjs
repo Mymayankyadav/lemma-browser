@@ -111,7 +111,7 @@ test('the board is read from lemma-control, with CI_BOT_TOKEN as the fallback', 
   await assert.rejects(loadBoard(async () => ({ ok: false, status: 404 }), ''), /HTTP 404/);
 });
 
-const integration = { number: 120, commits: 1, base: { ref: 'main', repo: { id: 1 } },
+const integration = { number: 121, commits: 1, base: { ref: 'main', repo: { id: 1 } },
   head: { ref: 'integration/' + CONFIG.repo, repo: { id: 1 }, sha: 'a'.repeat(40) } };
 
 test('integration requires exact branch, same repository and main', () => {
@@ -253,7 +253,7 @@ test('the exception rejects changed identity, history, task provenance, commit, 
     const x = browserRepair();
     change(x);
     const result = await x.run();
-    assert.ok(result.failures.some(f => f.rule === 'INTEGRATION-REPAIR'), String(change));
+    assert.ok(result.failures.some(f => ['INTEGRATION-REPAIR', 'INTEGRATION-HISTORY'].includes(f.rule)), String(change));
     assert.ok(!result.repair);
   }
 });
@@ -262,6 +262,6 @@ test('a different direct commit cannot opt in by copying the trailer or title', 
   const x = browserRepair();
   x.pr.head.sha = x.commits.at(-1).sha = 'f'.repeat(40);
   x.commits.at(-1).commit = x.detail.commit;
-  assert.deepEqual((await x.run()).failures.map(f => f.rule), ['INTEGRATION-PR']);
+  assert.deepEqual((await x.run()).failures.map(f => f.rule), ['INTEGRATION-REPAIR', 'INTEGRATION-PR']);
   assert.equal(x.reads.length, 0);
 });
