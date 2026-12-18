@@ -121,3 +121,10 @@ fun driveTaskHeader(context: Context, name: String, state: DriveTaskHeaderState,
         })
     }
 }
+
+/** B51 disclosure is deliberately separate from the saved Personal Companion header. */
+internal object PrivateCompanionHeader {
+    const val TITLE = "Private · Not saved in Lemma"
+    const val DISCLOSURE = "Like any external chat, Claude may retain information it processes under its own settings."
+    fun tabLine(number: Int) = "Private tab $number · Live chat only"
+}
