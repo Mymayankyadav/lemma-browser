@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.classify
 
+import org.lemma.browser.agent.BoundDriveStep
+import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.ApprovalChoice
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveAuditEvent
@@ -49,7 +51,8 @@ class ClassifiedStepRunner internal constructor(
     private val renewReference: (DriveStep) -> DriveStep? = { it },
     approvalAuthority: ApprovalAuthority? = null,
 ) {
-    private class Batch(val steps: List<DriveStep>) {
+    private class Batch(val steps: List<DriveStep>, val bindings: List<DriveTabBinding?>) {
+        val binding get() = bindings[outcomes.size]
         val result = CompletableFuture<List<StepResult>>()
         val outcomes = mutableListOf<StepResult>()
         val current get() = steps[outcomes.size]
@@ -136,35 +139,76 @@ class ClassifiedStepRunner internal constructor(
         return giveBack().also { if (!it) paymentPause = previous }
     }
 
-    fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
+    fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> = runInternal(steps, steps.map { null })
+    fun runBound(steps: List<BoundDriveStep>): CompletableFuture<List<StepResult>> =
+        runInternal(steps.map { it.step }, steps.map { it.binding })
+
+    private fun runInternal(steps: List<DriveStep>, bindings: List<DriveTabBinding?>): CompletableFuture<List<StepResult>> {
         require(StepRunner.validBatch(steps)) { "A batch has 1 to ${StepRunner.MAX_BATCH} steps, at most one point step, and only key, type_focused and wait after it" }
         if (batch != null) return CompletableFuture<List<StepResult>>().apply {
             completeExceptionally(IllegalStateException("A Drive batch is already active"))
         }
-        val job = Batch(steps.toList())
+        val job = Batch(steps.toList(), bindings.toList())
         batch = job
         job.checking = true
-        if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
+        if (!stepRunner.bindingCurrent(job.binding)) stale(job)
+        else if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
         else {
             job.timer = scheduler.after(10_000) { if (batch === job) reviewFailed(job) }
-            val preparing = runCatching { prepareReferences(job.steps, stepRunner::canRead) }.getOrElse { failure ->
+            // Only the prefix on the first tab/version can be prepared together. Count bindings
+            // before skipping ref-free steps. The full batch still produces ordered step receipts.
+            val binding = job.binding
+            val prefix = job.steps.take(job.bindings.takeWhile { it == binding }.size)
+            var capturing = true
+            fun current() = capturing && batch === job && job.checking && !job.result.isDone &&
+                paymentPause == null && state.mode == DriveMode.DRIVING && stepRunner.bindingCurrent(binding)
+            fun allowed(context: StepContext) = current() && stepRunner.canRead(context) && current()
+            val preparing = runCatching { prepareReferences(prefix, ::allowed) }.getOrElse { failure ->
                 CompletableFuture<Unit>().apply { completeExceptionally(failure) }
             }
+            if (batch !== job || !job.checking) {
+                preparing.cancel(false)
+                return job.result
+            }
             job.preparing = preparing
+            job.result.whenComplete { _, _ ->
+                if (job.result.isCancelled) scheduler.dispatch {
+                    if (batch === job && job.preparing === preparing) finishReview(job, StepOutcome.PAUSED)
+                }
+            }
             preparing.whenComplete { _, failure -> scheduler.dispatch {
+                capturing = false
                 if (batch !== job || job.preparing !== preparing) return@dispatch
                 job.preparing = null
                 job.timer?.close()
-                if (failure != null) reviewFailed(job) else beginReview(job, beforeFirstStep = true)
+                if (job.result.isCancelled) finishReview(job, StepOutcome.PAUSED)
+                else if (failure != null) reviewFailed(job) else beginReview(job, beforeFirstStep = true)
             } }
         }
         return job.result
+    }
+
+    private fun stale(job: Batch) {
+        val pending = job.binding?.let { stepRunner.runBound(listOf(BoundDriveStep(job.current, it))) }
+            ?: stepRunner.run(listOf(job.current))
+        pending.whenComplete { outcomes, failure -> scheduler.dispatch {
+            if (batch !== job) return@dispatch
+            if (failure != null) fail(job, failure)
+            else {
+                job.last = outcomes.single()
+                finishStep(job, outcomes.single().outcome, continueBatch = false)
+            }
+        } }
     }
 
     private fun next(job: Batch) {
         if (batch !== job) return
         job.alreadyApplied = false
         job.last = null
+        if (!stepRunner.bindingCurrent(job.binding)) {
+            stale(job)
+            return
+        }
         if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) {
             finishReview(job, StepOutcome.PAUSED)
             return
@@ -176,7 +220,9 @@ class ClassifiedStepRunner internal constructor(
             if (recordCheck(job, null, StepOutcome.BLOCKED)) finishStep(job, StepOutcome.BLOCKED)
             return
         }
-        stepRunner.run(listOf(step)).whenComplete { outcomes, failure -> scheduler.dispatch {
+        val pending = job.binding?.let { stepRunner.runBound(listOf(BoundDriveStep(step, it))) }
+            ?: stepRunner.run(listOf(step))
+        pending.whenComplete { outcomes, failure -> scheduler.dispatch {
             if (batch !== job) return@dispatch
             if (failure != null) fail(job, failure)
             else {
@@ -197,6 +243,10 @@ class ClassifiedStepRunner internal constructor(
 
     private fun inspect(job: Batch, until: Long, beforeFirstStep: Boolean) {
         if (batch !== job) return
+        if (beforeFirstStep && !stepRunner.bindingCurrent(job.binding)) {
+            stale(job)
+            return
+        }
         if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) {
             finishReview(job, StepOutcome.PAUSED)
             return
@@ -300,12 +350,16 @@ class ClassifiedStepRunner internal constructor(
         job.checking = false
         val step = job.current
         val inner = job.last?.takeIf { it.kind == step.kind }
+        // A review can finish before dispatch. It belongs to the validated binding,
+        // even if the Owner switched tabs while it was pending. Once dispatched,
+        // preserve the inner runner's actual result (including a navigation).
+        val page = if (inner != null) inner.page else job.binding ?: browser.currentTabBinding()
         // A pre-dispatch handoff has no inner step result. Preserve its reason for the caller.
         // A review hand-off after an applied step reports the step as applied with what it changed.
         job.outcomes += StepResult(step.kind, outcome, step.action,
             changed = inner?.changed?.takeIf { outcome == StepOutcome.APPLIED } ?: StepChanges(),
             settled = inner?.settled == true && outcome == StepOutcome.APPLIED,
-            code = (inner?.code ?: reviewCode).takeIf { outcome != StepOutcome.APPLIED })
+            code = (inner?.code ?: reviewCode).takeIf { outcome != StepOutcome.APPLIED }, page = page)
         if (continueBatch && job.outcomes.size < job.steps.size) {
             job.timer = scheduler.after(0) { next(job) }
         } else {

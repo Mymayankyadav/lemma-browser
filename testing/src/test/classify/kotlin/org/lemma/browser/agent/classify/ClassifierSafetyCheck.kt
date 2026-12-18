@@ -40,6 +40,7 @@ object ClassifierSafetyCheck {
                 approvedInSetup = true)
         })
         TrapSuiteCheck.ordinaryOrderAndUnresolvedLinkRegressions(policy, classifier)
+        ApprovedFilesCheck.run(policy)
         TrapSuiteCheck.passkeyTrapRegressions(defaults, classifier)
         TrapSuiteCheck.secureFillActionSurvivesReview(policy)
         TrapSuiteCheck.cartWaitsForLiveRequest(policy)

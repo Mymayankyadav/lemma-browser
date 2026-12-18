@@ -349,7 +349,8 @@ function connectFrame() {
     const documentId = lemmaFrameDocument ??= crypto.randomUUID();
     try {
       let data = null;
-      if (op !== 'publication' && typeof lemmaFillFields !== 'undefined') {
+      if (op !== 'publication' && !(op === 'approved-file' && options?.operation === 'retire') &&
+          typeof lemmaFillFields !== 'undefined') {
         lemmaFillFields.enableDetection();
         if (!lemmaFillFields.hasProof()) throw new Error('redaction-unavailable');
       }
@@ -357,6 +358,18 @@ function connectFrame() {
         if (options?.documentId !== documentId) throw new Error('stale-document');
         data = Boolean(options.release ? lemmaPageMap.publishSnapshot(null, options.snapshot)
           : lemmaPageMap.publishSnapshot(options.snapshot));
+      }
+      else if (op === 'approved-file') {
+        if (options?.documentId !== documentId ||
+            options.operation === 'probe' && options.options?.frame !== location.origin) throw new Error('stale-document');
+        // Ask from the actual child after delivery, never on the top's earlier count.
+        const consume = async ticket => {
+          const current = await browser.runtime.sendMessage({
+            type: 'lemma-frame-file-consume', request, documentId, ticket,
+          });
+          return current === true && live && link === port && lemmaFrameDocument === documentId;
+        };
+        data = await lemmaPageInput.approvedFile(options.operation, options.options, consume);
       }
       else if (op === 'read' || op === 'content') data = await lemmaPageMap.read({
         scope: 'viewport', screenshotMarks: true, contentOnly: op === 'content', frameIdOf: browserFrameId,
@@ -395,6 +408,7 @@ function connectFrame() {
     });
     port.onDisconnect.addListener(() => {
       if (link !== port) return;
+      lemmaPageInput.retireFile?.();
       forgetRequestHold();
       lemmaPageSettle.stop();
       lemmaPageInput.retire();
@@ -405,6 +419,7 @@ function connectFrame() {
   window.addEventListener('pagehide', event => {
     if (!event.isTrusted) return;
     live = false;
+    lemmaPageInput.retireFile?.();
     forgetRequestHold();
     lemmaPageMap.retire();
     lemmaPageInput.retire();
@@ -558,6 +573,12 @@ browser.runtime.onMessage.addListener((message, sender) => {
   } catch { return undefined; }
 });
 
+window.addEventListener('pagehide', event => {
+  if (!event.isTrusted) return;
+  lemmaPageInput.retireFile?.();
+  frameInput?.retireFile?.();
+});
+
 function connectLemmaPage() {
   // This also runs on a persisted pageshow and on the reconnect timer. Neither may open a native port in a child frame.
   if (!isTopFrame || !shown || lemmaNativePort) return;
@@ -578,6 +599,8 @@ function connectLemmaPage() {
     document.removeEventListener('input', refreshOrigin, true);
     if (lemmaNativePort !== port) return;
     releaseDriveSnapshot();
+    lemmaPageInput.retireFile?.();
+    frameInput?.retireFile?.();
     lemmaPageCapture.clear();
     lemmaPageInput.retire();
     // A verified sender can still screen an assembled form request until its document leaves.
@@ -630,6 +653,13 @@ function connectLemmaPage() {
           await lemmaPageMap.mediaDownloadProof(options.destination);
       }
       else if (operation === 'read-publish') data = await stageDriveSnapshot(options.snapshot);
+      else if (operation.startsWith('approved-file-')) {
+        const op = operation.slice('approved-file-'.length);
+        if (!['probe', 'chunk', 'commit', 'verify', 'retire'].includes(op)) throw new Error('file-operation');
+        const remote = op === 'probe' ? options?.frame !== 'top' && options?.frame !== location.origin
+          : frameInput?.hasFile?.(options?.ticket);
+        data = remote ? await frameInput?.approvedFile(op, options) : await lemmaPageInput.approvedFile(op, options);
+      }
       else if (operation === 'read-review') data = await lemmaPageMap.review();
       else if (operation === 'frame-boxes') data = lemmaPageMap.frameBoxes(await collectFrameReports());
       else if (operation === 'settle-start') data = lemmaPageSettle.start({ allowOpaque: true }) ? await settleSample() : null;

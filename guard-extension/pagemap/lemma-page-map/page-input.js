@@ -1383,6 +1383,247 @@ const lemmaPageInput = (() => {
     }
     return null;
   }
+  // This separate operation is invoked only by the authenticated Owner-device channel. File controls
+  // stay sensitive in every generic page read and input path.
+  const fileAnchors = new WeakMap();
+  // A witness does not keep the page's File alive. Native forgets its random ticket when the binding ends.
+  const assignedFiles = new WeakMap();
+  let transfer = null;
+
+  function retireFile(ticket = transfer?.ticket) {
+    if (!transfer || transfer.ticket !== ticket) return;
+    clearTimeout(transfer.timer);
+    transfer.bytes?.fill(0);
+    transfer = null;
+  }
+
+  function acceptsFile(node, options) {
+    const rules = node.accept.toLowerCase().split(',').map(rule => rule.trim()).filter(Boolean);
+    const type = options.mimeType;
+    if (rules.length && !rules.some(rule => rule.startsWith('.') ? options.name.toLowerCase().endsWith(rule) :
+      rule === type || rule.endsWith('/*') && rule.slice(0, -1) === type.split('/')[0] + '/')) return false;
+    for (const key of ['data-max-size', 'data-max-bytes', 'max']) {
+      const cap = node.getAttribute(key);
+      if (cap !== null && (!/^\d+$/.test(cap) || Number(cap) < options.size)) return false;
+    }
+    return true;
+  }
+
+  // Recount in the live document too. A duplicate inserted since the guarded map, including a
+  // hidden field, makes the approved name ambiguous even though it has no mapped reference.
+  function uniqueFileField(expected, field) {
+    let found = false, remaining = 20_000;
+    const doc = pagePrivacy.ownerDocument(expected);
+    const roots = [doc];
+    while (roots.length) {
+      const tree = doc.createTreeWalker(roots.pop(), NodeFilter.SHOW_ELEMENT);
+      for (let node = tree.nextNode(); node; node = tree.nextNode()) {
+        if (--remaining < 0) return false;
+        if (node.localName === 'input') {
+          if (node.type === 'file' && (node.name || node.id) === field) {
+            if (found || node !== expected) return false;
+            found = true;
+          }
+        } else {
+          const shadow = pagePrivacy.shadowTree(node);
+          if (shadow) roots.push(shadow);
+        }
+      }
+    }
+    return found;
+  }
+
+  // The hub authenticates the port. In the same turn as the setter, also
+  // require the live frame tree to contain just this child at the named origin.
+  // This includes a new empty or hidden sibling that has not connected yet.
+  function soleFileWindow(expected, origin) {
+    const windows = [window.top];
+    let found = false;
+    for (const parent of windows) {
+      if (parent.length > 16 - (windows.length - 1)) return false;
+      for (let i = 0; i < parent.length; i++) {
+        const child = parent[i];
+        windows.push(child);
+        try {
+          if (child.location.origin !== origin) continue;
+        } catch {
+          // Other origins are opaque. The extension checks their browser-reported origins.
+          if (child === expected) return false;
+          continue;
+        }
+        if (found || child !== expected) return false;
+        found = true;
+      }
+    }
+    return found;
+  }
+
+  function fileEmbedding(item, plan) {
+    const child = item.frames.at(-1);
+    const doc = pagePrivacy.ownerDocument(item.node);
+    if (plan.frame === 'top') return window === window.top && !child ? { id: 0 } : null;
+    if (doc.location.protocol !== 'https:' || doc.location.origin !== plan.frame ||
+        !soleFileWindow(doc.defaultView, plan.frame)) return null;
+    if (window !== window.top) return !child ? { id: 0 } : null;
+    if (!child || child.contentDocument !== doc || plan.origin !== plan.frame) return null;
+    let id;
+    try { id = browser.runtime.getFrameId(child); } catch { return null; }
+    return Number.isSafeInteger(id) && id > 0 ? { id, child } : null;
+  }
+
+  async function localFileRoute(route, plan) {
+    try {
+      return await browser.runtime.sendMessage({ type: 'lemma-frame-file-local',
+        frameId: route.id, origin: plan.frame }) === true;
+    } catch { return false; }
+  }
+
+  function inspectFile(options, snapshot, verifying = false) {
+    if (document.visibilityState !== 'visible' || Date.now() >= options.expires ||
+        location.protocol !== 'https:' || location.origin !== (options.frame === 'top' ? options.origin : options.frame)) return null;
+    const localChild = window === window.top && options.frame !== 'top';
+    const targets = map.fileTargets(snapshot)?.local.filter(({ item }) =>
+      Boolean(item.frames.length) === localChild && (item.node.name || item.node.id) === options.field);
+    if (targets?.length !== 1) return null;
+    const { item, ref } = targets[0];
+    const { node } = item;
+    const route = fileEmbedding(item, options);
+    if (!route || !verifying && !options.refs.includes(ref) || node.type !== 'file' || !uniqueFileField(node, options.field) ||
+        node.matches(':disabled,[aria-disabled="true"],[readonly],[webkitdirectory]') ||
+        !verifying && node.files?.length !== 0 || !acceptsFile(node, options)) return null;
+    const view = map.viewport();
+    const rect = map.viewportRect(node, item.frames, view);
+    if (!rect || !validHit(item, rect, view) || pagePrivacy.masksText(getComputedStyle(node))) return null;
+    const secrets = map.redactionSecrets();
+    const labels = ['id', 'name', 'aria-label', 'placeholder', 'title'].map(key => node.getAttribute(key) ?? '');
+    for (const label of [...(node.labels ?? []), ...pagePrivacy.referencedLabels(node)]) labels.push(label.textContent);
+    if (!secrets || labels.some(text => pagePrivacy.credentialLabel(text) || pagePrivacy.containsCredential(text, secrets)) ||
+        pagePrivacy.declaredAutocomplete(node).some(value => value !== 'on' && value !== 'off') ||
+        Array.from(formControls(node)).some(field => field.type !== 'file' && pagePrivacy.sensitive(field))) return null;
+    const form = node.form;
+    const details = form && pagePrivacy.formDetails(form);
+    const action = details && pagePrivacy.safeUrl(details.action, node.baseURI, secrets);
+    if (form && (!action || !action.startsWith('https://') ||
+        new URL(details.action, node.baseURI).origin !== new URL(action).origin)) return null;
+    // Keep the complete action (including its query) inside the isolated world, never in evidence.
+    const proof = JSON.stringify([location.href, pagePrivacy.ownerDocument(node).location.href, route.id,
+      labels, details, node.accept, node.multiple, node.getAttribute('form')]);
+    let anchor = fileAnchors.get(node);
+    if (!anchor || anchor.form !== form || anchor.proof !== proof) {
+      anchor = { form, proof, key: crypto.randomUUID() };
+      fileAnchors.set(node, anchor);
+    }
+    return { ref, node, action, anchor, rect, route, frames: item.frames };
+  }
+
+  function fileStatus({ node, frames }) {
+    const secrets = map.redactionSecrets();
+    if (!secrets) return null;
+    const labels = (node.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+    for (const id of labels) {
+      const status = pagePrivacy.ownerDocument(node).getElementById(id);
+      if (!status?.matches('[role="status"],[aria-live="polite"],[aria-live="assertive"]') ||
+          map.hiddenAncestry(status) || !map.viewportRect(status, frames, map.viewport())) continue;
+      const text = status.innerText?.trim();
+      if (text && text.length <= 160 && pagePrivacy.clean(text, secrets, 160) === text) return text;
+    }
+    return null;
+  }
+
+  async function approvedFile(operation, options, consume) {
+    const ticket = options?.ticket;
+    if (!EDITOR_NONCE.test(ticket)) return null;
+    if (operation === 'retire') { retireFile(ticket); return { ticket }; }
+    if (operation === 'probe') {
+      if (transfer || !Number.isSafeInteger(options.expires) || !Number.isSafeInteger(options.size) ||
+          options.size < 0 || options.size > 20 * 1024 * 1024 || !/^[0-9a-f]{64}$/.test(options.sha256)) return null;
+      const reconciling = options.witness != null;
+      let seen = inspectFile(options, options.snapshot, reconciling);
+      if (!seen || !options.refs.includes(seen.ref)) return null;
+      if (seen.route.id) {
+        if (!await localFileRoute(seen.route, options) || transfer) return null;
+        const current = inspectFile(options, options.snapshot, reconciling);
+        if (!current || current.node !== seen.node || current.anchor !== seen.anchor ||
+            current.route.child !== seen.route.child) return null;
+        seen = current;
+      }
+      let file, before;
+      if (reconciling) {
+        const files = seen.node.files;
+        file = files?.length === 1 ? files[0] : null;
+        const evidence = assignedFiles.get(file);
+        if (!evidence || evidence.ticket !== options.witness || evidence.anchor !== seen.anchor.key ||
+            evidence.expires !== options.expires || file.name !== options.name || file.size !== options.size) return null;
+        before = evidence.before;
+      }
+      // A witness opens a read-only ticket. Both chunk and commit refuse a ticket with a File.
+      transfer = { ticket, options, node: seen.node, anchor: seen.anchor, rect: seen.rect, route: seen.route,
+        file, before, offset: 0, bytes: null,
+        timer: setTimeout(() => retireFile(ticket), 30_000) };
+      return { ticket, type: 'file', origin: options.origin, frame: options.frame, field: options.field,
+        ref: seen.ref, rect: seen.rect, action: seen.action, anchor: seen.anchor.key };
+    }
+    const active = transfer;
+    if (!active || active.ticket !== ticket) return null;
+    const plan = active.options;
+    if (operation === 'chunk') {
+      if (active.file || active.digest || Date.now() >= plan.expires || options.offset !== active.offset ||
+          typeof options.bytes !== 'string' || options.bytes.length > 256 * 1024) return null;
+      const chunk = atob(options.bytes);
+      if (chunk.length + active.offset > plan.size || !chunk.length && plan.size !== 0) return null;
+      active.bytes ??= new Uint8Array(plan.size);
+      for (let i = 0; i < chunk.length; i++) active.bytes[active.offset++] = chunk.charCodeAt(i);
+      if (active.offset === plan.size) {
+        const digest = await crypto.subtle.digest('SHA-256', active.bytes);
+        if (transfer !== active) return null;
+        active.digest = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        if (active.digest !== plan.sha256) { retireFile(ticket); return null; }
+      }
+      return { ticket, accepted: true };
+    }
+    if (operation === 'commit') {
+      if (active.file || active.committing) return null;
+      active.committing = true;
+      if (plan.frame !== 'top') {
+        const current = active.route.id ? await localFileRoute(active.route, plan) : await consume?.(ticket);
+        if (current !== true || transfer !== active) return { ticket, assigned: false };
+      }
+      const found = inspectFile(plan, plan.snapshot);
+      if (!found || found.node !== active.node || found.anchor !== active.anchor ||
+          found.route.child !== active.route.child ||
+          found.rect.some((value, i) => Math.abs(value - active.rect[i]) > 0.5) ||
+          !active.bytes || active.digest !== plan.sha256) return { ticket, assigned: false };
+      const node = found.node;
+      const file = new File([active.bytes], plan.name, { type: plan.mimeType });
+      active.bytes.fill(0);
+      active.bytes = null;
+      const contents = new DataTransfer();
+      contents.items.add(file);
+      if (contents.files.length !== 1 || Date.now() >= plan.expires) return { ticket, assigned: false };
+      active.before = fileStatus(found);
+      const route = fileEmbedding(found, plan);
+      if (Date.now() >= plan.expires || route?.id !== active.route.id ||
+          route.child !== active.route.child) return { ticket, assigned: false };
+      active.file = file;
+      assignedFiles.set(file, { ticket, anchor: active.anchor.key, before: active.before, expires: plan.expires });
+      node.files = contents.files;
+      // Once the setter has run, a lost or unprovable effect is uncertain, never a pre-effect refusal.
+      node.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      if (node.isConnected && node.type === 'file' && node.files?.[0] === file)
+        node.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ticket, assigned: true };
+    }
+    if (operation !== 'verify' || !active.file || options.snapshot === plan.snapshot) return null;
+    if (active.route.id && (!await localFileRoute(active.route, plan) || transfer !== active)) return null;
+    const found = inspectFile(plan, options.snapshot, true);
+    const files = found?.node.files;
+    if (found?.node !== active.node || found.anchor !== active.anchor || files?.length !== 1 ||
+        files[0] !== active.file || files[0].name !== plan.name || files[0].size !== plan.size) return null;
+    const status = fileStatus(found);
+    return { ticket, count: 1, name: files[0].name, size: files[0].size, rect: found.rect,
+      acknowledgement: status !== active.before ? status : null };
+  }
+
   function pointFrame(x, y) {
     return resolvePointTarget(x, y, map.viewport()).frameNode ?? null;
   }
@@ -1393,5 +1634,5 @@ const lemmaPageInput = (() => {
   function inputBindings() {
     return { handle, retire: clear, fenceEmbeddedInput, bindNativeEditor };
   }
-  return { ...inputBindings(), pointFrame, focusedFrameNode };
+  return { ...inputBindings(), approvedFile, retireFile, pointFrame, focusedFrameNode };
 })();

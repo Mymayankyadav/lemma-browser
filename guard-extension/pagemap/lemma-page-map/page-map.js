@@ -1619,6 +1619,11 @@ const lemmaPageMap = (() => {
       !pagePrivacy.containsCredential(token, secrets.map(secret => secret.toLowerCase()))).join(' ');
     if (autocomplete) entry.autocomplete = autocomplete;
     if (node.localName === 'input' || node.localName === 'button') entry.type = node.type;
+    // A locally mapped child is still a child. Supply the same screened frame
+    // origin the native file classifier uses for a stitched control.
+    if (entry.type === 'file' && item.frames.length && location.protocol === 'https:' &&
+        pagePrivacy.ownerDocument(node).location.origin === location.origin &&
+        pagePrivacy.safeUrl(location.origin, null, secrets)) entry.frame = location.origin;
     if (sensitive) entry.value = pagePrivacy.MASK;
     if (node.localName === 'select' && !sensitive && usesNativeOptionLabels(node)) {
       entry.options = visibleOptions(node).map(option => ({
@@ -2824,6 +2829,23 @@ const lemmaPageMap = (() => {
 
   function frameRoute(ref, id) { return snapshots.get(id)?.frameRoutes?.get(ref) ?? null; }
 
+  // Native-only. A fresh guarded read must still contain the same file control. No file details
+  // or private tickets are added to the public page map.
+  function fileTargets(id) {
+    const version = snapshots.get(id);
+    if (!version || version.semanticOnly || version.point || !validateRead(id)?.originVisible) return null;
+    const local = [];
+    for (const [ref, entry] of version.targets) {
+      if (entry.node.matches?.('input[type="file" i]')) {
+        // A detached document can still own a connected node, without a viewport.
+        if (!pagePrivacy.ownerDocument(entry.node).defaultView) continue;
+        const item = currentTarget(ref, id);
+        if (item) local.push({ ref, item });
+      }
+    }
+    return { local, routes: version.frameRoutes };
+  }
+
   // B48 Part B · a point step resolves to the element under the point. That element joins a private, one-target
   // snapshot of this document so the ordinary prepare, fence and release proofs apply to it unchanged.
   function registerPointTarget(node, frames, key = false) {
@@ -2839,7 +2861,7 @@ const lemmaPageMap = (() => {
     return { snapshot: id, ref };
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
-    frameRoute, frameBoxes, frameContentBox, registerPointTarget, publicationRoutes, publishSnapshot, hasSnapshot,
+    frameRoute, frameBoxes, frameContentBox, registerPointTarget, publicationRoutes, publishSnapshot, hasSnapshot, fileTargets,
     viewport, viewportRect, hiddenAncestry, roleOf, liveNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };

@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Application documents</title>
+<style>
+body { margin: 12px; font: 16px system-ui; }
+input { display: block; font: inherit; width: 95%; min-height: 34px; margin: 8px 0; }
+p { min-height: 24px; }
+</style>
+<form action="/application" method="post">
+<label>Transcript <input type="file" name="transcript" accept="text/plain" aria-describedby="status"></label>
+<p id="status" role="status">No document attached</p>
+<label>Essay <input type="file" name="essay" accept="text/plain"></label>
+</form>
+<script>
+  const events = [];
+  const form = document.querySelector('form');
+  for (const name of ['input', 'change', 'click', 'submit']) form.addEventListener(name, event => {
+    if (name === 'submit') event.preventDefault();
+    const field = event.target;
+    events.push((field.name || 'form') + ' ' + name);
+    if (name === 'change' && field.files.length === 1) {
+      if (field.name === 'transcript') document.querySelector('#status').textContent = 'Transcript attached';
+      if (field.name === 'essay') field.value = '';
+    }
+    document.title = events.join(', ');
+  });
+</script>
+</html>

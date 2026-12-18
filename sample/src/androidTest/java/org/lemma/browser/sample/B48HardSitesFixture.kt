@@ -56,6 +56,7 @@ internal object B48HardSitesFixture {
     /** A Drive seat on one page, and the scripted Claude's hands and eyes on it. */
     internal class Seat(
         val activity: MainActivity, val test: Instrumentation, page: URI, private val allowedPorts: Set<Int>,
+        taskTabs: Boolean = false, private val gate: (() -> CompletableFuture<GuardLease>)? = null,
     ) : AutoCloseable {
         private val scheduler = AndroidDriveScheduler()
         val extension: WebExtension
@@ -77,6 +78,7 @@ internal object B48HardSitesFixture {
                 val view = DriveGeckoView(activity)
                 lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
                 browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, ::allows, { false })
+                if (taskTabs) browser.enableTaskTabs()
                 runner = StepRunner(browser, { context ->
                     // The seat's own site rules are not under test here. What is: a payment, sign-in or
                     // human-check frame is the Owner's, and so is anything private.
@@ -92,11 +94,14 @@ internal object B48HardSitesFixture {
                         else -> StepPermission.Allow
                     }
                 }, {
-                    CompletableFuture.completedFuture(object : GuardLease {
+                    gate?.invoke() ?: CompletableFuture.completedFuture(object : GuardLease {
                         override fun finish() = CompletableFuture.completedFuture(true)
                         override fun cancel() = Unit
                     })
-                }, {}, scheduler, onState = { chrome.update(it, "Claude", "Hard-site fixture", SystemClock.elapsedRealtime() + 600_000) })
+                }, {}, scheduler, onState = {
+                    chrome.update(it, "Claude", "Hard-site fixture", SystemClock.elapsedRealtime() + 600_000)
+                    if (taskTabs && it.mode == DriveMode.STOPPED) browser.close()
+                })
                 chrome = DriveChrome(activity, LemmaTokens.warmPaper, scheduler, { runner.pause(PauseReason.TAKE_OVER) },
                     { runner.giveBack() }, { runner.stop() }, { id, choice -> runner.decide(id, choice) },
                     browser::crop, browser::locate, runner::pause, browser::locateForDisplay, { browser.refreshApproval(runner, it) })

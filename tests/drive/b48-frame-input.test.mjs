@@ -803,3 +803,77 @@ test('the top document\'s boundary keeps its relay', async () => {
   assert.ok(world.document.lemmaInputBoundary);
   assert.equal(world.document.lemmaInputBoundary.canRelay, false, 'no exportFunction here, so no relay in this stand-in');
 });
+
+test('approved file routing requires one authenticated HTTPS child, even when a new sibling has no file input', async () => {
+  const { port, message } = await background('frame-hub.js');
+  const top = { tab: { id: 1 }, frameId: 0 };
+  const origin = 'https://admissions.example';
+  const frame = port('lemma-frame', 1, 7, origin + '/apply');
+  port('lemma-frame', 1, 9, 'https://other.example/');
+  port('lemma-frame', 2, 7, origin + '/apply');
+  const request = { type:'lemma-frame-file', frameId:7, origin, documentId:DOC, operation:'probe', options:{ ticket:'native' } };
+  const ask = changes => message({ ...request, ...changes }, top);
+  assert.equal(message(request, { ...top, frameId:7 }), undefined);
+  assert.equal(message(request, { ...top, id:'other' }), undefined);
+  for (const changes of [{ frameId:8 }, { documentId:null }, { origin:'https://other.example' }, { operation:'input' }]) {
+    assert.equal((await ask(changes)).ok, false);
+  }
+  await message({ type:'lemma-frame-read', frames:[7], op:'approved-file' }, top);
+  assert.equal(frame.posted.length, 0);
+  const answer = documentId => {
+    const posted = frame.posted.at(-1);
+    assert.equal(posted.op, 'approved-file');
+    assert.equal(posted.options.documentId, DOC);
+    assert.deepEqual(plain(posted.options.options), { ticket:'native' });
+    frame.deliver({ request:posted.request, ok:true, documentId, data:{ ticket:'native' } });
+  };
+  for (const documentId of [DOC, 'different']) {
+    const pending = ask({});
+    answer(documentId);
+    assert.equal((await pending).ok, documentId === DOC);
+  }
+  const inFlight = ask({ operation:'chunk' });
+  const sibling = port('lemma-frame', 1, 10, origin + '/empty');
+  answer(DOC);
+  assert.equal((await inFlight).ok, false);
+  for (const operation of ['probe', 'chunk', 'commit', 'verify']) assert.equal((await ask({ operation })).ok, false);
+  assert.equal(frame.posted.length, 3);
+  assert.equal(sibling.posted.length, 0);
+  const retire = ask({ operation:'retire' });
+  answer(DOC);
+  assert.equal((await retire).ok, true);
+});
+
+test('only the live destination can consume a pending approved-file commit, once', async () => {
+  const { port, message } = await background('frame-hub.js');
+  const origin = 'https://admissions.example';
+  const top = { tab: { id: 1 }, frameId: 0, url: origin + '/apply' };
+  const frame = port('lemma-frame', 1, 7, origin + '/child');
+  const local = { type: 'lemma-frame-file-local', frameId: 7, origin };
+  assert.equal(await message(local, top), true);
+  assert.equal(await message(local, { ...top, url: 'https://other.example/' }), false);
+  assert.equal(message(local, frame.sender), undefined);
+  port('lemma-frame', 1, 9, ORIGIN + '/http');
+  assert.equal(await message({ ...local, frameId: 9, origin: ORIGIN }, { ...top, url: ORIGIN }), false);
+  const commit = { type: 'lemma-frame-file', frameId: 7, origin, documentId: DOC,
+    operation: 'commit', options: { ticket: 'native' } };
+  const pending = message(commit, top);
+  const { request } = frame.posted.at(-1);
+  const proof = { type: 'lemma-frame-file-consume', request, documentId: DOC, ticket: 'native' };
+  for (const other of [top, { ...frame.sender, id: 'other' }, { ...frame.sender, frameId: 8 },
+    { ...frame.sender, tab: { id: 2 } }]) assert.notEqual(await message(proof, other), true);
+  for (const wrong of [{ request: request + 1 }, { documentId: 'different' }, { ticket: 'different' }]) {
+    assert.equal(await message({ ...proof, ...wrong }, frame.sender), false);
+  }
+  assert.equal(await message(proof, frame.sender), true);
+  assert.equal(await message(proof, frame.sender), false);
+  frame.deliver({ request, ok: true, documentId: DOC, data: { ticket: 'native', assigned: true } });
+  assert.equal((await pending).ok, true);
+  assert.equal(await message(proof, frame.sender), false);
+  const next = message(commit, top);
+  const replacement = { ...proof, request: frame.posted.at(-1).request };
+  port('lemma-frame', 1, 7, origin + '/replacement');
+  assert.equal(await message(replacement, frame.sender), false);
+  frame.deliver({ request: replacement.request, ok: true, documentId: DOC, data: { assigned: true } });
+  assert.equal((await next).ok, false);
+});

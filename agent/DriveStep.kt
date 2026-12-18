@@ -52,6 +52,8 @@ data class ElementRef(val snapshotId: String, val ref: String) {
 
 enum class ScrollDirection { UP, DOWN }
 
+data class BoundDriveStep(val step: DriveStep, val binding: org.lemma.browser.agent.tabs.DriveTabBinding)
+
 sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowercase(Locale.ROOT)) {
     internal data object ReadMap : DriveStep(StepKind.READ_MAP)
     internal data object MediaInfo : DriveStep(StepKind.READ_MAP, "media_info")
@@ -59,7 +61,12 @@ sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowerc
     data object Back : DriveStep(StepKind.BACK)
     data object Forward : DriveStep(StepKind.FORWARD)
     data object Reload : DriveStep(StepKind.RELOAD)
-    data class OpenTab(val uri: URI) : DriveStep(StepKind.TAB_OPEN)
+    data class OpenTab @JvmOverloads constructor(
+        val uri: URI,
+        val sourceKind: org.lemma.browser.agent.tabs.DriveOpenSource = org.lemma.browser.agent.tabs.DriveOpenSource.STANDALONE,
+        val openerRef: String? = null,
+        val openerVersion: Long? = null,
+    ) : DriveStep(StepKind.TAB_OPEN)
     data class SwitchTab(val tabId: String) : DriveStep(StepKind.TAB_SWITCH)
     data class CloseTab(val tabId: String) : DriveStep(StepKind.TAB_CLOSE)
     data class Click(val target: ElementRef) : DriveStep(StepKind.CLICK)
@@ -88,7 +95,11 @@ sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowerc
         DriveStep(StepKind.POINT_SCROLL, "scroll_at")
 }
 
-data class DriveTab(val id: String, val title: String, val openedByChat: Boolean, val selected: Boolean)
+data class DriveTab @JvmOverloads constructor(
+    val id: String, val title: String, val openedByChat: Boolean, val selected: Boolean,
+    val identity: org.lemma.browser.agent.tabs.DriveTabIdentity? = null,
+    val loading: Boolean = false,
+)
 
 data class TargetRect(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
@@ -220,6 +231,10 @@ interface DriveBrowser {
     /** The owner can use the page keyboard after a handoff, takeover or stop. */
     fun onDriveModeChanged(mode: DriveMode) = Unit
     fun tabs(): List<DriveTab>
+    val requiresTabBinding: Boolean get() = false
+    fun currentTabBinding(): org.lemma.browser.agent.tabs.DriveTabBinding? = null
+    fun observeTabBoundary(observer: (interrupt: Boolean) -> Unit) = Unit
+    fun clearStepVisuals() = Unit
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
     fun hasDownloadProgress(): Boolean = false
     /**
@@ -312,6 +327,7 @@ data class StepResult @JvmOverloads constructor(
     val settled: Boolean = false,
     /** Why a step was refused: `stale_screenshot`, `secure_field`, `not_focused`, `human_check`, … (specs/B48.md § Results). */
     val code: String? = null,
+    val page: org.lemma.browser.agent.tabs.DriveTabBinding? = null,
 )
 
 data class SecureFillEvidence(val stepSummaryDigest: String, val signature: String)

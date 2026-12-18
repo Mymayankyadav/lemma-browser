@@ -37,8 +37,8 @@ sourceSets {
             rootProject.file('secure-fill/src/main/kotlin'), rootProject.file('approvals-ui'), rootProject.file('lookups/src/main/kotlin'),
             rootProject.file('browser-shell/features/src/main/java'), rootProject.file('memory-signals/src/main/java'),
             'src/test/classify/kotlin', 'src/test/collect/kotlin', 'src/test/watch/kotlin', 'src/test/presentation/kotlin',
-            'src/test/visual/kotlin', 'src/test/frames/kotlin')
-        kotlin.include 'DriveStep.kt', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
+            'src/test/visual/kotlin', 'src/test/frames/kotlin', 'src/test/drive/kotlin')
+        kotlin.include 'DriveStep.kt', 'tabs/**', 'DriveRulePolicy.kt', 'RequestApprovalLease.kt', 'OwnedWriteFence.kt', 'StepRunner.kt',
             'SecureFill.kt', 'SecureFillRun.kt', 'approval/**',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
             'classify/ReviewReferences.kt', 'classify/ProviderOrigins.kt',
@@ -52,7 +52,8 @@ sourceSets {
             'org/lemma/browser/agent/watch/**',
             'org/lemma/browser/guard/DrivePolicy.kt', 'org/lemma/browser/guard/WorkerFetchPreference.kt',
             'DrivePresentation.kt', 'LemmaTokens.kt', 'B48SurfaceLook.kt', 'org/lemma/browser/approvals/B40DrivePresentationCheck.kt',
-            'org/lemma/browser/approvals/B48PresentationCheck.kt',
+            'org/lemma/browser/approvals/B48PresentationCheck.kt', 'org/lemma/browser/approvals/B50GroupTest.kt',
+            'org/lemma/browser/agent/tabs/B50DriveTabsTest.kt',
             'org/lemma/browser/shell/features/SendToDevicesState.kt', 'org/lemma/browser/shell/features/BrowserMediaSurfaceState.kt',
             'org/lemma/browser/shell/features/B40SendToDevicesCheck.kt', 'org/lemma/browser/shell/features/B40MediaSurfaceCheck.kt',
             'org/lemma/browser/shell/memory/BrowsingMemory.kt', 'org/lemma/browser/shell/memory/MemoryInbox.kt',
@@ -67,7 +68,7 @@ sourceSets {
     }
     paymentTest {
         kotlin.srcDirs(rootProject.file('agent'), 'src/test/payment/kotlin')
-        kotlin.include('DriveStep.kt', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
+        kotlin.include('DriveStep.kt', 'tabs/**', 'StepRunner.kt', 'RequestApprovalLease.kt', 'payment/PaymentHandover.kt',
             'payment/PaymentProvenance.kt', 'payment/PendingGatewayNotices.kt',
             'approval/**', 'media/MediaSource.kt', '**/PaymentLinksCheck.kt')
     }
@@ -363,6 +364,8 @@ def mediaInfoTest = tasks.register('mediaInfoTest', Exec) {
 def b40Checks = [
     b40DrivePresentationTest: 'org.lemma.browser.approvals.B40DrivePresentationCheck',
     b48PresentationTest: 'org.lemma.browser.approvals.B48PresentationCheck',
+    b50DriveTabsTest: 'org.lemma.browser.agent.tabs.B50DriveTabsTest',
+    b50GroupTest: 'org.lemma.browser.approvals.B50GroupTest',
     b40SendToDevicesTest: 'org.lemma.browser.shell.features.B40SendToDevicesCheck',
     b40MediaSurfaceTest: 'org.lemma.browser.shell.features.B40MediaSurfaceCheck',
     b40MemoryUndoTest: 'org.lemma.browser.shell.memory.B40MemoryUndoCheck',

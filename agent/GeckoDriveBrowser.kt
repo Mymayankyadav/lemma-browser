@@ -111,12 +111,15 @@ class GeckoDriveBrowser(
         var baseline: CompletableFuture<JSONObject?>? = null
         private val sourceProof = source.mapper.proofFor(context.displaySourceOrigin)
         private val documentEpoch = source.mapper.documentEpoch
+        val boundaryEpoch = seatEpoch
+        val tabVersion = taskTabs?.identity(source.id)?.binding?.tabVersion
         override val auditOrigin: String? get() = sourceProof?.origin
         fun revokeAuditOrigin() { sourceProof?.revoke() }
 
         override fun screenPresentation(): CompletableFuture<Boolean> {
             fun current() = isAvailable() && activeId == originalActive && tabs[source.id] === source &&
-                source.navigation == revision && source.uri == context.page && source.mapper.documentEpoch == documentEpoch
+                source.navigation == revision && source.uri == context.page && source.mapper.documentEpoch == documentEpoch &&
+                (!requiresTabBinding || boundaryEpoch == seatEpoch && tabVersion == taskTabs?.identity(source.id)?.binding?.tabVersion)
             if (!current()) return done(false)
             if (input == null) {
                 val options = JSONObject().put("destination", context.destination?.driveOrigin())
@@ -333,6 +336,45 @@ class GeckoDriveBrowser(
     private var tabSequence = 0
     private var activeId: String? = null
     private var seatEpoch = 0L
+    private var taskTabs: org.lemma.browser.agent.tabs.DriveTabs? = null
+    private var tabBoundary: (Boolean) -> Unit = {}
+    override val requiresTabBinding: Boolean get() = taskTabs != null
+    override fun currentTabBinding() = taskTabs?.binding()
+    override fun observeTabBoundary(observer: (Boolean) -> Unit) { tabBoundary = observer }
+    override fun clearStepVisuals() { if (requiresTabBinding) screenshotStore.clear() }
+    /** Host opts in before creating its first task tab. */
+    fun enableTaskTabs() {
+        check(tabs.isEmpty() && !closed)
+        if (taskTabs == null) taskTabs = org.lemma.browser.agent.tabs.DriveTabs()
+    }
+
+    fun selectOwnerTab(ref: String): Boolean {
+        if (!requiresTabBinding || closed || mode != DriveMode.YOU_ARE_DRIVING && mode != DriveMode.YOUR_TURN) return false
+        val tab = tabs[ref] ?: return false
+        select(tab)
+        return true
+    }
+
+    fun openOwnerPrivateTab(): Boolean = openOwnerPrivateTab(null)
+
+    fun openOwnerPrivateTab(uri: URI?): Boolean {
+        if (!requiresTabBinding || closed || tabs.size >= StepRunner.MAX_TABS ||
+            mode != DriveMode.YOU_ARE_DRIVING && mode != DriveMode.YOUR_TURN) return false
+        if (uri != null && (!uri.isWebUri() || !allowsUri(uri))) return false
+        val tab = createTab("t${tabSequence + 1}", false)
+        uri?.let { tab.session.loadUri(it.toASCIIString()) }
+        return true
+    }
+
+    fun closeOwnerTab(ref: String): Boolean {
+        if (!requiresTabBinding || closed || mode != DriveMode.YOU_ARE_DRIVING && mode != DriveMode.YOUR_TURN) return false
+        val tab = tabs[ref] ?: return false
+        if (tabs.size == 1) return false
+        val opener = tab.opener?.takeIf { tabs[it.id] === it }
+        if (opener != null) select(opener) else if (activeId == ref) select(tabs.values.first { it !== tab })
+        closeTab(tab)
+        return true
+    }
     private var editor: GeckoSession? = null
     private var touch: Touch? = null
     private var choiceCleanup: (() -> Unit)? = null
@@ -389,6 +431,17 @@ class GeckoDriveBrowser(
         tab.uri?.takeIf { canExpose(tab) && isAvailable() && !tab.loading && tab.mapper.isReady && allowsUri(it) }?.let {
             ReadBinding(StepContext(DriveStep.ReadMap, tab.id, it), seatEpoch, tab.mapper.documentEpoch)
         }
+    }
+
+    internal var onFileDocumentRetired: ((String) -> Unit)? = null
+
+    internal fun approvedFile(
+        binding: ReadBinding, operation: String, options: JSONObject, dispatch: (() -> Boolean)? = null,
+    ): CompletableFuture<JSONObject> {
+        val tab = checkNotNull(tabs[binding.context.tabId])
+        check(tab.mapper.documentEpoch == binding.documentEpoch)
+        if (operation != "retire") check(readBinding() == binding && mode == DriveMode.DRIVING)
+        return tab.mapper.approvedFile(operation, options, dispatch)
     }
 
     /**
@@ -528,6 +581,9 @@ class GeckoDriveBrowser(
      * or the store retained it, otherwise a copy without it. Call only at that publication boundary.
      */
     internal fun publishedPage(page: MappedPage): MappedPage {
+        if (page.data.optString("id").isNotBlank()) currentTabBinding()?.let {
+            page.data.put("profile", it.profile.wireName).put("tab_ref", it.tabRef).put("tab_version", it.tabVersion)
+        }
         val image = page.visual ?: return page
         if (runCatching { publishScreenshot(page) }.getOrDefault(false)) return page
         screenshotStore.discardStaged(image)
@@ -656,7 +712,9 @@ class GeckoDriveBrowser(
             .handle { answer, _ -> answer?.optJSONObject("data") }
 
     /** Native inventory for tab limits and badges. A page label requires a guarded read. */
-    override fun tabs(): List<DriveTab> = tabs.values.map { DriveTab(it.id, "", it.chat, it.id == activeId) }
+    override fun tabs(): List<DriveTab> = tabs.values.map {
+        DriveTab(it.id, "", it.chat, it.id == activeId, taskTabs?.identity(it.id), it.loading)
+    }
 
     private fun canExpose(tab: Tab) = fillExposure.permits(tab.id, tab.mapper.documentEpoch)
 
@@ -691,6 +749,8 @@ class GeckoDriveBrowser(
         // Navigation can leave the tab loading before the point-specific preparation path runs.
         if (step.kind in StepRunner.POINT_KINDS && !knowsScreenshot(step)) return refused("stale_screenshot")
         val initial = tabs[activeId] ?: return done(null)
+        val initialEpoch = seatEpoch
+        if (step is DriveStep.OpenTab) openRefusal(step)?.let { return refused(it) }
         if (!canExpose(initial)) return done(null)
         val source = when (step) {
             is DriveStep.CloseTab -> tabs[step.tabId]
@@ -730,7 +790,12 @@ class GeckoDriveBrowser(
         if (target == null) {
             val origins = JSONObject().put("destination", destination?.driveOrigin())
             return source.mapper.input("origins", origins).handle { reply, _ ->
-                if (source.navigation != revision || source.uri != page || initial.id != activeId) return@handle null
+                if (initial.id != activeId || requiresTabBinding && seatEpoch != initialEpoch) return@handle null
+                if (step is DriveStep.OpenTab) openRefusal(step)?.let {
+                    refusal = it
+                    return@handle null
+                }
+                if (source.navigation != revision || source.uri != page) return@handle null
                 val proof = reply?.optJSONObject("data")
                 val context = StepContext(step, tabId, page, destination,
                     displaySourceOrigin = page.screenedDriveOrigin(proof?.optBoolean("source") == true),
@@ -748,6 +813,7 @@ class GeckoDriveBrowser(
             if (data.optString("code") == "stale_ref") return@thenCompose refused("stale_ref")
             val metadata = parseTarget(target, data) ?: return@thenCompose done(null)
             if (source.navigation != revision || initial.id != activeId ||
+                (requiresTabBinding && seatEpoch != initialEpoch) ||
                 metadata.destination?.let { !allowsUri(it) } == true
             ) return@thenCompose done(null)
             val uri = metadata.destination
@@ -755,7 +821,8 @@ class GeckoDriveBrowser(
                 source.mapper.mediaDownloadProof(uri)
             } else done(null)
             evidence.thenApply { media ->
-                if (source.navigation != revision || source.uri != page || initial.id != activeId) null
+                if (source.navigation != revision || source.uri != page || initial.id != activeId ||
+                    (requiresTabBinding && seatEpoch != initialEpoch)) null
                 else Prepared(StepContext(step, tabId, page, uri, metadata, mediaDownload = media),
                     source, initial.id, revision, data)
             }
@@ -813,7 +880,8 @@ class GeckoDriveBrowser(
         }
         val revision = source.navigation
         val epoch = source.mapper.documentEpoch
-        fun current() = isAvailable() && activeId == initial.id && tabs[source.id] === source &&
+        val originalEpoch = seatEpoch
+        fun current() = (!requiresTabBinding || originalEpoch == seatEpoch) && isAvailable() && activeId == initial.id && tabs[source.id] === source &&
             source.navigation == revision && source.uri == page && source.mapper.documentEpoch == epoch &&
             PointTarget.current(screenshotStore, aim, pointBinding(source)) === image
         return freshRegionMatches(source, image, aim, ::current).thenCompose { fresh ->
@@ -863,6 +931,7 @@ class GeckoDriveBrowser(
         step: DriveStep, source: Tab, page: URI, initial: Tab,
     ): CompletableFuture<PreparedBrowserStep?> {
         val revision = source.navigation
+        val originalEpoch = seatEpoch
         val options = JSONObject()
         when (step) {
             is DriveStep.Key -> options.put("key", step.key.wireName)
@@ -871,7 +940,8 @@ class GeckoDriveBrowser(
         }
         return source.mapper.input("key-prepare", options).thenApply<PreparedBrowserStep?> { reply ->
             val data = reply.optJSONObject("data")
-            if (source.navigation != revision || source.uri != page || initial.id != activeId || data == null) {
+            if (source.navigation != revision || source.uri != page || initial.id != activeId || data == null ||
+                (requiresTabBinding && originalEpoch != seatEpoch)) {
                 return@thenApply null
             }
             val frameOrigin = providerFrame(data)
@@ -1108,7 +1178,8 @@ class GeckoDriveBrowser(
         if (target.frameOrigin != null && (target.frameReceiver == null || target.formMethod == null ||
                 expected != null || captureLiveWrite)
         ) return done(null)
-        if (!isAvailable() || tabs[activeId] !== prepared.source) return done(null)
+        if (!isAvailable() || tabs[activeId] !== prepared.source ||
+            (requiresTabBinding && prepared.boundaryEpoch != seatEpoch)) return done(null)
         fun ownsTab() = isAvailable() && tabs[activeId] === prepared.source
         // Gecko does not give a service-worker fetch a tab ID. Admit that channel only when this
         // private context has had one tab, and independently verify the real registration in Gecko.
@@ -1148,12 +1219,20 @@ class GeckoDriveBrowser(
             val samePage = activeId == prepared.originalActive && tabs[tab.id] === tab &&
                 tab.navigation == prepared.revision && tab.uri == context.page
             if (!samePage && prepared.point != null) refusal = "stale_screenshot"
-            return samePage && isAvailable()
+            return samePage && isAvailable() &&
+                (!requiresTabBinding || prepared.boundaryEpoch == seatEpoch &&
+                    prepared.tabVersion == taskTabs?.identity(tab.id)?.binding?.tabVersion)
         }
         // Check before starting settlement and again on its reply. A swipe can itself change
         // scroll position after DOWN, so the in-progress gesture keeps its own authority check.
         fun ready() = pointStillBound(prepared) && beforeDispatch()
-        if (!ready()) return done(false)
+        if (!ready()) {
+            // A nonselected opener may have changed independently of the command tab.
+            if (context.step is DriveStep.OpenTab && activeId == prepared.originalActive && prepared.boundaryEpoch == seatEpoch) {
+                refusal = openRefusal(context.step)
+            }
+            return done(false)
+        }
         val baseline = tab.mapper.settle("start")
         prepared.baseline = baseline
         return baseline.thenCompose {
@@ -1188,24 +1267,42 @@ class GeckoDriveBrowser(
             DriveStep.Reload -> load(tab, stillAuthorized, start = tab.session::reload)
             is DriveStep.OpenTab -> {
                 if (tabs.size >= StepRunner.MAX_TABS || context.tabId != "t${tabSequence + 1}") return done(false)
-                val newTab = createTab(context.tabId, true)
+                openRefusal(action)?.let {
+                    refusal = it
+                    return done(false)
+                }
+                val parent = if (requiresTabBinding) action.openerRef?.let(tabs::get) else null
+                // A fresh Gecko session reports an initial about:blank load before the requested
+                // page. Keep the command tab authoritative until the child's own load has succeeded.
+                val newTab = createTab(context.tabId, true, parent, nativePopup = false, deferSelection = requiresTabBinding)
                 val pending = Opening(newTab, tab)
                 opening = pending
-                load(newTab, stillAuthorized) { newTab.session.loadUri(action.uri.toASCIIString()) }
+                fun ownsOpening(): Boolean {
+                    if (!requiresTabBinding) return stillAuthorized()
+                    if (opening !== pending || tabs[newTab.id] !== newTab) return false
+                    if (!beforeDispatch()) return false
+                    openRefusal(action)?.let {
+                        refusal = it
+                        return false
+                    }
+                    return true
+                }
+                load(newTab, ::ownsOpening) { newTab.session.loadUri(action.uri.toASCIIString()) }
                     .whenComplete { applied, _ ->
                         if (opening === pending) {
                             opening = null
                             if (applied != true) discardOpening(pending)
+                            else if (requiresTabBinding) select(newTab, intentional = true)
                         }
                     }
             }
             is DriveStep.SwitchTab -> {
-                select(tab)
+                select(tab, intentional = true)
                 done(true)
             }
             is DriveStep.CloseTab -> {
                 if (tabs.size == 1) return done(false)
-                if (tab.id == activeId) select(tabs.values.first { it !== tab })
+                if (tab.id == activeId) select(tabs.values.first { it !== tab }, intentional = true)
                 closeTab(tab)
                 done(true)
             }
@@ -1800,10 +1897,23 @@ class GeckoDriveBrowser(
         return result
     }
 
-    private fun createTab(id: String, chat: Boolean, opener: Tab? = null): Tab {
+    private fun openRefusal(step: DriveStep.OpenTab): String? {
+        val registry = taskTabs ?: return null
+        return registry.openRefusal(step.sourceKind, step.openerRef, step.openerVersion)
+            ?: if (step.openerRef != null && tabs[step.openerRef] == null) "missing_opener" else null
+    }
+
+    private fun createTab(id: String, chat: Boolean, opener: Tab? = null, nativePopup: Boolean = opener != null,
+                          deferSelection: Boolean = false): Tab {
         check(Looper.myLooper() == Looper.getMainLooper() && !closed && tabs.size < StepRunner.MAX_TABS)
         check(id == "t${++tabSequence}")
-        val session = GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true).contextId(profile).build())
+        val registry = taskTabs
+        val identity = registry?.let {
+            checkNotNull(it.open(id, if (opener == null) org.lemma.browser.agent.tabs.DriveOpenSource.STANDALONE
+                else if (nativePopup) org.lemma.browser.agent.tabs.DriveOpenSource.POPUP else org.lemma.browser.agent.tabs.DriveOpenSource.LINK,
+                opener?.id, opener?.id?.let(it::identity)?.binding?.tabVersion))
+        }
+        val session = GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true).contextId(identity?.contextId ?: profile).build())
         lateinit var tab: Tab
         val mapper = PageMapper(session, extension, allowsUri) { tab.uri }
         mapper.secureFillEnabled = secureFillEnabled
@@ -1816,9 +1926,11 @@ class GeckoDriveBrowser(
                 hasUserGesture: Boolean,
             ) {
                 if (tab.id == activeId) seatEpoch++
+                val previous = tab.uri
                 tab.mapper.releaseSnapshot()
                 tab.location++
                 tab.uri = parseUri(url)
+                if (previous != tab.uri && !tab.loading) replaceTaskDocument(tab, agentLoad === session)
             }
 
             override fun onLoadRequest(
@@ -1831,8 +1943,9 @@ class GeckoDriveBrowser(
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
                 if (!allowOwnedPopups) return null
+                val openerBinding = taskTabs?.identity(tab.id)?.binding
                 return popups.handOff(session) {
-                    if (!isAvailable() || tabs[activeId] !== tab || tabs.size >= StepRunner.MAX_TABS ||
+                    if ((taskTabs != null && openerBinding != taskTabs?.identity(tab.id)?.binding) || !isAvailable() || tabs[activeId] !== tab || tabs.size >= StepRunner.MAX_TABS ||
                         mode !in setOf(DriveMode.YOUR_TURN, DriveMode.YOU_ARE_DRIVING) || requestTransports.isNotEmpty() ||
                         parseUri(uri)?.let(allowsUri) != true
                     ) null else createTab("t${tabSequence + 1}", false, tab).session
@@ -1849,6 +1962,7 @@ class GeckoDriveBrowser(
                 tab.loading = true
                 tab.loaded = false
                 tab.mapper.invalidateDocument()
+                replaceTaskDocument(tab, agentLoad === session)
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
@@ -1875,8 +1989,8 @@ class GeckoDriveBrowser(
                 if (activeId == id) select(parent.takeIf { tabs[it.id] === it } ?: tabs.values.first { it !== tab })
                 closeTab(tab)
             }
-            override fun onCrash(session: GeckoSession) { tab.mapper.invalidateDocument() }
-            override fun onKill(session: GeckoSession) { tab.mapper.invalidateDocument() }
+            override fun onCrash(session: GeckoSession) { tab.mapper.invalidateDocument(); replaceTaskDocument(tab, false) }
+            override fun onKill(session: GeckoSession) { tab.mapper.invalidateDocument(); replaceTaskDocument(tab, false) }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val pending = download
@@ -1918,32 +2032,62 @@ class GeckoDriveBrowser(
             }
         })
         onTabSession(id, session)
-        if (opener == null) session.open(runtime)
+        if (!nativePopup) session.open(runtime)
         tabs[id] = tab
-        select(tab)
+        if (!deferSelection) select(tab)
         return tab
     }
 
-    private fun select(tab: Tab) {
+    private fun replaceTaskDocument(tab: Tab, intentional: Boolean) {
+        val registry = taskTabs ?: return
+        if (tabs[tab.id] !== tab) return
+        registry.replace(tab.id)
+        onFileDocumentRetired?.invoke(tab.id)
+        screenshotStore.clear()
+        if (!intentional) {
+            requestTransports.filterValues { it === tab }.keys.toList().forEach { runCatching { it.cancel() } }
+        }
+        if (activeId == tab.id) tabBoundary(!intentional)
+    }
+
+    private fun select(tab: Tab, intentional: Boolean = false) {
+        val previous = tabs[activeId]
+        if (previous !== tab && taskTabs != null) {
+            taskTabs?.select(tab.id)
+            screenshotStore.clear()
+            previous?.let { old ->
+                requestTransports.filterValues { it === old }.keys.toList().forEach { runCatching { it.cancel() } }
+            }
+            clearFormCrop()
+            stagedRequest = null
+            elementOperation?.cancel?.invoke()
+            clearNativeInput()
+        }
         if (view.session !== tab.session) {
             view.releaseSession()
             view.setSession(tab.session)
         }
         if (activeId != tab.id) seatEpoch++
         activeId = tab.id
+        if (previous != null && previous !== tab && taskTabs != null) tabBoundary(!intentional)
     }
 
     private fun closeTab(tab: Tab) {
+        onFileDocumentRetired?.invoke(tab.id)
         tabs.remove(tab.id)
+        val registry = taskTabs
+        registry?.retire(tab.id)
         requestTransports.filterValues { it === tab }.keys.forEach { lease -> runCatching { lease.cancel() } }
         tab.mapper.closeAfterSecureDelivery {
-            popups.close(tab.session)
+            popups.close(tab.session) {
+                registry?.closed(tab.id)?.let { context -> runtime.storageController.clearDataForSessionContext(context) }
+            }
         }
     }
 
     private fun discardOpening(pending: Opening) {
         if (tabs[pending.tab.id] !== pending.tab) return
-        if (activeId == pending.tab.id) select(pending.previous)
+        if (activeId == pending.tab.id && !closed) select(pending.previous, intentional = true)
         closeTab(pending.tab)
     }
 
@@ -1988,6 +2132,7 @@ class GeckoDriveBrowser(
     override fun close() {
         if (closed) return
         closed = true
+        taskTabs?.contexts()?.forEach { context -> runtime.storageController.clearDataForSessionContext(context) }
         screenshotStore.close()
         cancelInput()
         downloadChecks.shutdownNow()

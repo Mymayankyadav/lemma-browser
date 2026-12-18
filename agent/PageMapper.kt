@@ -400,6 +400,15 @@ class PageMapper(
         return originProof
     }
 
+    /** Only a native, approved claim can invoke the isolated file transaction. */
+    internal fun approvedFile(operation: String, options: JSONObject, dispatch: (() -> Boolean)?): CompletableFuture<JSONObject> {
+        require(operation in setOf("probe", "chunk", "commit", "verify", "retire"))
+        require((operation == "commit") == (dispatch != null))
+        val active = port ?: return failed("No active page map")
+        return send(active, "approved-file-$operation", options, beforePost = dispatch)
+            .thenApply { it.getJSONObject("data") }
+    }
+
     internal fun input(
         operation: String, options: JSONObject, delivery: SecureDelivery? = null,
     ): CompletableFuture<JSONObject> {
@@ -760,6 +769,7 @@ class PageMapper(
         operation: String,
         options: JSONObject = JSONObject(),
         delivery: SecureDelivery? = null,
+        beforePost: (() -> Boolean)? = null,
     ): CompletableFuture<JSONObject> {
         if (closed || port !== active || pending.size >= 8) {
             // The local preflight refused the commit before it could reach Gecko.
@@ -805,6 +815,9 @@ class PageMapper(
         pending[id] = Pending(future, deadline)
         handler.postDelayed(deadline, TIMEOUT_MS)
         try {
+            if (beforePost != null) check(beforePost() && port === active && !closed && pending.containsKey(id)) {
+                "The assignment is no longer authorized"
+            }
             active.postMessage(JSONObject().put("request", id).put("operation", operation).put("options", options))
         } catch (error: RuntimeException) {
             handler.removeCallbacks(deadline)

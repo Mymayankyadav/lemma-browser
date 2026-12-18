@@ -58,8 +58,14 @@ internal fun classifiedRunner(
         { steps, canRead ->
             refs.clear()
             val binding = browser.readBinding()
-            if (binding == null || !canRead(binding.context)) CompletableFuture.completedFuture(Unit)
-            else refs.capture(steps, browser::prepare)
+            if (binding == null) CompletableFuture.completedFuture(Unit)
+            else refs.capture(steps) { step ->
+                // Capture is sequential. An earlier asynchronous preparation may outlive the
+                // document, its policy, or the entire classified job.
+                if (browser.readBinding() == binding && canRead(binding.context) && browser.readBinding() == binding) {
+                    browser.prepare(step)
+                } else CompletableFuture.completedFuture(null)
+            }
         }, refs::renew, approvalAuthority)
 }
 

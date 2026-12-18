@@ -22,6 +22,67 @@
   function create(deps) {
     const { frameIdOf, send, map, frameMaps, boundary, paint, retireLocal, bindWidget, widget, pointFrame } = deps;
     let gesture = null;
+    let fileRoute = null;
+
+    async function approvedFile(operation, options) {
+      const ticket = options?.ticket;
+      if (operation === 'probe') {
+        if (fileRoute || location.origin !== options.origin) return null;
+        const routes = map.fileTargets(options.snapshot)?.routes;
+        const entries = options.refs.map(ref => [ref, routes?.get(ref)]);
+        const route = entries[0]?.[1];
+        const node = route?.node;
+        if (!node?.isConnected || frameIdOf(node) !== route.frameId || route.origin !== options.frame ||
+            entries.some(([, candidate]) => candidate?.node !== node || candidate.origin !== route.origin ||
+              candidate.documentId !== route.documentId || candidate.snapshot !== route.snapshot)) return null;
+        const box = map.frameContentBox(node, map.viewport());
+        if (!box) return null;
+        fileRoute = { ticket, node, route, box, entries, snapshot: options.snapshot };
+        fileRoute.timer = setTimeout(() => { if (fileRoute?.ticket === ticket) retireFile(); }, 30_000);
+      }
+      const current = fileRoute;
+      if (!current || ticket !== current.ticket) return null;
+      const { route, entries } = current;
+      let forward = options;
+      if (operation === 'retire') {
+        clearTimeout(current.timer);
+        fileRoute = null;
+      } else if (operation === 'probe') {
+        forward = { ...options, snapshot: route.snapshot, refs: entries.map(([, candidate]) => candidate.localRef) };
+      } else {
+        if (!current.rect || !stillThere(current, current.rect) || !map.validateRead(current.snapshot)?.originVisible)
+          return operation === 'commit' ? { ticket, assigned: false } : null;
+        if (operation === 'verify') {
+          const fresh = map.fileTargets(options.snapshot)?.routes;
+          const bound = fresh && [...fresh.values()].find(candidate => candidate.node === current.node &&
+            candidate.origin === route.origin && candidate.frameId === route.frameId &&
+            candidate.documentId === route.documentId && candidate.localRef === current.localRef);
+          if (!bound) return null;
+          forward = { ...options, snapshot: bound.snapshot };
+        }
+      }
+      const answer = await send({ type: 'lemma-frame-file', operation, frameId: route.frameId,
+        origin: route.origin, documentId: route.documentId, options: forward });
+      if (!answer?.ok || answer.documentId !== route.documentId || answer.origin !== route.origin ||
+          answer.data?.ticket !== ticket || current !== fileRoute) return null;
+      const data = answer.data;
+      if (operation === 'probe') {
+        const pair = entries.find(([, candidate]) => candidate.localRef === data.ref);
+        if (!pair) return null;
+        current.ref = pair[0];
+        current.localRef = data.ref;
+        const placed = stitched(current, data);
+        if (!placed) return null;
+        current.rect = placed.rect;
+        return placed;
+      }
+      if (operation === 'verify' && !stitched(current, data)) return null;
+      return data;
+    }
+
+    function retireFile() {
+      if (fileRoute) void approvedFile('retire', { ticket: fileRoute.ticket }).catch(() => {});
+    }
 
     function release() {
       const current = gesture;
@@ -374,7 +435,8 @@
     }
 
     return Object.freeze({ prepare, prepareFocused, preparePoint, armRequest, requestCropNode, requestCropProved,
-      owns, operate, accept, release, active: () => gesture !== null });
+      owns, operate, accept, release, active: () => gesture !== null,
+      approvedFile, retireFile, hasFile: ticket => fileRoute !== null && fileRoute.ticket === ticket });
   }
 
   const api = Object.freeze({ create });
