@@ -27,6 +27,7 @@ import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.collect.CollectionPage
 import org.lemma.browser.agent.collect.captureCollectionPage
+import org.lemma.browser.agent.deliverRead
 import org.lemma.browser.agent.media.resolveMediaApp
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.DriveSetupRequest
@@ -103,14 +104,19 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     internal class GuardedNetwork(val owner: NetworkGuard, val scope: DriveScope, val watchSession: Boolean = true)
 
-    private class MapRead(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState, val mediaInfo: Boolean) {
-        val reply = CompletableFuture<MappedPage>()
+    private class MapRead(
+        val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState, val mediaInfo: Boolean,
+        val reply: CompletableFuture<MappedPage>,
+    ) {
         var pending: CompletableFuture<GuardedPage>? = null
         var deadline: AutoCloseable? = null
         var target: StepTarget? = null
     }
 
     private data class Session(val client: String, val task: String, val expiresAt: Long)
+
+    private val b48Kinds = setOf(org.lemma.browser.agent.StepKind.POINT_TAP, org.lemma.browser.agent.StepKind.POINT_DRAG,
+        org.lemma.browser.agent.StepKind.POINT_SCROLL, org.lemma.browser.agent.StepKind.KEY, org.lemma.browser.agent.StepKind.TYPE_FOCUSED)
 
     private val scheduler = AndroidDriveScheduler()
     private val gecko = DriveGeckoView(activity)
@@ -128,6 +134,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private var session: Session? = null
     private var expiry: AutoCloseable? = null
     private var reading: MapRead? = null
+    private var publishing: CompletableFuture<MappedPage>? = null
+    private val readInProgress get() = reading != null || publishing?.isDone == false
     private val collectionSelections = linkedMapOf<String, CollectionPage>()
     private var paymentObservation: AutoCloseable? = null
     private var restoringGuard = false
@@ -141,6 +149,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
     init {
         runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority)
+        // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
+        browser.onTrustedDispatch = { step, screenshot -> view.showDispatchedB48Step(step, gecko, screenshot) }
         try {
             if (network != null) {
                 if (network.watchSession) network.owner.watchSession(::close)
@@ -174,14 +184,17 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> = when {
         session == null || runner.state.mode == DriveMode.STOPPED -> failed("Drive is not active")
-        reading != null -> failed("A page map is in progress")
+        readInProgress -> failed("A page map is in progress")
         else -> runner.run(steps)
     }
 
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
         val binding = browser.readBinding()
-        if (binding == null || reading != null || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
-        val job = MapRead(binding, runner.state, request.mediaInfo)
+        if (binding == null || readInProgress || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
+        val state = runner.state
+        val job = MapRead(binding, state, request.mediaInfo, browser.readReply(binding, request) {
+            state === runner.state && runner.canRead(binding.context)
+        })
         reading = job
         job.deadline = scheduler.after(15_000) { finishRead(job, null) }
         val beforeRead: (() -> CompletableFuture<Boolean>)? = if (request.scope == PageScope.ELEMENT) {
@@ -227,15 +240,21 @@ class ClassifiedGeckoDriveSeat internal constructor(
             return
         }
         reading = null
+        publishing = job.reply
+        job.reply.whenComplete { _, _ -> scheduler.dispatch { if (publishing === job.reply) publishing = null } }
         job.deadline?.close()
         job.pending?.cancel(false)
         if (job.target != null) runCatching { renderState(runner.state) }
         val publication = result?.publication?.takeIf { authorized(job) }
+        browser.watchPublication(job.reply, result?.page)
         val audited = CompletableFuture<MappedPage>()
         audited.whenComplete { page, failure ->
-            if (failure != null) job.reply.completeExceptionally(failure)
-            else if (!authorized(job)) {
+            if (failure != null) {
+                browser.discardUnpublishedScreenshot()
+                job.reply.completeExceptionally(failure)
+            } else if (!authorized(job)) {
                 page.screenshot?.recycle()
+                browser.discardUnpublishedScreenshot()
                 job.reply.completeExceptionally(IllegalStateException("The collection page or session changed"))
             } else {
                 if (!job.mediaInfo) {
@@ -244,7 +263,13 @@ class ClassifiedGeckoDriveSeat internal constructor(
                         while (collectionSelections.size > 64) collectionSelections.remove(collectionSelections.keys.first())
                     }
                 }
-                if (!job.reply.complete(page)) page.screenshot?.recycle()
+                // B48 Part A: the point-addressable store receives the screenshot only here, after the
+                // guard check and the audit record of this read. A screenshot that cannot be retained
+                // is not delivered at all.
+                if (!job.reply.deliverRead(page, browser::publishedPage)) {
+                    page.screenshot?.recycle()
+                    browser.discardUnpublishedScreenshot()
+                }
             }
         }
         try {
@@ -340,6 +365,32 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private fun renderState(state: DriveState) {
         val current = session
         val target = reading?.takeIf { it.state === state }?.target
+        // B48 Part F: a point or key approval is presented with its crop and key, bound to this exact approval.
+        state.approval?.let { approval ->
+            val step = approval.step
+            if (step != null && step.kind in b48Kinds) {
+                val shot = when (step) {
+                    is DriveStep.PointTap -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointDrag -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointScroll -> browser.screenshots.get(step.screenshot)
+                    else -> null
+                }
+                view.bindB48Approval(approval, step, shot)
+            }
+        }
+        // B48 Part F: a point step's passkey approval is presented with its crop, bound to this exact prompt.
+        state.passkeyApproval?.let { prompt ->
+            val step = state.passkeyStep
+            if (step != null && step.kind in b48Kinds) {
+                val shot = when (step) {
+                    is DriveStep.PointTap -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointDrag -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointScroll -> browser.screenshots.get(step.screenshot)
+                    else -> null
+                }
+                view.bindB48PasskeyApproval(prompt, step, shot, state.passkeyTarget)
+            }
+        }
         view.update(if (target == null) state else state.copy(activeTarget = target),
             current?.client.orEmpty(), current?.task.orEmpty(), current?.expiresAt ?: 0)
     }

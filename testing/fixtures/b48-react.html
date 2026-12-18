@@ -1,0 +1,31 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B48 React-style buttons</title>
+<style>
+body { margin: 12px; font: 18px system-ui; }
+#root { display: grid; gap: 12px; }
+.btn { cursor: pointer; background: #1f6feb; color: #fff; padding: 22px; border-radius: 10px; text-align: center; user-select: none; }
+.btn span { pointer-events: none; }
+.plain { background: #2a9d4b; }
+p { margin: 8px 0; }
+</style>
+<!-- A div-button page as modern frameworks render it: no roles, no handlers on the buttons themselves. -->
+<div id="root">
+  <div class="btn" data-act="add"><span>Add one</span></div>
+  <div class="btn plain" data-act="reset"><span>Reset count</span></div>
+  <div class="btn" data-act="more" aria-label="Show more"><span>More</span></div>
+</div>
+<p id="count">Count 0</p>
+<p id="more" hidden>More is open</p>
+<script>
+  let count = 0;
+  // One delegated listener on the root, as React 17+ does: the buttons carry no listener of their own.
+  document.getElementById('root').addEventListener('click', event => {
+    const button = event.target.closest('[data-act]');
+    if (!button) return;
+    if (button.dataset.act === 'add') count++;
+    if (button.dataset.act === 'reset') count = 0;
+    if (button.dataset.act === 'more') document.getElementById('more').hidden = false;
+    document.getElementById('count').textContent = 'Count ' + count;
+  });
+</script>

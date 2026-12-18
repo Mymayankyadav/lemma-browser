@@ -22,6 +22,9 @@ internal data class ScreenshotMask(
     private val paint: Int,
 ) {
     companion object {
+        /** The solid grey every private region is painted in (the same grey [crop] and [blur] use). */
+        val COVER: Int = Color.rgb(108, 108, 108)
+
         fun parse(plan: JSONObject): ScreenshotMask? {
             val viewport = plan.optJSONObject("view") ?: return null
             val width = viewport.optDouble("width").toFloat()
@@ -100,6 +103,26 @@ internal data class ScreenshotMask(
             ceil((rect.right * scaleX - left) * scale) + 1f,
             ceil((rect.bottom * scaleY - top) * scale) + 1f,
             cover,
+        )
+        return result
+    }
+
+    /**
+     * B48 · the Drive screenshot Claude can point at. A full-resolution copy of [source] with every mask
+     * rectangle painted solid in [COVER] (one pixel of margin, as [crop] does). It is never downsampled, so
+     * the rest of the view stays legible. Only the Drive screenshot path calls it; [blur] keeps serving the
+     * existing callers. A frame that [isPaintedIn] has not proved is never passed here.
+     */
+    fun cover(source: Bitmap): Bitmap? {
+        if (source.isRecycled || source.width.toLong() * source.height > 16_000_000L) return null
+        val result = source.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+        val canvas = Canvas(result)
+        val scaleX = source.width / viewportWidth
+        val scaleY = source.height / viewportHeight
+        val solid = Paint().apply { color = COVER; style = Paint.Style.FILL; isAntiAlias = false }
+        for (rect in rectangles) canvas.drawRect(
+            floor(rect.left * scaleX) - 1f, floor(rect.top * scaleY) - 1f,
+            ceil(rect.right * scaleX) + 1f, ceil(rect.bottom * scaleY) + 1f, solid,
         )
         return result
     }

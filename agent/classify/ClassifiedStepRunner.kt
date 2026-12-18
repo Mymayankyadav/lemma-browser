@@ -14,6 +14,7 @@ import org.lemma.browser.agent.DriveState
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepChanges
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepResult
@@ -57,6 +58,8 @@ class ClassifiedStepRunner internal constructor(
         var timer: AutoCloseable? = null
         var reading: CompletableFuture<ReviewPage?>? = null
         var preparing: CompletableFuture<Unit>? = null
+        /** The inner runner's result for the current step: what changed, whether it settled, and any refusal code. */
+        var last: StepResult? = null
     }
 
     private class PaymentPause(var handoff: DriveState? = null)
@@ -134,7 +137,7 @@ class ClassifiedStepRunner internal constructor(
     }
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> {
-        require(steps.size in 1..StepRunner.MAX_BATCH)
+        require(StepRunner.validBatch(steps)) { "A batch has 1 to ${StepRunner.MAX_BATCH} steps, at most one point step, and only key, type_focused and wait after it" }
         if (batch != null) return CompletableFuture<List<StepResult>>().apply {
             completeExceptionally(IllegalStateException("A Drive batch is already active"))
         }
@@ -161,6 +164,7 @@ class ClassifiedStepRunner internal constructor(
     private fun next(job: Batch) {
         if (batch !== job) return
         job.alreadyApplied = false
+        job.last = null
         if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) {
             finishReview(job, StepOutcome.PAUSED)
             return
@@ -176,6 +180,7 @@ class ClassifiedStepRunner internal constructor(
             if (batch !== job) return@dispatch
             if (failure != null) fail(job, failure)
             else {
+                job.last = outcomes.single()
                 val outcome = outcomes.single().outcome
                 if (outcome == StepOutcome.APPLIED) {
                     beginReview(job, beforeFirstStep = false)
@@ -217,8 +222,10 @@ class ClassifiedStepRunner internal constructor(
             job.timer?.close()
             val cause = (failure as? CompletionException)?.cause ?: failure
             if (state.mode != DriveMode.DRIVING || !browser.isAvailable()) finishReview(job, StepOutcome.PAUSED)
-            else if (cause is ReviewReadUnavailable && beforeFirstStep && job.current.kind in navigationSteps) {
+            else if (cause is ReviewReadUnavailable && beforeFirstStep && job.current.kind in pageFreeSteps) {
                 // A step with no DOM target still needs its own StepRunner policy and guard checks.
+                // B48: a point step, a key and typed text act on the page, so they are NOT in this set. When the
+                // page cannot be read for the review they fail closed (reviewFailed below), whatever their kind.
                 job.checking = false
                 next(job)
             } else if (cause is IncompleteReview || cause is ReviewReadUnavailable) reviewFailed(job)
@@ -238,7 +245,7 @@ class ClassifiedStepRunner internal constructor(
                             stepRunner.pause(PauseReason.TAKE_OVER)
                         }
                     } finally {
-                        if (batch === job) finishReview(job, outcome)
+                        if (batch === job) finishReview(job, outcome, evidence.action)
                     }
                 }
             }
@@ -277,19 +284,28 @@ class ClassifiedStepRunner internal constructor(
         }
     }
 
-    private fun finishReview(job: Batch, outcome: StepOutcome) {
+    private fun finishReview(job: Batch, outcome: StepOutcome, action: ClassifiedAction? = null) {
         cancelReading(job)
         if (outcome == StepOutcome.PAUSED && !job.alreadyApplied && !recordCheck(job, null, outcome)) return
         // The effect has its own audit record. A later handover or failed check must never invite a retry.
         val stepOutcome = if (job.alreadyApplied) StepOutcome.APPLIED else outcome
-        finishStep(job, stepOutcome, continueBatch = false)
+        val code = if (action == ClassifiedAction.HUMAN_CHECK) action.wireName else null
+        finishStep(job, stepOutcome, continueBatch = false, reviewCode = code)
     }
 
-    private fun finishStep(job: Batch, outcome: StepOutcome, continueBatch: Boolean = outcome == StepOutcome.APPLIED) {
+    private fun finishStep(
+        job: Batch, outcome: StepOutcome, continueBatch: Boolean = outcome == StepOutcome.APPLIED, reviewCode: String? = null,
+    ) {
         job.timer?.close()
         job.checking = false
         val step = job.current
-        job.outcomes += StepResult(step.kind, outcome, action = step.action)
+        val inner = job.last?.takeIf { it.kind == step.kind }
+        // A pre-dispatch handoff has no inner step result. Preserve its reason for the caller.
+        // A review hand-off after an applied step reports the step as applied with what it changed.
+        job.outcomes += StepResult(step.kind, outcome, step.action,
+            changed = inner?.changed?.takeIf { outcome == StepOutcome.APPLIED } ?: StepChanges(),
+            settled = inner?.settled == true && outcome == StepOutcome.APPLIED,
+            code = (inner?.code ?: reviewCode).takeIf { outcome != StepOutcome.APPLIED })
         if (continueBatch && job.outcomes.size < job.steps.size) {
             job.timer = scheduler.after(0) { next(job) }
         } else {
@@ -319,5 +335,7 @@ class ClassifiedStepRunner internal constructor(
         val ownerInput = setOf(PauseReason.TOUCH, PauseReason.KEY, PauseReason.KEYBOARD)
         val navigationSteps = setOf(StepKind.NAVIGATE, StepKind.BACK, StepKind.FORWARD, StepKind.RELOAD,
             StepKind.TAB_OPEN, StepKind.TAB_SWITCH, StepKind.TAB_CLOSE)
+        /** Steps that need no readable page before they run. WAIT touches nothing. */
+        val pageFreeSteps = navigationSteps + StepKind.WAIT
     }
 }

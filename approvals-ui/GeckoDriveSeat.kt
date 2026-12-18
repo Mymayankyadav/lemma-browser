@@ -27,10 +27,12 @@ import org.lemma.browser.agent.PauseReason
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.approval.ApprovalAuthority
+import org.lemma.browser.agent.deliverRead
 import org.lemma.browser.agent.payment.DrivePaymentBoundary
 import org.lemma.browser.agent.payment.PaymentHandover
 import org.lemma.browser.agent.payment.PaymentLink
@@ -50,6 +52,8 @@ import java.util.concurrent.CompletionStage
 internal fun DriveAudit.completeMapRead(
     context: StepContext, page: MappedPage?, publication: PageMapper.ReadPublication?, reply: CompletableFuture<MappedPage>,
     paymentStatus: PaymentStatus? = null,
+    /** B48: the owner of the screenshot store retains a Drive screenshot only after this audit record. */
+    publish: (MappedPage) -> MappedPage = { it },
 ) {
     val accepted = page?.takeIf { publication != null && it.snapshotProof === publication.snapshot }
     if (accepted != null) accepted.sourceProof = publication?.sourceProof
@@ -62,7 +66,7 @@ internal fun DriveAudit.completeMapRead(
         throw failure
     }
     if (accepted != null) {
-        if (!reply.complete(accepted)) accepted.screenshot?.recycle()
+        if (!reply.deliverRead(accepted, publish)) accepted.screenshot?.recycle()
     } else {
         page?.screenshot?.recycle()
         reply.completeExceptionally(IllegalStateException(paymentStatus?.wireValue ?: "Page map was blocked"))
@@ -133,8 +137,9 @@ class GeckoDriveSeat(
     private var expiry: AutoCloseable? = null
     private var client = ""
     private var task = ""
-    private class Read(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState) {
-        val reply = CompletableFuture<MappedPage>()
+    private class Read(
+        val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState, val reply: CompletableFuture<MappedPage>,
+    ) {
         var lease: GuardLease? = null
         var deadline: AutoCloseable? = null
         var target: StepTarget? = null
@@ -143,6 +148,8 @@ class GeckoDriveSeat(
     }
 
     private var reading: Read? = null
+    private var publishing: CompletableFuture<MappedPage>? = null
+    private val readInProgress get() = reading != null || publishing?.isDone == false
     private var closed = false
     private val hadKeepScreenOn = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
     private val hadSecureWindow = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
@@ -167,7 +174,11 @@ class GeckoDriveSeat(
         activityLog.record(event)
     }
 
+    private val b48Kinds = setOf(StepKind.POINT_TAP, StepKind.POINT_DRAG, StepKind.POINT_SCROLL, StepKind.KEY, StepKind.TYPE_FOCUSED)
+
     init {
+        // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
+        browser.onTrustedDispatch = { step, screenshot -> view.showDispatchedB48Step(step, gecko, screenshot) }
         view.setDriveActivityLog(activityLog)
         val checked = if (paymentHandover == null) browser else paymentBrowser(browser) { payment }
         val stepPolicy = if (paymentHandover == null) policy else DrivePolicy { context ->
@@ -245,7 +256,7 @@ class GeckoDriveSeat(
     }
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> =
-        if (reading != null) failed("A page map is in progress") else {
+        if (readInProgress) failed("A page map is in progress") else {
             val boundary = payment
             if (boundary == null) runner.run(steps)
             else paymentAudit.track { runner.run(steps.map(PaymentLink::forRunner)) }.thenApply { outcomes ->
@@ -259,8 +270,12 @@ class GeckoDriveSeat(
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
         val binding = browser.readBinding()
         if (payment?.prompt != null) return failed(payment?.publishedStatus?.wireValue ?: "Drive cannot read this page")
-        if (binding == null || reading != null || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
-        val job = Read(binding, runner.state)
+        if (binding == null || readInProgress || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
+        val state = runner.state
+        val job = Read(binding, state, browser.readReply(binding, request) {
+            // A synchronous audit callback can withdraw the read after validation.
+            state === runner.state && payment?.canRead() != false && runner.canRead(binding.context)
+        })
         reading = job
         job.deadline = scheduler.after(15_000) { completeRead(job, null) }
         val boundary = payment
@@ -334,20 +349,23 @@ class GeckoDriveSeat(
         }
     }
 
-    private fun authorizedRead(job: Read): Boolean = job.state === runner.state && payment?.canRead() != false &&
+    private fun authorizedRead(job: Read): Boolean = !job.reply.isCancelled && job.state === runner.state && payment?.canRead() != false &&
         browser.readBinding() == job.binding && runner.canRead(job.binding.context)
 
     private fun completeRead(job: Read, publication: PageMapper.ReadPublication?) {
         if (reading !== job) return
         reading = null
+        publishing = job.reply
+        job.reply.whenComplete { _, _ -> scheduler.dispatch { if (publishing === job.reply) publishing = null } }
         val page = job.page
+        browser.watchPublication(job.reply, page)
         job.page = null
         runCatching { job.deadline?.close() }
         if (job.target != null) runCatching { renderState(runner.state) }
         val current = publication?.takeIf { it.snapshot === page?.snapshotProof && authorizedRead(job) }
         if (current == null) runCatching { job.lease?.cancel() }
         try {
-            visibleAudit.completeMapRead(job.binding.context, page, current, job.reply, payment?.publishedStatus)
+            visibleAudit.completeMapRead(job.binding.context, page, current, job.reply, payment?.publishedStatus, browser::publishedPage)
         } catch (_: RuntimeException) {
             runner.stop()
         }
@@ -392,6 +410,32 @@ class GeckoDriveSeat(
 
     private fun renderState(state: DriveState) {
         val target = reading?.takeIf { it.state === state }?.target
+        // B48 Part F: a point or key approval is presented with its crop and key, bound to this exact approval.
+        state.approval?.let { approval ->
+            val step = approval.step
+            if (step != null && step.kind in b48Kinds) {
+                val shot = when (step) {
+                    is DriveStep.PointTap -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointDrag -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointScroll -> browser.screenshots.get(step.screenshot)
+                    else -> null
+                }
+                view.bindB48Approval(approval, step, shot)
+            }
+        }
+        // B48 Part F: a point step's passkey approval is presented with its crop, bound to this exact prompt.
+        state.passkeyApproval?.let { prompt ->
+            val step = state.passkeyStep
+            if (step != null && step.kind in b48Kinds) {
+                val shot = when (step) {
+                    is DriveStep.PointTap -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointDrag -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointScroll -> browser.screenshots.get(step.screenshot)
+                    else -> null
+                }
+                view.bindB48PasskeyApproval(prompt, step, shot, state.passkeyTarget)
+            }
+        }
         view.update(if (target == null) state else state.copy(activeTarget = target), client, task, endAt, payment?.prompt) {
             payment?.retryCheckout()
         }

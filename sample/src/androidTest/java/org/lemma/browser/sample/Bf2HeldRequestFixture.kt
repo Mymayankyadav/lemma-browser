@@ -14,6 +14,7 @@ import org.lemma.browser.core.DriveRuntimeFixture
 import org.mozilla.geckoview.WebExtension
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -45,13 +46,28 @@ internal object Bf2HeldRequestFixture {
         val checkedReads = arrayListOf<String>()
         val checkedWrites = arrayListOf<String>()
         val proofs = DriveRuntimeFixture.ProofTrace()
+        // Key by this exact click, even if a later step reuses the same label or element ref.
+        val heldWrites = IdentityHashMap<DriveStep, HeldWrite>()
         instrumentation.onUi {
             val gecko = DriveGeckoView(activity)
             lifetime = DriveLifecycle(activity, gecko) { runner.pause(it) }
             browser = GeckoDriveBrowser(gecko, runtime, extension, lifetime::isAvailable, { url ->
                 url.scheme == root.scheme && url.host == root.host && url.port == root.port
             }, { false }, onTabSession = { _, session -> proofs.attach(session, extension) })
-            runner = StepRunner(browser, { context ->
+            val observedBrowser = object : DriveBrowser by browser {
+                override fun settle(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<StepSettlement> {
+                    val proof = heldWrites[step.context.step]
+                    val started = SystemClock.uptimeMillis()
+                    return browser.settle(step, stillAuthorized).also { pending ->
+                        if (proof != null) {
+                            check(proof.settlement == null) { "Duplicate held-write settlement" }
+                            proof.started = started
+                            proof.settlement = pending
+                        }
+                    }
+                }
+            }
+            runner = StepRunner(observedBrowser, { context ->
                 val operation = when (context.target?.name) {
                     "Send approved fixture" -> "allow"
                     "Send approved string fixture" -> "allow-string"
@@ -80,6 +96,7 @@ internal object Bf2HeldRequestFixture {
                     override fun finish(): CompletableFuture<Boolean> {
                         if (path != null) checkedReads.add(path)
                         if (name != null) checkedWrites.add(name)
+                        heldWrites[context.step]?.checked?.complete(Unit)
                         return CompletableFuture.completedFuture(true)
                     }
                     override fun cancel() = Unit
@@ -102,7 +119,7 @@ internal object Bf2HeldRequestFixture {
             }
             check(instrumentation.onUi(runner::giveBack))
             var selectedControl = ""
-            fun click(label: String, vararg queued: DriveStep): CompletableFuture<List<StepResult>> {
+            fun click(label: String, vararg queued: DriveStep, held: HeldWrite? = null): CompletableFuture<List<StepResult>> {
                 selectedControl = label
                 // Give the native chrome time to lay out after the preceding sheet closes.
                 val frame = CompletableFuture<Unit>()
@@ -114,7 +131,33 @@ internal object Bf2HeldRequestFixture {
                 val entries = data.getJSONArray("elements")
                 val ref = (0 until entries.length()).map(entries::getJSONObject)
                     .first { it.optString("name") == label }.getString("ref")
-                return instrumentation.onUi { runner.run(listOf(DriveStep.Click(ElementRef(data.getString("id"), ref)), *queued)) }
+                val step = DriveStep.Click(ElementRef(data.getString("id"), ref))
+                return instrumentation.onUi {
+                    if (held != null) {
+                        held.auditsBefore = audit.size
+                        heldWrites[step] = held
+                    }
+                    runner.run(listOf(step, *queued))
+                }
+            }
+            fun checkHeldSettlement(held: HeldWrite, receipt: CompletableFuture<List<StepResult>>) {
+                // The original write must pass its guard promptly while the response is still held.
+                held.checked.get(5, TimeUnit.SECONDS)
+                val pending = instrumentation.onUi {
+                    val observation = checkNotNull(held.settlement) { "The held click did not start settlement" }
+                    check(!observation.isDone && !receipt.isDone && audit.size == held.auditsBefore) {
+                        "The held click must still be settling with no receipt or audit"
+                    }
+                    observation
+                }
+                // Observe the same Gecko future returned to StepRunner. Never release the server latch here.
+                // A second eight-second timer would race the main-thread deadline callback.
+                await("the held click's bounded page settlement") { pending.isDone || receipt.isDone }
+                check(pending.isDone) { "The receipt completed before the held click's page settlement" }
+                val observed = pending.join()
+                check(!observed.settled && SystemClock.uptimeMillis() - held.started >= 8_000L) {
+                    "An open response must remain unsettled through the B48 cap"
+                }
             }
             fun approval(result: CompletableFuture<List<StepResult>>): DriveApproval {
                 await("a sheet for $selectedControl") {
@@ -157,7 +200,8 @@ internal object Bf2HeldRequestFixture {
             }
 
             check(fixtureRequest("hold-confirmation", "POST") == "holding")
-            val allowed = click("Send approved fixture")
+            val confirmation = HeldWrite()
+            val allowed = click("Send approved fixture", held = confirmation)
             val allowedRequest = approval(allowed)
             check(allowedRequest.target?.fields == listOf(
                 PreviewField("run", run, false), PreviewField("item", "\"lab book\"", false, PreviewValueType.JSON_STRING),
@@ -177,7 +221,9 @@ internal object Bf2HeldRequestFixture {
             try {
                 press("Allow this step once")
                 await("the separately allowed confirmation with its body held") { observe() == numberSent }
+                checkHeldSettlement(confirmation, allowed)
                 check(allowed.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+                check(!allowed.join().single().settled)
                 check(audit.single().outcome == StepOutcome.APPLIED)
                 check(instrumentation.onUi {
                     armedReads == listOf("/bf2-approval/confirmation") && checkedReads.isEmpty()
@@ -226,14 +272,17 @@ internal object Bf2HeldRequestFixture {
                 WriteResponse("Send delayed write", "delayed-write", "release-delayed-write", "released", "Delayed write response finished"),
                 WriteResponse("Send interrupted write", "interrupted-write", "interrupt-write", "interrupted", "Write response interrupted"),
             )) {
-                val write = click(label)
+                val held = HeldWrite()
+                val write = click(label, held = held)
                 check(approval(write).displayAddress == root.resolve("/bf2-approval/$operation").toString())
                 check(observe() == writesObserved)
                 check(instrumentation.onUi { label !in checkedWrites })
                 writesObserved += "\n$operation " + """{"item":"lab book","quantity":3}"""
                 try {
                     press("Allow this step once")
+                    checkHeldSettlement(held, write)
                     check(write.get(5, TimeUnit.SECONDS).single().outcome == StepOutcome.APPLIED)
+                    check(!write.join().single().settled)
                     check(observe() == writesObserved && !pageShows(marker))
                     check(instrumentation.onUi {
                         checkedWrites.count { it == label } == 1 && audit.last().outcome == StepOutcome.APPLIED
@@ -370,7 +419,13 @@ internal object Bf2HeldRequestFixture {
                     "lifecycleAvailable=${lifetime.isAvailable()}, browserAvailable=${browser.isAvailable()}, $proofs"
             } + ", " + FixtureTest.currentFixtureWindow(instrumentation)
             val window = runCatching { FixtureTest.fixtureWindowState(activity, instrumentation) }.getOrDefault("window unavailable")
-            throw AssertionError("Held request fixture ($detail, $window): ${failure.message}", failure)
+            val source = failure.stackTrace.firstOrNull {
+                it.fileName == "Bf2HeldRequestFixture.kt" && it.lineNumber > 0
+            }?.let { "Bf2HeldRequestFixture.kt:${it.lineNumber}" } ?: "fixture line unavailable"
+            throw AssertionError(
+                "Held request fixture ($detail, $window): ${failure.javaClass.simpleName} at $source: ${failure.message}",
+                failure,
+            )
         } finally {
             instrumentation.onUi {
                 runner.stop()
@@ -378,6 +433,13 @@ internal object Bf2HeldRequestFixture {
                 browser.close()
             }
         }
+    }
+
+    private class HeldWrite {
+        val checked = CompletableFuture<Unit>()
+        var auditsBefore = 0
+        var started = 0L
+        var settlement: CompletableFuture<StepSettlement>? = null
     }
 
     private data class WriteResponse(

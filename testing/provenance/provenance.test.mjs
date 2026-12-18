@@ -106,7 +106,7 @@ test('read-only provider and publisher fixtures preserve exact evidence and drop
         }));
       }
       return results;
-    })()`);
+    })()`, { observeStartup: true });
     for (let i = 0; i < 4; ++i) {
       const result = outputs[i].provenance.matches;
       assert.equal(result.length, 1);

@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B48 nested scroller</title>
+<style>
+body { margin: 12px; font: 18px system-ui; }
+#inner { position: fixed; top: 25vh; height: 30vh; left: 12px; right: 12px; overflow-y: auto; border: 2px solid #1f6feb; background: #fff; }
+#inner div { padding: 14px; border-bottom: 1px solid #ccc; }
+p { margin: 8px 0; }
+.tall { height: 150vh; }
+</style>
+<p id="inner-pos">Inner scroll 0</p>
+<p id="outer-pos">Outer scroll 0</p>
+<div id="inner"></div>
+<div class="tall"></div>
+<script>
+  const inner = document.getElementById('inner');
+  for (let i = 1; i <= 60; i++) inner.insertAdjacentHTML('beforeend', '<div>Row ' + i + '</div>');
+  inner.addEventListener('scroll', () => { document.getElementById('inner-pos').textContent = 'Inner scroll ' + Math.round(inner.scrollTop); });
+  addEventListener('scroll', () => { document.getElementById('outer-pos').textContent = 'Outer scroll ' + Math.round(scrollY); });
+</script>

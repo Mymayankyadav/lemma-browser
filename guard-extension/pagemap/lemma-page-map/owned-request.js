@@ -32,8 +32,11 @@ function installOwnedRequestHold(api) {
     if (session.screeningCleared) return;
     session.screeningCleared = true;
     try {
-      void api.tabs.sendMessage(session.tab, { type: 'lemma-clear-held', token: session.token, page: session.page },
-        { frameId: 0 }).catch(() => {});
+      void api.tabs.sendMessage(session.tab, { type: 'lemma-clear-held', token: session.token, page: session.page,
+        ...(session.frame !== 0 ? { documentId: session.documentId } : {}) }, { frameId: session.frame }).catch(() => {});
+      if (session.frame !== 0) void api.tabs.sendMessage(session.tab, {
+        type: 'lemma-clear-held', token: session.token, page: session.hostPage,
+      }, { frameId: 0 }).catch(() => {});
     } catch { /* The original document may have already gone. */ }
   }
 
@@ -111,18 +114,30 @@ function installOwnedRequestHold(api) {
     const expiresAt = Date.now() + screenTimeout;
     let timer;
     try {
-      const screening = await Promise.race([
-        api.tabs.sendMessage(session.tab, { type: 'lemma-mask-held', phase, token: session.token,
-          page: session.page, requestId: request.id, url: request.url, fields: request.screenFields,
-          ...(session.cooperative && { cooperative: true }), ...(request.worker && { worker: true }) }, { frameId: 0 }),
+      const evidence = { phase, token: session.token, requestId: request.id, url: request.url, fields: request.screenFields };
+      const [screening, parent] = await Promise.race([
+        Promise.all([
+          api.tabs.sendMessage(session.tab, { type: 'lemma-mask-held', ...evidence, page: session.page,
+            ...(session.frame !== 0 ? { documentId: session.documentId } : {}),
+            ...(session.cooperative && { cooperative: true }), ...(request.worker && { worker: true }) }, { frameId: session.frame }),
+          session.frame !== 0 ? api.tabs.sendMessage(session.tab,
+            { type: 'lemma-mask-frame-parent', ...evidence, page: session.hostPage }, { frameId: 0 }) : null,
+        ]),
         new Promise(resolve => { timer = setTimeout(resolve, screenTimeout); }),
-      ]);
+      ]) ?? [];
       const { requestId, masks, sourceVisible, cropProof } = screening ?? {};
+      const validMasks = value => Array.isArray(value) && value.length === request.screenFields.length &&
+        value.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(bit => typeof bit === 'boolean'));
       if (!stillHeld(request) || Date.now() >= expiresAt || requestId !== request.id || screening?.phase !== phase ||
           typeof cropProof !== 'string' || !/^[0-9-]{7,43}$/.test(cropProof) ||
-          typeof sourceVisible !== 'boolean' || !Array.isArray(masks) || masks.length !== request.screenFields.length ||
-          masks.some(pair => !Array.isArray(pair) || pair.length !== 2 || pair.some(value => typeof value !== 'boolean'))) {
+          typeof sourceVisible !== 'boolean' || !validMasks(masks)) {
         return null;
+      }
+      if (session.frame !== 0) {
+        if (parent?.requestId !== requestId || parent?.phase !== phase || parent?.cropProof !== cropProof ||
+            typeof parent?.sourceVisible !== 'boolean' || !validMasks(parent.masks)) return null;
+        return { masks: masks.map(([a, b], index) => [a || parent.masks[index][0], b || parent.masks[index][1]]),
+          sourceVisible: sourceVisible && parent.sourceVisible, cropProof, expiresAt };
       }
       return { masks, sourceVisible, cropProof, expiresAt };
     } finally {
@@ -280,7 +295,8 @@ function installOwnedRequestHold(api) {
       // the same millisecond is eligible only after the verified click arrived.
       const time = Math.floor(message.time);
       if (session && session.dispatchedAt && session.clickTime === undefined &&
-          sender.frameId === 0 && sender.url === session.page && message.page === session.page &&
+          sender.frameId === session.frame && sender.url === session.page && message.page === session.page &&
+          (session.frame === 0 || sender.id === api.runtime.id && message.documentId === session.documentId) &&
           message.token === session.token && Number.isFinite(time) && time >= session.dispatchedAt - 2 &&
           time <= Date.now() + 2 && Date.now() - time < 5_000) {
         session.clickTime = time;
@@ -290,11 +306,15 @@ function installOwnedRequestHold(api) {
       return undefined;
     }
     if (message?.type !== 'lemma-hold-request') return undefined;
-    if (!Number.isInteger(tab) || tab < 0 || sender.frameId !== 0 || sessions.has(tab) ||
+    const frame = sender.frameId;
+    const child = Number.isInteger(frame) && frame > 0;
+    if (child && (sender.id !== api.runtime.id || !/^[0-9a-f-]{36}$/.test(message.documentId) ||
+        !originOf(message.hostPage) || !originOf(sender.url))) return Promise.resolve(false);
+    if (!Number.isInteger(tab) || tab < 0 || frame !== 0 && !child || sessions.has(tab) ||
         !/^[a-f0-9-]{36}$/.test(message.token) || sender.url !== message.page) return Promise.resolve(false);
     const port = api.runtime.connectNative('lemma.request_hold');
     return new Promise(arm => {
-      const session = { tab, port, arm, page: sender.url, token: message.token,
+      const session = { tab, port, arm, page: sender.url, hostPage: message.hostPage, token: message.token, frame, documentId: message.documentId,
         source: new URL(sender.url).origin, controller: message.controller, request: null, pending: new Set(),
         expiresAt: Date.now() + holdTimeout };
       sessions.set(tab, session);
@@ -312,6 +332,11 @@ function installOwnedRequestHold(api) {
           session.endpoint = new URL(reply.endpoint);
           session.method = reply.method;
           session.form = reply.form === true;
+          if (child && (!session.form || !['GET', 'POST'].includes(session.method) ||
+              reply.cooperative === true || reply.worker === true || reply.captureLiveWrite === true)) {
+            close(session);
+            return;
+          }
           session.captureLiveWrite = !session.form && reply.captureLiveWrite === true;
           session.cooperative = reply.cooperative === true && (!session.form || session.method === 'POST');
           session.worker = session.captureLiveWrite && reply.worker === true &&
@@ -344,7 +369,8 @@ function installOwnedRequestHold(api) {
           followUp.decide(followUp.allowed ? { cancel: false } : cancel);
         }
       });
-      post(session, { type: 'bind', token: message.token, page: sender.url, tab });
+      post(session, { type: 'bind', token: message.token, page: child ? message.hostPage : sender.url, tab,
+        ...(child ? { frameId: frame, frameOrigin: session.source, documentId: session.documentId } : {}) });
     });
   });
 
@@ -435,7 +461,7 @@ function installOwnedRequestHold(api) {
       return cancel;
     };
     if (sessions.get(session.tab) !== session || !session.dispatchedAt || session.request || session.pending.size >= 8 ||
-        !worker && details.frameId !== 0 || candidates.has(details.requestId) ||
+        !worker && details.frameId !== session.frame || candidates.has(details.requestId) ||
         !Number.isFinite(details.timeStamp) || details.timeStamp < session.dispatchedAt ||
         session.clickTime !== undefined && (details.timeStamp < session.clickTime ||
           details.timeStamp === session.clickTime && !afterClick)) return refuse('capture-refused');
@@ -446,7 +472,10 @@ function installOwnedRequestHold(api) {
     if (session.captureLiveWrite) {
       if (!captureMethods.has(method) || !['xmlhttprequest', 'beacon'].includes(details.type)) return cancel;
     } else if (session.form) {
-      if (method !== session.method || details.type !== 'main_frame' || url.pathname !== session.endpoint.pathname ||
+      const documentType = session.frame === 0 ? 'main_frame' : 'sub_frame';
+      if (session.frame !== 0 && ![details.originUrl, details.documentUrl].some(address =>
+        typeof address === 'string' && address.split('#', 1)[0] === session.page.split('#', 1)[0])) return cancel;
+      if (method !== session.method || details.type !== documentType || url.pathname !== session.endpoint.pathname ||
           method !== 'GET' && url.search !== session.endpoint.search) return refuse('capture-refused');
     } else if (method !== session.method || url.href !== session.endpoint.href ||
         (method === 'GET' ? details.type !== 'main_frame' : !methods.has(method) || details.type !== 'xmlhttprequest')) return refuse('capture-refused');

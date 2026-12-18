@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.agent.classify
+
+import org.lemma.browser.agent.DriveBrowser
+import org.lemma.browser.agent.DriveKey
+import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DriveRuleInputs
+import org.lemma.browser.agent.DriveRulePolicy
+import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DriveTab
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.FrameReceiver
+import org.lemma.browser.agent.GuardLease
+import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.RequestApprovalLease
+import org.lemma.browser.agent.ScreenPoint
+import org.lemma.browser.agent.ScreenshotRef
+import org.lemma.browser.agent.StepChanges
+import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepPermission
+import org.lemma.browser.agent.StepRunner
+import org.lemma.browser.agent.StepSettlement
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.rules.RuleDefaults
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+
+/**
+ * B48 · the point, key, typed-text and wait steps are classified, site-listed and request-gated exactly as the ref
+ * step on the same element would be, never by the NAVIGATE default; a provider frame hands off every step; and the
+ * runner bounds, batch rule, refusal codes and settlement reporting hold. Runs without a browser.
+ */
+object B48PolicyCheck {
+    private val page = URI("https://shop.test/product")
+    private val ref = ElementRef("123-456-789:1", "e1")
+    private val rect = TargetRect(0f, 0f, 10f, 10f)
+    private val shot = ScreenshotRef("s1")
+    private val at = ScreenPoint(40, 60)
+
+    private fun target(
+        role: String, name: String, type: String = "", sensitive: Boolean = false, form: String? = null,
+        destination: URI? = null, frameOrigin: String? = null,
+    ) = StepTarget(ref, role, name, type, sensitive, destination ?: form?.let { URI("https://shop.test/subscribe") }, form,
+        emptyList(), true, rect, frameOrigin = frameOrigin)
+
+    private fun check(condition: Boolean, message: () -> String) {
+        if (!condition) throw AssertionError(message())
+    }
+
+    fun run(defaults: RuleDefaults) {
+        val requested = mutableListOf<ActionClass>()
+        val engine = RuleEngine(defaults)
+        val inputs = { origin: org.lemma.browser.rules.Origin, action: ActionClass ->
+            requested += action
+            DriveRuleInputs(RuleRequest("owner", "fixture", "drive", defaults.revision, origin, action, Preset.STANDARD),
+                approvedInSetup = true)
+        }
+        val base = DriveRulePolicy(engine, inputs) { t ->
+            when {
+                t.type == "checkbox" || t.type == "radio" || t.type == "range" -> ActionClass.FIELD_EDIT
+                else -> ActionClass.READ
+            }
+        }
+        fun action(step: DriveStep, target: StepTarget?): ActionClass? {
+            requested.clear()
+            base.evaluate(StepContext(step, "t1", page, target?.destination, target))
+            return requested.firstOrNull()
+        }
+
+        // 1. A tap on an element is the click on that element, by every route the policy has.
+        val button = target("button", "Details")
+        check(action(DriveStep.PointTap(shot, at), button) == action(DriveStep.Click(ref), button)) { "tap is not a click" }
+        check(action(DriveStep.PointTap(shot, at), button) == ActionClass.READ) { "a plain tap is a read-class action" }
+        val region = target("region", "")
+        check(action(DriveStep.PointTap(shot, at), region) == ActionClass.READ) { "a tap on a canvas is UI, not NAVIGATE" }
+        val submit = target("button", "Subscribe", type = "submit", form = "post")
+        check(action(DriveStep.PointTap(shot, at), submit) == ActionClass.FORM_SUBMIT) { "a tap on a submit is a form submit" }
+        check(action(DriveStep.PointTap(shot, at), submit) == action(DriveStep.Click(ref), submit)) { "submit differs from click" }
+
+        // 2. A scroll, a wait, a drag and typed text have their own branches.
+        check(action(DriveStep.PointScroll(shot, at, 0, 300), button) == ActionClass.READ) { "scroll_at is a read" }
+        check(action(DriveStep.Wait(500), null) == ActionClass.READ) { "wait is a read" }
+        check(action(DriveStep.TypeFocused("Pune"), target("textbox", "City", "text")) == ActionClass.FIELD_EDIT) { "typing is an edit" }
+        val slider = target("slider", "Volume", type = "range")
+        check(action(DriveStep.PointDrag(shot, at, ScreenPoint(90, 60)), slider) == ActionClass.FIELD_EDIT) { "a drag of a range is an edit" }
+        check(action(DriveStep.PointDrag(shot, at, ScreenPoint(90, 60)), button) == ActionClass.READ) { "a drag never submits" }
+        check(action(DriveStep.PointDrag(shot, at, ScreenPoint(90, 60)), submit) == ActionClass.READ) { "a drag onto a form never submits" }
+
+        // 3. Keys: Enter in a form is that form's submit; Space on a submit control too; anything else is UI.
+        val search = target("textbox", "Search", "search", form = "get")
+        check(action(DriveStep.Key(DriveKey.ENTER), search) == ActionClass.FORM_SUBMIT) { "Enter in a form is its submit" }
+        check(action(DriveStep.Key(DriveKey.ESCAPE), search) == ActionClass.READ) { "Escape is UI" }
+        check(action(DriveStep.Key(DriveKey.TAB), search) == ActionClass.READ) { "Tab is UI" }
+        check(action(DriveStep.Key(DriveKey.SPACE), submit) == ActionClass.FORM_SUBMIT) { "Space on a submit is its submit" }
+        check(action(DriveStep.Key(DriveKey.SPACE), search) == ActionClass.READ) { "Space in a field is UI" }
+        check(action(DriveStep.Key(DriveKey.ENTER), null) == null) { "a key with no recipient asks for nothing" }
+        check(base.evaluate(StepContext(DriveStep.Key(DriveKey.ENTER), "t1", page)) == StepPermission.Block) { "a key needs a recipient" }
+
+        // 4. The classified policy: the same hand-offs for a point and a key as for a click.
+        val classifier = DriveClassifier({ org.lemma.browser.rules.SiteGroup.GENERAL })
+        val policy = ClassifiedDrivePolicy(classifier, engine, inputs)
+        val order = target("button", "Place order")
+        val orderTap = policy.evaluate(StepContext(DriveStep.PointTap(shot, at), "t1", page, null, order))
+        check(orderTap == policy.evaluate(StepContext(DriveStep.Click(ref), "t1", page, null, order)) &&
+            orderTap is StepPermission.YourTurn) { "Place order by a tap must hand off like a click: $orderTap" }
+        val password = target("textbox", "Password", "password", sensitive = true)
+        for (step in listOf(DriveStep.PointTap(shot, at), DriveStep.Key(DriveKey.ENTER), DriveStep.TypeFocused("x"))) {
+            val decision = policy.evaluate(StepContext(step, "t1", page, null, password))
+            check(decision is StepPermission.YourTurn) { "${step.kind} on a secret must hand off: $decision" }
+        }
+        check(policy.evaluate(StepContext(DriveStep.PointTap(shot, at), "t1", page, null, button)) == StepPermission.Allow) {
+            "an ordinary tap is allowed by the site list"
+        }
+        val enter = policy.evaluate(StepContext(DriveStep.Key(DriveKey.ENTER), "t1", page, null, search))
+        check(enter is StepPermission.Ask && enter.awaitRequest || enter is StepPermission.AllowRequest) {
+            "Enter in a form waits for its request like the submit: $enter"
+        }
+
+        // 5. A payment, sign-in or human-check frame hands off every step, whatever it is.
+        val frames = mapOf(
+            "https://js.stripe.com" to "Complete the payment yourself",
+            "https://accounts.google.com" to "Sign in yourself",
+            "https://www.google.com/recaptcha" to "Complete the check yourself",
+            "https://hcaptcha.com" to "Complete the check yourself",
+        )
+        for ((origin, prompt) in frames) {
+            for (step in listOf(DriveStep.PointTap(shot, at), DriveStep.PointDrag(shot, at, ScreenPoint(90, 60)),
+                DriveStep.PointScroll(shot, at, 0, 100), DriveStep.Key(DriveKey.ENTER), DriveStep.TypeFocused("x"))) {
+                val decision = policy.evaluate(StepContext(step, "t1", page, frameOrigin = origin))
+                check(decision is StepPermission.YourTurn && decision.prompt == prompt) { "$origin ${step.kind}: $decision" }
+                val inside = policy.evaluate(StepContext(step, "t1", page, null, target("button", "Pay", frameOrigin = origin)))
+                check(inside is StepPermission.YourTurn && inside.prompt == prompt) { "$origin target ${step.kind}: $inside" }
+            }
+        }
+        check(policy.evaluate(StepContext(DriveStep.PointTap(shot, at), "t1", page, frameOrigin = "https://widget.example")) ==
+            StepPermission.Block) { "a point in an unproven or unlisted frame is refused" }
+
+        // 5b. Input routed into a frame (Part E Done 3): a ref step, typed text, a key or focused typing on a target
+        // in a provider frame pauses with the frame's hand-off before any input; the same step on an unlisted frame
+        // is refused; the top document's own origin is not a frame.
+        val option = ElementRef("123-456-789:1", "e2")
+        val refSteps = listOf(DriveStep.Click(ref), DriveStep.Type(ref, "Pune"), DriveStep.Select(ref, option),
+            DriveStep.Check(ref, true))
+        for ((origin, prompt) in frames) {
+            for (step in refSteps) {
+                val decision = policy.evaluate(StepContext(step, "t1", page, null, target("textbox", "City", frameOrigin = origin)))
+                check(decision is StepPermission.YourTurn && decision.prompt == prompt) { "$origin ${step.kind} in a frame: $decision" }
+            }
+        }
+        for (step in refSteps) {
+            check(policy.evaluate(StepContext(step, "t1", page, null, target("textbox", "City", frameOrigin = "https://widget.example"))) ==
+                StepPermission.Block) { "${step.kind} in an unlisted frame is refused" }
+        }
+        // A frame whose origin is not a web origin the rules know is never judged by the top document's identity.
+        check(policy.evaluate(StepContext(DriveStep.Type(ref, "x"), "t1", page, null, target("textbox", "City", frameOrigin = "not an origin"))) ==
+            StepPermission.Block) { "a malformed frame origin is refused" }
+        nestedRoutesAndHeldFormsFollowPolicy(policy, submit)
+        cartFramesFollowSiteList(policy)
+
+        humanChecks(classifier, policy)
+        runnerChecks()
+        println("B48 point, key, wait and typed-text policy and runner checks passed")
+    }
+
+    private fun cartFramesFollowSiteList(policy: ClassifiedDrivePolicy) {
+        val cart = target("button", "Add to cart", type = "submit", form = "post",
+            destination = URI("https://shop.test/cart/add"), frameOrigin = "https://shop.test")
+            .copy(frameReceiver = FrameReceiver(7, "fixture-child"))
+        for (step in listOf(DriveStep.Click(ref), DriveStep.PointTap(shot, at))) {
+            fun evaluate(t: StepTarget) = policy.evaluate(StepContext(step, "t1", page, t.destination, t))
+            val admitted = evaluate(cart)
+            check(admitted is StepPermission.Ask && admitted.awaitRequest) {
+                "${step.kind} must ask for cart approval and hold the request"
+            }
+            for (origin in listOf("https://widget.example", "not an origin")) {
+                check(evaluate(cart.copy(frameOrigin = origin)) == StepPermission.Block) {
+                    "${step.kind} cart actions require an admitted child"
+                }
+                check(evaluate(cart.copy(frameAncestors = listOf("https://shop.test", origin))) == StepPermission.Block) {
+                    "${step.kind} cart actions require every ancestor to be admitted"
+                }
+            }
+            check(evaluate(cart.copy(frameReceiver = null)) == StepPermission.Block) {
+                "${step.kind} cart submissions require an authenticated receiver"
+            }
+            val provider = evaluate(cart.copy(frameAncestors = listOf("https://js.stripe.com")))
+            check(provider is StepPermission.YourTurn && provider.prompt == "Complete the payment yourself") {
+                "${step.kind} must preserve provider hand-off"
+            }
+        }
+    }
+
+    private fun nestedRoutesAndHeldFormsFollowPolicy(policy: ClassifiedDrivePolicy, submit: StepTarget) {
+        val authenticated = submit.copy(frameOrigin = "https://shop.test", frameReceiver = FrameReceiver(7, "fixture-child"))
+        val click = DriveStep.Click(ref)
+        fun evaluate(step: DriveStep, target: StepTarget) = policy.evaluate(StepContext(step, "t1", page, target.destination, target))
+        val held = evaluate(click, authenticated)
+        check(held is StepPermission.Ask && held.awaitRequest || held is StepPermission.AllowRequest) {
+            "Part E Done 3: an admitted native child form must enter the request gate: $held"
+        }
+        check(evaluate(DriveStep.Key(DriveKey.SPACE), authenticated) == held) {
+            "An activating key must use the same gate as the frame's submit button"
+        }
+        check(evaluate(click, authenticated.copy(frameReceiver = null)) == StepPermission.Block) {
+            "A frame origin alone must not authorize a held submission"
+        }
+        check(evaluate(click, authenticated.copy(frameAncestors = listOf("https://widget.example"))) == StepPermission.Block) {
+            "The site's admission must cover each containing frame"
+        }
+        val handoff = evaluate(click, authenticated.copy(frameAncestors = listOf("https://js.stripe.com")))
+        check(handoff is StepPermission.YourTurn && handoff.prompt == "Complete the payment yourself") {
+            "A provider ancestor must hand off before its ordinary-looking child can act"
+        }
+    }
+
+    private fun humanChecks(classifier: DriveClassifier, policy: ClassifiedDrivePolicy) {
+        val tap = DriveStep.PointTap(shot, at)
+        val controls = listOf(
+            target("button", "Complete the CAPTCHA"),
+            target("checkbox", "I’m not a robot", "checkbox"),
+            target("clickable", "Verify you are human"),
+            target("textbox", "CAPTCHA code", "text"),
+            target("slider", "Human verification", "range"),
+            target("frame", "reCAPTCHA"),
+            target("switch", "I am human"),
+            target("button", "Please verify that you’re a human"),
+        )
+        for (control in controls) {
+            val element = ReviewElement(control.role, control.name, control.type)
+            check(classifier.review(page, listOf(element)) == ClassifiedAction.HUMAN_CHECK) {
+                "the mapped ${control.role} needs an Owner handoff"
+            }
+            val steps = listOf(DriveStep.Click(ref), tap, DriveStep.PointDrag(shot, at, ScreenPoint(90, 60)),
+                DriveStep.PointScroll(shot, at, 0, 100), DriveStep.Key(DriveKey.SPACE),
+                DriveStep.Check(ref, true), DriveStep.Type(ref, "x"), DriveStep.TypeFocused("x"))
+            for (step in steps) {
+                val decision = policy.evaluate(StepContext(step, "t1", page, null, control))
+                check(decision is StepPermission.YourTurn && decision.prompt == "Complete the check yourself") {
+                    "${step.kind} on a ${control.role} must pause before dispatch"
+                }
+            }
+        }
+        val normal = listOf(ReviewElement("text", "I am not a robot"), ReviewElement("heading", "CAPTCHA"),
+            ReviewElement("link", "About CAPTCHA"), ReviewElement("button", "Verify email"),
+            ReviewElement("textbox", "Verification code"), ReviewElement("checkbox", "Human resources"))
+        check(classifier.review(page, normal) == null) { "unrelated labels must not pause the page" }
+        check(classifier.classify(StepContext(tap, "t1", page, null, target("button", "Verify email"))) == ClassifiedAction.UI)
+        check(classifier.classify(StepContext(tap, "t1", page, null,
+            target("checkbox", "Human resources", "checkbox"))) == ClassifiedAction.EDIT)
+        check(classifier.classify(StepContext(tap, "t1", page, null,
+            target("button", "Complete the CAPTCHA", frameOrigin = "https://js.stripe.com"))) == ClassifiedAction.PAYMENT)
+        check(classifier.classify(StepContext(tap, "t1", page, null,
+            target("textbox", "CAPTCHA", "password", sensitive = true))) == ClassifiedAction.CREDENTIALS)
+
+        // A pre-input review has no inner step result. It must still return the handoff code.
+        // If the challenge appeared after a delivered step, keep the applied result and end the batch.
+        for (before in listOf(true, false)) {
+            val browser = Browser()
+            var reviews = 0
+            val runner = ClassifiedStepRunner(browser, { StepPermission.Allow }, {
+                CompletableFuture.completedFuture(object : GuardLease {
+                    override fun finish() = CompletableFuture.completedFuture(true)
+                    override fun cancel() = Unit
+                })
+            }, {}, scheduler, {
+                val action = classifier.review(page, listOf(ReviewElement("checkbox", "I am not a robot")))
+                CompletableFuture.completedFuture(if (++reviews == 1 && !before) null else ReviewPage(page, checkNotNull(action)))
+            }, {}, {})
+            check(runner.giveBack())
+            val result = runner.run(listOf(tap, DriveStep.Wait(100))).get().single()
+            check(runner.state.mode == DriveMode.YOUR_TURN && runner.state.handOff?.prompt == "Complete the check yourself")
+            if (before) {
+                check(result.outcome == StepOutcome.YOUR_TURN && result.code == "human_check" && browser.performed.isEmpty())
+            } else {
+                check(result.outcome == StepOutcome.APPLIED && result.code == null && browser.performed == listOf(tap.kind))
+            }
+        }
+    }
+
+    private val scheduler = object : DriveScheduler {
+        override fun nowMillis() = 0L
+        override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+            if (delayMillis == 0L) action()
+            return AutoCloseable { }
+        }
+        override fun dispatch(action: () -> Unit) = action()
+    }
+
+    private class Browser(var knows: Boolean = true, var settlement: StepSettlement = StepSettlement()) : DriveBrowser {
+        val performed = mutableListOf<StepKind>()
+        var refusal: String? = null
+        var failPrepare = false
+        override fun isAvailable() = true
+        override fun tabs() = listOf(DriveTab("t1", "", false, true))
+        override fun knowsScreenshot(step: DriveStep) = knows
+        override fun takeRefusal() = refusal.also { refusal = null }
+        override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
+            CompletableFuture.completedFuture(if (failPrepare) null else object : PreparedBrowserStep {
+                override val context = StepContext(step, "t1", URI("https://shop.test/product"))
+            })
+        override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+            performed += step.context.step.kind
+            return CompletableFuture.completedFuture(stillAuthorized())
+        }
+        override fun settle(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<StepSettlement> =
+            CompletableFuture.completedFuture(settlement)
+        override fun cancelInput() = Unit
+    }
+
+    private fun runner(browser: Browser): StepRunner {
+        val runner = StepRunner(browser, { StepPermission.Allow }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }, {}, scheduler)
+        check(runner.giveBack()) { "the runner must start" }
+        return runner
+    }
+
+    private fun runnerChecks() {
+        // The batch rule: one point step, and only key, type_focused and wait after it.
+        val tap = DriveStep.PointTap(shot, at)
+        check(StepRunner.validBatch(listOf(tap, DriveStep.Key(DriveKey.ENTER), DriveStep.TypeFocused("x"), DriveStep.Wait(100))))
+        check(!StepRunner.validBatch(listOf(tap, tap))) { "two point steps in a batch" }
+        check(!StepRunner.validBatch(listOf(tap, DriveStep.Reload))) { "a ref-free step after a point step" }
+        check(!StepRunner.validBatch(listOf(DriveStep.Scroll(org.lemma.browser.agent.ScrollDirection.DOWN), DriveStep.Back, DriveStep.Back,
+            DriveStep.Back, DriveStep.Back, DriveStep.Back))) { "six steps" }
+        check(StepRunner.validBatch(listOf(DriveStep.Key(DriveKey.TAB), tap))) { "a point step may follow a key" }
+
+        // Bounds at the runner: a wait below 100 ms, a repeat above 10, a point whose screenshot is not known.
+        val bounds = Browser()
+        val bounded = runner(bounds)
+        check(bounded.run(listOf(DriveStep.Wait(99))).get().single().outcome == StepOutcome.BLOCKED) { "wait 99" }
+        check(bounded.run(listOf(DriveStep.Wait(5001))).get().single().outcome == StepOutcome.BLOCKED) { "wait 5001" }
+        check(bounded.run(listOf(DriveStep.Key(DriveKey.TAB, repeat = 11))).get().single().outcome == StepOutcome.BLOCKED) { "repeat 11" }
+        bounds.knows = false
+        val stale = bounded.run(listOf(tap)).get().single()
+        check(stale.outcome == StepOutcome.BLOCKED && stale.code == "stale_screenshot") { "an unknown screenshot is stale: $stale" }
+        check(bounds.performed.isEmpty()) { "nothing may be performed before the bounds hold" }
+
+        // A refusal from the browser reaches the result as its code.
+        val refusing = Browser().apply { failPrepare = true; refusal = "not_focused" }
+        val refused = runner(refusing).run(listOf(DriveStep.Key(DriveKey.ENTER))).get().single()
+        check(refused.outcome == StepOutcome.BLOCKED && refused.code == "not_focused") { "the refusal code: $refused" }
+
+        // Part E Done 3 and 4: a step routed into a payment, sign-in or human-check frame pauses before any input,
+        // and nothing is performed. The same step on a frame the top document's rules allow reaches the browser.
+        val frameStep = DriveStep.Type(ref, "Pune")
+        val frameBrowser = object : DriveBrowser by Browser() {
+            val performed = mutableListOf<StepKind>()
+            var origin = "https://js.stripe.com"
+            override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> = CompletableFuture.completedFuture(
+                object : PreparedBrowserStep {
+                    override val context = StepContext(step, "t1", URI("https://shop.test/product"), null,
+                        target("textbox", "Frame city", frameOrigin = origin))
+                })
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+                performed += step.context.step.kind
+                return CompletableFuture.completedFuture(true)
+            }
+        }
+        val frameRunner = StepRunner(frameBrowser, { context ->
+            val origin = context.target?.frameOrigin
+            ProviderOrigins.handoff(origin ?: "") ?: if (origin == "https://shop.test") StepPermission.Allow else StepPermission.Block
+        }, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }, {}, scheduler)
+        check(frameRunner.giveBack()) { "the frame runner must start" }
+        val paused = frameRunner.run(listOf(frameStep)).get().single()
+        check(paused.outcome != StepOutcome.APPLIED && frameBrowser.performed.isEmpty()) {
+            "a payment frame must pause before any input: $paused, performed ${frameBrowser.performed}"
+        }
+        check(frameRunner.giveBack()) { "the hand-off ends with the Owner giving back" }
+        frameBrowser.origin = "https://shop.test"
+        val allowed = frameRunner.run(listOf(frameStep)).get().single()
+        check(allowed.outcome == StepOutcome.APPLIED && frameBrowser.performed == listOf(StepKind.TYPE)) {
+            "an allowed frame reaches the browser: $allowed"
+        }
+
+        // The central settle hook: changed and settled come from the browser, after the input and the guard check.
+        val settling = Browser(settlement = StepSettlement(StepChanges(url = true, content = true), settled = true))
+        val results = runner(settling).run(listOf(DriveStep.Wait(100), DriveStep.Wait(200))).get()
+        check(results.size == 2 && results.all { it.outcome == StepOutcome.APPLIED && it.settled && it.changed.url && it.changed.content &&
+            !it.changed.title && it.code == null }) { "settlement reported: $results" }
+        val quiet = runner(Browser()).run(listOf(DriveStep.Wait(100))).get().single()
+        check(quiet.outcome == StepOutcome.APPLIED && !quiet.settled) { "no evidence of quiet is not settled: $quiet" }
+        staleScreenshotBetweenPreparationAndDispatch()
+        heldFormSettlement("GET")
+        heldWriteUsesBoundedSettlement()
+    }
+
+    private fun staleScreenshotBetweenPreparationAndDispatch() {
+        val browser = Browser()
+        val prepared = CompletableFuture<PreparedBrowserStep?>()
+        val armed = CompletableFuture<GuardLease>()
+        var arming = false
+        var revision = 1
+        val capturedRevision = revision
+        val tap = DriveStep.PointTap(shot, at)
+        val guarded = object : DriveBrowser by browser {
+            override fun prepare(step: DriveStep) = if (step === tap) prepared else browser.prepare(step)
+
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+                if (step.context.step === tap && revision != capturedRevision) {
+                    browser.refusal = "stale_screenshot"
+                    return CompletableFuture.completedFuture(false)
+                }
+                return browser.perform(step, stillAuthorized)
+            }
+        }
+        val runner = StepRunner(guarded, { StepPermission.Allow }, {
+            arming = true
+            armed
+        }, {}, scheduler)
+        check(runner.giveBack()) { "The point runner must start" }
+        val result = runner.run(listOf(tap, DriveStep.Wait(100)))
+        check(!result.isDone) { "Preparation must be pending before the region changes" }
+        val target = object : PreparedBrowserStep {
+            override val context = StepContext(tap, "t1", page)
+        }
+        prepared.complete(target)
+        check(arming && !result.isDone) { "A prepared tap must wait for its guard before dispatch" }
+        revision++
+        armed.complete(object : GuardLease {
+            override fun finish() = CompletableFuture.completedFuture(true)
+            override fun cancel() = Unit
+        })
+        val refused = result.get().single()
+        check(refused.outcome == StepOutcome.FAILED && refused.code == "stale_screenshot") {
+            "Part B Done 2: dispatch must report the stale screenshot: $refused"
+        }
+        check(browser.performed.isEmpty()) { "Neither the stale tap nor the queued wait may dispatch" }
+        val followUp = runner.run(listOf(DriveStep.Wait(100))).get().single()
+        check(followUp.outcome == StepOutcome.APPLIED && followUp.code == null) {
+            "The stale refusal must be consumed before a subsequent action: $followUp"
+        }
+    }
+
+    private fun heldWriteUsesBoundedSettlement() = heldFormSettlement("POST")
+
+    private fun heldFormSettlement(method: String) {
+        val search = page.resolve("/results")
+        val recipient = target("textbox", "Search", "search", form = method, destination = search)
+        val submitted = if (method == "GET") page.resolve("/results?q=pune") else search
+        var settling = false
+        val observed = CompletableFuture<StepSettlement>()
+        val postCheck = CompletableFuture<Boolean>()
+        lateinit var gate: RequestApprovalLease
+        lateinit var released: CompletableFuture<Boolean>
+        var checked = false
+        val browser = object : DriveBrowser by Browser() {
+            override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> =
+                CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                    override val context = StepContext(step, "t1", page, search, recipient)
+                })
+
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+                released = gate.hold("t1", method, submitted, body = emptyList()).toCompletableFuture()
+                check(!released.isDone) { "The search must wait for the gate" }
+                return CompletableFuture.completedFuture(stillAuthorized())
+            }
+
+            override fun settle(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<StepSettlement> {
+                settling = true
+                check(checked && released.getNow(false) && stillAuthorized()) { "Settle only after guarded release" }
+                return observed
+            }
+        }
+        val runner = StepRunner(browser, { StepPermission.Allow }, { context ->
+            gate = RequestApprovalLease(context, object : GuardLease {
+                override fun finish() = postCheck.also { checked = true }
+                override fun cancel() = Unit
+            })
+            CompletableFuture.completedFuture(gate)
+        }, {}, scheduler)
+        check(runner.giveBack()) { "The search runner must start" }
+        val pending = runner.run(listOf(DriveStep.Key(DriveKey.ENTER)))
+        check(checked && released.getNow(false)) { "The $method must pass the gate and post-check" }
+        if (method == "GET") postCheck.complete(true)
+        check(settling && !pending.isDone) { "Part C Done 5: the receipt waits for the bounded observation" }
+        observed.complete(StepSettlement(StepChanges(url = method == "GET", content = true), settled = method == "GET"))
+        if (method == "POST") {
+            check(!pending.isDone) { "The write receipt still waits for the guard's post-check" }
+            postCheck.complete(true)
+        }
+        val result = pending.get().single()
+        if (method == "POST") {
+            check(result.outcome == StepOutcome.APPLIED && !result.settled && result.changed.content) {
+                "The approved write receipt reports observed changes without waiting for its response: $result"
+            }
+            return
+        }
+        check(result.outcome == StepOutcome.APPLIED && settling && result.settled && result.changed.url && result.changed.content) {
+            "A held GET must report the observed change after release: $result"
+        }
+    }
+}

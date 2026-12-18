@@ -4,6 +4,8 @@ package org.lemma.browser.agent
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -17,6 +19,7 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicReference
 
 /** The extension sends JSON text so GeckoBundle preserves nested arrays and mixed field types. */
 internal fun decodeGeckoPortMessage(message: Any): JSONObject? {
@@ -37,6 +40,10 @@ data class PageRead(
     val snapshot: String? = null,
     val sinceLast: String? = null,
     val screenshot: Boolean = false,
+    /** B48 Part A: draw numbered marks on the mapped controls in the screenshot. */
+    val marks: Boolean = false,
+    /** Retain this map for subsequent actions only if the caller receives it successfully. */
+    val publish: Boolean = false,
 ) {
     internal var mediaInfo = false
         private set
@@ -46,8 +53,72 @@ data class PageRead(
     }
 }
 
+// A client can cancel while child frames acknowledge their maps. The final check and
+// commit must claim delivery before a synchronous completion callback can request another map.
+internal typealias PinRead = (MappedPage, () -> Boolean) -> CompletableFuture<Unit>
+
+private class PublishingRead(pin: PinRead) : CompletableFuture<MappedPage>() {
+    private enum class Owner { OPEN, CALLER, DELIVERY }
+    private val pending = AtomicReference(pin)
+    private val owner = AtomicReference(Owner.OPEN)
+    private fun claim(by: Owner): Boolean {
+        pending.set(null)
+        return owner.compareAndSet(Owner.OPEN, by)
+    }
+
+    // Completing a caller-owned future is never evidence of an audited read.
+    override fun complete(value: MappedPage): Boolean = claim(Owner.CALLER) && super.complete(value)
+    override fun completeExceptionally(ex: Throwable): Boolean = claim(Owner.CALLER) && super.completeExceptionally(ex)
+    override fun cancel(mayInterruptIfRunning: Boolean): Boolean =
+        if (claim(Owner.CALLER)) super.cancel(mayInterruptIfRunning) else isCancelled
+
+    private fun refuse(failure: Throwable) {
+        // A concurrent cancel may have claimed the reply just before super.cancel runs.
+        if (claim(Owner.DELIVERY) || owner.get() == Owner.DELIVERY) super.completeExceptionally(failure)
+    }
+
+    fun deliver(value: MappedPage, publish: (MappedPage) -> MappedPage): Boolean {
+        val pin = pending.getAndSet(null) ?: return false
+        if (isDone) return false
+        try {
+            pin(value) { claim(Owner.DELIVERY) }.thenApply { publish(value) }.whenComplete { delivered, failure ->
+                if (failure == null) super.complete(delivered)
+                else {
+                    value.screenshot?.recycle()
+                    refuse(failure)
+                }
+            }
+        } catch (failure: RuntimeException) {
+            refuse(failure)
+            return false
+        }
+        return true
+    }
+}
+
+internal fun PageRead.reply(pin: PinRead): CompletableFuture<MappedPage> =
+    if (publish && !mediaInfo) PublishingRead(pin) else CompletableFuture()
+
+internal fun CompletableFuture<MappedPage>.deliverRead(page: MappedPage, publish: (MappedPage) -> MappedPage = { it }): Boolean =
+    if (this is PublishingRead) deliver(page, publish) else complete(publish(page))
+
+internal fun CompletableFuture<MappedPage>.deliverTo(
+    reply: CompletableFuture<MappedPage>, publish: (MappedPage) -> MappedPage = { it },
+): CompletableFuture<MappedPage> {
+    whenComplete { page, failure ->
+        if (failure != null) reply.completeExceptionally(failure)
+        else if (!reply.deliverRead(page, publish)) page.screenshot?.recycle()
+    }
+    return reply
+}
+
 /** The JSON is untrusted page data. The optional bitmap contains only the redacted thumbnail. */
-data class MappedPage(val data: JSONObject, val screenshot: Bitmap? = null) {
+/** [visual] is B48 Part A's screenshot for Claude (PageRead.screenshot); [screenshot] stays the masked bitmap of older callers. */
+data class MappedPage(
+    val data: JSONObject,
+    val screenshot: Bitmap? = null,
+    val visual: org.lemma.browser.agent.visual.DriveScreenshot? = null,
+) {
     internal var snapshotProof: PageMapper.SnapshotProof? = null
     internal var sourceProof: DisplayOriginProof? = null
     internal fun displayOrigin(page: URI): String? = sourceProof?.origin?.takeIf { it == page.screenedDriveOrigin() }
@@ -131,16 +202,69 @@ class PageMapper(
         session.webExtensionController.setMessageDelegate(extension, this, NATIVE_APP)
     }
 
-    fun read(request: PageRead = PageRead(), view: GeckoView? = null): CompletableFuture<MappedPage> = read(request, view, false)
+    fun read(request: PageRead = PageRead(), view: GeckoView? = null): CompletableFuture<MappedPage> {
+        val staged = readStaged(request, view)
+        return if (request.publish) staged.deliverTo(request.reply { page, claim -> publishSnapshot(page, claim) { true } }) else staged
+    }
+
+    // Guarded seats must finish the lease, audit and any payment checks before delivering a map.
+    internal fun readStaged(request: PageRead, view: GeckoView?) = read(request, view, false)
+
+    private var publicationEpoch = 0L
+
+    internal fun publishSnapshot(page: MappedPage, claim: () -> Boolean, authorized: () -> Boolean): CompletableFuture<Unit> {
+        val proof = checkNotNull(page.snapshotProof)
+        val active = checkNotNull(port)
+        val generation = publicationEpoch
+        fun current() = !closed && active === port && generation == publicationEpoch &&
+            proof.mapper === mapperIdentity && proof.epoch == documentEpoch && proof.snapshot == page.data.opt("id") &&
+            (currentDocument == null || currentDocument.invoke() == URI(proof.document))
+        check(current() && authorized())
+        // Child and top provisional pins are acknowledged together. A false result, timeout,
+        // cancellation or revoked read restores the previous publication in this same document.
+        val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
+        return send(active, "read-publish", JSONObject().put("snapshot", proof.snapshot)).handle { reply, failure ->
+            val commit = failure == null && reply?.opt("data") == true &&
+                runCatching { authorized() && current() }.getOrDefault(false) && SystemClock.elapsedRealtime() < deadline && claim()
+            if (active === port && generation == publicationEpoch) {
+                active.postMessage(JSONObject().put("type", "drive-snapshot").put("snapshot", proof.snapshot).put("commit", commit))
+            }
+            check(commit) { "Page map publication refused" }
+        }
+    }
+
+    internal fun releaseSnapshot() {
+        publicationEpoch++
+        runCatching { port?.postMessage(JSONObject().put("type", "drive-snapshot").put("snapshot", JSONObject.NULL)) }
+    }
 
     internal fun readReview(): CompletableFuture<MappedPage> = read(PageRead(PageScope.PAGE), null, true)
 
-    private fun read(request: PageRead, view: GeckoView?, reviewOnly: Boolean): CompletableFuture<MappedPage> {
-        val active = port ?: return failed("No active page map")
+    /** Only the owned browser supplies a visual builder; the legacy masked thumbnail is unchanged. */
+    internal fun readVisual(
+        request: PageRead,
+        view: GeckoView,
+        canCapture: () -> Boolean,
+        visual: (Bitmap, ScreenshotMask, JSONObject) -> org.lemma.browser.agent.visual.DriveScreenshot?,
+    ): CompletableFuture<MappedPage> = read(request, view, false, canCapture, visual)
+
+    private fun read(
+        request: PageRead,
+        view: GeckoView?,
+        reviewOnly: Boolean,
+        canCapture: () -> Boolean = { true },
+        visual: ((Bitmap, ScreenshotMask, JSONObject) -> org.lemma.browser.agent.visual.DriveScreenshot?)? = null,
+    ): CompletableFuture<MappedPage> {
+        val active = port ?: run {
+            Log.w("B48", "read dropped: no active page-map port")
+            return failed("No active page map")
+        }
         val epoch = documentEpoch
         val options = JSONObject().put("scope", request.scope.wireName)
             .put("element", request.element).put("snapshot", request.snapshot).put("sinceLast", request.sinceLast)
             .put("secureFill", secureFillEnabled)
+        // A screenshot always needs the in-view frames (for the black-out) and rects (for marks); marks are drawn on request.
+        if (request.screenshot && visual != null) options.put("screenshotMarks", true)
         val operation = when {
             reviewOnly -> "read-review"
             request.mediaInfo -> "media-info"
@@ -154,9 +278,88 @@ class PageMapper(
             val proof = SnapshotProof(data.getString("id"), document, epoch, mapperIdentity)
             updateOrigin(URI(document).screenedDriveOrigin(data.opt("originVisible") == true))
             fun mapped(bitmap: Bitmap?) = MappedPage(data, bitmap).also { it.snapshotProof = proof }
-            if (!request.screenshot || view == null) CompletableFuture.completedFuture(mapped(null))
-            else capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)).thenApply(::mapped)
+            if (!request.screenshot || view == null || !canCapture()) {
+                if (request.screenshot) Log.w("B48", "screenshot dropped: view unavailable or capture authority changed")
+                CompletableFuture.completedFuture(mapped(null))
+            }
+            else if (visual == null) capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)).thenApply(::mapped)
+            else {
+                var verifiedMask: ScreenshotMask? = null
+                // B48: one verified frame yields two images. The legacy blurred thumbnail stays the
+                // page's `screenshot`; the Drive screenshot Claude points at is the full-resolution
+                // copy with every mask rectangle painted solid (ScreenshotMask.cover).
+                var blurred: Bitmap? = null
+                capture(active, view, JSONObject().put("readSnapshot", proof.snapshot)) { mask, source, _ ->
+                    if (!canCapture()) {
+                        Log.w("B48", "screenshot transform dropped: capture authority changed")
+                        null
+                    } else {
+                        verifiedMask = mask
+                        blurred = try { mask.blur(source) } catch (_: RuntimeException) { null }
+                        val solid = try { mask.cover(source) } catch (_: RuntimeException) { null }
+                        if (blurred == null) Log.w("B48", "screenshot blur failed")
+                        if (solid == null) Log.w("B48", "screenshot solid cover failed")
+                        solid ?: blurred
+                    }
+                }.thenApply { image ->
+                    val mask = verifiedMask
+                    val legacy = blurred
+                    blurred = null
+                    val solid = image?.takeUnless { it === legacy }
+                    if (image == null || mask == null || !canCapture() || epoch != documentEpoch || port !== active) {
+                        Log.w("B48", "screenshot publication dropped: image=${image != null}, mask=${mask != null}, authority=${canCapture()}, epoch=${epoch == documentEpoch}, port=${port === active}")
+                        legacy?.recycle()
+                        solid?.recycle()
+                        mapped(null)
+                    } else {
+                        val screenshot = if (solid == null) null else try {
+                            visual(solid, mask, data)
+                        } catch (_: RuntimeException) {
+                            null
+                        } finally {
+                            solid.recycle()
+                        }
+                        if (screenshot == null) Log.w("B48", "visual screenshot dropped: solid image or visual builder unavailable")
+                        MappedPage(data, legacy, screenshot).also { it.snapshotProof = proof }
+                    }
+                }
+            }
         }
+    }
+
+    /**
+     * B48 Part B · a fresh, full-resolution capture of the view with every mask rectangle painted solid, for the
+     * point step's region check. It is compared and recycled by the caller and never published or retained.
+     */
+    internal fun freshCover(view: GeckoView, canCapture: () -> Boolean): CompletableFuture<Pair<Bitmap, ScreenshotMask>?> {
+        val active = port ?: run {
+            Log.w("B48", "fresh cover dropped: no active port")
+            return CompletableFuture.completedFuture(null)
+        }
+        var verified: ScreenshotMask? = null
+        return capture(active, view, JSONObject()) { mask, source, _ ->
+            if (!canCapture()) null else mask.cover(source)?.also { verified = mask }
+        }.thenApply { bitmap ->
+            val mask = verified
+            if (bitmap == null || mask == null || !canCapture() || port !== active) {
+                Log.w("B48", "fresh cover dropped: image=${bitmap != null}, mask=${mask != null}, authority=${canCapture()}, port=${port === active}")
+                bitmap?.recycle()
+                null
+            } else bitmap to mask
+        }
+    }
+
+    /** B48 Part A · every iframe in view with the origin the browser holds for it, as the screenshot black-fills them. */
+    internal fun frameBoxes(): CompletableFuture<JSONArray?> {
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        return send(active, "frame-boxes").handle { reply, _ -> reply?.optJSONArray("data") }
+    }
+
+    /** B48 Part C · the page's settle witness: `start`, `sample` or `stop`. Null is no evidence. */
+    internal fun settle(operation: String): CompletableFuture<JSONObject?> {
+        require(operation == "start" || operation == "sample" || operation == "stop")
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        return send(active, "settle-$operation").handle { reply, _ -> reply?.optJSONObject("data") }
     }
 
     internal fun mediaDownloadProof(destination: URI): CompletableFuture<MediaDownloadEvidence?> {
@@ -209,6 +412,20 @@ class PageMapper(
         }
         val proof = originProof
         return send(active, "input-$operation", options, delivery).thenApply { reply ->
+            // Constant categories only. Never log an editor, a target, or a frame address.
+            when (operation) {
+                "prepare", "point-prepare", "validate", "hit", "prove" -> {
+                    val data = reply.optJSONObject("data")
+                    if (data == null || data.opt("eligible") == false) {
+                        val stage = when (val reason = reply.optString("frameRefusal")) {
+                            "child-proof", "boundary", "lease", "hit", "geometry" -> " (frame $reason)"
+                            else -> ""
+                        }
+                        Log.w("B48", "Input proof refused at $operation$stage")
+                    }
+                }
+                "commit" -> if (reply.opt("data") != true) Log.w("B48", "Editor transaction refused")
+            }
             if (operation == "secure-prepare") {
                 reply.optJSONObject("data")?.let { data ->
                     val key = documentKey(data.opt("secureDocument"))
@@ -293,7 +510,8 @@ class PageMapper(
     internal fun holdRequest(token: String, target: StepTarget): CompletableFuture<Boolean> {
         val active = port ?: return CompletableFuture.completedFuture(false)
         val display = JSONObject().put("ref", target.ref.ref).put("snapshot", target.ref.snapshotId).put("name", target.name)
-        return send(active, "hold-request", JSONObject().put("token", token).put("target", display)).thenApply { it.optBoolean("data") }
+        return send(active, "hold-request", JSONObject().put("token", token).put("target", display)
+            .put("frame", target.frameReceiver != null)).thenApply { it.optBoolean("data") }
     }
 
     internal fun crop(view: GeckoView, target: ElementRef, rect: TargetRect, request: RequestApprovalLease? = null): CompletableFuture<Bitmap?> {
@@ -325,15 +543,24 @@ class PageMapper(
             val mask = plan?.let(ScreenshotMask::parse)
             val id = plan?.optString("id").orEmpty()
             if (mask == null || !id.matches(Regex("[0-9-]{7,43}")) || !current()) {
+                Log.w("B48", "capture-begin dropped: plan=${plan != null}, mask=${mask != null}, id=${id.matches(Regex("[0-9-]{7,43}"))}, current=${current()}, reason=${before.optString("captureReason", "unreported")}")
                 return@thenCompose CompletableFuture.completedFuture(null)
             }
             paintedFrame(active, view, mask).thenCompose { bitmap ->
                 send(active, "capture-end", JSONObject().put("id", id)).thenApply { after ->
                     invalidated = after.opt("data") == false
-                    if (bitmap != null && current() && after.optBoolean("data")) transform(mask, bitmap, id) else null
+                    if (bitmap != null && current() && after.optBoolean("data")) {
+                        transform(mask, bitmap, id).also { if (it == null) Log.w("B48", "capture transform returned no image") }
+                    } else {
+                        Log.w("B48", "capture-end dropped: pixels=${bitmap != null}, current=${current()}, proof=${after.optBoolean("data")}")
+                        null
+                    }
                 }.whenComplete { _, _ -> bitmap?.recycle() }
             }
-        }.exceptionally { null }.thenCompose { image ->
+        }.exceptionally {
+            Log.w("B48", "capture dropped: page-map operation or transform failed")
+            null
+        }.thenCompose { image ->
             if (invalidated && retries > 0 && current()) capture(active, view, options, retries - 1, transform)
             else CompletableFuture.completedFuture(image)
         }
@@ -343,6 +570,7 @@ class PageMapper(
         val result = CompletableFuture<Bitmap?>()
         fun capture(attemptsLeft: Int) {
             if (closed || port !== active || view.session !== session || !view.isShown) {
+                Log.w("B48", "capture-pixels dropped: session, port or view no longer current")
                 result.complete(null)
                 return
             }
@@ -356,10 +584,17 @@ class PageMapper(
                         // Gecko's compositor can still return the previous frame after content's
                         // animation callback. Keep the same live mask and one-use witness.
                         if (frame != null && attemptsLeft > 1) handler.postDelayed({ capture(attemptsLeft - 1) }, 32)
-                        else result.complete(null)
+                        else {
+                            Log.w("B48", "capture-pixels dropped: no frame or mask paint witness missing")
+                            result.complete(null)
+                        }
                     }
-                }, { result.complete(null) })
+                }, {
+                    Log.w("B48", "capture-pixels dropped: Gecko capture failed")
+                    result.complete(null)
+                })
             } catch (_: RuntimeException) {
+                Log.w("B48", "capture-pixels dropped: capture threw")
                 result.complete(null)
             }
         }
@@ -376,6 +611,7 @@ class PageMapper(
 
     override fun onConnect(port: WebExtension.Port) {
         if (receiverClosed || closed && secureDeliveries.isEmpty() || !trustedSender(port.sender)) {
+            Log.w("B48", "page-map connection refused: receiver closed or sender untrusted")
             port.disconnect()
             return
         }
@@ -454,7 +690,10 @@ class PageMapper(
             // Export only the exact final edit's Boolean receipt, never the changed URI.
             request.result.complete(JSONObject().put("data", true))
         } else if (matchesDocument && reply.optBoolean("ok")) request.result.complete(reply)
-        else request.result.completeExceptionally(IllegalStateException("Page map request refused"))
+        else {
+            Log.w("B48", "page-map reply refused: documentMatches=$matchesDocument, ok=${reply.optBoolean("ok")}")
+            request.result.completeExceptionally(IllegalStateException("Page map request refused"))
+        }
     }
 
     override fun onDisconnect(port: WebExtension.Port) {
@@ -498,6 +737,7 @@ class PageMapper(
     }
 
     private fun detach(keepRecoveryPort: Boolean = false) {
+        releaseSnapshot()
         documentEpoch++
         updateOrigin(null)
         if (!keepRecoveryPort) {
@@ -524,6 +764,7 @@ class PageMapper(
         if (closed || port !== active || pending.size >= 8) {
             // The local preflight refused the commit before it could reach Gecko.
             delivery?.let(::settleSecureDelivery)
+            Log.w("B48", "$operation dropped: closed=$closed, currentPort=${port === active}, pendingLimit=${pending.size >= 8}")
             return failed("Page map unavailable")
         }
         val id = ++sequence
@@ -556,7 +797,10 @@ class PageMapper(
             }
         }
         val deadline = Runnable {
-            pending.remove(id)?.result?.completeExceptionally(IllegalStateException("Page map timed out"))
+            pending.remove(id)?.let {
+                Log.w("B48", "$operation dropped: page-map reply timed out")
+                it.result.completeExceptionally(IllegalStateException("Page map timed out"))
+            }
         }
         pending[id] = Pending(future, deadline)
         handler.postDelayed(deadline, TIMEOUT_MS)
@@ -565,6 +809,7 @@ class PageMapper(
         } catch (error: RuntimeException) {
             handler.removeCallbacks(deadline)
             pending.remove(id)
+            Log.w("B48", "$operation dropped: native port post failed")
             future.completeExceptionally(error)
         }
         val delay = proofReplyDelayMillis?.invoke(operation) ?: 0L
