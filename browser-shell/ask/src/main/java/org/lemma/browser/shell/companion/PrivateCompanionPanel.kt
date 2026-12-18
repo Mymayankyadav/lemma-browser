@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.companion
+
+import android.app.Activity
+import android.os.Build
+import android.text.InputFilter
+import android.text.InputType
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.lemma.browser.shell.PrivateCompanionEvent
+import org.lemma.browser.shell.PrivateCompanionEventKind
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.dp
+
+/** No saved-state, clipboard, autofill or Personal Companion integration. The binder owns the thread. */
+internal class PrivateCompanionPanel(
+    activity: Activity,
+    number: Int,
+    canRead: Boolean,
+    canStartTask: Boolean,
+    private val send: (PrivateCompanionEventKind, String, String?, String?) -> Boolean,
+    askPage: () -> Unit,
+    hide: () -> Unit,
+    stop: () -> Unit,
+) : LinearLayout(activity) {
+    private val palette = V12Tokens.privatePalette(activity)
+    private data class Attachment(val kind: PrivateCompanionEventKind, val context: String,
+                                  val origin: String, val current: () -> Boolean)
+    private var staged: Attachment? = null
+    private var displayed = 0
+    private val messages = LinearLayout(activity).apply { orientation = VERTICAL }
+    private val scroll = ScrollView(activity).apply { addView(messages) }
+    private val status = label("")
+    private val attachment = label("")
+    private val question = EditText(activity).apply {
+        hint = "Message Claude"
+        contentDescription = "Message Claude"
+        setTextColor(palette.text)
+        setHintTextColor(palette.muted)
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        filters = arrayOf(InputFilter.LengthFilter(QUESTION_LIMIT))
+        isSaveEnabled = false
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        maxLines = 4
+    }
+    private val clearAttachment = button("Remove attachment") { clearStage() }.apply { visibility = GONE }
+    private val sendButton = button("Send") { submit() }
+    private val pageButton = button("Ask about this page", askPage).apply { isEnabled = canRead }
+
+    init {
+        orientation = VERTICAL
+        setBackgroundColor(palette.surface)
+        setPadding(dp(16), dp(12), dp(16), dp(12))
+        isSaveEnabled = false
+        isSaveFromParentEnabled = false
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        isClickable = true
+        isFocusable = true
+        addView(label(PrivateCompanionHeader.TITLE, 18f))
+        addView(label(PrivateCompanionHeader.tabLine(number), 14f))
+        addView(label(PrivateCompanionHeader.DISCLOSURE, 13f))
+        addView(LinearLayout(activity).apply {
+            addView(button("Close Companion", hide), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(button("Stop", stop), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        })
+        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(attachment)
+        addView(clearAttachment)
+        addView(status)
+        addView(question)
+        addView(LinearLayout(activity).apply {
+            addView(pageButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(sendButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        })
+        if (canStartTask) addView(button(PrivateThread.NEW_TASK) {
+            if (send(PrivateCompanionEventKind.NEW_TASK, PrivateThread.NEW_TASK, null, null)) hide()
+            else status.text = "Could not start task"
+        })
+    }
+
+    private fun label(value: String, size: Float = 14f) = TextView(context).apply {
+        text = value
+        textSize = size
+        setTextColor(palette.text)
+        isSaveEnabled = false
+    }
+
+    private fun button(value: String, action: () -> Unit) = Button(context).apply {
+        text = value
+        isAllCaps = false
+        setOnClickListener { action() }
+    }
+
+    fun setReadAvailable(available: Boolean) { pageButton.isEnabled = available }
+
+    fun preparing() {
+        clearStage()
+        status.text = "Preparing private context…"
+        sendButton.isEnabled = false
+    }
+
+    fun stage(kind: PrivateCompanionEventKind, text: String, origin: String, current: () -> Boolean) {
+        staged = Attachment(kind, text, origin, current)
+        attachment.text = if (kind == PrivateCompanionEventKind.SELECTION) "Selection attached" else "Page attached"
+        clearAttachment.visibility = VISIBLE
+        status.text = ""
+        sendButton.isEnabled = true
+    }
+
+    fun unavailable() {
+        clearStage()
+        status.text = "Could not prepare private context"
+    }
+
+    fun clearStage() {
+        staged = null
+        attachment.text = ""
+        clearAttachment.visibility = GONE
+        sendButton.isEnabled = true
+        status.text = ""
+    }
+
+    private fun submit() {
+        val value = question.text.toString().trim()
+        if (!validQuestion(value)) return
+        val selected = staged
+        if (selected != null && !selected.current()) {
+            unavailable()
+            return
+        }
+        if (send(selected?.kind ?: PrivateCompanionEventKind.MESSAGE, value, selected?.context, selected?.origin)) {
+            question.text.clear()
+            clearStage()
+        } else status.text = "Message not sent"
+    }
+
+    fun render(events: List<PrivateCompanionEvent>) {
+        if (events.size == displayed) return
+        messages.removeAllViews()
+        displayed = events.size
+        events.forEach { event ->
+            messages.addView(label(if (event.kind == PrivateCompanionEventKind.ANSWER) "Claude" else "You", 12f))
+            messages.addView(label(event.text, 16f))
+        }
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    fun erase() {
+        clearStage()
+        question.text.clear()
+        messages.removeAllViews()
+        displayed = 0
+        status.text = ""
+    }
+}
