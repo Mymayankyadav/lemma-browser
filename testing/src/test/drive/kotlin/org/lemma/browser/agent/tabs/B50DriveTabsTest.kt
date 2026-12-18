@@ -24,6 +24,7 @@ object B50DriveTabsTest {
         childLoadKeepsCommandBound()
         classifiedBeforeInput()
         classifiedReferenceBindings()
+        org.lemma.browser.agent.classify.B52KitSeatCheck.run()
         println("B50 shared profile rules, contexts and stale action passed")
     }
     private fun field(json: String, key: String): String? {
