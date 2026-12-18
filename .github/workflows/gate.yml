@@ -9,6 +9,8 @@ on:
     types: [opened, edited, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
+  actions: read
+  statuses: read
   pull-requests: write
   issues: write
 concurrency:

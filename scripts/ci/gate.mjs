@@ -3,9 +3,10 @@
 // reads the PR only through the API, so a PR can never change the code that judges it. On failure it writes one PR
 // comment (edited in place) naming each failing rule and how to comply.
 import { readFileSync } from 'node:fs';
+import { checkRepairSequence } from './integration-repairs.mjs';
 import {
   CONFIG, CONTROL_REPO, OWNER, api, paginate, repoPath, appendSummary, matchesAny, validAgentName, NAME_FORMATS,
-  parseLine1, loadBoard, boardTaskFor, scopeFindings, dependencyChanges, renderFeedback, upsertFeedback,
+  parseLine1, signalsFor, loadBoard, boardTaskFor, scopeFindings, dependencyChanges, renderFeedback, upsertFeedback,
 } from './lib.mjs';
 
 const fail = (rule, what, how) => ({ rule, msg: `[${rule}] ${what} To comply: ${how}` });
@@ -78,6 +79,115 @@ export function evaluateGate(ctx, cfg = CONFIG) {
   return { failures, warnings, task: found.id };
 }
 
+export function isIntegrationPR(pr) {
+  return pr.base.ref === 'main' && pr.head.ref === 'integration/' + CONFIG.repo &&
+    !!pr.base.repo?.id && pr.head.repo?.id === pr.base.repo.id;
+}
+
+// The historical repair remains sealed. Later repairs follow completed CI cycles;
+// all six original components still pass their own Scope and signed Ready checks.
+const REPAIR_120 = '98d832ac1b5df7f251c9735256b2ca9087248b00';
+const COMPONENTS_120 = [
+  [103, 'B49',   '81dbe64b40fb1df1d6e585fe78a338db4f10afe0'],
+  [106, 'B51',   'd226b279f9447701a4e1fec1f2969b5886bddd90'],
+  [94,  'B48',   '5bb1ab82badac3cd43175ba8a05ff14a48e66239'],
+  [105, 'B50',   '2617835cd11d3c3c20e1ecd0fdb769d060a7dc02'],
+  [102, 'B52',   '72cafab943cb17925e8277106f919859b799c971'],
+  [123, 'B52-K', '973972a4a5fae0b38276baca2c90b8b14148b838'],
+];
+const FILES_120 = new Map([
+  ['agent/DriveStep.kt', '49ba84dfa8242dfd0184ca2461fdfb983b2193a1'],
+  ['agent/GeckoDriveBrowser.kt', '741b2123fd662c4301eec48ae53b8eaf8b4a9460'],
+  ['testing/src/test/presentation/kotlin/org/lemma/browser/approvals/B40DrivePresentationCheck.kt', 'c7dbeef71ba5e5bc0b56082a9073ce2477a0e69f'],
+]);
+
+async function checkRepair120(pr, board, commits, landed, read) {
+  if (!isIntegrationPR(pr) || pr.number !== 120 || pr.user?.login !== OWNER ||
+      pr.title !== 'Integration: lemma-browser' || boardTaskFor(pr.number, pr.title, board) ||
+      pr.head.repo.id !== 1479538172 || pr.head.repo.full_name !== 'Mymayankyadav/lemma-browser' ||
+      commits.length < COMPONENTS_120.length + 1 || commits[COMPONENTS_120.length]?.sha !== REPAIR_120 ||
+      landed.some(p => commits.slice(COMPONENTS_120.length).some(c => c.sha === p.merge_commit_sha))) return 'Unexpected PR, repository or repair history.';
+
+  for (const [i, [number, id, sha]] of COMPONENTS_120.entries()) {
+    const matches = landed.filter(p => p.merge_commit_sha === sha);
+    if (commits[i].sha !== sha || matches.length !== 1 || matches[0].number !== number ||
+        /^rules:/.test(String(matches[0].title).trim()) ||
+        boardTaskFor(number, matches[0].title, board)?.id !== id) return 'Expected the original six task squashes in order.';
+  }
+  // The PR file list includes every task. Check the sealed commit's own delta instead.
+  const detail = await read('GET', repoPath('/commits/' + REPAIR_120));
+  const message = detail?.commit?.message?.trimEnd() || '';
+  if (detail?.sha !== REPAIR_120 || detail.commit?.tree?.sha !== 'be06507489f14ca1c7f6ee04862c34311c3dddaf' ||
+      detail.parents?.length !== 1 || detail.parents[0].sha !== COMPONENTS_120.at(-1)[2] ||
+      message.split(/\r?\n/).at(-1) !== 'Agent: chat-912454#wnmf' ||
+      message.match(/^Agent:/gim)?.length !== 1) return 'Unexpected repair identity, parent, tree or Agent trailer.';
+
+  const { files } = detail;
+  const task = board.B48;
+  if (!Array.isArray(files) || files.length !== FILES_120.size || new Set(files.map(f => f.filename)).size !== files.length ||
+      task.scope_open !== false || !Array.isArray(task.scope) || dependencyChanges(files).length ||
+      files.some(f => f.status !== 'modified' || f.previous_filename || !FILES_120.has(f.filename) ||
+        FILES_120.get(f.filename) !== f.sha || matchesAny(f.filename, CONFIG.protected) ||
+        !matchesAny(f.filename, task.scope))) return 'Expected exactly the three approved B48-scoped file revisions.';
+  return null;
+}
+
+// Task PRs are squash-merged by approve.mjs. Match only commits in this PR,
+// excluding previous integrations and closed PRs that were never merged.
+export async function integrationGate(pr, ctx, list = paginate, read = api) {
+  const failures = [], warnings = [], tasks = [];
+  const commits = await list(repoPath(`/pulls/${pr.number}/commits`));
+  if (!commits.length || commits.length !== pr.commits || commits.at(-1).sha !== pr.head.sha ||
+      new Set(commits.map(c => c.sha)).size !== commits.length) {
+    failures.push(fail('INTEGRATION-HISTORY', 'Empty, incomplete or changed integration history.', 'verify the PR head and commit list.'));
+    return { failures, warnings, tasks };
+  }
+  const closed = await list(repoPath('/pulls?state=closed&base=' + encodeURIComponent(pr.head.ref)));
+  const landed = closed.filter(p => p.merged_at && p.base.ref === pr.head.ref);
+  const merged = new Map(landed.map(p => [p.merge_commit_sha, p]));
+  const repair = pr.number === 120 || commits.some(c => c.sha === REPAIR_120);
+  const extra = repair ? commits.slice(COMPONENTS_120.length + 1) : [];
+  let verified = { repairs: [], syncs: [] };
+  if (repair) {
+    const issue = await checkRepair120(pr, ctx.board, commits, landed, read);
+    if (issue) failures.push(fail('INTEGRATION-REPAIR', issue, 'verify the protected #120 repair record and original task PRs.'));
+    else {
+      verified = await checkRepairSequence({ commits: extra, board: ctx.board,
+        componentIds: COMPONENTS_120.map(([, id]) => id), anchor: REPAIR_120,
+        anchorTree: 'be06507489f14ca1c7f6ee04862c34311c3dddaf', read });
+      if (verified.issue) failures.push(fail('INTEGRATION-REPAIR', verified.issue, 'complete the preceding CI cycle and preserve the signed, scoped history.'));
+    }
+  }
+  const repairShas = new Set([REPAIR_120, ...extra.map(c => c.sha)]);
+  for (const { sha } of commits) {
+    if (repair && repairShas.has(sha)) continue; // Checked above, never attributed to a task PR.
+    const p = merged.get(sha);
+    if (!p) {
+      failures.push(fail('INTEGRATION-PR', `No merged task PR for ${sha}.`, 'use the task PR merge bot.'));
+      continue;
+    }
+    const task = boardTaskFor(p.number, p.title, ctx.board, CONFIG.repo);
+    tasks.push(`#${p.number} — ${task?.id ?? 'unknown task'} at ${p.head.sha}`);
+    if (!task) {
+      failures.push(fail('TASK-ID', `#${p.number} has no matching board task for ${CONFIG.repo}.`, 'check the task board and PR title.'));
+    } else {
+      // The foreman marks tasks done after their merge. Apply the original
+      // task checks to each component, never a union of everyone's scope.
+      const board = { ...ctx.board, [task.id]: { ...ctx.board[task.id], done: false } };
+      const result = evaluateGate({ ...ctx, board, number: p.number, title: p.title,
+        body: p.body, author: p.user?.login, files: await list(repoPath(`/pulls/${p.number}/files`)) });
+      for (const f of result.failures) failures.push({ ...f, msg: `#${p.number}: ${f.msg}` });
+      warnings.push(...result.warnings.map(w => `#${p.number}: ${w}`));
+    }
+    const comments = await list(repoPath(`/issues/${p.number}/comments`));
+    if (!signalsFor(comments, p.head.sha).ready) {
+      failures.push(fail('INTEGRATION-READY', `#${p.number} lacks Ready for ${p.head.sha}.`, 'provide the signed Ready comment on that task PR.'));
+    }
+  }
+  return { failures, warnings, tasks, repair: repair && !failures.length ? REPAIR_120 : null,
+    repairs: !failures.length ? verified.repairs : [], syncs: !failures.length ? verified.syncs : [] };
+}
+
 async function main() {
   const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')) : {};
   const number = Number(process.env.PR_NUMBER || event.pull_request?.number);
@@ -91,9 +201,13 @@ async function main() {
     files: await paginate(repoPath(`/pulls/${number}/files`)),
     openPrs: (await paginate(repoPath('/pulls?state=open'))).map((p) => ({ number: p.number, title: p.title, body: p.body || '' })),
   };
-  const res = evaluateGate(ctx);
+  const res = board && isIntegrationPR(pr) ? await integrationGate(pr, ctx) : evaluateGate(ctx);
   const ok = res.failures.length === 0;
   const lines = [`## gate: ${ok ? 'passed' : 'FAILED'}`, '', `PR #${number} "${pr.title}" (task: ${res.task ?? '-'})`, ''];
+  for (const task of res.tasks || []) { lines.push(`- ${task}`); console.log(`Integration task ${task}`); }
+  if (res.repair) lines.push(`- Verified #120 integration repair ${res.repair}`);
+  for (const sha of res.repairs || []) lines.push(`- Verified repair after completed CI cycle ${sha}`);
+  for (const sha of res.syncs || []) lines.push(`- Verified exact approved-main CI sync ${sha}`);
   for (const f of res.failures) { lines.push(`- ❌ ${f.msg}`); console.log(`::error title=gate ${f.rule}::${f.msg}`); }
   for (const w of res.warnings) { lines.push(`- ⚠️ ${w}`); console.log(`::warning title=gate review hint::${w}`); }
   if (ok && !res.warnings.length) lines.push('- ✅ all gate rules satisfied');
