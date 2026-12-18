@@ -2,6 +2,8 @@
 // Run: node --test scripts/ci/test/focused-rules.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { parseFocused, parseChain, evaluateFocused } from '../focused.mjs';
 
 const H = 'f'.repeat(40);
@@ -107,4 +109,70 @@ test('integration/* PRs get the three focused runs but never the full run (rules
 });
 test('main still starts the full run after three passes', () => {
   assert.equal(evaluateFocused(ctx({ focused: st('success', '3 of 3 passed (attempt 1)') })).action, 'full');
+});
+
+// Exercise the workflow's actual Bash guard, without an emulator or a CI dispatch.
+const integrationClasses = [
+  'FixtureTest', 'B48PointSurfaceScreenshotTest', 'B49SwitchFixture', 'B49LinkFixture',
+  'B50SetupFixture', 'B50GroupFixture', 'B50PeopleFixture', 'B51PrivateCleanupFixture',
+  'B52PersonalDriveFixture', 'B50SecurityFixture', 'B50SwitchDuringActionFixture', 'B40SurfaceScreenshotTest',
+];
+const integrationTests = integrationClasses.map(name => `org.lemma.browser.sample.${name}`).join(',');
+const workflow = readFileSync(new URL('../../../.github/workflows/full-e2e.yml', import.meta.url), 'utf8');
+const instrumentation = workflow.split('      - name: Run fixture instrumentation on API 35\n')[1]
+  ?.split('      - name: Classify a failure\n')[0];
+assert.ok(instrumentation, 'the fixture instrumentation step must exist');
+const guard = instrumentation.split('        run: |\n')[1]?.split('          [[ $SHARD =~')[0];
+assert.ok(guard?.includes('$TESTS'), 'exercise the actual selector guard before any device setup');
+const acceptsSelector = (tests, pr = '120', chain = '1') => {
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', guard], {
+    env: { PATH: process.env.PATH, TESTS: tests, PR: pr, CHAIN: chain }, encoding: 'utf8', timeout: 5000,
+  });
+  assert.ifError(result.error);
+  return result.status === 0;
+};
+
+test('the complete integration #120 selection passes the parser and exact workflow exception', () => {
+  assert.equal(integrationClasses.join(',').length, 244);
+  assert.equal(integrationTests.length, 544);
+  assert.deepEqual(parseFocused(`Focused tests: ${integrationClasses.join(',')}`), { tests: integrationTests, count: 12 });
+  assert.match(instrumentation, /PR: \$\{\{ inputs\.pr \}\}/);
+  assert.match(instrumentation, /CHAIN: \$\{\{ inputs\.chain \}\}/);
+  for (const chain of ['1', '2', '3']) assert.ok(acceptsSelector(integrationTests, '120', chain), chain);
+});
+
+test('the oversized integration selection is rejected outside its three automatic repetitions', () => {
+  for (const pr of ['', '102', '119', '121', '0120', '120 ']) {
+    assert.equal(acceptsSelector(integrationTests, pr, '1'), false, `PR ${pr}`);
+  }
+  for (const chain of ['', '0', '4', '11', '1 ', '01']) {
+    assert.equal(acceptsSelector(integrationTests, '120', chain), false, `chain ${chain}`);
+  }
+});
+
+test('the exact ordered list cannot be replaced by another oversized selector', () => {
+  const reordered = [...integrationClasses];
+  [reordered[9], reordered[10]] = [reordered[10], reordered[9]];
+  const qualified = names => names.map(name => `org.lemma.browser.sample.${name}`).join(',');
+  const invalid = [
+    ...[501, 543, 544, 545, 586].map(length => 'A'.repeat(length)),
+    qualified(reordered),
+    integrationTests.replace('B49SwitchFixture', 'B52SwitchFixture'),
+    integrationTests.replace('B50GroupFixture', 'B50SetupFixture'),
+    integrationTests.replace('B49SwitchFixture', 'B49SwitchFixtur;'),
+    integrationTests + ',org.lemma.browser.sample.B52SwitchFixture',
+  ];
+  for (const tests of invalid) assert.equal(acceptsSelector(tests), false, tests);
+});
+
+test('legacy selectors and the parser limit are unchanged', () => {
+  for (const pr of ['120', '102', '']) {
+    for (const tests of ['', 'A', 'A'.repeat(500), 'org.lemma.browser.sample.FixtureTest#testX']) {
+      assert.ok(acceptsSelector(tests, pr, ''), `${pr}: ${tests}`);
+    }
+    for (const tests of ['A;B', 'A B', 'A\nB', 'A$B', 'A'.repeat(501)]) {
+      assert.equal(acceptsSelector(tests, pr, ''), false, `${pr}: ${tests}`);
+    }
+  }
+  assert.ok(parseFocused(`Focused tests: ${'A'.repeat(501)}`).problem);
 });
