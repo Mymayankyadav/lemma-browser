@@ -555,11 +555,17 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             }
             visible(test, control)
             click(test, context.getString(R.string.b47i_pin_answer))
-            await("the real Personal pin action writes its saved-list record") {
-                runCatching { String(store.readFully(), Charsets.UTF_8).contains(control) }.getOrDefault(false)
-            }
-            click(test, context.getString(R.string.ask_dismiss))
+            // AtomicFile.openRead can delete the writer's .new when a saved list already exists.
+            // The button changes only after the pin worker returns. Verify the actual file too.
+            val started = SystemClock.elapsedRealtime()
+            val confirmed = PersonalTabsFixture.findControl(test, context.getString(R.string.b47i_unpin_answer),
+                false, 20_000, Button::class.java)
+            val state = "priorList=${original != null} elapsedMs=${SystemClock.elapsedRealtime() - started}"
+            assertTrue("Personal pin did not show Unpin answer ($state)", confirmed)
             val saved = store.readFully()
+            assertTrue("the real Personal pin action writes its saved-list record ($state)",
+                String(saved, Charsets.UTF_8).contains(control))
+            click(test, context.getString(R.string.ask_dismiss))
             val transport = personalTransportState(test, activity)
             run {
                 test.waitForIdleSync()
