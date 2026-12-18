@@ -21,6 +21,7 @@ object B50DriveTabsTest {
         signingState()
         lateClick()
         lateOpenRefusal()
+        childLoadKeepsCommandBound()
         classifiedBeforeInput()
         classifiedReferenceBindings()
         println("B50 shared profile rules, contexts and stale action passed")
@@ -372,6 +373,78 @@ object B50DriveTabsTest {
             val result = pending.join().single()
             check(checked && result.code == code && result.outcome != StepOutcome.APPLIED && result.page == selected)
             check(browser.takeRefusal() == null && registry.contexts() == initial && registry.identity("t3") == null)
+        }
+    }
+
+    /** The bound command remains on t2 until its child is ready. A late result cannot undo an interruption. */
+    private fun childLoadKeepsCommandBound() {
+        for (event in listOf("loaded", "owner", "replace", "stop")) {
+            val registry = DriveTabs()
+            val opener = checkNotNull(registry.open("t1", DriveOpenSource.STANDALONE, null, null))
+            checkNotNull(registry.open("t2", DriveOpenSource.STANDALONE, null, null))
+            check(registry.select("t2"))
+            val command = checkNotNull(registry.binding())
+            val uri = URI("https://fixture.invalid")
+            val link = DriveStep.OpenTab(uri, DriveOpenSource.LINK, "t1", opener.binding.tabVersion)
+            val loading = CompletableFuture<Boolean>()
+            lateinit var authorized: () -> Boolean
+            lateinit var boundary: (Boolean) -> Unit
+            var cancelled = false
+            var checked = false
+            val browser = object : DriveBrowser {
+                override val requiresTabBinding = true
+                override fun currentTabBinding() = registry.binding()
+                override fun observeTabBoundary(observer: (Boolean) -> Unit) { boundary = observer }
+                override fun isAvailable() = true
+                override fun tabs() = listOf("t1", "t2", "t3").mapNotNull { ref ->
+                    registry.identity(ref)?.let { DriveTab(ref, "", false, ref == registry.selected, it) }
+                }
+                override fun prepare(step: DriveStep) = CompletableFuture.completedFuture<PreparedBrowserStep?>(
+                    object : PreparedBrowserStep { override val context = StepContext(step, "t3", uri, uri) })
+                override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+                    check(step.context.step === link && stillAuthorized())
+                    authorized = stillAuthorized
+                    val child = checkNotNull(registry.open("t3", link.sourceKind, link.openerRef, link.openerVersion))
+                    check(child.contextId == opener.contextId && child.contextId != registry.identity("t2")?.contextId)
+                    return loading
+                }
+                override fun cancelInput() { registry.retire("t3") }
+            }
+            val scheduler = object : DriveScheduler {
+                override fun nowMillis() = 0L
+                override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable {}
+                override fun dispatch(action: () -> Unit) = action()
+            }
+            val lease = object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true).also { checked = true }
+                override fun cancel() { cancelled = true }
+            }
+            val runner = StepRunner(browser, { StepPermission.Allow }, { CompletableFuture.completedFuture(lease) }, {}, scheduler)
+            check(runner.giveBack())
+            val result = runner.runBound(listOf(BoundDriveStep(link, command)))
+            registry.replace("t3") // Initial about:blank.
+            check(authorized() && registry.permits(command) && !result.isDone)
+            registry.replace("t3") // Requested page.
+            check(authorized() && registry.permits(command) && !result.isDone)
+            when (event) {
+                "loaded" -> { check(registry.select("t3")); boundary(false) }
+                "owner" -> { runner.pause(PauseReason.TAKE_OVER); check(registry.select("t1")); boundary(true) }
+                "replace" -> { registry.replace("t2"); boundary(true) }
+                "stop" -> runner.stop()
+            }
+            if (event != "loaded") check(result.isDone && !authorized() && cancelled && !checked)
+            loading.complete(true)
+            val outcome = result.join().single()
+            if (event == "loaded") {
+                check(outcome.outcome == StepOutcome.APPLIED && outcome.page == registry.binding() && checked && !cancelled)
+                check(outcome.page?.tabRef == "t3" && !registry.permits(command))
+            } else {
+                if (event == "replace") check(outcome.outcome == StepOutcome.BLOCKED && outcome.code == "stale_tab")
+                else check(outcome.outcome == StepOutcome.PAUSED)
+                check(registry.identity("t3") == null && !checked)
+                if (event == "owner") check(registry.selected == "t1")
+                if (event == "stop") check(runner.state.mode == DriveMode.STOPPED)
+            }
         }
     }
 

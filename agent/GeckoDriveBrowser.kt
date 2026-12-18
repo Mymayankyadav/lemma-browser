@@ -1272,14 +1272,27 @@ class GeckoDriveBrowser(
                     return done(false)
                 }
                 val parent = if (requiresTabBinding) action.openerRef?.let(tabs::get) else null
-                val newTab = createTab(context.tabId, true, parent, nativePopup = false, intentional = true)
+                // A fresh Gecko session reports an initial about:blank load before the requested
+                // page. Keep the command tab authoritative until the child's own load has succeeded.
+                val newTab = createTab(context.tabId, true, parent, nativePopup = false, deferSelection = requiresTabBinding)
                 val pending = Opening(newTab, tab)
                 opening = pending
-                load(newTab, stillAuthorized) { newTab.session.loadUri(action.uri.toASCIIString()) }
+                fun ownsOpening(): Boolean {
+                    if (!requiresTabBinding) return stillAuthorized()
+                    if (opening !== pending || tabs[newTab.id] !== newTab) return false
+                    if (!beforeDispatch()) return false
+                    openRefusal(action)?.let {
+                        refusal = it
+                        return false
+                    }
+                    return true
+                }
+                load(newTab, ::ownsOpening) { newTab.session.loadUri(action.uri.toASCIIString()) }
                     .whenComplete { applied, _ ->
                         if (opening === pending) {
                             opening = null
                             if (applied != true) discardOpening(pending)
+                            else if (requiresTabBinding) select(newTab, intentional = true)
                         }
                     }
             }
@@ -1891,7 +1904,7 @@ class GeckoDriveBrowser(
     }
 
     private fun createTab(id: String, chat: Boolean, opener: Tab? = null, nativePopup: Boolean = opener != null,
-                          intentional: Boolean = false): Tab {
+                          deferSelection: Boolean = false): Tab {
         check(Looper.myLooper() == Looper.getMainLooper() && !closed && tabs.size < StepRunner.MAX_TABS)
         check(id == "t${++tabSequence}")
         val registry = taskTabs
@@ -2021,7 +2034,7 @@ class GeckoDriveBrowser(
         onTabSession(id, session)
         if (!nativePopup) session.open(runtime)
         tabs[id] = tab
-        select(tab, intentional)
+        if (!deferSelection) select(tab)
         return tab
     }
 
