@@ -1406,7 +1406,20 @@ class GeckoDriveBrowser(
                 val newTab = createTab(context.tabId, true, parent, nativePopup = false, deferSelection = requiresTabBinding)
                 val pending = Opening(newTab, tab)
                 opening = pending
-                load(newTab, { opening === pending && tabs[newTab.id] === newTab && stillAuthorized() }) {
+                fun ownsOpening(): Boolean {
+                    if (opening !== pending || tabs[newTab.id] !== newTab) return false
+                    if (!requiresTabBinding) return stillAuthorized()
+                    // The opener can also be the policy source. Preserve its precise refusal
+                    // when its loss invalidates authorization but the command tab is still live.
+                    val authorized = beforeDispatch()
+                    if (activeId != prepared.originalActive || prepared.boundaryEpoch != seatEpoch) return false
+                    openRefusal(action)?.let {
+                        refusal = it
+                        return false
+                    }
+                    return authorized
+                }
+                load(newTab, ::ownsOpening) {
                     newTab.session.loadUri(action.uri.toASCIIString())
                 }.whenComplete { applied, _ ->
                     if (opening === pending) {
