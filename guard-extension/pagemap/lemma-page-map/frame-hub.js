@@ -62,38 +62,42 @@ function installFrameHub(api) {
     frame.pending.clear();
   }
 
-  async function readFrame(tab, id, op, options, deadline, visited, depth) {
+  async function readFrame(tab, id, op, options, deadline, visited, depth, permitted) {
     const frame = tabs.get(tab)?.get(id);
+    const hidden = { frameId: id, origin: null, reply: null };
+    if (!permitted(frame)) return hidden;
     const unreadable = { frameId: id, origin: frame?.origin ?? null, reply: null };
-    if (!frame || !frame.origin || visited.has(id) || visited.size >= MAX_FRAMES || depth > MAX_DEPTH) return unreadable;
+    if (op === 'none' || !frame || !frame.origin || visited.has(id) || visited.size >= MAX_FRAMES || depth > MAX_DEPTH) return unreadable;
     visited.add(id);
     const remaining = deadline - Date.now();
     const reply = remaining > 0 ? await ask(frame, op, options, remaining) : null;
+    if (!permitted(frame)) return hidden;
     if (reply?.ok !== true || typeof reply.documentId !== 'string' || tabs.get(tab)?.get(id) !== frame) return unreadable;
     const edges = Array.isArray(reply.data?.embeddings) ? reply.data.embeddings.slice(0, MAX_FRAMES) : [];
     const children = await Promise.all(edges.flatMap(edge => {
       if (!/^e[1-9][0-9]{0,10}$/.test(edge?.ref) || !Number.isInteger(edge.frameId) || edge.frameId <= 0 ||
           edges.some(other => other !== edge && (other?.ref === edge.ref || other?.frameId === edge.frameId))) return [];
-      return [readFrame(tab, edge.frameId, op, options, deadline, visited, depth + 1).then(child =>
+      return [readFrame(tab, edge.frameId, op, options, deadline, visited, depth + 1, permitted).then(child =>
         ({ ...child, ref: edge.ref, box: edge.box, clip: edge.clip }))];
     }));
-    if (tabs.get(tab)?.get(id) !== frame) return unreadable;
+    if (!permitted(frame) || tabs.get(tab)?.get(id) !== frame) return hidden;
     return { frameId: id, origin: frame.origin, documentId: reply.documentId, reply: reply.data, children };
   }
 
-  async function settleFrame(tab, id, deadline, visited, depth) {
+  async function settleFrame(tab, id, deadline, visited, depth, permitted) {
     const frame = tabs.get(tab)?.get(id);
     const remaining = deadline - Date.now();
-    if (!frame || !Number.isInteger(id) || id <= 0 || visited.has(id) ||
+    if (!permitted(frame) || !frame || !Number.isInteger(id) || id <= 0 || visited.has(id) ||
         visited.size >= MAX_FRAMES || depth > MAX_DEPTH || remaining <= 0) return null;
     visited.add(id);
     const reply = await ask(frame, 'settle', {}, remaining);
+    if (!permitted(frame)) return null;
     const revision = reply?.data?.mutationRevision;
     const children = reply?.data?.frames ?? [];
     if (reply?.ok !== true || typeof reply.documentId !== 'string' || !Number.isSafeInteger(revision) ||
         !Array.isArray(children) || children.length > MAX_FRAMES) return null;
-    const nested = await Promise.all(children.map(child => settleFrame(tab, child, deadline, visited, depth + 1)));
-    if (nested.some(value => value === null) || tabs.get(tab)?.get(id) !== frame) return null;
+    const nested = await Promise.all(children.map(child => settleFrame(tab, child, deadline, visited, depth + 1, permitted)));
+    if (!permitted(frame) || nested.some(value => value === null) || tabs.get(tab)?.get(id) !== frame) return null;
     const proof = JSON.stringify([id, reply.documentId, revision, nested]);
     let hash = 0x811c9dc5;
     for (let index = 0; index < proof.length; index++) hash = Math.imul(hash ^ proof.charCodeAt(index), 0x01000193) >>> 0;
@@ -188,15 +192,24 @@ function installFrameHub(api) {
     }
     // Everything below is for the top document of a tab, from this extension's own content script.
     if (!message || sender.id !== api.runtime.id || sender.frameId !== 0 || !Number.isInteger(tab) || tab < 0) return undefined;
+    // Check both browser-reported origins at every depth and again after asynchronous replies.
+    const grant = message.personalRead;
+    const permitted = frame => grant === undefined || Boolean(
+      frame && grant && Number.isSafeInteger(grant.until) && Date.now() < grant.until &&
+      grant.top?.startsWith('https://') && grant.top === webOrigin(sender.url) &&
+      Array.isArray(grant.origins) && grant.origins.includes(grant.top) &&
+      frame.origin?.startsWith('https://') && grant.origins.includes(frame.origin));
     if (message.type === 'lemma-frame-read') {
       // Ask the named frames for their own map. Every frame the browser knows is reported with its authenticated
       // origin, answered or not, so an unreadable frame can still be black in a screenshot.
       const ids = Array.isArray(message.frames) ? [...new Set(message.frames.filter(id => Number.isInteger(id) && id > 0))].slice(0, MAX_FRAMES) : [];
       const op = message.op ?? 'read';
-      if (op !== 'read' && op !== 'content') return Promise.resolve({ frames: [] });
+      if (op !== 'read' && op !== 'content' && op !== 'none') return Promise.resolve({ frames: [] });
+      const options = message.personalRead === undefined ? message.options ?? {} :
+        { scope: 'viewport', personalUntil: message.personalRead?.until };
       const deadline = Date.now() + FRAME_DEADLINE_MS;
       const visited = new Set();
-      return Promise.all(ids.map(id => readFrame(tab, id, op, message.options ?? {}, deadline, visited, 1)))
+      return Promise.all(ids.map(id => readFrame(tab, id, op, options, deadline, visited, 1, permitted)))
         .then(list => ({ frames: list }));
     }
     if (message.type === 'lemma-frame-publication') {
@@ -254,7 +267,7 @@ function installFrameHub(api) {
       const ids = Array.isArray(message.frames) ? message.frames.filter(id => Number.isInteger(id) && id > 0).slice(0, 16) : [];
       const deadline = Date.now() + FRAME_DEADLINE_MS;
       const visited = new Set();
-      return Promise.all(ids.map(id => settleFrame(tab, id, deadline, visited, 1))).then(revisions => ({
+      return Promise.all(ids.map(id => settleFrame(tab, id, deadline, visited, 1, permitted))).then(revisions => ({
         inFlight: state.open.size, revision: state.revision,
         // null when any named frame did not answer: DOM quiet in the frames is then unproved.
         frames: revisions.every(value => value !== null) ? revisions : null,

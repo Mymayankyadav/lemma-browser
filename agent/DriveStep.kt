@@ -187,6 +187,17 @@ data class StepContext(
      * to act on. Only a payment, sign-in or human-check frame can be acted on (with its hand-off); never iframe.src.
      */
     val frameOrigin: String? = null,
+    /** For tab_open, tabId belongs to the future child. The live page and its version belong to this source. */
+    internal val openSource: org.lemma.browser.agent.tabs.DriveTabBinding? = null,
+)
+
+internal fun DriveStep.OpenTab.prepareOpenContext(
+    child: String, page: URI, source: org.lemma.browser.agent.tabs.DriveTabBinding?,
+    showSource: Boolean, showDestination: Boolean,
+) = StepContext(this, child, page, uri,
+    displaySourceOrigin = page.screenedDriveOrigin(showSource),
+    displayDestinationOrigin = uri.screenedDriveOrigin(showDestination),
+    openSource = source,
 )
 
 @ConsistentCopyVisibility

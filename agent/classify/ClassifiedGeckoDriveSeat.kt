@@ -31,6 +31,7 @@ import org.lemma.browser.agent.deliverRead
 import org.lemma.browser.agent.media.resolveMediaApp
 import org.lemma.browser.agent.tabs.DriveReadGate
 import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.PersonalDriveNotice
 import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.approvals.DriveSetupSelection
 import org.lemma.browser.approvals.LemmaColors
@@ -69,6 +70,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private val network: GuardedNetwork? = null,
     approvalAuthority: ApprovalAuthority? = null,
     private val taskTabsEnabled: Boolean = false,
+    private val personalHandoff: ((String, GeckoSession, URI?) -> Unit)? = null,
+    verifyPersonalScreenLock: ((String, () -> Unit) -> Unit)? = null,
     private val onStop: () -> Unit,
 ) : AutoCloseable {
     constructor(
@@ -129,7 +132,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
         pause = { if (::runner.isInitialized) runner.pause(it) },
     )
     private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable, allowsUri,
-        receiveDownload, allowOwnedPopups = true, onTabSession = onTabSession)
+        receiveDownload, allowOwnedPopups = true, onTabSession = onTabSession, handoffPersonal = personalHandoff)
     private val reader = GuardedPageReader(browser, guard, scheduler)
     private val keepScreenOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
     private val keptScreenOn = activity.window.attributes.flags and keepScreenOn != 0
@@ -149,7 +152,12 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     init {
         if (taskTabsEnabled) browser.enableTaskTabs()
-        runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
+        val taskPolicy = if (taskTabsEnabled) browser.protectTaskPolicy(policy) { binding, site ->
+            PersonalDriveNotice.requestRead(view, browser, scheduler, binding, site, verifyPersonalScreenLock,
+                active = { !closed && runner.state.mode != DriveMode.STOPPED },
+                takeOver = { runner.pause(PauseReason.TAKE_OVER) })
+        } else policy
+        runner = classifiedRunner(browser, taskPolicy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority)
         if (taskTabsEnabled) configureTaskGroup({ emptyList() }, {})
         // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
@@ -311,7 +319,15 @@ class ClassifiedGeckoDriveSeat internal constructor(
     fun configureTaskGroup(files: () -> List<org.lemma.browser.approvals.DriveEndFile>, openTaskChat: () -> Unit) {
         check(taskTabsEnabled)
         view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
-            browser::closeOwnerTab, files, openTaskChat)
+            browser::closeOwnerTab, files, openTaskChat,
+            switchMode = browser::switchOwnerProfile, canSwitch = { personalHandoff != null },
+            openPersonal = browser::openOwnerPersonalTab,
+            pendingRequest = { runner.stepRunner.hasPendingWork() || browser.hasPendingRequests() })
+    }
+
+    fun showModeSwitch() {
+        if (!taskTabsEnabled) return
+        browser.currentTabBinding()?.tabRef?.let(view::showTaskProfileSwitch)
     }
 
     fun setTaskTabActivity(activity: Map<String, String>) = view.setTaskTabActivity(activity)
@@ -451,6 +467,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
             onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
             approvalAuthority: ApprovalAuthority? = null,
             taskTabsEnabled: Boolean = false,
+            personalHandoff: ((String, GeckoSession, URI?) -> Unit)? = null,
+            verifyPersonalScreenLock: ((String, () -> Unit) -> Unit)? = null,
             onStop: () -> Unit,
         ): GeckoResult<ClassifiedGeckoDriveSeat> {
             BrowserRuntime.requireUiThread()
@@ -500,7 +518,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
                         check(!activity.isFinishing && !activity.isDestroyed) { "The Drive activity has ended" }
                         val seat = ClassifiedGeckoDriveSeat(activity, runtime, extension, initialPage, theme, policy,
                             policy.classifier, guard, audit, allowsUri, receiveDownload, onTabSession,
-                            GuardedNetwork(owner, scope), approvalAuthority, taskTabsEnabled) {
+                            GuardedNetwork(owner, scope), approvalAuthority, taskTabsEnabled,
+                            personalHandoff, verifyPersonalScreenLock) {
                             if (published) {
                                 park()
                                 onStop()

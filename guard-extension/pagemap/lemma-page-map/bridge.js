@@ -63,18 +63,62 @@ function browserFrameId(node) {
   try { return browser.runtime.getFrameId(node); } catch { return -1; }
 }
 
-// Ask every cross-origin frame for its own map, within the deadline of lemmaFrameMaps. A frame that does not
+// One native Personal map scope for this document. The earliest live grant expiry
+// retires old deltas, staged routes and child pins, even with the tab left idle.
+let personalRead = null;
+function currentPersonalRead(grant) {
+  return grant === personalRead && (!grant || grant.ownerTop || Date.now() < grant.until);
+}
+
+function bindPersonalRead(scope) {
+  if (scope === undefined && !personalRead) return null;
+  // The local Owner API can observe the top document during takeover without
+  // minting a grant. No opaque frame is asked and this map cannot be pinned.
+  if (scope?.ownerTop === true && Object.keys(scope).length === 1) {
+    if (!personalRead?.ownerTop) {
+      releaseDriveSnapshot();
+      personalRead = { ownerTop: true };
+    }
+    return personalRead;
+  }
+  if (!scope || scope.top !== location.origin || !scope.top.startsWith('https://') ||
+      !Number.isSafeInteger(scope.until) || scope.until <= Date.now() ||
+      typeof scope.revision !== 'string' || !/^[1-9][0-9]*$/.test(scope.revision) ||
+      !Array.isArray(scope.origins) || !scope.origins.includes(scope.top) ||
+      !scope.origins.every(origin => typeof origin === 'string' && origin.startsWith('https://'))) {
+    releaseDriveSnapshot();
+    throw new Error('personal-read-scope');
+  }
+  const key = JSON.stringify([scope.revision, scope.origins]);
+  if (personalRead?.key === key && currentPersonalRead(personalRead)) return personalRead;
+  releaseDriveSnapshot();
+  const grant = { key, scope, until: scope.until };
+  grant.timer = setTimeout(() => {
+    if (grant === personalRead) releaseDriveSnapshot();
+  }, grant.until - Date.now());
+  personalRead = grant;
+  return grant;
+}
+
+// Ask permitted cross-origin frames for their own maps within the deadline of lemmaFrameMaps. A frame that does not
 // answer is still reported with the origin the browser holds for it, so it can be listed as not readable.
-async function collectFrameReports(op = 'read') {
-  if (!isTopFrame || typeof lemmaFrameMaps === 'undefined') return [];
+async function collectFrameReports(grant, boxesOnly = false, op = 'read') {
+  if (!currentPersonalRead(grant)) throw new Error('personal-read-expired');
+  if (grant?.ownerTop || !isTopFrame || typeof lemmaFrameMaps === 'undefined') return [];
   const bindings = opaqueFrameBindings();
   if (!bindings.length) return [];
   const answer = await lemmaFrameMaps.withinDeadline(() => browser.runtime.sendMessage({
-    type: 'lemma-frame-read', op, frames: bindings.map(binding => binding.frameId), options: { scope: 'viewport' },
+    type: 'lemma-frame-read', op: grant && boxesOnly ? 'none' : op,
+    frames: bindings.map(binding => binding.frameId), options: { scope: 'viewport' },
+    ...(grant && { personalRead: grant.scope }),
   }));
+  if (!currentPersonalRead(grant)) throw new Error('personal-read-expired');
   const byId = new Map((answer?.frames ?? []).map(frame => [frame.frameId, frame]));
   return bindings.map(({ node, frameId }) => {
     const frame = byId.get(frameId);
+    if (grant && !grant.scope.origins.includes(frame?.origin)) {
+      return { node, frameId, origin: null, documentId: null, reply: null };
+    }
     if (!frame?.reply) console.warn('B48: frame map missing authenticated reply');
     return { node, frameId, origin: frame?.origin ?? null, documentId: frame?.documentId ?? null,
       reply: frame?.reply ?? null, children: frame?.children ?? [] };
@@ -103,6 +147,11 @@ async function retainFrame(route, release = false) {
 
 function releaseDriveSnapshot() {
   lemmaPageMap.publishSnapshot?.(null);
+  if (personalRead) {
+    clearTimeout(personalRead.timer);
+    personalRead = null;
+    lemmaPageMap.retirePersonalReads();
+  }
   const previous = publishedMap;
   publishedMap = null;
   if (candidate) {
@@ -113,6 +162,8 @@ function releaseDriveSnapshot() {
 }
 
 function stageDriveSnapshot(snapshot) {
+  const grant = personalRead;
+  if (grant?.ownerTop) return false;
   const routes = lemmaPageMap.publicationRoutes(snapshot);
   if (!routes || candidate) return false;
   const previous = publishedMap;
@@ -122,14 +173,18 @@ function stageDriveSnapshot(snapshot) {
   // Drain reads already collecting frame reports. A late ordinary read must never
   // trim the previous publication while a child is holding a provisional pin.
   const ready = Promise.all(mapReads).then(async () => {
-    if (pending.retired) return false;
+    if (pending.retired || !currentPersonalRead(grant)) return false;
     const replies = await Promise.all(routes.map(route => retainFrame(route)));
+    if (!currentPersonalRead(grant)) {
+      if (grant === personalRead) releaseDriveSnapshot();
+      return false;
+    }
     return !pending.retired && replies.every(Boolean) && lemmaPageMap.publicationRoutes(snapshot) !== null;
   });
   // Native owns the deadline and sends an exact commit or abort. A second timer here
   // could revoke a successfully claimed publication while its commit is in transit.
   framePublication = ready.then(async acknowledged => {
-    const keep = acknowledged && await decision && !pending.retired;
+    const keep = acknowledged && await decision && !pending.retired && currentPersonalRead(grant);
     if (keep && lemmaPageMap.publishSnapshot(snapshot)) {
       publishedMap = { snapshot, routes };
       // A child absent from the new map has no continuing publication.
@@ -139,7 +194,7 @@ function stageDriveSnapshot(snapshot) {
       // While this barrier is active, the provisional map trades places with the
       // prior pin in the same bounded history. Restore only the exact old documents.
       await Promise.all(routes.map(route => {
-        const old = !pending.retired && previous?.routes.find(item => item.frameId === route.frameId &&
+        const old = !pending.retired && currentPersonalRead(grant) && previous?.routes.find(item => item.frameId === route.frameId &&
           item.origin === route.origin && item.documentId === route.documentId);
         return old ? retainFrame(old) : retainFrame(route, true);
       }));
@@ -204,7 +259,7 @@ function contentDigest(elements) {
   return `${hash.toString(16)}/${text.length}`;
 }
 
-async function settleSample() {
+async function settleSample(grant) {
   const before = lemmaPageSettle.sample();
   const frames = before?.opaqueFrames.map(node => {
     let frameId = -1;
@@ -212,10 +267,12 @@ async function settleSample() {
     return frameId;
   }) ?? [];
   const [map, traffic] = await Promise.all([
-    collectFrameReports('content').then(frameReports =>
-      lemmaPageMap.read({ scope: 'page', frameReports, contentOnly: true })).catch(() => null),
+    collectFrameReports(grant, false, 'content').then(frameReports =>
+      lemmaPageMap.read({ scope: 'page', frameReports, contentOnly: true,
+        personalProof: grant && (() => currentPersonalRead(grant)) })).catch(() => null),
     before && frames.every(id => id > 0)
-      ? browser.runtime.sendMessage({ type: 'lemma-settle-sample', frames }).catch(() => null) : null,
+      ? browser.runtime.sendMessage({ type: 'lemma-settle-sample', frames,
+          ...(grant && { personalRead: grant.scope }) }).catch(() => null) : null,
   ]);
   const dom = lemmaPageSettle.sample();
   const evidence = map ? { digest: contentDigest(map.elements), url: map.url, title: map.title } : {};
@@ -371,9 +428,14 @@ function connectFrame() {
         };
         data = await lemmaPageInput.approvedFile(options.operation, options.options, consume);
       }
-      else if (op === 'read' || op === 'content') data = await lemmaPageMap.read({
-        scope: 'viewport', screenshotMarks: true, contentOnly: op === 'content', frameIdOf: browserFrameId,
-      });
+      else if (op === 'read' || op === 'content') {
+        const until = options?.personalUntil;
+        const personalProof = until === undefined ? null : () => Number.isSafeInteger(until) && Date.now() < until;
+        if (personalProof && !personalProof()) throw new Error('personal-read-expired');
+        data = await lemmaPageMap.read({ scope: 'viewport', screenshotMarks: true, personalProof,
+          contentOnly: op === 'content', frameIdOf: browserFrameId });
+        if (personalProof && !personalProof()) throw new Error('personal-read-expired');
+      }
       else if (op === 'describe') data = lemmaPageInput.handle('input-frame-describe', options);
       else if (op === 'settle') {
         const sample = lemmaPageSettle.sample();
@@ -619,6 +681,7 @@ function connectLemmaPage() {
       port.disconnect();
       return;
     }
+    if (!currentPersonalRead(personalRead)) releaseDriveSnapshot();
     if (message?.type === 'drive-snapshot') {
       if (message.snapshot === null) releaseDriveSnapshot();
       else if (candidate && message.snapshot === candidate.snapshot) candidate.decide(message.commit === true);
@@ -628,12 +691,17 @@ function connectLemmaPage() {
     const { request, operation, options } = message;
     let endRead;
     try {
+      const isRead = ['settle-start', 'settle-sample', 'read', 'read-review', 'media-info', 'frame-boxes'].includes(operation);
+      const grant = isRead ? bindPersonalRead(options?.personalRead) : null;
       // A second publication must never queue behind the first and miss its own abort.
       while (framePublication && ['read', 'read-review', 'media-info', 'frame-boxes', 'input-prepare'].includes(operation)) {
         await framePublication;
         if (!shown || lemmaNativePort !== port) return;
       }
-      if (['read', 'read-review', 'media-info', 'frame-boxes'].includes(operation)) endRead = beginMapRead();
+      if (isRead) {
+        if (!currentPersonalRead(grant)) throw new Error('personal-read-expired');
+        endRead = beginMapRead();
+      }
       let data, frameRefusal;
       if (operation === 'read') {
         // B48 Part D: the privileged listener query is bound once per document, as the native editor is.
@@ -643,7 +711,11 @@ function connectLemmaPage() {
         if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeListeners !== 'function') {
           console.warn('B48: privileged listener query unavailable for map');
         }
-        data = await lemmaPageMap.read({ ...options, frameReports: options.scope === 'element' ? [] : await collectFrameReports() });
+        const frameReports = options.scope === 'element' ? [] : await collectFrameReports(grant);
+        if (!currentPersonalRead(grant)) throw new Error('personal-read-expired');
+        data = await lemmaPageMap.read({ ...options, frameReports,
+          personalProof: grant && (() => currentPersonalRead(grant)) });
+        if (grant?.ownerTop) lemmaPageMap.retirePersonalReads();
       }
       else if (operation === 'media-info' || operation === 'media-download-proof') {
         if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeMediaEvidence !== 'function') {
@@ -661,9 +733,9 @@ function connectLemmaPage() {
         data = remote ? await frameInput?.approvedFile(op, options) : await lemmaPageInput.approvedFile(op, options);
       }
       else if (operation === 'read-review') data = await lemmaPageMap.review();
-      else if (operation === 'frame-boxes') data = lemmaPageMap.frameBoxes(await collectFrameReports());
-      else if (operation === 'settle-start') data = lemmaPageSettle.start({ allowOpaque: true }) ? await settleSample() : null;
-      else if (operation === 'settle-sample') data = await settleSample();
+      else if (operation === 'frame-boxes') data = lemmaPageMap.frameBoxes(await collectFrameReports(grant, true));
+      else if (operation === 'settle-start') data = lemmaPageSettle.start({ allowOpaque: true }) ? await settleSample(grant) : null;
+      else if (operation === 'settle-sample') data = await settleSample(grant);
       else if (operation === 'settle-stop') { lemmaPageSettle.stop(); data = true; }
       else if (operation === 'input-prepare' && lemmaPageMap.hasSnapshot?.(options.snapshot) === false) {
         releaseFrameGesture();
@@ -764,6 +836,7 @@ function connectLemmaPage() {
         }
       }
       else return;
+      if (isRead && !currentPersonalRead(grant)) throw new Error('personal-read-expired');
       const captureReason = operation === 'capture-end' && data === false ? lemmaPageCapture.endReason(options.id) :
         operation === 'capture-begin' && !data ? lemmaPageCapture.beginReason() : undefined;
       if (operation === 'read' && !data) console.warn('B48: top map read returned no data');

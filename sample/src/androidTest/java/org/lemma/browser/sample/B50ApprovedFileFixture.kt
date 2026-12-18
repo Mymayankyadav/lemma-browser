@@ -22,6 +22,7 @@ import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 import java.net.URI
 import java.security.MessageDigest
@@ -45,6 +46,7 @@ internal object B50ApprovedFileFixture {
                 override fun cancel() = Unit
             })
         },
+        personalHandoff: ((String, GeckoSession, URI?) -> Unit)? = null,
         exercise: (GeckoDriveSeat, Authority) -> Unit,
     ) {
         val installed = CompletableFuture<WebExtension>()
@@ -71,7 +73,8 @@ internal object B50ApprovedFileFixture {
                 GeckoDriveSeat(activity, runtime, extension, initial, LemmaTokens.warmPaper, policy, guard,
                     audit = {}, allowsUri = { it == initial }, receiveDownload = { false },
                     onTabSession = { _, session -> tls.attachCertificate(session, initial, "Application documents", ready) },
-                    approvalAuthority = null, onStop = {}, paymentHandover = null, taskTabsEnabled = true).also {
+                    approvalAuthority = null, onStop = {}, paymentHandover = null, taskTabsEnabled = true,
+                    personalHandoff = personalHandoff).also {
                     it.bindApprovedFiles(authority)
                     activity.setContentView(it.view)
                 }

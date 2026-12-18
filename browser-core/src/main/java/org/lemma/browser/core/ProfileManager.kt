@@ -2,6 +2,7 @@
 package org.lemma.browser.core
 
 import android.content.Context
+import org.mozilla.geckoview.GeckoSession
 
 /** The foreground host owns this manager. Give lookup callers only [lookupSessions]. */
 class ProfileManager @JvmOverloads constructor(
@@ -15,6 +16,14 @@ class ProfileManager @JvmOverloads constructor(
 
     fun openPersonal(context: Context, uri: String, events: BrowserPage.Events): BrowserPage =
         BrowserPage(context, BrowserProfile.Personal, uri, events)
+
+    /**
+     * On the UI thread, take the exact open Personal session returned by Drive.
+     * No navigation is issued. The returned page owns the session and must be closed by
+     * the ordinary tab host. A refusal returns null and leaves the current owner alone.
+     */
+    fun adoptPersonal(context: Context, session: GeckoSession, events: BrowserPage.Events): BrowserPage? =
+        BrowserPage.adoptPersonal(context, session, events)
 
     /** Clear the previous process's Strict profile before admitting any Private tab. */
     fun preparePrivateProcess(context: Context) {

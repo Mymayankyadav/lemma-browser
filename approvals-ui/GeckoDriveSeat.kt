@@ -32,6 +32,8 @@ import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepResult
 import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.tabs.DriveTabBinding
+import org.lemma.browser.rules.Origin
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.deliverRead
 import org.lemma.browser.agent.payment.DrivePaymentBoundary
@@ -92,6 +94,8 @@ class GeckoDriveSeat @JvmOverloads constructor(
     private val onStop: () -> Unit,
     paymentHandover: PaymentHandover?,
     private val taskTabsEnabled: Boolean = false,
+    private val personalHandoff: ((String, GeckoSession, URI?) -> Unit)? = null,
+    private val verifyPersonalScreenLock: ((String, () -> Unit) -> Unit)? = null,
 ) : AutoCloseable {
     constructor(
         activity: Activity, runtime: GeckoRuntime, extension: WebExtension, initialPage: URI, theme: LemmaColors,
@@ -131,10 +135,11 @@ class GeckoDriveSeat @JvmOverloads constructor(
     private var paymentWatch: AutoCloseable? = null
     private val paymentAudit = PaymentStepAudit()
     private var ready = false
-    private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable, allowsUri, receiveDownload) { id, session ->
-        onTabSession(id, session)
-        payment?.bind(session)
-    }
+    private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable,
+        allowsUri, receiveDownload, allowOwnedPopups = taskTabsEnabled, onTabSession = { id, session ->
+            onTabSession(id, session)
+            payment?.bind(session)
+        }, handoffPersonal = personalHandoff)
     private var endAt = 0L
     private var started = false
     private var expiry: AutoCloseable? = null
@@ -185,8 +190,11 @@ class GeckoDriveSeat @JvmOverloads constructor(
         browser.onTrustedDispatch = { step, screenshot -> view.showDispatchedB48Step(step, gecko, screenshot) }
         view.setDriveActivityLog(activityLog)
         val checked = if (paymentHandover == null) browser else paymentBrowser(browser) { payment }
-        val stepPolicy = if (paymentHandover == null) policy else DrivePolicy { context ->
-            val decision = policy.evaluate(context)
+        val personalPolicy = if (taskTabsEnabled) policy.withPersonalReadGate(
+            browser::taskTabBinding, browser::personalReadAllowed, ::personalReadNeeded,
+        ) else policy
+        val stepPolicy = if (paymentHandover == null) personalPolicy else DrivePolicy { context ->
+            val decision = personalPolicy.evaluate(context)
             // The host's existing DriveRulePolicy may have a merchant-specific payment classifier.
             if (decision is StepPermission.YourTurn && decision.prompt == "Complete the payment yourself") {
                 payment?.refusePaymentRequest()
@@ -462,7 +470,21 @@ class GeckoDriveSeat @JvmOverloads constructor(
     fun configureTaskGroup(files: () -> List<org.lemma.browser.approvals.DriveEndFile>, openTaskChat: () -> Unit) {
         check(taskTabsEnabled)
         view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
-            browser::closeOwnerTab, files, openTaskChat)
+            browser::closeOwnerTab, files, openTaskChat,
+            switchMode = browser::switchOwnerProfile, canSwitch = { personalHandoff != null },
+            openPersonal = browser::openOwnerPersonalTab,
+            pendingRequest = { assignmentPending || runner.hasPendingWork() || browser.hasPendingRequests() })
+    }
+
+    fun showModeSwitch() {
+        if (!taskTabsEnabled) return
+        browser.currentTabBinding()?.tabRef?.let(view::showTaskProfileSwitch)
+    }
+
+    private fun personalReadNeeded(binding: DriveTabBinding, site: Origin) {
+        PersonalDriveNotice.requestRead(view, browser, scheduler, binding, site, verifyPersonalScreenLock,
+            active = { !closed && runner.state.mode != DriveMode.STOPPED },
+            takeOver = { runner.pause(PauseReason.TAKE_OVER) })
     }
 
     fun setTaskTabActivity(activity: Map<String, String>) = view.setTaskTabActivity(activity)
@@ -488,7 +510,10 @@ class GeckoDriveSeat @JvmOverloads constructor(
         if (state.mode == DriveMode.STOPPED) {
             expiry?.close()
             expiry = null
-            if (taskTabsEnabled) browser.close()
+            if (taskTabsEnabled) {
+                payment?.close()
+                browser.close()
+            }
             onStop()
         }
     }
