@@ -5,12 +5,14 @@ import android.app.Instrumentation
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
+import android.text.InputType
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import org.lemma.browser.agent.BoundDriveStep
 import org.lemma.browser.agent.DriveStep
@@ -180,21 +182,63 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                 val input = test.onUi { session.textInput }
                 val ordinary = test.onUi { input.delegate }
                 val focus = EditorFocus(session, ordinary)
+                val ime = activity.getSystemService(InputMethodManager::class.java)
+                val began = SystemClock.elapsedRealtime()
+                var typedAt: Long? = null
+
+                // Gecko may return a connection before selection and Android IME binding settle.
+                // The page signals trusted focus only for the empty note.
+                fun editorReady(): Boolean {
+                    if (!focus.focused || input.view !== page.view || !page.view.hasFocus() ||
+                        !page.view.hasWindowFocus() || events.title != "Empty note focused" ||
+                        !ime.isActive(page.view)) return false
+                    val info = EditorInfo()
+                    if (page.view.onCreateInputConnection(info) == null) return false
+                    val type = info.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
+                    return type == InputType.TYPE_CLASS_TEXT && info.initialSelStart == 0 && info.initialSelEnd == 0
+                }
+
+                fun evidence(): String = test.onUi {
+                    val info = EditorInfo()
+                    val connected = page.view.onCreateInputConnection(info) != null
+                    val now = SystemClock.elapsedRealtime()
+                    val stage = when (events.title) {
+                        "Personal adoption" -> "initial"
+                        "Empty note focused" -> "readySignal"
+                        "Note blurred" -> "blur"
+                        "Note input untrusted" -> "untrusted"
+                        "Note input mismatch" -> "word"
+                        "Note state mismatch" -> "state"
+                        "Ordinary input received" -> "complete"
+                        else -> "other"
+                    }
+                    "stage=$stage elapsed=${now - began}ms sinceKeys=${typedAt?.let { now - it }} " +
+                        "observed=${focus.focused} bound=${input.view === page.view} ordinary=${input.delegate === ordinary} " +
+                        "focus=${page.view.hasFocus()} window=${page.view.hasWindowFocus()} active=${ime.isActive(page.view)} " +
+                        "connection=$connected type=${info.inputType} selection=${info.initialSelStart}/${info.initialSelEnd} " +
+                        "starts=${events.starts.size} loads=${site.firstLoads.get()}/${site.secondLoads.get()}"
+                }
                 try {
                     tapPersonalNote(test, page) {
                         check(input.view === page.view && input.delegate === ordinary)
                         input.setDelegate(focus)
                     }
                     b50Await(test, "ordinary Personal editor") {
-                        focus.focused && input.delegate === focus && input.view === page.view &&
-                            page.view.hasFocus() && page.view.onCreateInputConnection(EditorInfo()) != null
+                        input.delegate === focus && editorReady()
                     }
+                } catch (failure: IllegalStateException) {
+                    throw IllegalStateException("Ordinary Personal editor: ${evidence()}", failure)
                 } finally {
                     test.onUi { if (input.delegate === focus) input.setDelegate(ordinary) }
                 }
-                test.onUi { check(input.delegate === ordinary && input.view === page.view) }
-                test.sendStringSync("owner")
-                b50Await(test, "trusted input in the adopted document") { events.title == "Ordinary input received" }
+                try {
+                    test.onUi { check(input.delegate === ordinary && input.view === page.view && editorReady()) }
+                    typedAt = SystemClock.elapsedRealtime()
+                    test.sendStringSync("owner")
+                    b50Await(test, "trusted input in the adopted document") { events.title == "Ordinary input received" }
+                } catch (failure: IllegalStateException) {
+                    throw IllegalStateException("Trusted input in the adopted document: ${evidence()}", failure)
+                }
                 test.onUi {
                     val evidence = "After typing: starts=${events.starts} " +
                         "first=${site.firstLoads.get()} second=${site.secondLoads.get()}"
@@ -389,11 +433,24 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                                         document.getElementById('draft').value = 'Unsaved before Stop';
                                         document.getElementById('marker').textContent = 'Marked before Stop';
                                       }
-                                      document.getElementById('note').addEventListener('input', event => {
+                                      const note = document.getElementById('note');
+                                      note.addEventListener('focus', event => {
+                                        if (event.isTrusted && document.activeElement === note && note.value === '')
+                                          document.title = 'Empty note focused';
+                                      });
+                                      note.addEventListener('blur', () => {
+                                        if (document.title === 'Empty note focused') document.title = 'Note blurred';
+                                      });
+                                      note.addEventListener('input', event => {
                                         if (event.isTrusted && event.target.value === 'owner' &&
                                             document.getElementById('draft').value === 'Unsaved before Stop' &&
                                             document.getElementById('marker').textContent === 'Marked before Stop')
                                           document.title = 'Ordinary input received';
+                                        else if (document.title !== 'Ordinary input received') {
+                                          if (!event.isTrusted) document.title = 'Note input untrusted';
+                                          else if (!'owner'.startsWith(event.target.value)) document.title = 'Note input mismatch';
+                                          else if (event.target.value === 'owner') document.title = 'Note state mismatch';
+                                        }
                                       });
                                     </script>
                                 """.trimIndent()
