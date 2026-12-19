@@ -7,11 +7,13 @@ const SHA = /^[0-9a-f]{40}$/;
 const REPOSITORY = 'Mymayankyadav/lemma-browser';
 const REPOSITORY_ID = 1479538172;
 const WORKFLOW_ID = 440950951;
-const AGENT = 'Agent: chat-912454#wnmf';
+// Builders who may sign an integration repair: dot-control and wave 1 (Control, 19 Dec 2026).
+// Each signs with its own name; nobody signs for another agent.
+const AGENTS = new Set(['Agent: chat-912454#wnmf', 'Agent: chat-731283#c3dy']);
 
 function signed(detail) {
   const message = String(detail?.commit?.message || '').trimEnd();
-  return message.split(/\r?\n/).at(-1) === AGENT && message.match(/^Agent:/gim)?.length === 1 &&
+  return AGENTS.has(message.split(/\r?\n/).at(-1)) && message.match(/^Agent:/gim)?.length === 1 &&
     !/^Co-Authored-By:.*\b(?:GPT|ChatGPT|Claude|Gemini|Astra|Terra|Luna)\b/im.test(message);
 }
 
