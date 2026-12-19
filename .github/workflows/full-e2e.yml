@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 name: full-e2e
+run-name: ${{ inputs.batch != '' && format('focus-{0}-{1}-p{2}.{3}.{4}', inputs.pr, inputs.sha, inputs.chain, inputs.batch, inputs.attempt) || 'full-e2e' }}
 # Once per PR (rules v4, lemma-control gate/SPEC.md): the merge bot dispatches this for head `sha` after the approvals
 # are in. It runs the synthetic fixture instrumentation on API 35 (former b5.yml) and the arm64 APK budget (former
 # b2.yml), unchanged, and posts the commit status `full-e2e` on `sha`; the bot merges only when it is success. One
@@ -16,10 +17,8 @@ name: full-e2e
 # every case exactly once, then the report posts one status. Large focused selections use the same SHARDS legs;
 # small selections keep one leg and their original order. Core tests run once, in shard 0.
 # Gradle dependencies and the API 35 system image and emulator are cached, so a leg downloads only what changed.
-# Focused chain (Mayank, 17 Dec 2026, scripts/ci/focused.mjs): focused-e2e.yml dispatches an early check with `chain`
-# 1, 2 or 3 for a PR body's `Focused tests:` line. Such a run posts `e2e-focused` (not `e2e-check`) as "K of 3 passed"
-# or "run K of 3 failed" and wakes focused-e2e.yml, which starts the next run or, after three passes, the full run.
-# An early check (any run with `tests`) is never cancelled by a newer one: it queues and every run finishes.
+# Three parallel focused slots per head and selection. Every slot reports separately.
+# Only focused-e2e writes the aggregate for new launches. Earlier serial chains keep their protocol.
 on:
   workflow_dispatch:
     inputs:
@@ -41,6 +40,10 @@ on:
         description: Full run only. Regroups the shards (0 to 99) for Control's order-dependence trial
         required: false
         default: '0'
+      batch:
+        description: Dispatching focused-e2e run ID for parallel slots. Empty for legacy and ordinary runs
+        required: false
+        default: ''
       chain:
         description: Set by focused-e2e.yml only. Which of the three focused runs this is (1, 2 or 3); empty otherwise
         required: false
@@ -50,7 +53,7 @@ permissions:
   statuses: write
   actions: write
 concurrency:
-  group: full-e2e-${{ inputs.pr }}${{ inputs.tests != '' && '-check' || '' }}
+  group: full-e2e-${{ inputs.pr }}${{ inputs.batch != '' && format('-focus-{0}-{1}', inputs.batch, inputs.chain) || (inputs.tests != '' && '-check' || '') }}
   # A full run for a newer head replaces the older one, as before. An early check is never cancelled: it waits its turn.
   cancel-in-progress: ${{ inputs.tests == '' }}
 defaults:
@@ -73,19 +76,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}
+          PR: ${{ inputs.pr }}
           ATTEMPT: ${{ inputs.attempt }}
           TESTS: ${{ inputs.tests }}
           CHAIN: ${{ inputs.chain }}
+          BATCH: ${{ inputs.batch }}
           CONTEXT: ${{ inputs.tests != '' && (inputs.chain != '' && 'e2e-focused' || 'e2e-check') || 'full-e2e' }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n $BATCH ]]; then
+            [[ $BATCH =~ ^[1-9][0-9]{0,16}$ && $PR =~ ^[1-9][0-9]{0,6}$ && $CHAIN =~ ^[123]$ ]]
+            [[ $ATTEMPT =~ ^[12]$ && $GITHUB_REF == refs/heads/main && $GITHUB_RUN_ATTEMPT == 1 ]]
+            [[ $GITHUB_ACTOR == 'github-actions[bot]' && $TESTS =~ ^[A-Za-z0-9_.#,]{1,1000}$ ]]
+            CONTEXT="e2e-focused/$PR/$BATCH/$CHAIN"
+            digest=$(printf '%s' "$TESTS" | sha256sum | cut -d' ' -f1)
+          fi
           if [[ -n $CHAIN ]] && [[ ! $CHAIN =~ ^[123]$ || -z $TESTS ]]; then
             echo "::error::chain must be 1, 2 or 3, and only with tests"
             exit 1
           fi
           description="running (attempt $ATTEMPT)"
           [[ -z $CHAIN ]] || description="run $CHAIN of 3 running (attempt $ATTEMPT)"
+          [[ -z $BATCH ]] || description="running $ATTEMPT $digest"
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context="$CONTEXT" \
             -f description="$description" -f target_url="$URL"
       - name: Plan the shards
@@ -701,6 +714,7 @@ jobs:
           TESTS: ${{ inputs.tests }}
           SHARD_OFFSET: ${{ inputs.shard_offset }}
           CHAIN: ${{ inputs.chain }}
+          BATCH: ${{ inputs.batch }}
           CONTEXT: ${{ inputs.tests != '' && (inputs.chain != '' && 'e2e-focused' || 'e2e-check') || 'full-e2e' }}
           INSTRUMENTATION: ${{ needs.instrumentation.result }}
           MERGE: ${{ needs.merge.result }}
@@ -712,14 +726,23 @@ jobs:
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n $BATCH ]]; then
+            [[ $BATCH =~ ^[1-9][0-9]{0,16}$ && $PR =~ ^[1-9][0-9]{0,6}$ && $CHAIN =~ ^[123]$ ]]
+            [[ $ATTEMPT =~ ^[12]$ && $GITHUB_REF == refs/heads/main && $GITHUB_RUN_ATTEMPT == 1 ]]
+            [[ $GITHUB_ACTOR == 'github-actions[bot]' && $TESTS =~ ^[A-Za-z0-9_.#,]{1,1000}$ ]]
+            CONTEXT="e2e-focused/$PR/$BATCH/$CHAIN"
+            digest=$(printf '%s' "$TESTS" | sha256sum | cut -d' ' -f1)
+          fi
           status() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context="$CONTEXT" -f description="${2:0:140}" -f target_url="$URL"; }
-          # A focused chain run (CHAIN 1-3) words its status so focused-e2e.yml can read it (scripts/ci/focused.mjs).
+          # Wake the serialized controller directly, including when the dispatch token suppresses workflow_run.
           wake_focused() {
             gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/focused-e2e.yml/dispatches" \
               -f ref="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)" -f "inputs[pr]=$PR"
           }
           if [[ -n $CHAIN && $INSTRUMENTATION == success && $MERGE == success ]]; then
-            if [[ $CHAIN == 3 ]]; then
+            if [[ -n $BATCH ]]; then
+              status success "passed $ATTEMPT $digest"
+            elif [[ $CHAIN == 3 ]]; then
               status success "3 of 3 passed (attempt $ATTEMPT)"
             else
               status pending "$CHAIN of 3 passed (attempt $ATTEMPT)"
@@ -730,12 +753,16 @@ jobs:
             status success "$SUMMARY and APK size passed (attempt $ATTEMPT)"
           elif [[ -n $INFRA && ${REAL_FAILED:-1} == 0 && $ATTEMPT == 1 && $APK_SIZE != failure ]]; then
             # One automatic retry of the whole run, never more: a leg's emulator failed and no case failed.
-            if [[ -n $CHAIN ]]; then
+            if [[ -n $BATCH ]]; then
+              status pending "retrying $ATTEMPT $digest"
+            elif [[ -n $CHAIN ]]; then
               status pending "run $CHAIN of 3 retrying after an infrastructure failure ($INFRA), attempt 2"
             else
               status pending "infrastructure failure ($INFRA): retrying, attempt 2"
             fi
-            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/full-e2e.yml/dispatches" \
+            retry=()
+            if [[ -n $BATCH ]]; then retry=(-f "inputs[batch]=$BATCH"); fi
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/full-e2e.yml/dispatches" "${retry[@]}" \
               -f ref="$GITHUB_REF_NAME" -f "inputs[pr]=$PR" -f "inputs[sha]=$SHA" -f "inputs[attempt]=2" -f "inputs[tests]=$TESTS" \
               -f "inputs[shard_offset]=$SHARD_OFFSET" -f "inputs[chain]=$CHAIN"
             exit 0

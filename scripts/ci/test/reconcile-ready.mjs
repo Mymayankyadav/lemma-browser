@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Exercise the production entry point with all HTTP intercepted in a child process.
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
@@ -16,11 +17,30 @@ const pr = {
 const ready = {id:5,created_at:'2026-12-19T09:52:57Z',updated_at:'2026-12-19T09:52:57Z',
   author_association:'OWNER',body:`Ready · Head: ${head}\nAgent: chat-2#k7q3`};
 const green = {head_sha:head,app:{slug:'github-actions'},status:'completed',conclusion:'success',started_at:'2026-12-19T10:04:15Z'};
+function serial(retry = false) {
+  const rows=[], runs={}, bot={login:'github-actions[bot]'};
+  const add=(description,id,state='pending')=>rows.unshift({id:rows.length+1,context:'e2e-focused',
+    target_url:id ? `https://github.com/${repo}/actions/runs/${id}` : null,creator:bot,state,description});
+  for (const n of [1,2,3]) {
+    add(`run ${n} of 3 queued`);
+    const attempts = retry && n === 3 ? [1,2] : [1];
+    for (const a of attempts) {
+      const id=n*10+a, failed=a !== attempts.at(-1);
+      runs[id]={id,actor:bot,triggering_actor:bot,run_attempt:1,event:'workflow_dispatch',head_branch:'main',
+        status:'completed',conclusion:failed?'failure':'success',repository:{id:1479538172,full_name:repo},
+        workflow_id:440950951,path:'.github/workflows/full-e2e.yml',display_title:'full-e2e'};
+      add(`run ${n} of 3 running (attempt ${a})`,id);
+      if (failed) add(`run ${n} of 3 retrying after an infrastructure failure (boot), attempt 2`,id);
+      else add(`${n} of 3 passed (attempt ${a})`,id,n===3?'success':'pending');
+    }
+  }
+  return {rows,runs,focused:rows[0]};
+}
 const fixture = {
   pr, ready, board:{B55:{repo:'lemma-browser',lock:true,done:false,pr:null}},
   checks:[{...green,name:'gate'}, {...green,name:'pr-gate'},
     {...green,name:'pr-gate',conclusion:'skipped',started_at:'2026-12-19T09:13:28Z'}],
-  focused:{context:'e2e-focused',state:'success',description:'3 of 3 passed (attempt 1)'},
+  ...serial(),
 };
 const script = fileURLToPath(new URL('../approve.mjs',import.meta.url));
 function probe(change={}, env={}) {
@@ -29,7 +49,7 @@ function probe(change={}, env={}) {
     import fs from 'node:fs';
     import {pathToFileURL} from 'node:url';
     const x=JSON.parse(fs.readFileSync(0,'utf8')), calls=[];
-    let reads=0;
+    let reads=0, historyReads=0;
     Date.now=()=>x.now || 0;
     globalThis.fetch=async(url,opts={})=>{
       const {pathname,search}=new URL(url);
@@ -45,6 +65,8 @@ function probe(change={}, env={}) {
       if (route.endsWith('/comments')) return response(x.maxPage ? Array(100).fill(x.ready) : x.comments || [x.ready]);
       if (route.endsWith('/commits')) return response([]);
       if (route.endsWith('/check-runs')) return response({check_runs:x.checks});
+      if (route.startsWith('/actions/runs/')) return response(x.runs?.[route.split('/').at(-1)] || {});
+      if (route.endsWith('/statuses')) return response(++historyReads>1 && x.late ? x.late : x.rows);
       if (route.endsWith('/status')) return response({sha:x.statusHead||x.pr.head.sha,statuses:x.focused ? [x.focused] : []});
       if (route==='') return response({default_branch:'main'});
       throw Error('unexpected read '+route);
@@ -73,7 +95,8 @@ test('recovery is trusted main only, bounded and read-only apart from the existi
   assert.match(job,/ref: \$\{\{ github.event.repository.default_branch \}\}/);
   assert.match(job,/persist-credentials: false/);
   assert.match(job,/run: node scripts\/ci\/approve.mjs --reconcile-ready/);
-  assert.doesNotMatch(job,/pull_request\.head|: write|actions:|workflow_dispatch/);
+  assert.match(job,/actions: read/);
+  assert.doesNotMatch(job,/pull_request\.head|: write|workflow_dispatch/);
 });
 
 test('already-green Ready recovers after an earlier skipped pr-gate and binds one squash to that exact SHA',()=>{
@@ -173,5 +196,42 @@ test('automatic recovery rejects ambiguous or stale task, check and focused evid
     assert.equal(out.status,0,out.error);
     assert.deepEqual(out.writes,[],JSON.stringify(change));
   }
-  assert.equal(probe({focused:{...fixture.focused,description:'3 of 3 passed (attempt 2)'}}).writes.length,1);
+  assert.equal(probe(serial(true)).writes.length,1);
+});
+
+test('schedule requires the live selection and all three hosted receipts before an exact-head squash',()=>{
+  const hash=x=>createHash('sha256').update(x).digest('hex');
+  const tests='org.lemma.browser.sample.SiteActivityTest', digest=hash(tests);
+  const key=hash(JSON.stringify([132,head,'Focused tests: '+tests,tests]));
+  const rows=[], runs={}, bot={login:'github-actions[bot]'};
+  const url=id=>`https://github.com/${repo}/actions/runs/${id}`;
+  const add=(context,state,description,id)=>rows.unshift({
+    context,state,description,target_url:url(id),creator:bot,id:rows.length+1,
+  });
+  add('e2e-focused','pending',`parallel 132 55 ${key}`,55);
+  for (const n of [1,2,3]) {
+    const context=`e2e-focused/132/55/${n}`,id=100+n;
+    add(context,'pending','requested '+digest,55);
+    add(context,'pending','running 1 '+digest,id);
+    add(context,'success','passed 1 '+digest,id);
+    runs[id]={id,actor:bot,triggering_actor:bot,run_attempt:1,event:'workflow_dispatch',head_branch:'main',
+      status:'completed',conclusion:'success',repository:{id:1479538172,full_name:repo},workflow_id:440950951,
+      path:'.github/workflows/full-e2e.yml',display_title:`focus-132-${head}-p${n}.55.1`};
+  }
+  add('e2e-focused','success','3 of 3 passed (attempt 1)',103);
+  const active={rows,runs,focused:rows[0]};
+  const pass=probe(active);
+  assert.equal(pass.status,0,pass.error);
+  assert.equal(pass.calls.filter(([m,p])=>m==='GET'&&p.startsWith('/actions/runs/')).length,6);
+  assert.deepEqual(pass.writes.map(([m,p,data])=>[m,p,data.sha]),[['PUT','/pulls/132/merge',head]]);
+  for (const change of [
+    {pr:{...pr,body:pr.body+' '}},{focused:{...rows[0],id:0}},{focused:{...rows[0],target_url:url(102)}},
+    {late:rows.slice(0,-1)}, {rows:rows.slice(0,-1)},{rows:rows.filter(row=>row.target_url!==url(101))},
+    {runs:{...runs,102:{...runs[102],run_attempt:2}}},{runs:{...runs,102:{...runs[102],status:'queued'}}},
+    {rows:[...rows,{id:21,context:'e2e-focused/132/55/2',creator:bot,state:'failure',target_url:url(102)}]},
+  ]) {
+    const rejected=probe({...active,...change});
+    assert.equal(rejected.status,0,rejected.error);
+    assert.deepEqual(rejected.writes,[]);
+  }
 });
