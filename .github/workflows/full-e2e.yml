@@ -479,6 +479,7 @@ jobs:
     outputs:
       infra: ${{ steps.check.outputs.infra }}
       failed: ${{ steps.check.outputs.failed }}
+      case_note: ${{ steps.check.outputs.case_note }}
       real_failed: ${{ steps.check.outputs.real_failed }}
       summary: ${{ steps.check.outputs.summary }}
     steps:
@@ -657,8 +658,17 @@ jobs:
               with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
                   out.write('### Device suite by shard\n\n| Shard | Chosen | Results | Minutes in tests |\n| --- | --- | --- | --- |\n')
                   out.write('\n'.join(rows) + '\n\n' + summary + '\n')
+          # Display only. A host build can stop one shard before XML while a
+          # different shard reports a failed test. Neither implies the other.
+          case_note = []
+          if failed:
+              case_note.append(f'{len(failed)} failed test case' + ('s' if len(failed) != 1 else ''))
+          empty = [str(i) for i in expected if not cases_by_shard.get(i)]
+          if empty:
+              case_note.append('no XML cases on shard' + ('s ' if len(empty) != 1 else ' ') + ', '.join(empty))
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write('infra=' + '; '.join(infra)[:300] + '\n')
+              out.write('case_note=' + ', '.join(case_note) + '\n')
               out.write(f'failed={len(failed)}\n')
               out.write(f'real_failed={real_failures}\n')
               out.write('summary=' + summary + '\n')
@@ -696,7 +706,7 @@ jobs:
           MERGE: ${{ needs.merge.result }}
           APK_SIZE: ${{ needs.apk-size.result }}
           INFRA: ${{ needs.merge.outputs.infra }}
-          FAILED: ${{ needs.merge.outputs.failed }}
+          CASE_NOTE: ${{ needs.merge.outputs.case_note }}
           REAL_FAILED: ${{ needs.merge.outputs.real_failed }}
           SUMMARY: ${{ needs.merge.outputs.summary }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -730,9 +740,9 @@ jobs:
               -f "inputs[shard_offset]=$SHARD_OFFSET" -f "inputs[chain]=$CHAIN"
             exit 0
           elif [[ -n $CHAIN ]]; then
-            status failure "run $CHAIN of 3 failed: instrumentation $INSTRUMENTATION${FAILED:+, $FAILED failed}${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
+            status failure "run $CHAIN of 3 failed: instrumentation $INSTRUMENTATION, shard check $MERGE${CASE_NOTE:+, $CASE_NOTE}${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
           else
-            status failure "instrumentation $INSTRUMENTATION, shards $MERGE${FAILED:+, $FAILED failed}, APK size $APK_SIZE${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
+            status failure "instrumentation $INSTRUMENTATION, shard check $MERGE${CASE_NOTE:+, $CASE_NOTE}, APK size $APK_SIZE${INFRA:+ ($INFRA)} (attempt $ATTEMPT)"
           fi
           if [[ -n $CHAIN ]]; then
             wake_focused
