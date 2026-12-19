@@ -18,7 +18,6 @@ import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveState
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
-import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import org.lemma.browser.shell.R
 import java.io.File
@@ -619,25 +618,29 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
     }
 
     internal class RootPage : AutoCloseable {
-        // Personal cookies span ports on 127.0.0.1. Keep one key for this server and
-        // all its tabs, independent of any other fixture's signed-in Personal page.
-        private val storageKey = "b49root-" + UUID.randomUUID()
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val address = "http://127.0.0.1:" + listener.localPort
+        private val site = B49RootSite(listener.localPort)
+        private val storageKey = site.storageKey
+        val address = site.address
         private val worker = thread(name = "B49 root fixture", isDaemon = true) {
             while (!listener.isClosed) {
                 try {
                     listener.accept().use { socket ->
                         socket.soTimeout = 2_000
                         val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
-                        val path = reader.readLine()?.split(' ')?.getOrNull(1)
+                        val path = site.route(reader.readLine()?.split(' ')?.getOrNull(1))
                         while (reader.readLine()?.isNotEmpty() == true) Unit
+                        if (path == null) {
+                            socket.getOutputStream().write(
+                                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                            return@use
+                        }
                         val script = if (path == "/popup") """
                             label.textContent = 'B49 popup loaded';
                         """ else if (path == "/from-blank") """
                             label.textContent = 'B49 followed blank link';
                         """ else if (path == "/seed") """
-                            document.cookie = '$storageKey=seed; path=/';
+                            document.cookie = '${site.seedCookie}';
                             localStorage.setItem('$storageKey', 'seed');
                             label.textContent = 'B49 seeded';
                         """ else """
@@ -648,14 +651,14 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                         val marker = if (path == "/shared") """
                             <button type="button" onclick="document.getElementById('label').textContent='B49 live document'">Mark this page</button>
                         """ else ""
-                        val body = if (path?.matches(Regex("/media-(private|personal)-(before|after)")) == true) {
+                        val body = if (path.matches(Regex("/media-(private|personal)-(before|after)"))) {
                             mediaPage(path.removePrefix("/media-"))
                         } else """
                             <!doctype html><meta name="viewport" content="width=device-width">
                             <title>B49 root</title><h1 id="label">Reading storage</h1>
-                            <a href="/read">Read this root</a>
-                            <p><a href="/seed">Seed this root</a></p>
-                            <p><button type="button" onclick="window.open('/popup','','popup,width=420,height=560')">Open B49 popup</button></p>
+                            <a href="$address/read">Read this root</a>
+                            <p><a href="$address/seed">Seed this root</a></p>
+                            <p><button type="button" onclick="window.open('$address/popup','','popup,width=420,height=560')">Open B49 popup</button></p>
                             $marker
                             <p><button type="button" onclick="openBlankPopup()">Open blank B49 popup</button></p>
                             <script>
@@ -666,7 +669,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                                 function populate() {
                                   if (child.location.href !== 'about:blank') return;
                                   child.document.body.innerHTML = '<h1>B49 blank popup</h1>' +
-                                    '<a href="' + location.origin + '/from-blank">Follow the blank link</a>';
+                                    '<a href="$address/from-blank">Follow the blank link</a>';
                                 }
                                 if (child.document.readyState === 'complete') populate();
                                 else child.addEventListener('load', populate, { once: true });

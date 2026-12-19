@@ -258,6 +258,33 @@ open class B54LocalResourceContractTest : TestCase() {
         assertEquals(1, view.closeCount)
     }
 
+    fun testResumingKeepsSelectedErrorAndRevokedRowsUnavailable() {
+        for (state in listOf(LocalResourceState.ERROR, LocalResourceState.REVOKED)) {
+            val tabs = registry()
+            val switcher = ResourceTabSwitcher(tabs, FakeWebTabs())
+            val view = viewer()
+            val handle = (switcher.openLocal("application/pdf", view) as LocalResourceOpen.Opened).handle
+            if (state == LocalResourceState.ERROR) {
+                val output = tabs.read(checkNotNull(switcher.bindSelected()), LocalResourceRequest.Ready)
+                view.fail()
+                unavailable(LocalResourceFailure.VIEWER_FAILED, output)
+            } else {
+                assertTrue(switcher.revokeLocal(handle.tabRef))
+            }
+            for (foreground in listOf(false, true)) {
+                switcher.setForeground(foreground)
+                val row = (switcher.rows().last() as ResourceSwitcherRow.Local).resource
+                assertEquals(handle.tabRef, row.tabRef)
+                assertTrue(row.selected)
+                assertEquals(state, row.state)
+                assertNull(switcher.bindSelected())
+            }
+            assertTrue(switcher.back())
+            assertNull(tabs.availability(handle.tabRef))
+            assertEquals(1, view.closeCount)
+        }
+    }
+
     fun testWrongReplyAndChangedFrameRevisionBecomeErrors() {
         val tabs = registry()
         val view = viewer()
