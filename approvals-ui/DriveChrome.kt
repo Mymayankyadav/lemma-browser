@@ -77,6 +77,7 @@ class DriveChrome(
     private val bandInput = DriveInputFrame(context, ownerInput, ::stopOnBandTouch, ::stopOnBandKey)
     private val handOff = stack()
     private val companionStrip = FrameLayout(context)
+    private var workflowStrip: DriveInputFrame? = null
     private var companionStripHost: ViewGroup? = null
     private val handOffOverlay = ScrollView(context).apply {
         visibility = GONE
@@ -413,6 +414,31 @@ class DriveChrome(
         companionStripHost = host
         arrangeChrome()
         render()
+    }
+
+    /** Add the native Companion controls without detaching, selecting or refocusing the live browser. */
+    fun mountWorkflowBar(view: View): AutoCloseable {
+        check(workflowStrip == null && view.parent == null)
+        val strip = DriveInputFrame(context, ownerInput).apply {
+            visibility = GONE
+            addView(view, LayoutParams(MATCH, WRAP))
+        }
+        workflowStrip = strip
+        column.addView(strip, column.indexOfChild(companionStrip), LinearLayout.LayoutParams(MATCH, WRAP))
+        updateWorkflowBar()
+        return AutoCloseable {
+            if (workflowStrip === strip) {
+                workflowStrip = null
+                column.removeView(strip)
+                strip.removeView(view)
+            }
+        }
+    }
+
+    private fun updateWorkflowBar() {
+        workflowStrip?.visibility = if (sessionEnd > 0 && state.mode != DriveMode.STOPPED &&
+            state.approval == null && passkey == null && paymentPrompt == null && setup == null
+        ) VISIBLE else GONE
     }
 
     private fun arrangeChrome() {
@@ -793,6 +819,7 @@ class DriveChrome(
         locating = false
         highlight.set(null, null, palette.trustYours)
         val visible = sessionEnd > 0 && state.mode != DriveMode.STOPPED
+        updateWorkflowBar()
         paymentLaunch.update(paymentPrompt?.takeIf { usesV8Surfaces && visible && paymentCheckoutVisible && !it.canRetry })
         val pillReplacesBand = renderSessionPill(visible)
         bandInput.visibility = if (visible && !pillReplacesBand) VISIBLE else GONE

@@ -17,6 +17,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -107,7 +108,7 @@ internal object B47DrivePillFixture {
                 // Android 15 draws edge to edge (targetSdk 35): a host keeps the browser chrome off the system bars, as
                 // the tab view does, so the pill at the foot of the chrome is not under the navigation bar and a real
                 // tap reaches this app's window.
-                activity.setContentView(FrameLayout(activity).apply {
+                activity.setContentView(SetupHost(activity).apply {
                     setOnApplyWindowInsetsListener { host, insets ->
                         val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                         host.setPadding(bars.left, bars.top, bars.right, bars.bottom)
@@ -398,22 +399,83 @@ internal object B47DrivePillFixture {
         }
     }
 
+    /** Observe input only on our own fixture window. DriveChrome still receives the real events. */
+    private class SetupHost(activity: Activity) : FrameLayout(activity) {
+        var observeTap: ((MotionEvent) -> Unit)? = null
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            observeTap?.invoke(event)
+            return super.dispatchTouchEvent(event)
+        }
+    }
+
     private fun keyboard(activity: Activity, test: Instrumentation, chrome: DriveChrome) {
+        val host = onUi(test) { chrome.parent as SetupHost }
+        // Target visibility and the drawer's final height can arrive before the IME finishes moving.
+        val animations = mutableSetOf<Any>()
+        try {
+            if (Build.VERSION.SDK_INT >= 30) onUi(test) {
+                host.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(
+                    WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE,
+                ) {
+                    override fun onPrepare(animation: WindowInsetsAnimation) {
+                        if (animation.typeMask and WindowInsets.Type.ime() != 0) animations.add(animation)
+                    }
+                    override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>) = insets
+                    override fun onEnd(animation: WindowInsetsAnimation) { animations.remove(animation) }
+                })
+            }
+            checkKeyboard(activity, test, chrome, host, animations)
+        } finally {
+            onUi(test) {
+                host.observeTap = null
+                if (Build.VERSION.SDK_INT >= 30) host.setWindowInsetsAnimationCallback(null)
+            }
+        }
+    }
+
+    private fun checkKeyboard(activity: Activity, test: Instrumentation, chrome: DriveChrome,
+        host: SetupHost, animations: Set<Any>) {
         val draft = "Typed task survives the keyboard"
         test.waitForIdleSync()
         val editor = onUi(test) { chrome.descendants().filterIsInstance<EditText>().single() }
         val scroll = onUi(test) { chrome.findViewById<ScrollView>(CoreR.id.b47c_setup_scroll) }
         val fullHeight = onUi(test) { scroll.height }
-        fun showIme() {
+        var last = "no UI sample"
+        fun ready(visible: Boolean): Boolean {
+            val same = chrome.findViewById<ScrollView>(CoreR.id.b47c_setup_scroll) === scroll &&
+                scroll.descendants().filterIsInstance<EditText>().singleOrNull() === editor
+            val ime = imeVisible(editor)
+            val focused = editor.hasWindowFocus() && editor.hasFocus()
+            last = "sameEditor=$same shown=${editor.isShown} focused=$focused ime=$ime " +
+                "height=${scroll.height}/$fullHeight animations=${animations.size}"
+            if (!same || !editor.isShown || animations.isNotEmpty()) return false
+            return if (visible) ime && focused && scroll.height in 1 until fullHeight
+            else !ime && scroll.height == fullHeight
+        }
+        fun showIme(dispatchBack: Boolean = false) {
             onUi(test) {
                 check(editor.requestFocus())
                 editor.setText(draft)
                 activity.getSystemService(InputMethodManager::class.java).showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
             }
-            await(test, "setup IME visible") { imeVisible(editor) }
+            val stage = if (dispatchBack) "setup IME reopened before BACK" else "setup IME visible"
+            await(test, stage, { last }) {
+                if (!ready(visible = true)) return@await false
+                // A hide can still be settling on the next UI turn. Dispatch once in the same
+                // turn that observed the reopened, focused editor above the real keyboard.
+                if (dispatchBack) {
+                    check(editor.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))) {
+                        "Setup did not handle BACK down ($last)"
+                    }
+                    check(editor.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))) {
+                        "Setup did not handle BACK up ($last)"
+                    }
+                }
+                true
+            }
         }
-        fun retained() {
-            await(test, "setup IME hidden") { !imeVisible(editor) }
+        fun retained(after: String) {
+            await(test, "setup IME hidden after $after", { last }) { ready(visible = false) }
             onUi(test) { check(editor.isShown && editor.text.toString() == draft) }
         }
         showIme()
@@ -436,20 +498,46 @@ internal object B47DrivePillFixture {
             // Exercise the Activity's existing DriveChrome Back hook while the IME is visible.
             check(chrome.dismissSheet())
         }
-        retained()
+        retained("activity Back")
+        showIme(dispatchBack = true)
+        retained("pre-IME Back")
         showIme()
-        onUi(test) {
-            check(editor.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
-            check(editor.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK)))
+        fun View.screenBounds(): Rect {
+            val xy = IntArray(2).also(::getLocationOnScreen)
+            return Rect(xy[0], xy[1], xy[0] + width, xy[1] + height)
         }
-        retained()
-        showIme()
+        // The non-interactive header above the scroll area is outside the editor on phone and tablet.
+        // Use its measured screen position, away from system gestures and the Close button.
+        val edges = mutableListOf<Int>()
+        var trace = ""
         val outside = onUi(test) {
-            val origin = IntArray(2).also(chrome::getLocationOnScreen)
-            origin[0] + dp(activity, 8) to origin[1] + dp(activity, 8)
+            val panel = chrome.findViewById<View>(CoreR.id.b47c_setup_sheet).screenBounds()
+            val close = chrome.findViewById<View>(CoreR.id.b47c_setup_close).screenBounds()
+            val x = panel.centerX()
+            val y = (panel.top + scroll.screenBounds().top) / 2
+            val visible = Rect().also(host::getWindowVisibleDisplayFrame)
+            check(visible.contains(x, y) && panel.contains(x, y) && !close.contains(x, y) &&
+                !editor.screenBounds().contains(x, y)) { "No visible outside tap target ($last)" }
+            val start = SystemClock.elapsedRealtime()
+            host.observeTap = { event ->
+                val action = event.actionMasked
+                if (action != MotionEvent.ACTION_MOVE) {
+                    val outsideEditor = !editor.screenBounds().contains(event.rawX.toInt(), event.rawY.toInt())
+                    val settled = ready(visible = true)
+                    if (outsideEditor && settled) edges.add(action)
+                    trace += " $action@${SystemClock.elapsedRealtime() - start}ms outside=$outsideEditor $last"
+                }
+            }
+            x to y
         }
         tap(test, outside)
-        retained()
+        onUi(test) {
+            host.observeTap = null
+            check(edges == listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                "Setup did not receive one outside DOWN and UP ($trace)"
+            }
+        }
+        retained("outside tap ($trace)")
         rotation(activity, test, chrome, draft)
         onUi(test) {
             check(chrome.dismissSheet())
@@ -515,13 +603,14 @@ internal object B47DrivePillFixture {
             100 * view.resources.displayMetrics.density
     }
 
-    private fun await(test: Instrumentation, description: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 10_000L
+    private fun await(test: Instrumentation, description: String, detail: (() -> String)? = null, condition: () -> Boolean) {
+        val start = SystemClock.elapsedRealtime()
+        val deadline = start + 10_000L
         while (SystemClock.elapsedRealtime() < deadline) {
             if (onUi(test, condition)) return
             SystemClock.sleep(50)
         }
-        error(description)
+        error(if (detail == null) description else "$description after ${SystemClock.elapsedRealtime() - start} ms (${detail()})")
     }
 
     private fun assertEdge(page: View, accent: Int, background: Int, stroke: Int) {

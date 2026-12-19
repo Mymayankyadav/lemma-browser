@@ -67,12 +67,14 @@ internal fun b50WithTask(
     activity: MainActivity,
     host: B50FixtureHost,
     snapshot: () -> DriveTaskSnapshot,
+    workflows: DriveWorkflowHost? = null,
     exercise: (CompanionBrowser) -> Unit,
 ) {
     val prefs = BrowserChromePreferences(activity)
     val previous = B34CompanionFixture.onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
     val binding = DriveTaskCompanionHost(host, snapshot, { error("Unexpected stop") },
         { error("Unexpected file chooser") }, {}, enabled = true)
+    workflows?.let { binding.bindWorkflows(it) }
     var opened: CompanionBrowser? = null
     try {
         val wrapper = B34CompanionFixture.onUi(test) {
