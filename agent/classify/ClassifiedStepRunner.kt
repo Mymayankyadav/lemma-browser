@@ -305,7 +305,8 @@ class ClassifiedStepRunner internal constructor(
         var authorizedRead: StepContext? = null
         val reading = runCatching {
             review { context ->
-                val allowed = stepRunner.canRead(context)
+                // A successful action can navigate away. Post-action review uses the new page's native policy.
+                val allowed = (!beforeFirstStep || stepRunner.mayDispatchObserved()) && stepRunner.canRead(context)
                 if (job.bindRenewed != null && allowed && context.step === DriveStep.ReadMap) {
                     authorizedRead = context
                 }

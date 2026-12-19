@@ -302,8 +302,34 @@ class StepRunner(
         return result
     }
 
+    // Keep the host lease alongside the native tab checks through review, approval and held-write release.
+    private var observationCurrent: (() -> Boolean)? = null
+
+    internal fun mayDispatchObserved() = observationCurrent?.invoke() != false
+
+    internal fun runObserved(
+        current: () -> Boolean, start: () -> CompletableFuture<List<StepResult>>,
+    ): CompletableFuture<List<StepResult>> {
+        check(observationCurrent == null && !hasPendingWork() && current())
+        observationCurrent = current
+        val batch = try {
+            start()
+        } catch (error: RuntimeException) {
+            observationCurrent = null
+            throw error
+        }
+        // Retire only on a real native receipt, even if the consumer cancels its own future.
+        val reply = CompletableFuture<List<StepResult>>()
+        batch.whenComplete { results, failure -> scheduler.dispatch {
+            observationCurrent = null
+            if (failure == null) reply.complete(results) else reply.completeExceptionally(failure)
+        } }
+        return reply
+    }
+
     fun bindingCurrent(binding: org.lemma.browser.agent.tabs.DriveTabBinding?): Boolean =
-        if (browser.requiresTabBinding || binding != null) binding != null && binding == browser.currentTabBinding() else true
+        mayDispatchObserved() &&
+            (!browser.requiresTabBinding && binding == null || binding != null && binding == browser.currentTabBinding())
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> = runInternal(steps, steps.map { null })
 
@@ -692,6 +718,7 @@ class StepRunner(
             approved is StepPermission.Ask && approved.awaitRequest || passkey != null && expected != null
         batch.requiresHeldSource = requiresRequest
         fun authorized(): Boolean {
+            if (!batch.dispatchStarted && !mayDispatchObserved()) return false
             if (passkey != null) return passkeyAuthorized(batch, prepared, passkey)
             return approved !is StepPermission.Passkey && canRun(batch) && batch.prepared === prepared &&
                 permission(prepared.context, batch) == approved
@@ -982,7 +1009,8 @@ class StepRunner(
     ): Boolean {
         val attempt = batch.passkey ?: return false
         val proof = attempt.proof ?: return false
-        fun ownsRelease() = ownsPasskeyDispatch(batch, prepared, attempt) && batch.guard === lease
+        fun ownsRelease() = ownsPasskeyDispatch(batch, prepared, attempt) && batch.guard === lease &&
+            mayDispatchObserved()
         fun current(): StepPermission.Passkey? {
             if (!ownsRelease() || currentPasskey(batch, prepared.context, attempt.offered) == null) return null
             val commitment = lease.approvalCommitment(held) ?: return null

@@ -29,6 +29,10 @@ import org.lemma.browser.agent.collect.CollectionPage
 import org.lemma.browser.agent.collect.captureCollectionPage
 import org.lemma.browser.agent.deliverRead
 import org.lemma.browser.agent.media.resolveMediaApp
+import org.lemma.browser.agent.geckoObservations
+import org.lemma.browser.agent.tabs.DriveInvalidation
+import org.lemma.browser.agent.tabs.DriveObservationHost
+import org.lemma.browser.agent.tabs.DriveObservations
 import org.lemma.browser.agent.tabs.DriveReadGate
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.PersonalDriveNotice
@@ -176,6 +180,18 @@ class ClassifiedGeckoDriveSeat internal constructor(
             runCatching { browser.close() }
             throw failure
         }
+    }
+
+    private var observations: DriveObservations? = null
+
+    /** Install once from the native task host. With no host, workflow waits are disabled. */
+    fun bindWorkflowObservations(host: DriveObservationHost): DriveObservations {
+        org.lemma.browser.core.BrowserRuntime.requireUiThread()
+        check(taskTabsEnabled && !closed && runner.state.mode != DriveMode.STOPPED && observations == null)
+        return geckoObservations(scheduler, host, browser, runner,
+            { session?.expiresAt?.takeUnless { closed } }, ::read,
+            { step, renew -> reads.command { runner.runBoundCommand(listOf(step), renew) } }
+        ).also { observations = it }
     }
 
     fun showSetup(request: DriveSetupRequest, configure: (DriveSetupSelection) -> Boolean) {
@@ -375,6 +391,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
     }
 
     private fun display(state: DriveState) {
+        if (state.mode == DriveMode.STOPPED) observations?.close()
+        else if (state.mode != DriveMode.DRIVING) observations?.invalidate(DriveInvalidation.UNAVAILABLE)
         if (state.mode != DriveMode.DRIVING) reading?.let { finishRead(it, null) }
         if (state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU) activity.window.addFlags(keepScreenOn)
         else if (!keptScreenOn) activity.window.clearFlags(keepScreenOn)

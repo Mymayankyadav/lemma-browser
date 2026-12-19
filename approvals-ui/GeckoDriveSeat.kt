@@ -51,6 +51,10 @@ import org.lemma.browser.agent.payment.PaymentReadProof
 import org.lemma.browser.agent.payment.PaymentStatus
 import org.lemma.browser.agent.payment.PaymentStepAudit
 import org.lemma.browser.agent.payment.paymentBrowser
+import org.lemma.browser.agent.geckoObservations
+import org.lemma.browser.agent.tabs.DriveInvalidation
+import org.lemma.browser.agent.tabs.DriveObservationHost
+import org.lemma.browser.agent.tabs.DriveObservations
 import org.lemma.browser.agent.tabs.DriveReadGate
 import org.lemma.browser.guard.NetworkGuard
 import org.mozilla.geckoview.GeckoRuntime
@@ -279,6 +283,17 @@ class GeckoDriveSeat @JvmOverloads constructor(
         }
     }
 
+    private var observations: DriveObservations? = null
+
+    /** Install once from the native task host. With no host, workflow waits are disabled. */
+    fun bindWorkflowObservations(host: DriveObservationHost): DriveObservations {
+        org.lemma.browser.core.BrowserRuntime.requireUiThread()
+        check(taskTabsEnabled && !closed && runner.state.mode != DriveMode.STOPPED && observations == null)
+        return geckoObservations(scheduler, host, browser, runner,
+            { endAt.takeIf { !closed && started && ready && payment?.canRead() != false } }, ::read,
+            { step, renew -> runBoundClassified(listOf(step), renew) }).also { observations = it }
+    }
+
     fun showSetup(request: DriveSetupRequest, configure: (DriveSetupSelection) -> Boolean) {
         if (closed || started) return
         view.showSetup(request) start@{ selection ->
@@ -488,6 +503,9 @@ class GeckoDriveSeat @JvmOverloads constructor(
             state === runner.state && payment?.canRead() != false && runner.canRead(binding.context)
         })
         reading = job
+        job.reply.whenComplete { _, _ ->
+            if (job.reply.isCancelled) scheduler.dispatch { completeRead(job, null) }
+        }
         job.deadline = scheduler.after(15_000) { completeRead(job, null) }
         val boundary = payment
         if (boundary == null) armRead(job, request)
@@ -681,6 +699,8 @@ class GeckoDriveSeat @JvmOverloads constructor(
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
     private fun display(state: DriveState) {
+        if (state.mode == DriveMode.STOPPED) observations?.close()
+        else if (state.mode != DriveMode.DRIVING) observations?.invalidate(DriveInvalidation.UNAVAILABLE)
         if (state.mode in setOf(DriveMode.YOUR_TURN, DriveMode.YOU_ARE_DRIVING, DriveMode.STOPPED)) {
             running?.retireReferences()
         }

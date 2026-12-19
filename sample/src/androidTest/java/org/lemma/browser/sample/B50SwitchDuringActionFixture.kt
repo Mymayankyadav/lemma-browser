@@ -14,6 +14,10 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 class B50SwitchDuringActionFixture : GuardedBrowserFixtureTest() {
+    fun testWorkflowObservationUsesTheGuardAndRetiresPendingReads() {
+        B53ObservationFixture.run(activity, instrumentation)
+    }
+
     fun testBoundOpenPreservesTheOpenerRefusalAndSharesOnlyTheNamedContext() {
         val test = instrumentation
         val uri = URI("http://127.0.0.1:8765/b50-stale-action.html")
