@@ -164,7 +164,7 @@ function unchanged(row, pr) {
 async function reconcileReady() {
   const { CI_BOT_TOKEN: token, GITHUB_EVENT_NAME: event, GITHUB_REF: ref } = process.env;
   if (!token || REPO !== `${CONFIG.owner}/${CONFIG.repo}` || ref !== 'refs/heads/main' ||
-      !['schedule','push'].includes(event)) throw Error('Expected a trusted main reconciliation');
+      event !== 'schedule') throw Error('Expected a trusted main reconciliation');
   const list = await api('GET', repoPath(`/pulls?state=open&base=${encodeURIComponent(target)}&sort=created&direction=asc&per_page=100&page=1`));
   if (!Array.isArray(list) || list.length > 100) throw Error('Unexpected candidate page');
   const rows = list.filter(eligible).sort((a,b) => a.number - b.number);

@@ -66,10 +66,9 @@ function probe(change={}, env={}) {
 test('recovery is trusted main only, bounded and read-only apart from the existing squash credential',()=>{
   const wf=readFileSync(new URL('../../../.github/workflows/review-merge.yml',import.meta.url),'utf8');
   assert.match(wf,/schedule:\n    - cron: '7,17,27,37,47,57 \* \* \* \*'/);
-  assert.match(wf,/push:\n    branches: \[main\]\n    paths: \['\.github\/workflows\/review-merge.yml', 'scripts\/ci\/approve.mjs'\]/);
+  assert.doesNotMatch(wf,/^  push:|github\.event_name [!=]= 'push'/m);
   const job=wf.split('  reconcile-ready:\n')[1].split('\n  review-merge:')[0];
   assert.match(job,/github\.event_name == 'schedule'/);
-  assert.match(job,/github\.event_name == 'push'/);
   assert.match(job,/github\.ref == 'refs\/heads\/main'/);
   assert.match(job,/ref: \$\{\{ github.event.repository.default_branch \}\}/);
   assert.match(job,/persist-credentials: false/);
@@ -78,16 +77,17 @@ test('recovery is trusted main only, bounded and read-only apart from the existi
 });
 
 test('already-green Ready recovers after an earlier skipped pr-gate and binds one squash to that exact SHA',()=>{
-  for(const event of ['push','schedule']){
-    const out=probe({},{GITHUB_EVENT_NAME:event});
-    assert.equal(out.status,0,out.error);
-    assert.equal(out.writes.length,1,JSON.stringify(out));
-    const [[method,path,payload]]=out.writes;
-    assert.equal(method,'PUT');assert.equal(path,'/pulls/132/merge');
-    assert.equal(payload.sha,head);assert.equal(payload.merge_method,'squash');
-    assert.match(payload.commit_message,/Task: B55\nAgent: chat-2#k7q3\nApproved by: no review \(integration branch: gate and three focused runs passed\)/);
-    assert.equal(out.calls.filter(([,p])=>p==='/pulls/132').length,2);
-  }
+  const rejected=probe({},{GITHUB_EVENT_NAME:'push'});
+  assert.notEqual(rejected.status,0);
+  assert.deepEqual(rejected.calls,[]);
+  const out=probe({},{GITHUB_EVENT_NAME:'schedule'});
+  assert.equal(out.status,0,out.error);
+  assert.equal(out.writes.length,1,JSON.stringify(out));
+  const [[method,path,payload]]=out.writes;
+  assert.equal(method,'PUT');assert.equal(path,'/pulls/132/merge');
+  assert.equal(payload.sha,head);assert.equal(payload.merge_method,'squash');
+  assert.match(payload.commit_message,/Task: B55\nAgent: chat-2#k7q3\nApproved by: no review \(integration branch: gate and three focused runs passed\)/);
+  assert.equal(out.calls.filter(([,p])=>p==='/pulls/132').length,2);
 });
 
 test('probe has a single bounded base-filtered page and deterministic rotation over sorted eligible numbers',()=>{
