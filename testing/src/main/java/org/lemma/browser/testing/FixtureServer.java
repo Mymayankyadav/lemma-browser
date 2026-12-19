@@ -321,8 +321,23 @@ public final class FixtureServer {
                     return;
                 }
             }
+            System.err.println(unexpectedCookieEvidence(cookie));
         }
         sendTitle(exchange, prefix + (cookie == null ? "none" : "unexpected"));
+    }
+
+    // Only report marker families on a mismatch. Never print the header, keys or values.
+    static String unexpectedCookieEvidence(String cookie) {
+        boolean profile = false;
+        boolean root = false;
+        int other = 0;
+        for (String field : cookie.split(";")) {
+            String pair = field.stripLeading();
+            if (pair.startsWith("lemma_b6=")) profile = true;
+            else if (pair.startsWith("b49root-")) root = true;
+            else other++;
+        }
+        return "B6 unexpected cookie markers profile=" + profile + " root=" + root + " other=" + other;
     }
 
     private static void sendTitle(HttpExchange exchange, String marker) throws IOException {
