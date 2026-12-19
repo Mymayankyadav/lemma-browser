@@ -17,6 +17,7 @@ const result = { id: 3, sessionId: 'fixture-session', result: { result: { value:
 // Replay the pipe protocol with a fake child. No browser binary or elapsed-time sleep is required.
 function fixture(discovery, { exit, pipeEnd, stall, writeError } = {}) {
   const child = new EventEmitter();
+  child.stderr = new PassThrough();
   const replies = new PassThrough();
   const sent = [], snapshots = [], launches = [], delays = [];
   const timers = new Map();
@@ -142,6 +143,19 @@ test('Chromium startup propagates an early process exit even with an open reply 
   const host = fixture([], { exit: true });
   await assert.rejects(host.run(), /Chromium exited during Target.setDiscoverTargets/);
   assert.equal(host.snapshots[0].exitCode, 17);
+  assert.equal(host.sent.length, 1);
+  host.checkCleanup();
+});
+
+test('Chromium startup counts cold launch progress without exposing browser output', async () => {
+  const host = fixture([], { stall: 1 });
+  const run = host.run();
+  host.child.stderr.write('fixture-sensitive-output');
+  await assert.rejects(run, /timed out after 30000 ms waiting for Target.setDiscoverTargets/);
+  assert.equal(host.snapshots.at(-1).stderrBytes, Buffer.byteLength('fixture-sensitive-output'));
+  assert.ok(Number.isInteger(host.snapshots.at(-1).firstStderrMs));
+  assert.equal(host.snapshots.at(-1).replyBytes, 0);
+  assert.equal(host.launches[0].options.stdio[2], 'pipe');
   assert.equal(host.sent.length, 1);
   host.checkCleanup();
 });

@@ -34,7 +34,8 @@ function fixture() {
       target_url: `https://github.com/Mymayankyadav/lemma-browser/actions/runs/${id}` };
     statuses.set(head, { sha: head, statuses: [status] });
     const run = { id, repository: { id: 1479538172, full_name: 'Mymayankyadav/lemma-browser' }, workflow_id: 440950951,
-      path: '.github/workflows/full-e2e.yml', event: 'workflow_dispatch', head_branch: 'main',
+      path: '.github/workflows/full-e2e.yml', event: 'workflow_dispatch',
+      head_branch: context === 'full-e2e' ? 'integration/lemma-browser' : 'main',
       status: 'completed', conclusion: state };
     runs.set(String(id), run); return { status, run };
   };
@@ -96,6 +97,15 @@ test('missing, pending, partial, mismatched, cancelled and unrelated cycles fail
   }
 });
 
+test('a full run counts only from the integration branch and a focused run only from main', async () => {
+  const full = fixture(); full.add(2); full.cycle(anchor, 'full-e2e', 'failure').run.head_branch = 'main';
+  assert.match((await full.run()).issue, /No completed CI cycle/);
+  const focused = fixture(); focused.add(2); focused.cycle().run.head_branch = 'integration/lemma-browser';
+  assert.match((await focused.run()).issue, /No completed CI cycle/);
+  const ok = fixture(); const c = ok.add(2); ok.cycle(anchor, 'full-e2e', 'failure');
+  assert.deepEqual(await ok.run(), { repairs: [c.sha], syncs: [] });
+});
+
 test('a full success does not count when its run failed', async () => {
   const x = fixture(); x.add(2); x.cycle(anchor, 'full-e2e', 'success').run.conclusion = 'failure';
   assert.match((await x.run()).issue, /No completed CI cycle/);
@@ -112,6 +122,15 @@ test('repair identity, direct parent, tree and the unique final Agent are mandat
   for (const change of invalid) {
     const x = fixture(); const c = x.add(2); x.cycle(); change(c);
     assert.match((await x.run()).issue, /identity, ordered parents, tree or Agent/, String(change));
+  }
+});
+
+test('wave 1 may sign a repair with its own name; other chats may not', async () => {
+  const ok = fixture(); const c = ok.add(2); ok.cycle(); c.commit.message = 'Fix fixture\n\nAgent: chat-731283#c3dy';
+  assert.deepEqual(await ok.run(), { repairs: [c.sha], syncs: [] });
+  for (const name of ['chat-731283#c3dz', 'chat-2#abcd', 'claude-control']) {
+    const x = fixture(); const d = x.add(2); x.cycle(); d.commit.message = `Fix fixture\n\nAgent: ${name}`;
+    assert.match((await x.run()).issue, /identity, ordered parents, tree or Agent/, name);
   }
 });
 
