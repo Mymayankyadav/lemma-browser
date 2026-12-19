@@ -362,6 +362,44 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
     left <= x && top <= y && right >= x && bottom >= y), 'masked painted control or label');
 });
 
+test('Count validation rechecks late paint over a long listing after the frame fence', { timeout: 30_000 }, async t => {
+  const html = await readFile(new URL('../../testing/fixtures/bf4-review.html', import.meta.url), 'utf8');
+  const browser = await fixtureBrowser(t, { '/': html }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const evidence = await browser.evaluate(`(async () => {
+    const page = await readData({ scope: 'page' });
+    const { ref } = page.elements.find(item => item.name === 'Count fixture');
+    const cover = document.createElement('div');
+    cover.style.cssText = 'position:absolute;top:30000px;left:0;width:100%;height:100px;background:white;pointer-events:none';
+    document.body.append(cover);
+    const send = browser.runtime.sendMessage;
+    let fences = 0;
+    async function prove(move) {
+      cover.style.top = '30000px';
+      cover.style.transform = 'none';
+      const { data: { ticket } } = await callAsync('input-prepare', { action: 'click', snapshot: page.id, ref });
+      browser.runtime.sendMessage = message => {
+        if (message.type === 'lemma-input-fence') {
+          fences++;
+          move();
+        }
+        return send(message);
+      };
+      const result = await callAsync('input-validate', { ticket });
+      await callAsync('input-clear', { ticket });
+      return result.data;
+    }
+    const first = await prove(() => {});
+    const covered = await prove(() => { cover.style.top = '0px'; });
+    const unbounded = await prove(() => { cover.style.transform = 'translateY(-30000px)'; });
+    const restored = await prove(() => {});
+    return { truncated: page.truncated, first: first?.name, covered, unbounded, restored: restored?.name, fences };
+  })()`, true);
+  assert.deepEqual(evidence, {
+    truncated: true, first: 'Count fixture', covered: null, unbounded: null, restored: 'Count fixture', fences: 4,
+  });
+});
+
 test('semantic review includes offscreen markers beyond a capped ordinary map', { timeout: 30_000 }, async t => {
   const listing = '<p>Public catalogue description and synthetic fixture metadata for a long listing.</p>'.repeat(500);
   const browser = await fixtureBrowser(t, { '/': `<!doctype html><button>Count fixture</button>${listing}
@@ -2865,14 +2903,37 @@ test('spaced flex groups of a card number or known code are masked across the ga
       <div style="display:flex;gap:40px"><span>Qty 2</span><span>Price 15</span></div></body>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
+  const expectedUrl = await browser.evaluate("location.origin + '/'");
   for (const scope of ['viewport', 'page']) {
     const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
-    const text = JSON.stringify(map);
-    for (const group of ['4111', '1111', '482', '915', 'DecoyPass']) assert.doesNotMatch(text, new RegExp(group), scope + ' ' + group);
-    const singles = map.elements.filter(entry => /^[0-9]$/.test(entry.name ?? '') || /^[0-9]$/.test(entry.text ?? ''));
-    assert.equal(singles.length, 0, scope + ': per-digit code boxes');
-    assert.match(text, /Qty 2/);
-    assert.match(text, /Price 15/);
+    assertFlexRedaction(map, expectedUrl, scope);
+  }
+});
+
+// The snapshot ID consists of three random uint32 words and a sequence number.
+// Its digits and the loopback server's port can coincide with a masked group.
+function assertFlexRedaction({ id, url, ...payload }, expectedUrl, scope) {
+  assert.match(id, /^(?:0|[1-9]\d{0,9})(?:-(?:0|[1-9]\d{0,9})){2}:[1-9]\d*$/);
+  assert.ok(id.split(':')[0].split('-').every(word => Number(word) <= 0xffffffff));
+  assert.match(expectedUrl, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  assert.equal(url, expectedUrl);
+  const text = JSON.stringify(payload);
+  for (const group of ['4111', '1111', '482', '915', 'DecoyPass']) assert.doesNotMatch(text, new RegExp(group), scope + ' ' + group);
+  const singles = payload.elements.filter(entry => /^[0-9]$/.test(entry.name ?? '') || /^[0-9]$/.test(entry.text ?? ''));
+  assert.equal(singles.length, 0, scope + ': per-digit code boxes');
+  assert.match(text, /Qty 2/);
+  assert.match(text, /Price 15/);
+}
+
+test('flex redaction distinguishes snapshot and port digits from leaked content', () => {
+  const url = 'http://127.0.0.1:49150/';
+  const map = { id: '3482761802-1399086596-1282363817:1', url, elements: [{ name: 'Qty 2' }, { name: 'Price 15' }] };
+  assertFlexRedaction(map, url, 'fixture');
+  for (const leak of [
+    { title: '482' }, { section: { label: '915' } }, { url: url + '482' }, { id: 'invalid' },
+    { elements: [...map.elements, { value: 'DecoyPass' }] }, { elements: [...map.elements, { text: '4' }] },
+  ]) {
+    assert.throws(() => assertFlexRedaction({ ...map, ...leak }, url, 'fixture'), assert.AssertionError);
   }
 });
 

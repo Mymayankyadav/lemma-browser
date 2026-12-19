@@ -675,25 +675,56 @@ const lemmaPageMap = (() => {
     return false;
   }
 
+  // A long listing can contribute thousands of paint layers. Keep their original order
+  // and summarize consecutive groups once per backdrop inventory. A group with any
+  // unbounded layer must still be checked for every fragment.
+  function groupPaintLayers(boxes) {
+    if (!boxes?.length) return boxes;
+    const groups = [];
+    // Balance the number of groups visited against the cost of scanning one group.
+    const size = Math.ceil(Math.sqrt(boxes.length));
+    for (let i = 0; i < boxes.length; i += size) {
+      const layers = boxes.slice(i, i + size);
+      let top = Infinity, bottom = -Infinity;
+      for (const { rect } of layers) {
+        if (!rect) {
+          top = -Infinity;
+          bottom = Infinity;
+          break;
+        }
+        top = Math.min(top, rect[1]);
+        bottom = Math.max(bottom, rect[3]);
+      }
+      groups.push({ top, bottom, layers });
+    }
+    return groups;
+  }
+
   function paintNear(parent, area, doc, text) {
     if (!backdropProbes) {
       // Reuse paint evidence within one synchronous map read, including its labels.
       backdropProbes = new WeakMap();
       queueMicrotask(() => { backdropProbes = null; });
     }
-    if (!backdropProbes.has(doc)) backdropProbes.set(doc, backdropBoxes(doc));
-    const boxes = backdropProbes.get(doc);
-    if (!boxes) return null;
+    if (!backdropProbes.has(doc)) backdropProbes.set(doc, groupPaintLayers(backdropBoxes(doc)));
+    const groups = backdropProbes.get(doc);
+    if (!groups) return null;
     const ancestors = new Set();
     for (let element = parent; element; element = parentOf(element)) ancestors.add(element);
     const dialog = dialogScope?.dialog;
     const insideDialog = dialog?.contains(parent);
     if (dialog && !insideDialog && !dialogScope.review) return null;
-    return boxes.filter(layer => (!dialog || dialog.contains(layer.node) === insideDialog) &&
+    const overlaps = layer => (!dialog || dialog.contains(layer.node) === insideDialog) &&
       !(insideDialog && layer.outline && layer.node === parent && insideFocusRing(parent, area)) &&
       (layer.text ? layer.text !== text :
       layer.decoration || layer.generated || layer.unknown || !ancestors.has(layer.node)) &&
-      (!layer.rect || intersect(area, layer.rect)) && (!layer.hole || !inside(area, layer.hole)));
+      (!layer.rect || intersect(area, layer.rect)) && (!layer.hole || !inside(area, layer.hole));
+    const near = [];
+    for (const { top, bottom, layers } of groups) {
+      if (area[3] <= top || area[1] >= bottom) continue;
+      for (const layer of layers) if (overlaps(layer)) near.push(layer);
+    }
+    return near;
   }
 
   // A native button can take focus on showModal(). An automatic ring
@@ -2079,7 +2110,8 @@ const lemmaPageMap = (() => {
     const layers = backdropBoxes(doc);
     if (!layers) return null;
     const previous = backdropProbes;
-    backdropProbes = new WeakMap([[doc, layers.filter(layer => layer.node !== node || !layer.outline)]]);
+    const withoutRing = layers.filter(layer => layer.node !== node || !layer.outline);
+    backdropProbes = new WeakMap([[doc, groupPaintLayers(withoutRing)]]);
     try { return renderedNames(secrets)(node, role, false); }
     finally { backdropProbes = previous; }
   }
@@ -2093,7 +2125,7 @@ const lemmaPageMap = (() => {
     // the content script, and public reads must never reuse this backdrop inventory.
     const doc = pagePrivacy.ownerDocument(picker);
     const previous = backdropProbes;
-    backdropProbes = new WeakMap([[doc, backdropBoxes(doc, picker)]]);
+    backdropProbes = new WeakMap([[doc, groupPaintLayers(backdropBoxes(doc, picker))]]);
     try { return renderedNames(secrets)(node, role, sensitive); }
     finally { backdropProbes = previous; }
   }
