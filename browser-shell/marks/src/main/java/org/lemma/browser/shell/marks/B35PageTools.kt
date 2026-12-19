@@ -92,7 +92,7 @@ class B35PageTools(
             ?: CompletableFuture.completedFuture(false) },
         changed = ::refresh,
     )
-    private val marks = MarksLayer(activity, ::presentation, ::surface, ::showDetails, ::refresh)
+    private val marks = MarksLayer(activity, executor::presentation, ::surface, ::showDetails, ::refresh)
     private var lastPresentation: MarksPresentation? = null
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
         refresh()
@@ -385,8 +385,6 @@ class B35PageTools(
         return true
     }
 
-    private fun presentation(): MarksPresentation = executor.presentation()
-
     private fun refresh() {
         if (closed) return
         val state = companion.pageState()
@@ -394,13 +392,12 @@ class B35PageTools(
             details?.dismiss()
         }
         if (drawing != null && (!drawingAllowed(state) || gecko.session !== session)) cancelDrawing()
-        val visible = presentation()
+        val visible = executor.presentation(drawing = false)
         if (visible == lastPresentation) return
         lastPresentation = visible
         clearChip.text = activity.getString(R.string.b35_marks_clear, visible.count)
         clearChip.visibility = if (visible.count == 0) View.GONE else View.VISIBLE
         marks.updateVisibility(visible.visible.isNotEmpty() || visible.outline != null)
-        if (visible.outline != null) marks.postInvalidateDelayed(1_000)
     }
 
     private fun clearMarks() {

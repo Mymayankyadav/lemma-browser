@@ -75,18 +75,32 @@ internal object B35MarksFixture {
             check(!boxVisible(checkNotNull(geometry).elements.getValue("pm:answer").bounds))
             hideForSheet = false
         }
+        val scrollStarted = SystemClock.uptimeMillis()
+        page.await("the marks layer is aligned again after the sheet", start = scrollStarted) {
+            viewportReady() && boxVisible(checkNotNull(geometry).elements.getValue("pm:answer").bounds)
+        }
         val beforeScroll = page.onUi { checkNotNull(geometry).viewport }
         page.onUi {
             check(tools.applyViewStep(JSONObject().put("kind", "scroll_to").put("element_id", "pm:scroll-anchor"))
                 .join().refusal == null)
         }
-        page.await("the mark follows Gecko scroll and scroll_to draws an outline") {
+        var moved = false
+        var aligned = false
+        var frames = 0
+        page.await("the mark follows Gecko scroll and scroll_to draws an outline", start = scrollStarted,
+            diagnostic = { "moved=$moved aligned=$aligned frames=$frames" }) {
             val layout = geometry ?: return@await false
-            layout.viewport.top > beforeScroll.top + 20 && boxVisible(layout.elements.getValue("pm:answer").bounds) &&
-                boxVisible(layout.elements.getValue("pm:scroll-anchor").bounds)
+            if (layout.viewport.top <= beforeScroll.top + 20) return@await false
+            moved = true
+            if (!viewportReady()) return@await false
+            aligned = true
+            frames++
+            boxVisible(layout.elements.getValue("pm:answer").bounds, layout.elements.getValue("pm:scroll-anchor").bounds)
         }
         page.await("the scroll target's outline clears") {
-            !boxVisible(checkNotNull(geometry).elements.getValue("pm:scroll-anchor").bounds)
+            val layout = geometry ?: return@await false
+            viewportReady() && boxVisible(layout.elements.getValue("pm:answer").bounds) &&
+                !boxVisible(layout.elements.getValue("pm:scroll-anchor").bounds)
         }
         val beforeLayout = page.onUi { checkNotNull(geometry).elements.getValue("pm:answer").bounds }
         page.onUi {
@@ -184,21 +198,23 @@ internal object B35MarksFixture {
             ((x - window.left) / window.width * gecko.width).toFloat() to
                 ((y - window.top) / window.height * gecko.height).toFloat()
 
-        fun boxVisible(target: PageBox): Boolean {
+        fun boxVisible(vararg targets: PageBox): Boolean {
             val layer = viewport.findViewById<View>(org.lemma.browser.shell.R.id.b35_marks_layer)
             if (layer.width < 1 || layer.height < 1) return false
             val window = geometry?.viewport ?: return false
-            val (firstX, firstY) = coordinate(window, target.left, target.top)
-            val (lastX, lastY) = coordinate(window, target.right, target.bottom)
             val bitmap = Bitmap.createBitmap(layer.width, layer.height, Bitmap.Config.ARGB_8888)
             try {
                 layer.draw(Canvas(bitmap))
                 val blue = setOf(LemmaTokens.warmPaper.trustAi.toInt(), LemmaTokens.warmGraphite.trustAi.toInt())
-                val y = (firstY.toInt() + 1).coerceIn(0, bitmap.height - 1)
-                val x0 = firstX.toInt().coerceIn(0, bitmap.width - 1)
-                val x1 = lastX.toInt().coerceIn(0, bitmap.width - 1)
-                if (lastY <= y) return false
-                return (x0..x1).any { bitmap.getPixel(it, y) in blue }
+                // Both boxes must be blue in the same drawing of the native layer.
+                return targets.all { target ->
+                    val (firstX, firstY) = coordinate(window, target.left, target.top)
+                    val (lastX, lastY) = coordinate(window, target.right, target.bottom)
+                    val y = (firstY.toInt() + 1).coerceIn(0, bitmap.height - 1)
+                    val x0 = firstX.toInt().coerceIn(0, bitmap.width - 1)
+                    val x1 = lastX.toInt().coerceIn(0, bitmap.width - 1)
+                    lastY > y && (x0..x1).any { bitmap.getPixel(it, y) in blue }
+                }
             } finally {
                 bitmap.recycle()
             }
@@ -214,13 +230,13 @@ internal object B35MarksFixture {
             }
         }
 
-        fun await(event: String, done: Fixture.() -> Boolean) {
-            val start = SystemClock.uptimeMillis()
+        fun await(event: String, start: Long = SystemClock.uptimeMillis(), diagnostic: () -> String = { "" },
+            done: Fixture.() -> Boolean) {
             while (SystemClock.uptimeMillis() - start < 20_000) {
                 if (onUi(done)) return
                 SystemClock.sleep(50)
             }
-            error("B35 fixture did not observe $event")
+            error("B35 fixture did not observe $event after ${SystemClock.uptimeMillis() - start} ms ${diagnostic()}")
         }
 
         fun close() {
