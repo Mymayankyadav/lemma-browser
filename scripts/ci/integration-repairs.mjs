@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Protected gate support for #120. PR text cannot authorize a repair or a main sync.
-import { CONFIG, dependencyChanges, matchesAny, repoPath } from './lib.mjs';
+import { mergeMessage } from './approve.mjs';
+import { CONFIG, dependencyChanges, matchesAny, orderSigned, repoPath, validAgentName } from './lib.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const REPOSITORY = 'Mymayankyadav/lemma-browser';
@@ -44,6 +45,10 @@ async function completedCycle(heads, read) {
   if (!latest || !['failure', 'success'].includes(latest.state)) return false;
   if (latest.context === 'e2e-focused' && (latest.state !== 'failure' ||
       !/^run [1-3] of 3 failed:/.test(latest.description || ''))) return false;
+  return completedRun(latest, read);
+}
+
+async function completedRun(latest, read) {
   const match = /^https:\/\/github\.com\/Mymayankyadav\/lemma-browser\/actions\/runs\/(\d+)$/.exec(latest.target_url || '');
   if (!match) return false;
   const run = await read('GET', repoPath(`/actions/runs/${match[1]}`));
@@ -107,25 +112,102 @@ async function mainSync(detail, previous, previousTree, read, cache) {
     [...expected].every(([path, e]) => entryKey(e) === entryKey(actual.get(path)));
 }
 
+// Recreate the approve.mjs message, including any optional order-signed approvals.
+function botMessage(message, id, pr) {
+  const body = String(message || '').replace(/\r\n/g, '\n').trimEnd();
+  const approved = body.split('\n')[4]?.match(/^Approved by: (.+)$/)?.[1];
+  const approvals = [];
+  if (approved && approved !== 'no review (integration branch: gate and three focused runs passed)') {
+    for (const row of approved.split(', ')) {
+      const m = /^(\S+) \(order ([A-Za-z0-9][A-Za-z0-9.-]*)\)$/.exec(row);
+      if (!m || !validAgentName(m[1]) || !orderSigned(m[1], m[2]) || approvals.some(a => a.order === m[2])) return false;
+      approvals.push({ agent: m[1], order: m[2] });
+    }
+  }
+  return body === `${pr.title} (#${pr.number})\n\n${mergeMessage({ task: id, approvals }, pr.body)}`;
+}
+
+// Check the actual head's focused run, independently of any integration cycle.
+async function taskSquash({ id, pr, files }, detail, previousTree, read, cache) {
+  if (detail.parents.length !== 1 || !botMessage(detail.commit.message, id, pr) ||
+      detail.commit.tree.sha === previousTree || detail.commit.verification?.verified !== true ||
+      detail.commit.committer?.name !== 'GitHub') return false;
+  const status = await read('GET', repoPath(`/commits/${pr.head.sha}/status`));
+  if (status?.sha !== pr.head.sha || !Array.isArray(status.statuses)) return false;
+  const chain = status.statuses.filter(s => s.context === 'e2e-focused');
+  const focused = chain[0];
+  if (chain.length !== 1 || !(Date.parse(focused.created_at) <= Date.parse(pr.merged_at)) ||
+      focused.state !== 'success' || !/^3 of 3 passed \(attempt [12]\)$/.test(focused.description || '') ||
+      !await completedRun(focused, read)) return false;
+
+  const head = await read('GET', repoPath('/git/commits/' + pr.head.sha));
+  if (head?.sha !== pr.head.sha) return false;
+  const before = await treeEntries(previousTree, read, cache);
+  const source = await treeEntries(head.tree?.sha, read, cache);
+  const landed = await treeEntries(detail.commit.tree.sha, read, cache);
+  return exactDelta(files, before, landed, source);
+}
+
+function exactDelta(files, before, landed, reviewed = null) {
+  const source = reviewed ?? landed;
+  // Overlay the complete PR delta on the previous integration tree. An older
+  // task base need not include other tasks that landed while this PR was open.
+  const expected = new Map(before);
+  const regular = e => e?.type === 'blob' && ['100644', '100755'].includes(e.mode);
+  for (const f of files) {
+    const name = f.filename, old = f.previous_filename || name;
+    const a = before.get(old), b = source.get(name);
+    if (!['added', 'modified', 'removed', 'renamed'].includes(f.status) ||
+        (f.status === 'renamed') !== !!f.previous_filename ||
+        (f.status === 'added' ? !!a : !regular(a)) ||
+        (f.status === 'removed' ? !!b : !regular(b)) ||
+        f.sha !== (b || a).sha || entryKey(before.get(name)) === entryKey(b)) return false;
+    // A direct repair has no reviewed PR tree to vouch for an executable bit change.
+    if (!reviewed && a && b && a.mode !== b.mode) return false;
+    if (f.previous_filename) {
+      if (source.has(old) || before.has(name) || !expected.delete(old)) return false;
+    }
+    if (b) expected.set(name, b);
+    else expected.delete(name);
+  }
+  return expected.size === landed.size &&
+    [...expected].every(([path, e]) => entryKey(e) === entryKey(landed.get(path)));
+}
+
 /** Validate every commit after the previously sealed repair. The initial anchor
  * and original task squashes are independently checked by integrationGate. */
-export async function checkRepairSequence({ commits, board, componentIds, anchor, anchorTree, read }) {
+export async function checkRepairSequence({ commits, board, componentIds, anchor, anchorTree, read, taskSquashes = new Map() }) {
+  const scopes = [...componentIds];
   const repairs = [], syncs = [], cache = new Map();
   let previous = anchor, previousTree = anchorTree, cycleHeads = [anchor];
   for (const { sha } of commits) {
+    const task = taskSquashes.get(sha);
     const detail = await read('GET', repoPath(`/commits/${sha}`));
     if (!SHA.test(sha || '') || detail?.sha !== sha || !SHA.test(detail.commit?.tree?.sha || '') ||
-        !signed(detail) || ![1, 2].includes(detail.parents?.length) || detail.parents[0]?.sha !== previous) {
+        (!task && !signed(detail)) || ![1, 2].includes(detail.parents?.length) || detail.parents[0]?.sha !== previous) {
       return { issue: `Invalid repair identity, ordered parents, tree or Agent trailer at ${sha}.` };
     }
-    if (detail.parents.length === 2) {
+    if (task) {
+      try {
+        if (!await taskSquash(task, detail, previousTree, read, cache)) return { issue: `Invalid task squash at ${sha}.` };
+      } catch (e) { return { issue: `Incomplete task squash at ${sha}: ${e.message}` }; }
+      // The task's focused status is for its own branch. The integration squash
+      // must complete its own cycle before another repair may use that Scope.
+      scopes.push(task.id);
+      cycleHeads = [sha];
+    } else if (detail.parents.length === 2) {
       try {
         if (!await mainSync(detail, previous, previousTree, read, cache)) return { issue: `Invalid approved-main sync at ${sha}.` };
       } catch (e) { return { issue: `Incomplete approved-main sync at ${sha}: ${e.message}` }; }
       syncs.push(sha);
       cycleHeads.push(sha);
     } else {
-      if (!repairScope(detail.files, board, componentIds)) return { issue: `Repair files are incomplete, protected, dependencies or outside explicit component Scope at ${sha}.` };
+      if (!repairScope(detail.files, board, scopes)) return { issue: `Repair files are incomplete, protected, dependencies or outside explicit component Scope at ${sha}.` };
+      try {
+        const before = await treeEntries(previousTree, read, cache);
+        const after = await treeEntries(detail.commit.tree.sha, read, cache);
+        if (!exactDelta(detail.files, before, after)) return { issue: `Repair files do not match the complete tree delta at ${sha}.` };
+      } catch (e) { return { issue: `Incomplete repair tree at ${sha}: ${e.message}` }; }
       if (!await completedCycle(cycleHeads, read)) return { issue: `No completed CI cycle on preceding repair or main-sync heads ${cycleHeads.join(', ')}.` };
       repairs.push(sha);
       cycleHeads = [sha];

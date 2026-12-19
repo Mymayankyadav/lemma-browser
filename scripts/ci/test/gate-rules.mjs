@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateGate, integrationGate, isIntegrationPR } from '../gate.mjs';
-import { CONFIG, matches, parseLine1, validAgentName, boardTaskFor, scopeFindings, dependencyChanges, loadBoard, BOARD_URL } from '../lib.mjs';
+import { CONFIG, repoPath, matches, parseLine1, validAgentName, boardTaskFor, scopeFindings, dependencyChanges, loadBoard, BOARD_URL } from '../lib.mjs';
 
 const R = CONFIG.repo;
 const BOARD = {
@@ -203,7 +203,7 @@ function browserRepair() {
     reads.push(path);
     return detail;
   };
-  return { pr, board, closed, commits, files, comments, detail, reads,
+  return { pr, board, closed, commits, files, comments, detail, reads, list,
     run: () => integrationGate(pr, { board }, list, read) };
 }
 
@@ -264,4 +264,291 @@ test('a different direct commit cannot opt in by copying the trailer or title', 
   x.commits.at(-1).commit = x.detail.commit;
   assert.deepEqual((await x.run()).failures.map(f => f.rule), ['INTEGRATION-REPAIR', 'INTEGRATION-PR']);
   assert.equal(x.reads.length, 0);
+});
+
+// One PR, one validated squash, and independently attributed integration cycles.
+// Keep the task-head tree distinct so an unchanged earlier integration path
+// cannot be sourced from an older task base.
+function sequence() {
+  const x = browserRepair(), endpoints = new Map(), calls = [];
+  const sha = n => n.toString(16).padStart(40, '0');
+  const set = (url, data) => { endpoints.set(url, data); return data; };
+  const user = { login: 'Mymayankyadav', id: 69465219, type: 'User' };
+  const entry = (path, id) => ({ path, mode: '100644', type: 'blob', sha: sha(id) });
+  const tree = (id, rows) => set('/git/trees/' + id + '?recursive=1', { sha: id, truncated: false, tree: rows });
+  const initial = entry('agent/Existing.kt', 30);
+  let state = tree(x.detail.commit.tree.sha, [initial]);
+  const append = (n, message, rows) => {
+    const id = sha(n), root = sha(n + 1000);
+    const detail = set('/commits/' + id, { sha: id, parents: [{ sha: x.pr.head.sha }],
+      commit: { message, tree: { sha: root }, verification: { verified: true }, committer: { name: 'GitHub' } } });
+    state = tree(root, structuredClone(rows));
+    x.commits.push({ sha: id });
+    x.pr.head.sha = id;
+    x.pr.commits++;
+    return detail;
+  };
+  const cycle = (head, n, passed = false) => {
+    const status = { id: n, context: 'e2e-focused', created_at: '2026-12-19T01:03:00Z', state: passed ? 'success' : 'failure',
+      description: passed ? '3 of 3 passed (attempt 1)' : 'run 2 of 3 failed: instrumentation failure',
+      target_url: 'https://github.com/Mymayankyadav/lemma-browser/actions/runs/' + n };
+    set('/commits/' + head + '/status', { sha: head, statuses: [status] });
+    const run = set('/actions/runs/' + n, { id: n, repository: x.pr.head.repo, workflow_id: 440950951,
+      path: '.github/workflows/full-e2e.yml', head_branch: 'main', event: 'workflow_dispatch',
+      status: 'completed', conclusion: passed ? 'success' : 'failure' });
+    return { run, status };
+  };
+  const task = (n = 130, id = 'B53') => {
+    const title = id + ' Later board task', head = sha(n + 500), agent = 'chat-474196#jo2d';
+    const path = 'docs/current/' + id + '.md', addition = entry(path, n + 600);
+    x.board[id] = { repo: R, done: true, scope_open: false, scope: [path], pr: null, lane: 'roadmap' };
+    const message = title + ' (#' + n + ')\n\nTask: ' + id + '\nAgent: ' + agent +
+      '\nApproved by: no review (integration branch: gate and three focused runs passed)\nMerged by CI (scripts/ci/approve.mjs).';
+    const detail = append(n, message, [...state.tree, addition]);
+    const row = { number: n, title, body: 'Task: ' + id + ' · Agent: ' + agent + '\n\nFocused tests: FixtureTest',
+      head: { sha: head, ref: 'task/' + id, repo: { ...x.pr.head.repo } },
+      base: { ref: x.pr.head.ref, repo: { ...x.pr.head.repo } }, user: { ...user },
+      state: 'closed', merged_at: '2026-12-19T01:05:00Z', merge_commit_sha: detail.sha };
+    x.closed.push(row);
+    const actual = set('/pulls/' + n, { ...structuredClone(row), merged: true, merged_by: { ...user }, changed_files: 1 });
+    const source = tree(sha(n + 900), [structuredClone(addition)]);
+    const original = set('/git/commits/' + head, { sha: head, tree: { sha: source.sha } });
+    const file = { ...f(path), sha: addition.sha };
+    x.files[n] = [file];
+    const ready = { author_association: 'OWNER', body: 'Ready · Head: ' + head + '\nAgent: chat-912454#wnmf',
+      created_at: '2026-12-19T01:01:00Z' };
+    x.comments[n] = [ready];
+    return { detail, row, actual, file, ready, source, original, landed: state, ...cycle(head, n + 700, true) };
+  };
+  const repair = (n, path = 'agent/Existing.kt') => {
+    const updated = entry(path, n + 800);
+    const detail = append(n, 'Repair\n\nAgent: chat-912454#wnmf',
+      [...state.tree.filter(r => r.path !== path), updated]);
+    detail.files = [{ ...f(path, 'modified'), sha: updated.sha }];
+    return detail;
+  };
+  const sync = n => {
+    const previous = x.pr.head.sha, main = sha(3100), base = sha(3200), mainTree = sha(3300);
+    const rule = entry('scripts/ci/approved.mjs', 3400);
+    const detail = append(n, 'Sync approved rules\n\nAgent: chat-912454#wnmf', [...state.tree, rule]);
+    detail.parents.push({ sha: main });
+    set('/git/ref/heads/main', { ref: 'refs/heads/main', object: { sha: main } });
+    set('/compare/' + previous + '...' + main, { base_commit: { sha: previous },
+      merge_base_commit: { commit: { tree: { sha: base } } } });
+    set('/git/commits/' + main, { sha: main, tree: { sha: mainTree } });
+    tree(base, [initial]);
+    tree(mainTree, [initial, rule]);
+    return { detail, landed: state };
+  };
+  const read = async (method, url) => {
+    assert.equal(method, 'GET');
+    const path = url.slice(repoPath('').length);
+    calls.push(path);
+    if (path === '/commits/' + x.detail.sha) return x.detail;
+    if (path.endsWith('/status') && !endpoints.has(path)) return { sha: path.split('/')[2], statuses: [] };
+    assert.ok(endpoints.has(path), path);
+    return endpoints.get(path);
+  };
+  return { ...x, endpoints, calls, task, repair, cycle, initial, sync,
+    run: () => integrationGate(x.pr, { board: x.board }, x.list, read) };
+}
+
+test('later squashes before, after and between repairs use only already-landed Scopes', async () => {
+  const x = sequence();
+  x.cycle(x.detail.sha, 401);
+  const first = x.repair(400), b53 = x.task();
+  x.cycle(b53.detail.sha, 402);
+  const second = x.repair(403, b53.file.filename);
+  x.task(131, 'B54');
+  const result = await x.run();
+  assert.deepEqual(result.failures, []);
+  assert.deepEqual(result.repairs, [first.sha, second.sha]);
+  assert.deepEqual(result.syncs, []);
+  assert.equal(result.tasks.length, 8);
+  assert.equal(result.tasks[6], '#130 — B53 at ' + b53.row.head.sha);
+  assert.equal(result.repair, x.detail.sha);
+  const y = sequence();
+  y.cycle(y.detail.sha, 411);
+  y.repair(410, 'docs/current/B53.md');
+  y.task();
+  assert.match((await y.run()).failures[0].msg, /outside explicit component Scope/);
+});
+
+test('the task head and a prior cycle cannot authorize a repair after a new squash', async () => {
+  const x = sequence();
+  x.cycle(x.detail.sha, 601);
+  const task = x.task();
+  x.repair(450, task.file.filename);
+  assert.match((await x.run()).failures[0].msg, /No completed CI cycle/);
+  x.cycle(task.detail.sha, 602);
+  assert.deepEqual((await x.run()).failures, []);
+  x.repair(451);
+  assert.match((await x.run()).failures[0].msg, /No completed CI cycle/);
+});
+
+test('later task requires a unique actual owner merge into the same integration and an unambiguous task', async () => {
+  const invalid = [
+    (t,x) => x.closed.push(t.row), (t,x) => x.closed.push({ ...t.row, number: 132 }),
+    (t,x) => x.task(131, 'B53'), (t,x) => x.board.B53.repo = 'lemma-android',
+    (t,x) => x.board.B53.pr = 131, (t,x) => x.board.B53.lane = 'control',
+    t => t.actual.merged = false, t => t.actual.state = 'open', t => t.actual.merged_at = null,
+    t => t.actual.merged_by.id++, t => t.actual.merged_by.login = 'other', t => t.actual.merged_by.type = 'Bot',
+    t => t.actual.user.id++, t => t.actual.number++, t => t.actual.head.sha = 'a'.repeat(40),
+    t => t.actual.head.ref += '-other', t => t.actual.head.ref = t.row.head.ref = 'rules/other',
+    (t,x) => { x.board.B53.pr = 130; x.board.B54 = { ...x.board.B53 }; },
+    t => t.actual.head.repo.id++, t => t.actual.base.repo.full_name = 'other/repo',
+    t => t.actual.merge_commit_sha = 'a'.repeat(40), t => t.row.base.ref = 'main',
+    t => t.actual.title = 'rules: pretend', t => t.actual.body = t.row.body = 'Task: B54 · Agent: chat-2#k7q3',
+    t => t.actual.body = t.row.body = 'Task: B53 · Agent: bad\nFocused tests: FixtureTest',
+    t => t.actual.body = t.row.body = 'Task: B53 · Agent: chat-2#k7q3',
+    (t,x) => { x.board.B53.pr = 130; t.actual.title = t.row.title = 'B48 Another task'; },
+  ];
+  for (const change of invalid) {
+    const x = sequence(), t = x.task(); change(t,x);
+    const result = await x.run();
+    assert.ok(result.failures.length, String(change));
+    assert.ok(!result.repair && !result.repairs.length, String(change));
+  }
+});
+
+test('complete task files and the trusted original-head Ready are required even with scope_open', async () => {
+  const invalid = [
+    (t,x) => x.files[130] = [], (t,x) => x.files[130].push(t.file),
+    t => t.actual.changed_files++, (t,x) => x.board.B53.scope = [],
+    (t,x) => { x.board.B53.scope_open = true; t.file.filename = 'agent/AnotherTask.kt'; },
+    t => t.file.previous_filename = 'other/Outside.kt', t => t.file.previous_filename = 'ci/gate.json',
+    (t,x) => { x.board.B53.scope = ['**']; t.file.filename = 'scripts/ci/focused.mjs'; },
+    (t,x) => { x.board.B53.scope = ['**']; t.file.filename = 'gradle/libs.versions.toml'; },
+    (t,x) => { x.board.B53.scope = ['**']; t.file.previous_filename = 'agent/build.gradle'; t.file.status = 'renamed'; },
+    (t,x) => x.comments[130] = [], t => t.ready.author_association = 'NONE',
+    t => t.ready.body = t.ready.body.replace(t.row.head.sha, t.detail.sha),
+    t => t.ready.updated_at = '2026-12-19T01:03:00Z', t => t.ready.created_at = '2026-12-19T01:06:00Z',
+  ];
+  for (const change of invalid) {
+    const x = sequence(), t = x.task(); change(t,x);
+    assert.ok((await x.run()).failures.length, String(change));
+    assert.ok(!x.calls.includes('/commits/' + t.detail.sha), String(change));
+  }
+});
+
+test('the actual CI squash, task focused run and complete ordered tree transition are mandatory', async () => {
+  const invalid = [
+    t => t.detail.parents[0].sha = '9'.repeat(40), t => t.detail.parents.push({ sha: t.row.head.sha }),
+    t => t.detail.commit.verification.verified = false, t => t.detail.commit.committer.name = 'other',
+    t => t.detail.commit.message += '\nAgent: chat-912454#wnmf',
+    t => t.detail.commit.message = t.detail.commit.message.replace('chat-474196#jo2d', 'chat-912454#wnmf'),
+    t => t.detail.commit.message = t.detail.commit.message.replace('(#130)', '(#131)'),
+    t => t.detail.commit.message = t.detail.commit.message.replace('Merged by CI', 'Manual merge'),
+    t => t.status.state = 'pending', t => t.status.description = '2 of 3 passed (attempt 1)',
+    t => t.status.created_at = '2026-12-19T02:00:00Z', t => delete t.status.created_at,
+    (t,x) => x.endpoints.get('/commits/' + t.row.head.sha + '/status').statuses.push({ ...t.status, state: 'pending' }),
+    t => t.status.target_url += '?other', t => t.run.status = 'in_progress', t => t.run.workflow_id++,
+    t => t.run.repository = { ...t.run.repository, id: 42 }, t => t.run.conclusion = 'failure',
+    t => t.original.sha = 'f'.repeat(40), t => t.file.sha = 'f'.repeat(40),
+    t => t.source.tree[0].sha = 'f'.repeat(40), t => t.source.tree[0].mode = '100755',
+    t => t.landed.tree[0].mode = '100755', t => t.landed.tree.pop(), t => t.landed.truncated = true,
+    t => t.landed.tree.push({ ...t.landed.tree[1], path: '.github/workflows/hidden.yml' }),
+    t => t.landed.tree.push(t.landed.tree[1]), t => t.file.status = 'modified',
+  ];
+  for (const change of invalid) {
+    const x = sequence(), t = x.task(); change(t,x);
+    assert.ok((await x.run()).failures.some(f => f.rule === 'INTEGRATION-REPAIR'), String(change));
+  }
+});
+
+test('approved-main sync preserves a later task and resets repair authority at the most recently tested head', async () => {
+  const x = sequence(), task = x.task();
+  const sync = x.sync(300);
+  x.cycle(task.detail.sha, 901);
+  const after = x.cycle(sync.detail.sha, 902);
+  x.repair(301, task.file.filename);
+  const pass = await x.run();
+  assert.deepEqual(pass.failures, []);
+  assert.deepEqual(pass.syncs, [sync.detail.sha]);
+  after.status.state = 'pending';
+  assert.match((await x.run()).failures[0].msg, /No completed CI cycle/);
+  after.status.state = 'failure';
+  sync.landed.tree[1].mode = '100755';
+  assert.match((await x.run()).failures[0].msg, /approved-main sync/);
+});
+
+test('a task may follow a pure main sync without using or inheriting its CI result', async () => {
+  const x = sequence(), sync = x.sync(302);
+  x.cycle(sync.detail.sha, 904);
+  x.task();
+  const pass = await x.run();
+  assert.deepEqual(pass.failures, []);
+  assert.deepEqual(pass.syncs, [sync.detail.sha]);
+  assert.deepEqual(pass.repairs, []);
+  x.repair(303);
+  assert.match((await x.run()).failures[0].msg, /No completed CI cycle/);
+});
+
+test('verified changes, renames and removals must preserve exact task blobs and modes', async () => {
+  for (const op of ['modified', 'renamed', 'removed']) {
+    const x = sequence(), t = x.task(), existing = x.initial.path;
+    x.board.B53.scope.push(existing);
+    t.file.status = op;
+    if (op === 'renamed') {
+      t.file.previous_filename = existing;
+      t.landed.tree.shift();
+    } else {
+      t.file.filename = existing;
+      if (op === 'modified') {
+        t.source.tree[0].path = existing;
+        t.landed.tree.shift();
+        t.landed.tree[0].path = existing;
+      } else {
+        t.file.sha = x.initial.sha;
+        t.source.tree = [];
+        t.landed.tree = [];
+      }
+    }
+    assert.deepEqual((await x.run()).failures, [], op);
+    t.file.sha = 'e'.repeat(40);
+    assert.ok((await x.run()).failures.length, op);
+  }
+});
+
+test('a later PR must have an independent recorded head, distinct from every squash, repair and task head', async () => {
+  for (const kind of ['squash','repair','original','repeat']) {
+    const x = sequence(), t = x.task();
+    const other = kind === 'repeat' ? x.task(131, 'B54') : t;
+    const head = { squash: x.commits[2].sha, repair: x.detail.sha, original: x.closed[0].head.sha,
+      repeat: t.row.head.sha }[kind];
+    other.row.head.sha = other.actual.head.sha = head;
+    assert.ok((await x.run()).failures.some(f => f.rule === 'INTEGRATION-PR'), kind);
+  }
+});
+
+test('the optional CI approval spelling accepts only distinct order-signed agents', async () => {
+  const x = sequence(), t = x.task();
+  const initial = t.detail.commit.message;
+  const approved = 'codex-R-B53-1 (order R-B53-1), claude-R-B53-2 (order R-B53-2)';
+  const replace = value => { t.detail.commit.message = initial.replace(/^Approved by: .*$/m, 'Approved by: ' + value); };
+  replace(approved);
+  assert.deepEqual((await x.run()).failures, []);
+  for (const line of [approved + ', ' + approved, 'editor (order R-B53-1)', 'codex-R-B53-2 (order R-B53-1)', '']) {
+    replace(line);
+    assert.ok((await x.run()).failures.length, line);
+  }
+});
+
+test('a later task cannot conceal an unreported protected path in its next repair', async () => {
+  const x = sequence(), task = x.task();
+  x.cycle(task.detail.sha, 981);
+  const repair = x.repair(510);
+  const tree = x.endpoints.get('/git/trees/' + repair.commit.tree.sha + '?recursive=1');
+  tree.tree.push({ path: 'scripts/ci/affected.mjs', type: 'blob', mode: '100644', sha: 'c'.repeat(40) });
+  assert.match((await x.run()).failures[0].msg, /complete tree delta/);
+});
+
+test('a squash identical to the reviewed task tree may preserve a reviewed executable mode change', async () => {
+  const x = sequence(), t = x.task();
+  x.board.B53.scope.push(x.initial.path);
+  t.file.filename = x.initial.path;
+  t.file.status = 'modified';
+  t.landed.tree = [{ ...x.initial, sha: t.file.sha, mode: '100755' }];
+  t.original.tree.sha = t.landed.sha;
+  assert.deepEqual((await x.run()).failures, []);
 });
