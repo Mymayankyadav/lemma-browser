@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.companion.drive
 
+import android.os.SystemClock
+import org.lemma.browser.agent.tabs.DriveTabBinding
+import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.core.resources.LocalResourceTabs
 import org.lemma.browser.shell.companion.DriveTaskHeaderState
+import org.lemma.browser.shell.profiles.TabProfileKind
+import java.time.Instant
 
 /** The embedding app supplies the task snapshot from its authenticated task channel.
  * Do not construct it from Companion messages or infer it from a page.
@@ -44,4 +51,36 @@ class DriveTaskCompanionHost(
     val useHere: ((DecisionRequest) -> Unit)? = null,
     val cancelCase: ((CaseRef) -> Unit)? = null,
     val keepReviewOnDevice: ((CaseRef) -> Unit)? = null,
-)
+) {
+    internal var workflows: DriveWorkflowLink? = null
+        private set
+
+    /** Bind before mounting Companion. The same editor and native authority back both surfaces. */
+    fun bindWorkflows(host: DriveWorkflowHost, files: LocalResourceTabs? = null): DriveWorkflowLink {
+        check(workflows == null)
+        return DriveWorkflowLink(host, ::workflowTask, SystemClock::elapsedRealtime) { ref ->
+            files?.availability(ref)
+        }.also { workflows = it }
+    }
+
+    /** The native Drive session supplies its opaque identifiers independently of its visible task title. */
+    fun mountWorkflowBar(chrome: DriveChrome, task: DriveTaskRef, sessionRef: String): AutoCloseable =
+        chrome.mountWorkflowBar(DriveWorkflowBar(chrome.context, checkNotNull(workflows), scope = {
+            it.taskId == task.value && it.sessionRef == sessionRef
+        }))
+
+    private fun workflowTask(): WorkflowTask? {
+        if (!enabled) return null
+        val live = snapshot() ?: return null
+        val now = Instant.now()
+        return WorkflowTask(live.task.value, live.sessionRef ?: return null, live.generation ?: return null,
+            live.participants.filter { it.live(now) }.map { it.ref.value },
+            live.liveTabs.map {
+                val profile = when (it.profile) {
+                    TabProfileKind.PRIVATE -> DriveTabProfile.PRIVATE
+                    TabProfileKind.PERSONAL -> DriveTabProfile.PERSONAL
+                }
+                DriveTabBinding(it.ref, it.version.toLong(), profile)
+            })
+    }
+}

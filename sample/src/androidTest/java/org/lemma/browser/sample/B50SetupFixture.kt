@@ -38,6 +38,10 @@ import java.time.Instant
 
 /** Exercises the real native setup and header views with a synthetic trusted host. */
 class B50SetupFixture : GuardedBrowserFixtureTest() {
+    fun testCompanionRunAndAccessibleLayouts() {
+        B56WorkflowSurface.exercise(getActivity(), instrumentation)
+    }
+
     fun testApprovedFileOnBoundHttpsField() {
         B50ApprovedFileFixture.exercise(getActivity(), instrumentation)
     }

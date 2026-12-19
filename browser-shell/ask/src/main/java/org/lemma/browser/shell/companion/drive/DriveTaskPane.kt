@@ -14,10 +14,22 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
     private val header = LinearLayout(context).apply { orientation = VERTICAL }
     private val contents = LinearLayout(context).apply { orientation = VERTICAL }
     private val thread = DriveThread(context, binding, available, stop)
-    private val scroll = ScrollView(context).apply {
-        addView(LinearLayout(context).apply { orientation = VERTICAL; addView(contents); addView(thread.cards) })
-    }
     private var previous: DriveTaskSnapshot? = null
+    private val workflow = binding.workflows?.let { link ->
+        DriveWorkflowBar(context, link, includeHistory = true, available = available, scope = { owner ->
+            val mounted = previous
+            mounted != null && mounted.task.value == owner.taskId && mounted.sessionRef == owner.sessionRef &&
+                mounted.generation == owner.generation
+        })
+    }
+    private val scroll = ScrollView(context).apply {
+        addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            workflow?.let { addView(it) }
+            addView(contents)
+            addView(thread.cards)
+        })
+    }
     private var minute: Long? = null
     private var liveFiles: List<StagedFile> = emptyList()
     init {
@@ -44,8 +56,9 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
             snapshot.reports.forEach { contents.addView(ResearchReportCard.view(context, it)) }
             contents.addView(TaskFilesList.view(context, files, now))
         }
-        thread.render(snapshot, now)
         previous = metadata
+        workflow?.refresh()
+        thread.render(snapshot, now)
         minute = bucket
         liveFiles = files
     }
@@ -56,6 +69,7 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
         liveFiles = emptyList()
         header.removeAllViews()
         contents.removeAllViews()
+        workflow?.clear()
         thread.clear(retire)
     }
 }
