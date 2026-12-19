@@ -97,27 +97,32 @@ export function mergeMessage(res, prBody) {
   return `Task: ${res.task}\nAgent: ${author}\nApproved by: ${res.approvals.length ? res.approvals.map((a) => `${a.agent} (order ${a.order})`).join(', ') : 'no review (integration branch: gate and three focused runs passed)'}\nMerged by CI (scripts/ci/approve.mjs).`;
 }
 
-async function checkStates(sha) {
+async function checkStates(sha, recovery) {
   const runs = await paginate(repoPath(`/commits/${sha}/check-runs`));
   const out = {};
   for (const name of CONFIG.requiredChecks) {
     const mine = runs.filter((r) => r.name === name).sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
+    if (recovery && (runs.length >= 3000 || mine.some(r => r.head_sha !== sha || r.app?.slug !== 'github-actions' ||
+        r.status !== 'completed' || !Number.isFinite(Date.parse(r.started_at))) ||
+        (mine.length > 1 && Date.parse(mine[0].started_at) === Date.parse(mine[1].started_at)))) return {};
     out[name] = mine[0] ? (mine[0].status === 'completed' ? mine[0].conclusion : 'pending') : 'missing';
   }
   return out;
 }
 
-async function loadContext(number) {
+async function loadContext(number, recovery = false) {
   const pr = await api('GET', repoPath(`/pulls/${number}`));
+  if (recovery && (pr.number !== number || !eligible(pr))) return null;
   let board = null;
   let boardError = null;
   try { board = await loadBoard(); } catch (e) { boardError = e.message; }
   const combined = await api('GET', repoPath(`/commits/${pr.head.sha}/status`));
+  if (recovery && (combined.sha !== pr.head.sha || combined.statuses.filter(s => s.context === FOCUSED).length !== 1)) return null;
   const e2e = (combined.statuses || []).find((s) => s.context === E2E) || null; // newest first
   return {
-    pr: { number, title: pr.title, body: pr.body || '', draft: pr.draft, state: pr.state, baseRef: pr.base.ref, headSha: pr.head.sha, headRef: pr.head.ref, headRepo: pr.head.repo?.full_name, labels: pr.labels.map((l) => l.name) },
+    pr: { number, title: pr.title, body: pr.body || '', draft: pr.draft, state: pr.state, baseRef: pr.base.ref, baseSha: pr.base.sha, baseRepo: pr.base.repo?.full_name, headSha: pr.head.sha, headRef: pr.head.ref, headRepo: pr.head.repo?.full_name, labels: pr.labels.map((l) => l.name) },
     defaultBranch: process.env.DEFAULT_BRANCH || (await api('GET', repoPath(''))).default_branch, repo: REPO,
-    comments: await paginate(repoPath(`/issues/${number}/comments`)), checks: await checkStates(pr.head.sha), e2e,
+    comments: await paginate(repoPath(`/issues/${number}/comments`)), checks: await checkStates(pr.head.sha, recovery), e2e,
     focused: (combined.statuses || []).find((s) => s.context === FOCUSED) || null,
     board, boardError,
     orders: boardTaskFor(number, pr.title, board) ? await reviewerOrderIds() : new Set(),
@@ -130,6 +135,60 @@ async function dispatchE2e(ctx, attempt) {
   await api('POST', repoPath(`/actions/workflows/full-e2e.yml/dispatches`), { ref: ctx.pr.headRef, inputs: { pr: String(ctx.pr.number), sha: ctx.pr.headSha, attempt: String(attempt) } });
   await api('POST', repoPath(`/statuses/${ctx.pr.headSha}`), { state: 'pending', context: E2E, description: `queued by the merge bot (attempt ${attempt})` });
   console.log(`#${ctx.pr.number}: ${E2E} dispatched for ${ctx.pr.headSha} (attempt ${attempt})`);
+}
+
+function squash(ctx, res, token) {
+  const { number } = ctx.pr;
+  return api('PUT', repoPath(`/pulls/${number}/merge`), { merge_method: 'squash', sha: ctx.pr.headSha, commit_title: `${ctx.pr.title} (#${number})`, commit_message: mergeMessage(res, ctx.pr.body) }, { token });
+}
+
+// One bounded, oldest-first list page and one rotating candidate per ten-minute slot.
+// Discovery confers no merge credit. Re-use the ordinary live context and decision,
+// but never its dispatch, retry, or PR feedback paths.
+const target = `integration/${CONFIG.repo}`;
+const sha = /^[a-f0-9]{40}$/;
+function eligible(p) {
+  const labels = p?.labels?.map(l => l.name) ?? [];
+  return Number.isSafeInteger(p?.number) && p.number > 0 && p.state === 'open' && p.draft === false &&
+    p.base?.repo?.full_name === REPO && p.head?.repo?.full_name === REPO &&
+    p.base.ref === target && p.base.sha !== p.head.sha && sha.test(p.base.sha) && sha.test(p.head.sha) &&
+    /^task\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(p.head.ref) && !p.head.ref.includes('..') &&
+    labels.includes('ready') && !labels.includes('hold');
+}
+function unchanged(row, pr) {
+  return eligible(row) && row.number === pr.number && row.head.sha === pr.headSha &&
+    row.head.ref === pr.headRef && row.head.repo.full_name === pr.headRepo &&
+    row.base.sha === pr.baseSha && row.base.ref === pr.baseRef && row.base.repo.full_name === pr.baseRepo &&
+    row.title === pr.title && row.body === pr.body;
+}
+async function reconcileReady() {
+  const { CI_BOT_TOKEN: token, GITHUB_EVENT_NAME: event, GITHUB_REF: ref } = process.env;
+  if (!token || REPO !== `${CONFIG.owner}/${CONFIG.repo}` || ref !== 'refs/heads/main' ||
+      !['schedule','push'].includes(event)) throw Error('Expected a trusted main reconciliation');
+  const list = await api('GET', repoPath(`/pulls?state=open&base=${encodeURIComponent(target)}&sort=created&direction=asc&per_page=100&page=1`));
+  if (!Array.isArray(list) || list.length > 100) throw Error('Unexpected candidate page');
+  const rows = list.filter(eligible).sort((a,b) => a.number - b.number);
+  if (!rows.length) return;
+  const row = rows[Math.floor(Date.now() / 600000) % rows.length];
+  const ctx = await loadContext(row.number, true);
+  if (!ctx || ctx.defaultBranch !== 'main' || !unchanged(row,ctx.pr) || ctx.comments.length >= 3000) return;
+  const res = evaluateMerge(ctx);
+  console.log(`#${row.number}: evaluateMerge=${res.merge}`);
+  if (!res.merge || res.dispatchE2e || res.retryE2e) return;
+  // A scheduled pass only handles unambiguous current board tasks and the exact
+  // terminal status written by full-e2e.yml. Leave every other case to normal events.
+  const ready = ctx.comments.find(c => c.id === res.ready?.id);
+  if (!Number.isSafeInteger(ready?.id) || !Number.isFinite(Date.parse(ready.created_at)) ||
+      ready.created_at !== ready.updated_at) return;
+  const task = ctx.board[res.task];
+  if (task.done !== false || (task.pr != null && Number(task.pr) !== row.number) ||
+      parseLine1(ctx.pr.body)?.task !== res.task || ctx.pr.body.match(/^Focused tests:/gm)?.length !== 1 ||
+      !/^3 of 3 passed \(attempt [12]\)$/.test(ctx.focused.description)) return;
+  // A retarget, edited task, hold, or label change during the reads invalidates this probe.
+  if (!unchanged(await api('GET', repoPath(`/pulls/${row.number}`)),ctx.pr)) return;
+  const result = await squash(ctx, res, token);
+  if (!result?.merged) throw Error('GitHub did not accept the exact-head squash');
+  console.log(`#${row.number}: squash-merged`);
 }
 
 async function handle(number) {
@@ -149,7 +208,7 @@ async function handle(number) {
     return { ...res, merge: false };
   }
   try {
-    await api('PUT', repoPath(`/pulls/${number}/merge`), { merge_method: 'squash', sha: ctx.pr.headSha, commit_title: `${ctx.pr.title} (#${number})`, commit_message: mergeMessage(res, ctx.pr.body) }, { token });
+    await squash(ctx, res, token);
     console.log(`#${number}: squash-merged`);
     await upsertFeedback({ pr: number, gate: 'merge', text: renderFeedback({ gate: 'merge', sha: ctx.pr.headSha, ok: true, note: `Merged by CI after ${res.approvals.length ? `the approval by ${res.approvals.map((a) => a.agent).join(', ')}` : 'the gate and three focused runs (integration branch, no review)'}.` }), createIfMissing: false });
   } catch (e) {
@@ -172,6 +231,7 @@ async function prNumbers() {
 }
 
 async function main() {
+  if (process.argv[2] === '--reconcile-ready') return reconcileReady();
   const numbers = await prNumbers();
   const lines = ['## review-merge', ''];
   for (const n of numbers) {
