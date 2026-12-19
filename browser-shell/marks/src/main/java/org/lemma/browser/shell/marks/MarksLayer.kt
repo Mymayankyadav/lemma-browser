@@ -17,7 +17,7 @@ import org.lemma.browser.shell.R
 
 internal class MarksLayer(
     context: Context,
-    private val presentation: () -> MarksPresentation,
+    private val presentation: (drawing: Boolean) -> MarksPresentation,
     private val surface: () -> PageBox?,
     private val activate: (PageMark) -> Unit,
     private val focusChanged: () -> Unit,
@@ -49,7 +49,7 @@ internal class MarksLayer(
     }
 
     override fun onDraw(canvas: Canvas) {
-        val visible = presentation()
+        val visible = presentation(true)
         val viewport = visible.viewport
         val area = surface()
         if (viewport == null || area == null) {
@@ -65,6 +65,7 @@ internal class MarksLayer(
             paintMark(canvas, mark, bounds.rect())
         }
         canvas.restoreToCount(save)
+        if (visible.outline != null) postInvalidateDelayed(1_000)
         painted = regions.mapNotNull { region ->
             region.area.intersect(area)?.let { region.copy(area = it) }
         }
@@ -142,7 +143,7 @@ internal class MarksLayer(
     }
 
     private fun currentHit(x: Float, y: Float): HitRegion? {
-        val state = presentation()
+        val state = presentation(false)
         val viewport = state.viewport ?: return null
         val area = surface() ?: return null
         if (!area.hit(x, y)) return null

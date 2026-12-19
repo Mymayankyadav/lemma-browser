@@ -9,9 +9,15 @@ const STARTUP_TIMEOUT_MS = 30_000;
 const EVALUATION_TIMEOUT_MS = 20_000;
 const BLANK_PAGE = 'about:blank';
 
-const chrome = ['chromium', 'chromium-browser', 'google-chrome'].find(binary =>
-  spawnSync('which', [binary], { stdio: 'ignore' }).status === 0);
+function locateChromium() {
+  for (const binary of ['chromium', 'chromium-browser', 'google-chrome']) {
+    const probe = spawnSync('which', [binary], { encoding: 'utf8', timeout: 1_000, killSignal: 'SIGKILL', maxBuffer: 4096 });
+    if (probe.error) throw probe.error;
+    if (probe.status === 0) return probe.stdout.trim();
+  }
+}
 
+const chrome = locateChromium();
 export const browserAvailable = Boolean(chrome);
 
 async function* readDevToolsMessages(pipe, stats) {
@@ -27,13 +33,9 @@ async function* readDevToolsMessages(pipe, stats) {
 
 export async function evaluateFixture(expression, { observeStartup = false } = {}) {
   if (observeStartup) {
-    const probe = { encoding: 'utf8', timeout: 1_000, killSignal: 'SIGKILL', maxBuffer: 4096 };
-    const path = spawnSync('which', [chrome], probe).stdout?.trim().slice(0, 256);
-    const version = spawnSync(chrome, ['--version'], probe);
-    console.error('Chromium selection', JSON.stringify({
-      chrome, path, version: version.stdout?.trim().slice(0, 160),
-      status: version.status, signal: version.signal, error: version.error?.code,
-    }));
+    // A cold --version subprocess hit its one-second kill timer on 28 of
+    // 35 CI legs. Start the real isolated browser once, without that race.
+    console.error('Chromium selection', JSON.stringify({ executable: chrome.split('/').at(-1) }));
   }
   const report = observeStartup ? details => console.error('Chromium startup', JSON.stringify(details)) : null;
   return evaluateWithChromium(expression, spawn, report);
@@ -47,13 +49,14 @@ export async function evaluateWithChromium(expression, launch, report, clock = g
   await Promise.all([mkdir(config), mkdir(cache)]);
   const chromeProcess = launch(chrome, [
     '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking',
+    '--disable-component-update', '--disable-default-apps', '--disable-sync',
     '--disable-breakpad', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
     '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe',
     '--user-data-dir=' + join(dir, 'profile'), BLANK_PAGE,
   ], {
     env: { ...process.env, XDG_CONFIG_HOME: config, XDG_CACHE_HOME: cache },
     // Chromium reads DevTools commands on fd 3 and writes replies on fd 4.
-    stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'ignore', report ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   });
   const stopped = new Promise(resolve => chromeProcess.once('close', resolve));
   const commands = chromeProcess.stdio[3];
@@ -61,6 +64,15 @@ export async function evaluateWithChromium(expression, launch, report, clock = g
   commands.on('error', error => replies.destroy(error));
   chromeProcess.on('error', error => replies.destroy(error));
   const stats = { spawned: false, writes: 0, flushed: 0, writeFailed: false, replyBytes: 0, pageEvents: 0 };
+  // A child can still be initializing before it reads fd 3. Count progress
+  // without retaining or printing any browser output, URLs or page data.
+  let stderrBytes = 0, firstStderrMs = null, stderrFailed = false;
+  const started = performance.now();
+  chromeProcess.stderr?.on('error', () => { stderrFailed = true; });
+  chromeProcess.stderr?.on('data', chunk => {
+    firstStderrMs ??= Math.round(performance.now() - started);
+    stderrBytes += chunk.length;
+  });
   chromeProcess.once('spawn', () => { stats.spawned = true; });
   chromeProcess.once('exit', () => {
     if (!replies.destroyed) replies.destroy(new Error(`Chromium exited during ${methodInFlight}`));
@@ -75,13 +87,12 @@ export async function evaluateWithChromium(expression, launch, report, clock = g
   let repliesWithId = 0;
   let matched = 0;
   let snapshot;
-  const started = performance.now();
   function snapshotStartup(phase) {
     report({
       phase, elapsedMs: Math.round(performance.now() - started), pid: chromeProcess.pid,
       exitCode: chromeProcess.exitCode, signal: chromeProcess.signalCode, killed: chromeProcess.killed,
       methodInFlight, ...stats, frames, repliesWithId, matched, blankSeen: Boolean(blankTarget), ended: replies.readableEnded,
-      stderr: 'unavailable (fd 2 ignored)',
+      stderrBytes, firstStderrMs, stderrFailed,
     });
   }
   if (report) {

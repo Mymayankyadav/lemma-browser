@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
@@ -830,6 +831,8 @@ object B30MenuFixture {
         val assets = Assets(instrumentation)
         val mediaActions = LinkedBlockingQueue<MenuAskRequest>()
         private val selections = LinkedBlockingQueue<String>()
+        private var selectionCallbacks = 0
+        private var selectionObserver: GeckoSession.SelectionActionDelegate? = null
         private var detachSelectionObserver: (() -> Unit)? = null
         private var restoreInputLogging: AutoCloseable? = null
         private var lastGesture: List<B3TouchFixture.Delivery> = emptyList()
@@ -931,30 +934,66 @@ object B30MenuFixture {
             tray.menuHost.askAbout = { mediaActions.add(it) }
         }
 
+        private data class SelectionSurface(
+            val view: GeckoView, val session: GeckoSession, val width: Int, val height: Int,
+            val screenX: Float, val screenY: Float,
+        )
+
+        private fun selectionSurface(): SelectionSurface? {
+            if (findNativePanel(ShellR.id.browser_selection_toolbar) != null ||
+                findNativePanel(ShellR.id.browser_menu_sheet) != null ||
+                activity.title.toString() != expectedTitle("selection") || !activity.hasWindowFocus()) return null
+            val view = tray.descendants().filterIsInstance<GeckoView>().singleOrNull { it.isShown } ?: return null
+            val session = view.session ?: return null
+            if (!session.isOpen || !view.hasWindowFocus() || !view.hasFocus() || !view.isLaidOut || view.isLayoutRequested ||
+                view.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) != false) return null
+            val point = pressPoint(view)
+            return SelectionSurface(view, session, view.width, view.height, point[0], point[1])
+        }
+
         fun checkSelection(withAsk: Boolean = false) {
-            await("the previous selection toolbar to be gone") {
-                instrumentation.onUi { findNativePanel(ShellR.id.browser_selection_toolbar) == null }.takeIf { it }
+            // The page's two animation frames establish its title, not the Android focus
+            // or surface transform after closing the previous menu and the omnibox.
+            instrumentation.onUi { gecko().requestFocus() }
+            var previous: SelectionSurface? = null
+            val ready = await("the selection page to regain focus with a stable press point and no toolbar or keyboard") {
+                val current = instrumentation.onUi { selectionSurface() }
+                val stable = current?.takeIf { it == previous }
+                previous = current
+                stable
             }
             instrumentation.onUi {
                 if (detachSelectionObserver == null) {
-                    val session = checkNotNull(gecko().session)
+                    val session = ready.session
                     val delegate = checkNotNull(session.selectionActionDelegate)
                     val observer = forwarding(GeckoSession.SelectionActionDelegate::class.java, delegate, object : GeckoSession.SelectionActionDelegate {
                         override fun onShowActionRequest(session: GeckoSession, selection: GeckoSession.SelectionActionDelegate.Selection) {
+                            selectionCallbacks++
                             if (selection.text.isNotBlank()) selections.add(selection.text)
                             delegate.onShowActionRequest(session, selection)
                         }
                     })
                     session.selectionActionDelegate = observer
+                    selectionObserver = observer
                     detachSelectionObserver = {
                         if (session.isOpen && session.selectionActionDelegate === observer) session.selectionActionDelegate = delegate
                     }
                 }
+                check(ready.session.selectionActionDelegate === selectionObserver) { "Selection observer was replaced" }
+                selectionCallbacks = 0
                 selections.clear()
             }
-            longPressPage()
+            val started = SystemClock.uptimeMillis()
+            longPressPage(ready)
             val quote = selections.poll(15, TimeUnit.SECONDS)
-            check(quote == QUOTE) { "Gecko selection callback contained $quote" }
+            check(quote == QUOTE) {
+                val state = instrumentation.onUi {
+                    "callbacks=$selectionCallbacks observer=${ready.session.selectionActionDelegate === selectionObserver} " +
+                        "attached=${ready.view.session === ready.session} focus=${ready.view.hasFocus()} window=${activity.hasWindowFocus()}"
+                }
+                "Gecko selection mismatch after ${SystemClock.uptimeMillis() - started} ms, nonblank=${quote != null} " +
+                    "touches=${lastGesture.take(8).map { it.action }} $state"
+            }
             if (withAsk) {
                 rowsInOrder("Copy", "Search", "Ask", "Explain", "Define", "Highlight", "Make a card", "Share", "Select all",
                     panel = ShellR.id.browser_selection_toolbar)
@@ -985,27 +1024,31 @@ object B30MenuFixture {
                 "claimed=${page?.let { field(it, "menuTarget") }}, candidates=${page?.let { field(it, "menuTargets") }}"
         }
 
-        private fun longPressPage() {
+        private fun pressPoint(gecko: GeckoView): FloatArray {
+            // The fixture target begins at (16, 12) client CSS pixels in each variant.
+            val matrix = Matrix()
+            checkNotNull(gecko.session).getClientToSurfaceMatrix(matrix)
+            return floatArrayOf(76f, 32f).also { point ->
+                matrix.mapPoints(point)
+                check(point[0] in 0f..gecko.width.toFloat() && point[1] in 0f..gecko.height.toFloat()) {
+                    "Fixture press is outside Gecko (${gecko.width}×${gecko.height})"
+                }
+                val origin = IntArray(2).also(gecko::getLocationOnScreen)
+                point[0] += origin[0]
+                point[1] += origin[1]
+            }
+        }
+
+        private fun longPressPage(selection: SelectionSurface? = null) {
             await("the owning window before the next long press") {
                 instrumentation.onUi { activity.hasWindowFocus() }.takeIf { it }
             }
-            // The fixture target begins at (16, 12) client CSS pixels in each variant.
-            val point = instrumentation.onUi {
-                val gecko = gecko()
-                val matrix = Matrix()
-                checkNotNull(gecko.session).getClientToSurfaceMatrix(matrix)
-                floatArrayOf(76f, 32f).also { point ->
-                    matrix.mapPoints(point)
-                    check(point[0] in 0f..gecko.width.toFloat() && point[1] in 0f..gecko.height.toFloat()) {
-                        "Fixture press is outside Gecko (${gecko.width}×${gecko.height})"
-                    }
-                    val origin = IntArray(2).also(gecko::getLocationOnScreen)
-                    point[0] += origin[0]
-                    point[1] += origin[1]
-                }
+            val (point, observer) = instrumentation.onUi {
+                check(selection == null || selectionSurface() == selection) { "Selection surface changed before DOWN" }
+                val view = gecko()
+                pressPoint(view) to B3TouchFixture(view)
             }
             val down = SystemClock.uptimeMillis()
-            val observer = instrumentation.onUi { B3TouchFixture(gecko()) }
             try {
                 touch(down, MotionEvent.ACTION_DOWN, point[0], point[1])
                 try { SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 350) }
