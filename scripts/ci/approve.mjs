@@ -20,6 +20,7 @@ import {
   commitTrailers, loadBoard, boardTaskFor, reviewerOrderIds, renderFeedback, upsertFeedback, parseReady, parseVerdict,
 } from './lib.mjs';
 import { parseFocused, parseChain, isIntegrationBase, FOCUSED, REPEATS } from './focused.mjs';
+import { confirmed, history } from './parallel-focused.mjs';
 
 export const E2E = 'full-e2e';
 const STALE_E2E_MS = 2 * 3600e3; // a full run still pending after 2 hours lost its runner: one retry
@@ -110,6 +111,18 @@ async function checkStates(sha, recovery) {
   return out;
 }
 
+async function matchesFocus(pr, focused) {
+  const result = await confirmed(pr, parseFocused(pr.body)?.tests, await history(pr.head.sha));
+  return result && result.id === focused.id && result.description === focused.description &&
+    result.state === focused.state && result.target_url === focused.target_url;
+}
+
+// A late older callback or selection edit invalidates an earlier decision.
+async function currentProof({pr, focused}) {
+  if (!await matchesFocus({number:pr.number, body:pr.body, head:{sha:pr.headSha}},focused)) return false;
+  return unchanged(await api('GET', repoPath('/pulls/' + pr.number)), pr);
+}
+
 async function loadContext(number, recovery = false) {
   const pr = await api('GET', repoPath(`/pulls/${number}`));
   if (recovery && (pr.number !== number || !eligible(pr))) return null;
@@ -118,12 +131,16 @@ async function loadContext(number, recovery = false) {
   try { board = await loadBoard(); } catch (e) { boardError = e.message; }
   const combined = await api('GET', repoPath(`/commits/${pr.head.sha}/status`));
   if (recovery && (combined.sha !== pr.head.sha || combined.statuses.filter(s => s.context === FOCUSED).length !== 1)) return null;
+  let focused = (combined.statuses || []).find(s => s.context === FOCUSED) || null;
+  if (isIntegrationBase(pr.base.ref) && focused?.state === 'success') {
+    if (!await matchesFocus(pr, focused)) focused = null;
+  }
   const e2e = (combined.statuses || []).find((s) => s.context === E2E) || null; // newest first
   return {
     pr: { number, title: pr.title, body: pr.body || '', draft: pr.draft, state: pr.state, baseRef: pr.base.ref, baseSha: pr.base.sha, baseRepo: pr.base.repo?.full_name, headSha: pr.head.sha, headRef: pr.head.ref, headRepo: pr.head.repo?.full_name, labels: pr.labels.map((l) => l.name) },
     defaultBranch: process.env.DEFAULT_BRANCH || (await api('GET', repoPath(''))).default_branch, repo: REPO,
     comments: await paginate(repoPath(`/issues/${number}/comments`)), checks: await checkStates(pr.head.sha, recovery), e2e,
-    focused: (combined.statuses || []).find((s) => s.context === FOCUSED) || null,
+    focused,
     board, boardError,
     orders: boardTaskFor(number, pr.title, board) ? await reviewerOrderIds() : new Set(),
     trailers: commitTrailers(await paginate(repoPath(`/pulls/${number}/commits`))),
@@ -185,7 +202,7 @@ async function reconcileReady() {
       parseLine1(ctx.pr.body)?.task !== res.task || ctx.pr.body.match(/^Focused tests:/gm)?.length !== 1 ||
       !/^3 of 3 passed \(attempt [12]\)$/.test(ctx.focused.description)) return;
   // A retarget, edited task, hold, or label change during the reads invalidates this probe.
-  if (!unchanged(await api('GET', repoPath(`/pulls/${row.number}`)),ctx.pr)) return;
+  if (!await currentProof(ctx)) return;
   const result = await squash(ctx, res, token);
   if (!result?.merged) throw Error('GitHub did not accept the exact-head squash');
   console.log(`#${row.number}: squash-merged`);
@@ -206,6 +223,9 @@ async function handle(number) {
   if (!token) {
     await upsertFeedback({ pr: number, gate: 'merge', text: renderFeedback({ gate: 'merge', sha: ctx.pr.headSha, ok: false, items: ['CI_BOT_TOKEN is not configured, so CI will not merge. Ask the Owner.'] }) });
     return { ...res, merge: false };
+  }
+  if (isIntegrationBase(ctx.pr.baseRef) && !await currentProof(ctx)) {
+    throw Error('PR changed during focused verification');
   }
   try {
     await squash(ctx, res, token);

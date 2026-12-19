@@ -2,12 +2,14 @@
 name: focused-e2e
 # Focused runs before the full run (Mayank, 17 Dec 2026), scripts/ci/focused.mjs. For a PR whose body has a line
 # `Focused tests: FixtureTest#testName, FixtureTest`, once `gate` is green on the head it runs full-e2e.yml with just
-# those tests three times, one after another (commit status `e2e-focused` on the head), and starts the full run
+# those tests three times in parallel (commit status `e2e-focused` on the head), and starts the full run
 # (`full-e2e`) only if all three pass. Nothing is cancelled: every run finishes. No such line: nothing happens here.
 # Woken by gate.yml when `gate` passes, and by full-e2e.yml after each focused run. Each wake reads the PR's current
 # head and the statuses on it, so an old head's run finishing changes nothing on the new head.
 # Runs from the default branch only and never checks out or runs PR code.
 on:
+  pull_request_target:
+    types: [edited]
   workflow_dispatch:
     inputs:
       pr:
@@ -19,12 +21,40 @@ permissions:
   checks: read
   statuses: write
   actions: write
-concurrency:
-  # One evaluation at a time per PR; a queued one is replaced by a newer one, which reads the same state.
-  group: focused-e2e-${{ inputs.pr }}
-  cancel-in-progress: false
 jobs:
+  # Legacy serial receipts do not bind a selector digest. A separate, durable edit signal
+  # survives a later serial callback or a coalesced evaluation, even if the line was removed.
+  selection-edited:
+    if: >-
+      github.event_name == 'pull_request_target' && github.event.changes.body &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.repository == 'Mymayankyadav/lemma-browser' && github.event.repository.default_branch == 'main'
+    permissions:
+      statuses: write
+      actions: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record a changed selection and wake the controller
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ $PR =~ ^[1-9][0-9]{0,6}$ && $SHA =~ ^[0-9a-f]{40}$ ]]
+          changed=$(jq -r '
+            def lines: (. // "") | split("\n") | map(rtrimstr("\r") | select(startswith("Focused tests:")));
+            (.changes.body.from | lines) != (.pull_request.body | lines)' "$GITHUB_EVENT_PATH")
+          [[ $changed == true ]] || exit 0
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success \
+            -f context="e2e-focused-edited/$PR" -f description="Focused selection change recorded"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/focused-e2e.yml/dispatches" \
+            -f ref=main -f "inputs[pr]=$PR"
   focused:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: focused-e2e-${{ inputs.pr }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -32,7 +62,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - name: Start the next focused run, or the full run after three passes
+      - name: Reconcile focused runs and start the full run only after three passes
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr }}

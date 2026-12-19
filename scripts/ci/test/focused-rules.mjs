@@ -46,7 +46,7 @@ test('no line, a bad line, a draft, a hold or another repository: nothing runs',
   assert.equal(evaluateFocused(ctx({ pr: { ...ctx().pr, state: 'closed' } })).action, 'none');
 });
 
-test('run 1 starts only once gate is green, and not after a failed pr-gate', () => {
+test('parallel runs start only once gate is green, and not after a failed pr-gate', () => {
   assert.equal(evaluateFocused(ctx({ checks: { gate: 'pending', 'pr-gate': 'missing' } })).action, 'none');
   assert.equal(evaluateFocused(ctx({ checks: { gate: 'failure', 'pr-gate': 'success' } })).action, 'none');
   assert.equal(evaluateFocused(ctx({ checks: { gate: 'success', 'pr-gate': 'failure' } })).action, 'none');
@@ -54,12 +54,13 @@ test('run 1 starts only once gate is green, and not after a failed pr-gate', () 
     const r = evaluateFocused(ctx({ checks: { gate: 'success', 'pr-gate': prGate } }));
     assert.equal(r.action, 'focused', prGate);
     assert.equal(r.run, 1);
+    assert.deepEqual(r.slots,[1,2,3]);
     assert.equal(r.again, false);
     assert.equal(r.tests, 'org.lemma.browser.sample.B32FixtureTest,org.lemma.browser.core.GuardTest#testX');
   }
 });
 
-test('the chain runs 1, 2, 3 one after another, then the full run', () => {
+test('a previously launched serial chain can finish, then start the full run', () => {
   assert.equal(evaluateFocused(ctx({ focused: st('pending', 'run 1 of 3 queued') })).action, 'none');
   assert.equal(evaluateFocused(ctx({ focused: st('pending', 'run 1 of 3 running (attempt 1)') })).action, 'none');
   const two = evaluateFocused(ctx({ focused: st('pending', '1 of 3 passed (attempt 1)') }));
