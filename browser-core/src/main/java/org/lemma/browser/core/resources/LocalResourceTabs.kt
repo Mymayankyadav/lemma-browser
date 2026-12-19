@@ -187,7 +187,10 @@ class LocalResourceTabs(
         if (foreground == value) return
         foreground = value
         entries.values.filter { it.state !in terminal }.forEach { pause(it) }
-        if (value && available()) selected?.let(entries::get)?.let { it.state = LocalResourceState.OPENING }
+        if (value && available()) {
+            val current = selected?.let(entries::get)
+            if (current?.state == LocalResourceState.PAUSED) current.state = LocalResourceState.OPENING
+        }
     }
 
     @Synchronized
