@@ -140,13 +140,13 @@ final class B34ContractFixture {
         var other = new CompanionTab("lecture-2", "study-group", "https://reference.fixture.invalid/lecture", "Lecture 7");
         var owner = new CompanionMessage("Compare plans", null, page,
             List.of(CompanionChip.WHOLE_PAGE, CompanionChip.ANOTHER_TAB, CompanionChip.DRAWING), Map.of(), null,
-            List.of(), null, preview, Map.of(CompanionChip.ANOTHER_TAB, "Lecture 7"));
+            List.of(), null, preview, Map.of(CompanionChip.ANOTHER_TAB, "Lecture 7"), null);
         var answer = new CompanionSay("Annual plan costs less [1].",
             List.of(new CompanionReference(1, "pm:plans", "Plans table")),
             List.of(new CompanionLink("Tab 2 · Lecture 7", "lecture-2", null, null),
                 new CompanionLink("Invalid link", "missing", null, null)), ask);
         var response = new CompanionMessage(null, answer, page, List.of(), Map.of("pm:plans", page), null,
-            List.of(page, other), null, null, Map.of());
+            List.of(page, other), null, null, Map.of(), null);
         panel.messages(List.of(owner, response), false, false);
     }
 

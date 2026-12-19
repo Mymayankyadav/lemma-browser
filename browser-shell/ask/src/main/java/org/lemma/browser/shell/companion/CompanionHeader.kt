@@ -76,3 +76,55 @@ internal fun companionOverflow(
         activity.getString(R.string.b45_close), content, secure = false)
     return dialog
 }
+
+/** Task status is supplied by the trusted host; no browser attachment is inferred here. */
+sealed interface DriveTaskHeaderState {
+    data object Planning : DriveTaskHeaderState
+    data class PausedTabs(val total: Int, val privateCount: Int) : DriveTaskHeaderState {
+        init { require(total >= 0 && privateCount in 0..total) }
+    }
+    data class PausedDecisions(val count: Int) : DriveTaskHeaderState {
+        init { require(count > 0) }
+    }
+}
+
+fun DriveTaskHeaderState.description(): String = when (this) {
+    DriveTaskHeaderState.Planning -> "Planning · No active Drive session"
+    is DriveTaskHeaderState.PausedTabs -> "Paused · $total ${if (total == 1) "tab" else "tabs"} · $privateCount private"
+    is DriveTaskHeaderState.PausedDecisions -> "Paused · $count ${if (count == 1) "decision" else "decisions"} waiting"
+}
+
+/** Native header for a host-owned task, independent of any selected browser tab. */
+fun driveTaskHeader(context: Context, name: String, state: DriveTaskHeaderState, stop: () -> Unit): LinearLayout {
+    val palette = V12Tokens.palette(context)
+    return LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        isSaveFromParentEnabled = false
+        addView(TextView(context).apply {
+            text = name
+            v12Text(palette.text, 16f, 600)
+        })
+        addView(TextView(context).apply {
+            text = state.description()
+            v12Text(palette.muted, 14f, 500)
+        })
+        addView(android.widget.Button(context).apply {
+            text = context.getString(R.string.companion_stop)
+            isAllCaps = false
+            minimumHeight = context.dp(48)
+            setOnClickListener {
+                if (isEnabled) {
+                    isEnabled = false
+                    stop()
+                }
+            }
+        })
+    }
+}
+
+/** B51 disclosure is deliberately separate from the saved Personal Companion header. */
+internal object PrivateCompanionHeader {
+    const val TITLE = "Private · Not saved in Lemma"
+    const val DISCLOSURE = "Like any external chat, Claude may retain information it processes under its own settings."
+    fun tabLine(number: Int) = "Private tab $number · Live chat only"
+}

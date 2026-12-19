@@ -6,6 +6,9 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -19,14 +22,23 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.window.OnBackInvokedDispatcher
+import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.profiles.HoldSource
+import org.lemma.browser.shell.profiles.PersonalHandoff
+import org.lemma.browser.shell.profiles.PersonalProfileRecords
+import org.lemma.browser.shell.profiles.PrivateProfileRefs
+import org.lemma.browser.shell.profiles.TabTransferOrigin
+import java.lang.ref.WeakReference
 
 /** Owns Private sessions in their dedicated task and retains them in memory when the owner leaves it. */
 class PrivateTabsActivity : Activity() {
     // The private PID can outlive a tray. SharedPreferences caches are process-local.
     internal var launchLook: Boolean? = null
+        private set
+    internal var launchPrivateByDefault: Boolean? = null
         private set
     private lateinit var root: FrameLayout
     private lateinit var lockScreen: PrivateTabLockView
@@ -35,6 +47,7 @@ class PrivateTabsActivity : Activity() {
     private lateinit var lock: PrivateTabLock
     private var tray: ManualTabView? = null
     private var incoming: Launch? = null
+    private var personalHost: ComponentName? = null
     private var resumed = false
     private var topResumed = false
     private var closed = false
@@ -47,7 +60,20 @@ class PrivateTabsActivity : Activity() {
             finish()
             return
         }
+        // Never admit a tab if the previous Strict process's storage cannot be removed.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                ProfileManager(this).preparePrivateProcess(this)
+            } catch (_: IllegalStateException) {
+                finish()
+                return
+            }
+        }
+        activeHost = WeakReference(this)
         if (intent.hasExtra(EXTRA_LOOK)) launchLook = intent.getBooleanExtra(EXTRA_LOOK, false)
+        if (intent.hasExtra(EXTRA_PRIVATE_DEFAULT)) {
+            launchPrivateByDefault = intent.getBooleanExtra(EXTRA_PRIVATE_DEFAULT, false)
+        }
         title = getText(R.string.private_tabs)
         root = FrameLayout(this).apply {
             isSaveFromParentEnabled = false
@@ -76,9 +102,14 @@ class PrivateTabsActivity : Activity() {
         if (!::lock.isInitialized || closed) dropLaunch() else render()
     }
 
+    @Suppress("DEPRECATION")
     private fun handleLaunch(intent: Intent) {
         dropLaunch()
+        // Apply the Personal allocation bound before constructing even the tray's seed tab.
+        PrivateProfileRefs.process.advanceTo(intent.getLongExtra(EXTRA_REF_FLOOR, 2L))
         val endpoint = intent.extras?.getBinder(PrivateTabTransfer.EXTRA)
+        val host = intent.getParcelableExtra<ComponentName>(PERSONAL_HOST)
+        if (host != null) personalHost = host.takeIf { PersonalHandoff.isHost(this, it) }
         incoming = Launch(intent.action, endpoint)
         setIntent(Intent(this, PrivateTabsActivity::class.java))
     }
@@ -95,6 +126,7 @@ class PrivateTabsActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) {
             authenticator.onHostPause()
             lock.leave(preferences.lockPrivateTabs, credentialHandoff = authenticator.waitingForCredential)
@@ -103,6 +135,7 @@ class PrivateTabsActivity : Activity() {
     }
 
     override fun onUserLeaveHint() {
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) lock.leave(preferences.lockPrivateTabs)
         super.onUserLeaveHint()
     }
@@ -116,6 +149,7 @@ class PrivateTabsActivity : Activity() {
             lock.enter(preferences.lockPrivateTabs)
             refreshForeground()
         } else {
+            tray?.setPrivateCompanionVisible(false)
             lock.leave(preferences.lockPrivateTabs, credentialHandoff = authenticator.waitingForCredential)
         }
     }
@@ -127,6 +161,12 @@ class PrivateTabsActivity : Activity() {
 
     private fun refreshForeground() {
         val foreground = isForeground()
+        // A same-activity popup may briefly own window focus while the Private tab
+        // remains top-resumed and visible. Actual backgrounding or top-resumed loss
+        // revokes the lease; onPause and onTopResumedActivityChanged do so directly.
+        if (!foreground && (!resumed || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed))) {
+            tray?.setPrivateCompanionVisible(false)
+        }
         if (foreground) authenticator.onHostFocus()
         lock.setForeground(foreground)
     }
@@ -205,6 +245,7 @@ class PrivateTabsActivity : Activity() {
     }
 
     private fun leavePrivate() {
+        tray?.setPrivateCompanionVisible(false)
         if (::lock.isInitialized) lock.leave(preferences.lockPrivateTabs)
         dropLaunch()
         if (!moveTaskToBack(true)) finish()
@@ -214,6 +255,7 @@ class PrivateTabsActivity : Activity() {
         if (closed) return
         val surface = privateTabSurface(Build.VERSION.SDK_INT, lock.isLocked)
         if (surface == PrivateTabSurface.LOCKED) {
+            tray?.setPrivateCompanionVisible(false)
             tray?.let {
                 it.visibility = View.INVISIBLE
                 it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -239,6 +281,7 @@ class PrivateTabsActivity : Activity() {
             it.visibility = View.VISIBLE
             it.refreshPrivateThumbnails()
             lockScreen.visibility = View.GONE
+            it.setPrivateCompanionVisible(true)
         }
         drainSystemResult()
     }
@@ -246,7 +289,9 @@ class PrivateTabsActivity : Activity() {
     private fun showLaunch() {
         val launch = incoming
         incoming = null
-        val addresses = launch?.endpoint?.let(PrivateTabTransfer::receive).orEmpty()
+        val opening = launch?.endpoint?.let(PrivateTabTransfer::receiveOpening)
+        val addresses = opening?.urls.orEmpty()
+        val origin = opening?.origin
         val creatingTray = tray == null
         val view = tray ?: ManualTabView.privateTabs(
             this,
@@ -263,8 +308,18 @@ class PrivateTabsActivity : Activity() {
         privateLaunchStartPage(launch?.action != MOVE_TABS, addresses)?.let(view::setPrivateStartPage)
         when (launch?.action) {
             NEW_TAB -> view.openNewTab(reusePrivateSeed = creatingTray)
+            SWITCH_TAB -> {
+                val ready = opening?.destination?.let { destination ->
+                    destination.admit { deadline ->
+                        if (addresses == listOf(BLANK) && origin?.switching == true) {
+                            view.stageProfileSwitch(origin, deadline, destination::isCurrent, reuseSeed = creatingTray)
+                        } else null
+                    }
+                } == true
+                if (!ready && creatingTray && !closed) finish()
+            }
             OPEN_PAGE -> {
-                view.openPrivateAddresses(addresses)
+                view.openPrivateAddresses(addresses, origin)
                 view.showPrivatePage()
             }
             MOVE_TABS -> {
@@ -274,6 +329,19 @@ class PrivateTabsActivity : Activity() {
             }
             else -> view.openTabSwitcher()
         }
+        if (!closed) {
+            if (view.hasPrivateRoots) PrivateTabsNotification.show(this)
+            else PrivateTabsNotification.remove(this)
+        }
+    }
+
+    internal fun canOpenPersonal(): Boolean = personalHost?.let { PersonalHandoff.isHost(this, it) } == true
+
+    internal fun openPersonal(url: String, onOpened: HoldSource? = null,
+        origin: TabTransferOrigin? = null): Boolean {
+        if (closed || !resumed || !::lock.isInitialized || lock.isLocked ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !topResumed)) return false
+        return PersonalHandoff.open(this, personalHost, url, onOpened, origin)
     }
 
     private fun isDedicatedProcess(): Boolean {
@@ -309,10 +377,20 @@ class PrivateTabsActivity : Activity() {
         dropLaunch()
         if (::authenticator.isInitialized) authenticator.cancel()
         tray?.let {
+            it.setPrivateCompanionVisible(false)
             it.visibility = View.INVISIBLE
             it.close()
         }
         tray = null
+    }
+
+    // A new singleTask launch must not reach a closed host. Publish notification
+    // removal only once Android knows the old activity is finishing.
+    private fun releaseHost() {
+        if (activeHost?.get() === this) {
+            activeHost = null
+            PrivateTabsNotification.remove(this)
+        }
     }
 
     override fun finish() {
@@ -320,6 +398,7 @@ class PrivateTabsActivity : Activity() {
             closeTabs()
         } finally {
             super.finish()
+            releaseHost()
         }
     }
 
@@ -328,29 +407,86 @@ class PrivateTabsActivity : Activity() {
             closeTabs()
         } finally {
             super.onDestroy()
+            releaseHost()
         }
     }
 
     private data class Launch(val action: String?, val endpoint: IBinder?)
 
     companion object {
+        private var activeHost: WeakReference<PrivateTabsActivity>? = null
+        internal const val STOP = "org.lemma.browser.shell.STOP_PRIVATE_TABS"
+
+        internal fun admitsCompanion(candidate: PrivateCompanionBridge): Boolean {
+            if (Looper.myLooper() !== Looper.getMainLooper()) return false
+            val host = activeHost?.get() ?: return false
+            return !host.closed && !host.isFinishing && !host.isDestroyed && host.resumed &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || host.topResumed) &&
+                !host.lock.isLocked && host.tray?.admitsPrivateCompanion(candidate) == true
+        }
+
+        /** Host entry point for the owner's Private notification or a Drive holding Private tabs.
+         * Does not launch a browser window, and is delivered only to the dedicated same-app receiver. */
+        @JvmStatic
+        fun stop(context: Context) {
+            PrivateCompanionService.stopAll()
+            context.sendBroadcast(stopIntent(context))
+        }
+
+        internal fun stopIntent(context: Context): Intent =
+            Intent(context, PrivateTabsStopReceiver::class.java).setAction(STOP)
+
+        /** Use only for the owner's explicit global Drive Stop, not Take over or ordinary Drive end.
+         * The existing Drive owner still stops its runner synchronously; the dedicated host
+         * receives its own Stop even if that runner reports an error. */
+        @JvmStatic
+        fun stopDrive(context: Context, stopRunner: () -> Unit) {
+            stopDriveAndPrivate(stopRunner) { stop(context) }
+        }
+
+        internal fun stopInPrivateProcess(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+            try {
+                // A receiver started after process death must sweep the old profile too.
+                ProfileManager(context).preparePrivateProcess(context)
+            } finally {
+                activeHost?.get()?.finish() ?: PrivateTabsNotification.remove(context)
+            }
+        }
+
+        private const val EXTRA_REF_FLOOR = "org.lemma.browser.shell.PRIVATE_REF_FLOOR"
         private const val EXTRA_LOOK = "org.lemma.browser.shell.PRIVATE_V12_LOOK"
+        private const val EXTRA_PRIVATE_DEFAULT = "org.lemma.browser.shell.PRIVATE_BY_DEFAULT"
         private const val BLANK = "about:blank"
         private const val NEW_TAB = "org.lemma.browser.shell.NEW_PRIVATE_TAB"
+        private const val SWITCH_TAB = "org.lemma.browser.shell.SWITCH_PRIVATE_TAB"
         private const val OPEN_PAGE = "org.lemma.browser.shell.OPEN_PRIVATE_PAGE"
         private const val SHOW_SWITCHER = "org.lemma.browser.shell.SHOW_PRIVATE_SWITCHER"
         private const val MOVE_TABS = "org.lemma.browser.shell.MOVE_TO_PRIVATE"
         private const val MAX_ADDRESS_LENGTH = 8_192
         // BrowserSystemActivity's existing private ResultReceiver extra; never exported to other apps.
         private const val SYSTEM_RECEIVER = "receiver"
+        private const val PERSONAL_HOST = "org.lemma.browser.shell.personalHost"
 
-        internal fun openNewTab(activity: Activity) = launch(activity, NEW_TAB)
+        internal fun openNewTab(activity: Activity) { launch(activity, NEW_TAB) }
 
-        fun open(activity: Activity, startPage: String) =
-            launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)))
+        @JvmOverloads
+        fun open(activity: Activity, startPage: String, personalHost: ComponentName? = PersonalHandoff.hostFor(activity),
+            origin: TabTransferOrigin? = null) {
+            if (startPage == BLANK) launch(activity, NEW_TAB, personalHost = personalHost, origin = origin)
+            else launch(activity, OPEN_PAGE, listOfNotNull(privateAddress(startPage)), personalHost = personalHost, origin = origin)
+        }
 
-        fun openSwitcher(activity: Activity, startPage: String) =
+        /** A profile switch carries only a blank marker and waits for admission by the destination. */
+        internal fun open(activity: Activity, startPage: String, onOpened: HoldSource,
+            origin: TabTransferOrigin? = null): Boolean {
+            if (startPage != BLANK || origin?.switching != true || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+            return launch(activity, SWITCH_TAB, listOf(BLANK), origin = origin, onSwitch = onOpened)
+        }
+
+        fun openSwitcher(activity: Activity, startPage: String) {
             launch(activity, SHOW_SWITCHER, listOfNotNull(privateAddress(startPage)))
+        }
 
         /** Reports only indices imported into Private. The Personal host retains the remaining tabs. */
         fun move(activity: Activity, addresses: List<String>, onMoved: (Set<Int>) -> Unit) {
@@ -370,24 +506,47 @@ class PrivateTabsActivity : Activity() {
             action: String,
             addresses: List<String>? = null,
             onMoved: ((Set<Int>) -> Unit)? = null,
-        ) {
+            personalHost: ComponentName? = PersonalHandoff.hostFor(activity),
+            origin: TabTransferOrigin? = null,
+            onSwitch: HoldSource? = null,
+        ): Boolean {
             if (activity.isFinishing || activity.isDestroyed) {
                 onMoved?.invoke(emptySet())
-                return
+                return false
             }
-            val request = addresses?.let { PrivateTabTransfer(it, onMoved) }
+            val request = addresses?.let { PrivateTabTransfer(it, onMoved, origin) }
+            if (onSwitch != null) checkNotNull(request).bindSwitch(onSwitch)
             val intent = Intent(activity, PrivateTabsActivity::class.java).setAction(action).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )
-            intent.putExtra(EXTRA_LOOK, BrowserChromePreferences(activity).v12Look)
+            val chrome = BrowserChromePreferences(activity)
+            intent.putExtra(EXTRA_LOOK, chrome.v12Look)
+            intent.putExtra(EXTRA_PRIVATE_DEFAULT, chrome.privateByDefault)
+            if (chrome.profileRoutingEnabled() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                Application.getProcessName() == activity.applicationInfo.processName) {
+                // The Private process must not open the Personal store. Only a numeric
+                // allocation bound crosses here. Tab lineage still uses the one-use Binder.
+                intent.putExtra(EXTRA_REF_FLOOR, PersonalProfileRecords(activity).privateRefFloor())
+            }
             if (request != null) intent.putExtras(Bundle().apply { putBinder(PrivateTabTransfer.EXTRA, request) })
-            try {
+            personalHost?.takeIf { PersonalHandoff.isHost(activity, it) }?.let { intent.putExtra(PERSONAL_HOST, it) }
+            return try {
                 activity.startActivity(intent)
+                true
             } catch (_: ActivityNotFoundException) {
                 request?.finish(emptySet())
+                false
             } catch (_: SecurityException) {
                 request?.finish(emptySet())
+                false
             }
         }
+    }
+}
+
+/** The owner's Stop must work even while the Private task is locked or in the background. */
+class PrivateTabsStopReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == PrivateTabsActivity.STOP) PrivateTabsActivity.stopInPrivateProcess(context)
     }
 }

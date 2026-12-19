@@ -4,6 +4,7 @@
 package org.lemma.browser.sample
 
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
@@ -29,6 +30,7 @@ import org.lemma.browser.shell.MenuAction
 import org.lemma.browser.shell.MenuGroup
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.profiles.PersonalHandoff
 import org.lemma.browser.shell.TabGroup
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.companion.CompanionDefault
@@ -79,6 +81,7 @@ class MainActivity : ComponentActivity() {
             setContentView(FrameLayout(this))
             return
         }
+        PersonalHandoff.registerHost(this, ComponentName(this, PersonalHandoffActivity::class.java))
         val privateEntry: () -> Unit = { PrivateTabsActivity.openSwitcher(this, CATALOGUE) }
         val fixtureAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && debuggable
         val b6Fixture = if (fixtureAvailable) listOf(Button(this).apply {
@@ -178,7 +181,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         researchFixture?.setForeground(true)
-        if (::companion.isInitialized) companion.setOwnerVisible(true)
+        if (::companion.isInitialized) {
+            companion.setOwnerVisible(true)
+            PendingPersonalOpen.take()?.let { request ->
+                if (!request.openIn(tray)) Toast.makeText(this, R.string.browser_link_unavailable, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun selectedPersonalTab(): ManualTabView.SelectedTab? =

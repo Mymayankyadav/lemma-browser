@@ -5,9 +5,12 @@ import java.util.concurrent.CompletableFuture
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
+import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.DrivingTargetDisplay
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.approval.ApprovalDetails
 import org.lemma.browser.agent.approval.ApprovalFrame
@@ -25,12 +28,62 @@ object B40DrivePresentationCheck {
     @JvmStatic fun main(args: Array<String>) {
         tokensFollowTheTheme()
         bandFollowsRuntimeModes()
+        heldClickReservesTheMapperForInput()
         ownerHandoffExpiresOnce()
         countdownUsesTheExistingApprovalDeadline()
         activityUsesTheRecordedStepList()
         confirmationUsesMerchantDetails()
         onlyACheckoutBoundLaunchOffersPaymentAcknowledgement()
         println("B40 Drive presentation checks passed")
+    }
+
+    private fun heldClickReservesTheMapperForInput() {
+        val display = DrivingTargetDisplay()
+        val click = DriveStep.Click(ElementRef("100-200:1", "e1"))
+        val old = TargetRect(10f, 10f, 90f, 30f)
+        val fresh = old.copy(top = 20f, bottom = 40f)
+        val reads = mutableListOf<CompletableFuture<TargetRect?>>()
+        var current = true
+        fun locate() = display.locate({ current }) { CompletableFuture<TargetRect?>().also { reads.add(it) } }
+
+        val initial = locate()
+        reads.single().complete(old)
+        check(initial.join() == old)
+
+        val pending = locate()
+        data class Operation(val step: DriveStep)
+        val first = Operation(click)
+        display.reserve(first, click, held = true)
+        repeat(25) { check(locate().getNow(old) == null) }
+        check(reads.size == 2)
+        display.release(first)
+        reads.last().complete(old)
+        check(pending.join() == null)
+
+        val resumed = locate()
+        check(reads.size == 3 && !resumed.isDone)
+        reads.last().complete(fresh)
+        check(resumed.join() == fresh)
+
+        val interrupted = locate()
+        val replacement = first.copy()
+        display.reserve(first, click, held = true)
+        display.reserve(replacement, click, held = true)
+        display.release(first)
+        reads.last().complete(old)
+        check(interrupted.join() == null && locate().getNow(old) == null && reads.size == 4)
+        display.release(replacement)
+
+        display.reserve(first, click, held = false)
+        display.reserve(first, DriveStep.Type(click.target, "text"), held = true)
+        val stale = locate()
+        current = false
+        reads.last().complete(fresh)
+        check(stale.join() == null && locate().getNow(old) == null && reads.size == 5)
+        current = true
+        val undisclosed = locate()
+        reads.last().complete(null)
+        check(undisclosed.join() == null && reads.size == 6)
     }
 
     private fun tokensFollowTheTheme() {

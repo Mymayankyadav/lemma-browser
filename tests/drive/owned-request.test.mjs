@@ -14,11 +14,11 @@ const cropProof = '111-222-333-444';
 const workerScript = new URL('/worker.js', page).href;
 const bypassServiceWorker = 1 << 25;
 const heldTarget = { name: 'Review fixture', snapshot: 'fixture-map', ref: 'fixture-button' };
+const extension = 'fixture-extension';
 
 function contentFixture({ controller = null, initiallyBound = true, canBind = true, navigator = {} } = {}) {
   const document = { readyState: 'loading', documentElement: {}, addEventListener() {},
     lemmaInputBoundary: { captures: () => true } };
-  const extension = 'fixture-extension';
   let receive;
   const nativeReceivers = new Map();
   let credentials = [];
@@ -123,18 +123,21 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     disconnect() { this.disconnects++; events.disconnect?.(); },
   };
   const browser = {
-    runtime: { onMessage: event('arm'), connectNative: () => port },
+    runtime: { id: extension, onMessage: event('arm'), connectNative: () => port },
     lemmaWorkerRequest: { prove: proveWorker, contentType: hooks.contentType ?? (async () => 'application/json') },
     tabs: { async sendMessage(tabId, message, options) {
       assert.equal(tabId, 17);
-      assert.deepEqual(options, { frameId: 0 });
+      const isParent = message.type === 'lemma-mask-frame-parent' || message.type === 'lemma-clear-held' && options.frameId === 0;
+      const frame = isParent ? undefined : hooks.frame;
+      assert.deepEqual(options, { frameId: frame?.id ?? 0 });
       assert.equal(message.token, bindingToken);
-      assert.equal(message.page, page);
+      assert.equal(message.page, frame?.page ?? page);
+      if (frame) assert.equal(message.documentId, frame.documentId);
       if (message.type === 'lemma-clear-held') {
         cleared.push(message);
         return hooks.screenContent?.(message);
       }
-      assert.equal(message.type, 'lemma-mask-held');
+      assert.equal(message.type, isParent ? 'lemma-mask-frame-parent' : 'lemma-mask-held');
       screeningMessages.push(message);
       if (hooks.screenContent) return hooks.screenContent(message);
       const proof = await screenFields(message.fields, message);
@@ -157,9 +160,12 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     ...overrides });
   async function arm(method = 'POST', endpoint = 'http://127.0.0.1:8765/bf2-approval/allow', form = false, options = {},
     controller = options.worker ? workerScript : null) {
-    const active = events.arm({ type: 'lemma-hold-request', page, token: bindingToken, controller },
-      { url: page, frameId: 0, tab: { id: 17 } });
-    assert.deepEqual(sent.shift(), { type: 'bind', token: bindingToken, page, tab: 17 });
+    const frame = hooks.frame;
+    const active = events.arm({ type: 'lemma-hold-request', page: frame?.page ?? page, token: bindingToken, controller,
+      ...(frame ? { hostPage: page, documentId: frame.documentId } : {}) },
+    { id: extension, url: frame?.page ?? page, frameId: frame?.id ?? 0, tab: { id: 17 } });
+    assert.deepEqual(sent.shift(), { type: 'bind', token: bindingToken, page, tab: 17,
+      ...(frame ? { frameId: frame.id, frameOrigin: new URL(frame.page).origin, documentId: frame.documentId } : {}) });
     events.reply({ type: 'bound', method, endpoint, form, ...options });
     assert.equal(await active, true);
   }
@@ -169,7 +175,10 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
     assert.deepEqual(sent.shift(), { type: 'dispatch' });
   }
   function click(time = now) {
-    events.arm({ type: 'lemma-request-click', page, token: bindingToken, time }, { url: page, frameId: 0, tab: { id: 17 } });
+    const frame = hooks.frame;
+    events.arm({ type: 'lemma-request-click', page: frame?.page ?? page, token: bindingToken, time,
+      ...(frame ? { documentId: frame.documentId } : {}) },
+    { id: extension, url: frame?.page ?? page, frameId: frame?.id ?? 0, tab: { id: 17 } });
   }
   async function preview() {
     await new Promise(resolve => setImmediate(resolve));
@@ -206,6 +215,46 @@ function fixture(t, screenFields = fields => ({ masks: fields.map(() => [false, 
   return { request, arm, dispatch, click, preview, advance, events, sent, port, screeningMessages, releaseReports, workerTrace, cleared,
     hold, allowPasskey, grant, moveWallClock: milliseconds => { wallOffset += milliseconds; } };
 }
+
+for (const outcome of ['approve', 'deny', 'mismatched crop']) test(
+  `Part E Done 3: an ordinary child form stays held through both screens and the Owner's decision (${outcome})`, async t => {
+    const frame = { id: 7, page: 'http://127.0.0.1:8766/reservations', documentId: '2323a034-1dcd-4f13-8e3e-89aca7377b3f' };
+    const endpoint = new URL('/reserve', frame.page).href;
+    const client = fixture(t, (fields, message) => ({
+      masks: fields.map(() => [false, false]), sourceVisible: true,
+      ...(outcome === 'mismatched crop' && message.type === 'lemma-mask-frame-parent' ? { cropProof: '123-456-789' } : {}),
+    }), undefined, { frame });
+    await client.arm('POST', endpoint, true);
+    client.dispatch();
+    client.click();
+    const details = client.request({ frameId: frame.id, type: 'sub_frame', originUrl: frame.page, url: endpoint,
+      requestBody: { formData: { city: ['Pune'] } },
+      requestHeaders: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }],
+      timeStamp: client.advance() });
+    for (const wrong of [{ frameId: 9 }, { type: 'main_frame' }, { originUrl: frame.page + '/replacement' }]) {
+      assert.deepEqual(client.events.before({ ...details, ...wrong }), { cancel: true });
+    }
+    assert.equal(client.events.before(details), undefined);
+    const decision = client.events.headers(details);
+    let released = false;
+    void decision.then(() => { released = true; });
+    const preview = await client.preview();
+    if (outcome === 'mismatched crop') {
+      assert.equal(preview, undefined);
+      assert.deepEqual(await decision, { cancel: true });
+      return;
+    }
+    assert.equal(preview.type, 'held');
+    assert.deepEqual(preview.fields, [['city', 'Pune', 'form']]);
+    assert.equal(released, false);
+    assert.deepEqual(client.screeningMessages.map(message => message.type), ['lemma-mask-held', 'lemma-mask-frame-parent']);
+    client.events.reply({ type: 'decision', requestId: details.requestId, allow: outcome === 'approve' });
+    assert.deepEqual(await decision, { cancel: outcome !== 'approve' });
+    if (outcome === 'approve') {
+      assert.deepEqual(client.screeningMessages.slice(2).map(message => message.phase), ['release', 'release']);
+    }
+  },
+);
 
 for (const transport of ['fetch', 'beacon', 'worker', 'planned fetch', 'planned GET']) {
   const planned = transport.startsWith('planned ');

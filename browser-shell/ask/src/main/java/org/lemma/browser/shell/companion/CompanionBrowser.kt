@@ -46,6 +46,7 @@ import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuQuote
 import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PersonalTabStore
+import org.lemma.browser.shell.PrivateCompanionService
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.AskProvider
 import org.lemma.browser.shell.ask.AskSayAnswer
@@ -55,6 +56,11 @@ import org.lemma.browser.shell.ask.PinnedAnswers
 import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import org.lemma.browser.shell.chrome.V12Icon
+import org.lemma.browser.shell.chrome.V12Tokens
+import org.lemma.browser.shell.chrome.v12SheetDialog
+import org.lemma.browser.shell.companion.drive.DriveTaskPane
+import org.lemma.browser.shell.companion.drive.DriveTaskRef
+import org.lemma.browser.shell.companion.drive.DriveTaskSetup
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.personal
@@ -107,6 +113,11 @@ class CompanionBrowser private constructor(
     private var selection: Pair<CompanionTab, CaptureDraft>? = null
     private var overlay: View? = null
     private var chooser: Dialog? = null
+    private val driveHost get() = host.driveTasks?.takeIf { it.enabled && composerV12 && !localDrafts.handOff }
+    private var stoppedTask: DriveTaskRef? = null
+    private var drivePane: DriveTaskPane? = null
+    private var showingDriveTask = false
+    private var driveSetup: Dialog? = null
     private var backRegistration: AutoCloseable? = null
     private var consumeKeyboardTap = false
     private var picking = false
@@ -126,6 +137,9 @@ class CompanionBrowser private constructor(
     private var sheetHeight = SheetHeight.HALF
     private var sideWidth = 360
     private var side = false
+    private val privateRelayRegistration = host.privateRelay?.let {
+        PrivateCompanionService.installRelay(activity, it, host.askOffForSite)
+    }
     private val subscription: AutoCloseable?
     private val address = browser.findViewById<View>(R.id.browser_address)
     private val omnibox = browser.findViewById<View>(R.id.omnibox_overlay)
@@ -375,17 +389,21 @@ class CompanionBrowser private constructor(
         }
         layoutPanel()
         refreshContent()
-        if (defaultContext && newlyOpened && current != null && access.refusal(current) == null) defaults(current)
+        if (!showingDriveTask && defaultContext && newlyOpened && current != null && access.refusal(current) == null) defaults(current)
     }
 
     fun hide(): Boolean {
         if (!expanded) return false
+        driveSetup?.dismiss()
+        drivePane?.clear(retire = false)
+        panel.taskSurface(false, null)
         pageMarks?.cancelDrawing()
         // Ordinary text belongs to the group thread, not the transient capture sheet.
         // An imported photo and its caption remain a single discardable hand-off draft.
-        if (composerV12 && !localDrafts.handOff && alternate == null) {
+        if (composerV12 && !localDrafts.handOff && alternate == null && !showingDriveTask) {
             tab?.let { thread(it).draft = panel.input().text.toString() }
         }
+        showingDriveTask = false
         if (composerV12) dismissKeyboard()
         finishAlternate()
         localDrafts.closeSheet()
@@ -505,7 +523,7 @@ class CompanionBrowser private constructor(
         status(null)
         if (expanded) {
             refreshContent()
-            if (next != null && access.refusal(next) == null) defaults(next)
+            if (!showingDriveTask && next != null && access.refusal(next) == null) defaults(next)
         }
     }
 
@@ -647,6 +665,10 @@ class CompanionBrowser private constructor(
     }
 
     private fun chooseChip() {
+        if (driveHost != null && expanded && !closed && !sending && !preparing && ownerCanListen() && access.refusal(tab) != null) {
+            showPlanningAddMenu()
+            return
+        }
         if (!canCompose() || preparing) return
         val page = tab ?: return
         if (!composerV12 && access.captureRefusal(page) != null) return
@@ -694,7 +716,9 @@ class CompanionBrowser private constructor(
             panelDraft()
             if (!canCompose() || !ownerCanListen() || !composerV12) return@whenCompleteAsync
             if (failure != null) return@whenCompleteAsync status(R.string.companion_pick_failed)
-            val tasks = runCatching { host.askClaudeTo?.invoke().orEmpty() }.getOrDefault(emptyList())
+            val offeredTasks = runCatching { host.askClaudeTo?.invoke().orEmpty() }.getOrDefault(emptyList())
+            val taskRoute = drivePreparationTask(driveHost != null, ::showDriveSetup)
+            val tasks = if (taskRoute == null) offeredTasks else listOf(taskRoute) + offeredTasks.filterNot { it.id == "drive" }
             val safeItems = if (access.captureRefusal(page) == null) offered else emptyList()
             if (safeItems.isEmpty() && tasks.isEmpty()) return@whenCompleteAsync status(R.string.companion_pick_failed)
             chooser?.dismiss()
@@ -716,6 +740,77 @@ class CompanionBrowser private constructor(
             chooser = dialog
             dialog.show()
         }, main)
+    }
+
+    private fun showPlanningAddMenu() {
+        val route = drivePreparationTask(driveHost != null, ::showDriveSetup) ?: return
+        if (!expanded || !ownerCanListen() || closed) return
+        chooser?.dismiss()
+        val dialog = companionAddMenu(activity, emptyList(), listOf(route), onChip = {}, onTask = {
+            if (!closed && expanded && ownerCanListen() && driveHost != null) it.run()
+        })
+        dialog.setOnDismissListener { if (chooser === dialog) chooser = null }
+        chooser = dialog
+        dialog.show()
+    }
+
+    private fun showDriveSetup() {
+        val binding = driveHost ?: return
+        if (closed || !expanded || !ownerCanListen() || showingDriveTask) return
+        chooser?.dismiss()
+        driveSetup?.dismiss()
+        lateinit var dialog: Dialog
+        val setup = DriveTaskSetup.view(activity, binding.operations, binding.pickFile, binding.viewSettings,
+            stillOpen = { !closed && expanded && dialog.isShowing && driveHost === binding && ownerCanListen() },
+            abandon = binding.stopTask,
+        ) { _, _, failed ->
+            dialog.dismiss()
+            if (failed > 0) Toast.makeText(activity, "$failed file(s) not staged.", Toast.LENGTH_LONG).show()
+            if (!closed) refreshHeader()
+        }
+        dialog = v12SheetDialog(activity, V12Tokens.palette(activity), "New task",
+            activity.getString(R.string.b45_close), setup, secure = true)
+        dialog.setOnDismissListener { if (driveSetup === dialog) driveSetup = null }
+        driveSetup = dialog
+        dialog.show()
+    }
+
+    private fun refreshDriveTask(now: Instant): Boolean {
+        val binding = driveHost
+        val snapshot = if (binding != null && ownerCanListen())
+            runCatching { binding.snapshot() }.getOrNull()?.takeUnless { it.task == stoppedTask } else null
+        if (snapshot == null) {
+            val wasShowing = showingDriveTask
+            drivePane?.clear(retire = binding == null)
+            panel.taskSurface(binding != null, null)
+            showingDriveTask = false
+            if (wasShowing) layoutPanel()
+            return false
+        }
+        if (!showingDriveTask) {
+            // Do not leave the ordinary Companion listening while the task thread is open.
+            deactivateAll()
+            finishPicking()
+            removeOverlay()
+            localDrafts.clear()
+            showingDriveTask = true
+            if (sheetHeight == SheetHeight.PEEK) sheetHeight = SheetHeight.HALF
+            layoutPanel()
+        }
+        val activeBinding = checkNotNull(binding)
+        val pane = drivePane ?: DriveTaskPane(activity, activeBinding, { !closed && expanded && ownerCanListen() && driveHost === activeBinding }) { task ->
+            // Stop the authenticated task/session at the host boundary, never just the UI.
+            if (driveHost === activeBinding && stoppedTask != task) {
+                stoppedTask = task
+                drivePane?.clear()
+                deactivateAll()
+                activeBinding.stopTask(task)
+                refreshHeader()
+            }
+        }.also { drivePane = it }
+        pane.render(snapshot, now)
+        panel.taskSurface(true, pane)
+        return true
     }
 
     private fun speakDraft() {
@@ -752,7 +847,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun tabGroups(): Map<String, String> = runCatching {
-        groupStore?.load()?.tabs?.associate { it.id to (it.groupId ?: "ungrouped") }
+        groupStore?.readSnapshot()?.tabs?.associate { it.id to (it.groupId ?: "ungrouped") }
     }.getOrNull().orEmpty()
 
     private fun groupForTab(id: String, groups: Map<String, String>): String =
@@ -949,6 +1044,21 @@ class CompanionBrowser private constructor(
      * nothing selected guides to selecting text or adding the whole page; the rest offer Try again.
      */
     private fun prepareFailed(failure: Throwable, chip: CompanionChip, page: CompanionTab, retry: () -> Unit) {
+        // Area can wrap an inner proof refusal in "end". Report only a known
+        // stage in debug builds. No messages, paint counters or page data.
+        if (chip == CompanionChip.AREA &&
+            activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        ) {
+            val stage = generateSequence(failure) { it.cause }.take(10)
+                .filterIsInstance<CaptureRefused>().mapNotNull { it.stage }.lastOrNull()
+            val category = when (stage) {
+                "document", "classifier", "cover-unavailable", "plan", "viewport", "node-limit", "cover-insert",
+                "event", "layout", "mutated", "timeout", "paint-pending", "seal", "transaction", "retired",
+                "capture-error", "begin", "end", "mask-coverage", "not-ready", "too-large" -> stage
+                else -> "unavailable"
+            }
+            android.util.Log.w("B48", "Area capture refused at $category")
+        }
         val reason = refusedOf(failure)?.refusal
         if (reason == CaptureRefusal.NEVER_ASK || reason == CaptureRefusal.LIMIT || reason == CaptureRefusal.PRIVATE) {
             return status(failure, R.string.companion_pick_failed)
@@ -991,7 +1101,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun canCompose(): Boolean =
-        expanded && !closed && !sending && !preparing && access.refusal(tab) == null
+        expanded && !closed && !showingDriveTask && !sending && !preparing && access.refusal(tab) == null
 
     private fun otherTabChipsAllowed(page: CompanionTab): Boolean = !composerV12 ||
         chips[CompanionChip.ANOTHER_TAB].orEmpty().all { draft ->
@@ -1208,6 +1318,10 @@ class CompanionBrowser private constructor(
             if (alternate != null && ownerInForeground()) return
             val cancelOffer = bubble || activity.isInPictureInPictureMode || activity.isFinishing || deviceLocked()
             threads.keys.toList().forEach { stopGroup(it, cancelOffer) }
+            drivePane?.clear(retire = false)
+            driveSetup?.dismiss()
+            panel.taskSurface(false, null)
+            showingDriveTask = false
         } else if (access.refusal(tab) != null) tab?.group?.let(::stopGroup)
         else activatePending()
     }
@@ -1426,6 +1540,21 @@ class CompanionBrowser private constructor(
         else open(false)
     }
 
+    /** Read only decisions belonging to the tab being replaced, not its group peers. */
+    internal fun hasPendingDecision(tabId: String): Boolean? {
+        if (closed || Looper.myLooper() != Looper.getMainLooper()) return null
+        val now = Instant.now()
+        return threads.values.any { it.hasPendingDecision(tabId, now) }
+    }
+
+    /** Called after the other browser has admitted the replacement, never on Stay. */
+    internal fun cancelPendingDecision(tabId: String) {
+        val now = Instant.now()
+        threads.values.forEach { it.cancelPendingDecision(tabId, now) }
+        refreshMessages()
+        panelDraft()
+    }
+
     private fun canReply(message: CompanionMessage): Boolean {
         val current = tab ?: return false
         val ask = message.answer?.ask ?: return false
@@ -1473,11 +1602,14 @@ class CompanionBrowser private constructor(
         }
         sender.answer(page, ask, reply, attachment, tabs, ::stillAllowed).whenCompleteAsync({ _, failure ->
             if (thread.topic != topic || closed) return@whenCompleteAsync
-            thread.answeringAsks.remove(ask.id)
-            if (failure == null) {
-                thread.answeredAsks.add(ask.id)
-                thread.messages.add(CompanionMessage(question = reply, page = page))
-            } else if (thread.liveReply == route) {
+            if (!thread.finishReply(ask.id, page, reply.takeIf { failure == null })) {
+                if (stamp == generation) {
+                    sending = false
+                    panelDraft()
+                }
+                return@whenCompleteAsync
+            }
+            if (failure != null && thread.liveReply == route) {
                 thread.liveReply = previous
             }
             if (stamp == generation) {
@@ -1693,7 +1825,7 @@ class CompanionBrowser private constructor(
         panel.setSide(side)
         panel.resize(!side && sheetHeight == SheetHeight.PEEK)
         // B45: a page Ask cannot read gets a sheet that fits its message, not half the screen of empty grey.
-        val compact = !side && (access.refusal(tab) != null ||
+        val compact = !side && !showingDriveTask && (access.refusal(tab) != null ||
             v12Look && sheetHeight == SheetHeight.PEEK && panel.hasPeekQuestion())
         val available = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val fullHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
@@ -1741,7 +1873,7 @@ class CompanionBrowser private constructor(
         panelChips()
         panelDraft()
         val page = tab
-        if (!localDrafts.handOff && page != null && thread(page).pendingLaunches[page]?.expiresAt?.let { it > Instant.now() } == true) {
+        if (!showingDriveTask && !localDrafts.handOff && page != null && thread(page).pendingLaunches[page]?.expiresAt?.let { it > Instant.now() } == true) {
             hasStatus = true
             panel.status(activity.getString(R.string.companion_turn_pending))
         }
@@ -1758,7 +1890,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun refreshGroupSummary(page: CompanionTab) {
-        val name = runCatching { groupStore?.load()?.groups?.firstOrNull { it.id == page.group }?.name }.getOrNull()
+        val name = runCatching { groupStore?.readSnapshot()?.groups?.firstOrNull { it.id == page.group }?.name }.getOrNull()
             ?: activity.getString(R.string.b47e_ungrouped)
         val count = (personalTabs().filter { it.group == page.group }.map { it.id } + page.id).distinct().size
         panel.groupSummary(name, count)
@@ -1774,9 +1906,10 @@ class CompanionBrowser private constructor(
 
     private fun refreshHeader() {
         if (!expanded) return
+        val now = Instant.now()
+        if (refreshDriveTask(now)) return
         val page = tab
         val refusal = access.refusal(page)
-        val now = Instant.now()
         val thread = page?.let(::thread)
         val presence = thread?.presence?.current(now) ?: CompanionPresence.HandOff
         if (thread?.attachOffer?.expiresAt?.let { it <= now } == true) {
@@ -1850,12 +1983,14 @@ class CompanionBrowser private constructor(
     override fun close() {
         if (closed) return
         hide()
+        drivePane?.clear()
         closed = true
         handler.removeCallbacks(poll)
         pageMarks?.close()
         pageMarks = null
         deactivateAll()
         runCatching { subscription?.close() }
+        privateRelayRegistration?.close()
         activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
         toolbarAsk?.setOnLongClickListener(null)
         toolbarAsk?.companionEntry = null

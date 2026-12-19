@@ -40,6 +40,214 @@ const mockPort = `
 `;
 const fixture = await readFile(new URL('./fixture.html', import.meta.url), 'utf8');
 
+test('Part C Done 5: settlement fingerprints screened child text but excludes field values', { timeout: 30_000 }, async t => {
+  const [frames, settle] = await Promise.all(['frame-map.js', 'settle.js'].map(file =>
+    readFile(new URL(file, assetRoot), 'utf8')));
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><p>Parent stays unchanged</p><iframe src="/child" sandbox></iframe>',
+    '/child': '<p>Child fixture</p>',
+  }, [mockPort, frames, settle, ...scripts]);
+  await browser.load('/');
+  const samples = await browser.evaluate(`(async () => {
+    let childText = 'Frame form pending', value = 'Private fixture input';
+    browser.runtime.getFrameId = () => 7;
+    browser.runtime.sendMessage = async message => {
+      if (message.type === 'lemma-settle-sample') return { inFlight: 1, revision: 2, frames: [3] };
+      return { frames: [{ frameId: 7, origin: 'https://booking.example', documentId: 'child',
+        reply: { id: '111-222-333:1', elements: [
+          { ref: 'e1', role: 'text', name: childText, rect: [10, 8, 180, 30] },
+          { ref: 'e2', role: 'textbox', name: 'City', value, rect: [10, 32, 100, 58] },
+        ] } }] };
+    };
+    const before = (await callAsync('settle-start', {})).data;
+    value = 'Different fixture input';
+    const valueChanged = (await callAsync('settle-sample', {})).data;
+    childText = 'Frame form applied';
+    const textChanged = (await callAsync('settle-sample', {})).data;
+    await callAsync('settle-stop', {});
+    return { before, valueChanged, textChanged };
+  })()`, true);
+  assert.equal(samples.textChanged.requestsInFlight, 1);
+  assert.equal(samples.before.digest, samples.valueChanged.digest);
+  assert.notEqual(samples.before.digest, samples.textChanged.digest);
+  assert.equal(samples.before.url, samples.textChanged.url);
+  assert.equal(samples.before.title, samples.textChanged.title);
+});
+
+test('native publication orders child retention before subsequent map and frame-box reads and retires omitted routes', async t => {
+  const frames = await readFile(new URL('frame-map.js', assetRoot), 'utf8');
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><button>Top control</button><iframe src="/child" sandbox></iframe>', '/child': '<button>Child</button>',
+  }, [mockPort, frames, ...scripts]);
+  await browser.load('/');
+  const state = await browser.evaluate(`(async () => {
+    let finish;
+    const sent = [], delayed = new Promise(resolve => { finish = resolve; });
+    browser.runtime.getFrameId = () => 7;
+    browser.runtime.sendMessage = async message => {
+      sent.push(message);
+      if (message.type === 'lemma-frame-publication') return message.release ? true : delayed;
+      return { frames: [{ frameId: 7, origin: 'https://booking.example', documentId: 'child',
+        reply: { id: '111-222-333:1', elements: [{ref:'e1', role:'button', name:'Child', rect:[10,10,80,32]}] } }] };
+    };
+    const first = await readData({ scope: 'page' });
+    const target = first.elements.find(e => e.name === 'Top control').ref;
+    const child = first.elements.find(e => e.name === 'Child').ref;
+    sent.length = 0;
+    const publishing = callAsync('read-publish', {snapshot:first.id});
+    const waiting = [callAsync('frame-boxes', {}), readData({scope:'page'})];
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const during = sent.map(m => m.type);
+    finish(true);
+    const acknowledged = (await publishing).data;
+    await listener({ type:'drive-snapshot', snapshot:first.id, commit:true });
+    await Promise.all(waiting);
+    for (let i = 0; i < 9; i++) await readData({scope:'page', publish:true});
+    const survived = !!lemmaPageMap.frameRoute(child, first.id);
+    const second = await readData({ scope:'element', snapshot:first.id, element:target });
+    await callAsync('read-publish', {snapshot:second.id});
+    await listener({ type:'drive-snapshot', snapshot:second.id, commit:true });
+    await callAsync('frame-boxes', {});
+    const publication = sent.filter(m => m.type === 'lemma-frame-publication');
+    const alive = !!lemmaPageMap.currentTarget(target, second.id);
+    disconnectMapper();
+    return { during, acknowledged, survived, alive, publication, released:!lemmaPageMap.currentTarget(target, second.id) };
+  })()`, true);
+  const route = { type:'lemma-frame-publication', frameId:7, origin:'https://booking.example',
+    documentId:'child', snapshot:'111-222-333:1' };
+  assert.deepEqual(state, { during:['lemma-frame-publication'], acknowledged:true, survived:true, alive:true, released:true,
+    publication:[{...route, release:false}, {...route, release:true}] });
+});
+
+test('failed or withdrawn frame publication restores the previous map and each exact child', async t => {
+  const frames = await readFile(new URL('frame-map.js', assetRoot), 'utf8');
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><button>Top control</button><iframe src="/a" sandbox></iframe><iframe src="/b" sandbox></iframe>',
+    '/a':'<button>A</button>', '/b':'<button>B</button>',
+  }, [mockPort, frames, ...scripts]);
+  await browser.load('/');
+  const result = await browser.evaluate(`(async () => {
+    let mode = 'success', sequence = 0;
+    const children = {};
+    browser.runtime.getFrameId = node => node.getAttribute('src') === '/a' ? 7 : 8;
+    browser.runtime.sendMessage = async message => {
+      if (message.type === 'lemma-frame-publication') {
+        const {frameId, snapshot, release} = message;
+        if (release) {
+          if (children[frameId] === snapshot) delete children[frameId];
+          return true;
+        }
+        if (frameId === 8 && !snapshot.endsWith(':1') && mode === 'reject') return false;
+        children[frameId] = snapshot;
+        if (frameId === 8 && !snapshot.endsWith(':1') && mode === 'timeout') {
+          await new Promise(resolve => setTimeout(resolve, 15));
+          return false;
+        }
+        return true;
+      }
+      sequence++;
+      return {frames:message.frames.map(frameId => ({frameId, origin:'https://booking.example',
+        documentId:'child'+frameId, reply:{id:'111-222-'+frameId+':'+sequence, elements:[
+          {ref:'e1', role:'button', name:'Child'+frameId, rect:[10,10,80,32]}]}}))};
+    };
+    const first = await readData({scope:'page'});
+    const ref = first.elements.find(e => e.name === 'Top control').ref;
+    const publish = async (id, commit) => {
+      const accepted = (await callAsync('read-publish', {snapshot:id})).data;
+      await listener({type:'drive-snapshot', snapshot:id, commit:accepted && commit});
+      return accepted;
+    };
+    const original = await publish(first.id, true);
+    const trials = [];
+    for (mode of ['reject', 'timeout', 'withdraw']) {
+      const next = await readData({scope:'page'});
+      const accepted = await publish(next.id, false);
+      for (let i = 0; i < 9; i++) await readData({scope:'page'});
+      trials.push([accepted, !!lemmaPageMap.currentTarget(ref, first.id), !!lemmaPageMap.currentTarget(ref, next.id),
+        children[7], children[8]]);
+    }
+    const missing = await publish('missing', true);
+    return {original, missing, trials};
+  })()`, true);
+  assert.deepEqual(result, {original:true, missing:false, trials:[false, false, true].map(accepted =>
+    [accepted, true, false, '111-222-7:1', '111-222-8:1'])});
+});
+
+test('the native decision owns publication during a delayed commit and an earlier outstanding map', async t => {
+  const frames = await readFile(new URL('frame-map.js', assetRoot), 'utf8');
+  const browser = await fixtureBrowser(t, {
+    '/': '<!doctype html><button>Top control</button><iframe src="/a" sandbox></iframe>', '/a':'<button>A</button>',
+  }, [mockPort, frames, ...scripts]);
+  await browser.load('/');
+  const result = await browser.evaluate(`(async () => {
+    let delay = false, sequence = 0, child = null, finish;
+    const held = new Promise(resolve => { finish = resolve; });
+    browser.runtime.getFrameId = () => 7;
+    browser.runtime.sendMessage = async message => {
+      if (message.type === 'lemma-frame-publication') {
+        if (!message.release) child = message.snapshot;
+        else if (message.snapshot === child) child = null;
+        return true;
+      }
+      if (delay) await held;
+      return {frames:[{frameId:7, origin:'https://booking.example', documentId:'child',
+        reply:{id:'111-222-7:' + (++sequence), elements:[{ref:'e1', role:'button', name:'Child', rect:[10,10,80,32]}]}}]};
+    };
+    const read = () => readData({scope:'page'});
+    const prepare = map => callAsync('read-publish', {snapshot:map.id}).then(answer => answer.data);
+    const decide = (map, commit) => listener({type:'drive-snapshot', snapshot:map.id, commit});
+    const first = await read();
+    const ref = first.elements.find(e => e.name === 'Top control').ref;
+    const second = await read();
+    const ready = await prepare(first);
+    const competing = await prepare(second);
+    // A commit already claimed by native can reach the port after the host's request deadline.
+    await new Promise(resolve => setTimeout(resolve, 3250));
+    await decide(first, true);
+    for (let i = 0; i < 9; i++) await read();
+    const next = await read();
+    delay = true;
+    const outstanding = read();
+    const preparing = prepare(next);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const heldChild = child;
+    finish();
+    await outstanding;
+    const staged = await preparing;
+    await decide(next, false);
+    for (let i = 0; i < 9; i++) await read();
+    const live = !!lemmaPageMap.currentTarget(ref, first.id);
+    const restored = child;
+    const cancelled = await read();
+    await prepare(cancelled);
+    await listener({type:'drive-snapshot', snapshot:null});
+    await decide(cancelled, true);
+    for (let i = 0; i < 9; i++) await read();
+    return {ready, competing, heldChild, staged, live, restored, child,
+      retired:!lemmaPageMap.currentTarget(ref, first.id) && !lemmaPageMap.currentTarget(ref, cancelled.id)};
+  })()`, true);
+  assert.deepEqual(result, {ready:true, competing:false, heldChild:'111-222-7:1', staged:true,
+    live:true, restored:'111-222-7:1', child:null, retired:true});
+});
+
+test('navigation and explicit retirement cannot redirect a published ref to another document', async t => {
+  const browser = await fixtureBrowser(t, { '/': '<!doctype html><button>Top control</button>' }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const state = await browser.evaluate(`(async () => {
+    const first = await readData({ scope: 'page' });
+    const options = { action:'click', snapshot:first.id, ref:first.elements.find(e => e.name === 'Top control').ref };
+    await callAsync('read-publish', { snapshot:first.id });
+    await listener({ type:'drive-snapshot', snapshot:first.id, commit:true });
+    history.pushState({}, '', '#next');
+    const navigation = (await callAsync('input-prepare', options)).data;
+    await listener({ type:'drive-snapshot', snapshot:null });
+    history.replaceState({}, '', '/');
+    const restored = (await callAsync('input-prepare', options)).data;
+    return {navigation, restored};
+  })()`, true);
+  assert.deepEqual(state, {navigation:{code:'stale_ref'}, restored:{code:'stale_ref'}});
+});
+
 test('closing a mapper port revokes its messages before a queued disconnect', async t => {
   const browser = await fixtureBrowser(t, { '/': '<!doctype html><title>Original document</title>' }, [mockPort, ...scripts]);
   await browser.load('/');
@@ -152,6 +360,44 @@ test('page maps redact fields and hidden text, traverse frames and shadows, and 
   })`);
   for (const [x, y] of echoes) assert.ok(mask.rectangles.some(([left, top, right, bottom]) =>
     left <= x && top <= y && right >= x && bottom >= y), 'masked painted control or label');
+});
+
+test('Count validation rechecks late paint over a long listing after the frame fence', { timeout: 30_000 }, async t => {
+  const html = await readFile(new URL('../../testing/fixtures/bf4-review.html', import.meta.url), 'utf8');
+  const browser = await fixtureBrowser(t, { '/': html }, [mockPort, ...scripts]);
+  await browser.load('/');
+  const evidence = await browser.evaluate(`(async () => {
+    const page = await readData({ scope: 'page' });
+    const { ref } = page.elements.find(item => item.name === 'Count fixture');
+    const cover = document.createElement('div');
+    cover.style.cssText = 'position:absolute;top:30000px;left:0;width:100%;height:100px;background:white;pointer-events:none';
+    document.body.append(cover);
+    const send = browser.runtime.sendMessage;
+    let fences = 0;
+    async function prove(move) {
+      cover.style.top = '30000px';
+      cover.style.transform = 'none';
+      const { data: { ticket } } = await callAsync('input-prepare', { action: 'click', snapshot: page.id, ref });
+      browser.runtime.sendMessage = message => {
+        if (message.type === 'lemma-input-fence') {
+          fences++;
+          move();
+        }
+        return send(message);
+      };
+      const result = await callAsync('input-validate', { ticket });
+      await callAsync('input-clear', { ticket });
+      return result.data;
+    }
+    const first = await prove(() => {});
+    const covered = await prove(() => { cover.style.top = '0px'; });
+    const unbounded = await prove(() => { cover.style.transform = 'translateY(-30000px)'; });
+    const restored = await prove(() => {});
+    return { truncated: page.truncated, first: first?.name, covered, unbounded, restored: restored?.name, fences };
+  })()`, true);
+  assert.deepEqual(evidence, {
+    truncated: true, first: 'Count fixture', covered: null, unbounded: null, restored: 'Count fixture', fences: 4,
+  });
 });
 
 test('semantic review includes offscreen markers beyond a capped ordinary map', { timeout: 30_000 }, async t => {
@@ -2657,14 +2903,37 @@ test('spaced flex groups of a card number or known code are masked across the ga
       <div style="display:flex;gap:40px"><span>Qty 2</span><span>Price 15</span></div></body>`,
   }, [mockPort, ...scripts]);
   await browser.load('/');
+  const expectedUrl = await browser.evaluate("location.origin + '/'");
   for (const scope of ['viewport', 'page']) {
     const map = await browser.evaluate(`readData({scope:'${scope}'})`, true);
-    const text = JSON.stringify(map);
-    for (const group of ['4111', '1111', '482', '915', 'DecoyPass']) assert.doesNotMatch(text, new RegExp(group), scope + ' ' + group);
-    const singles = map.elements.filter(entry => /^[0-9]$/.test(entry.name ?? '') || /^[0-9]$/.test(entry.text ?? ''));
-    assert.equal(singles.length, 0, scope + ': per-digit code boxes');
-    assert.match(text, /Qty 2/);
-    assert.match(text, /Price 15/);
+    assertFlexRedaction(map, expectedUrl, scope);
+  }
+});
+
+// The snapshot ID consists of three random uint32 words and a sequence number.
+// Its digits and the loopback server's port can coincide with a masked group.
+function assertFlexRedaction({ id, url, ...payload }, expectedUrl, scope) {
+  assert.match(id, /^(?:0|[1-9]\d{0,9})(?:-(?:0|[1-9]\d{0,9})){2}:[1-9]\d*$/);
+  assert.ok(id.split(':')[0].split('-').every(word => Number(word) <= 0xffffffff));
+  assert.match(expectedUrl, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  assert.equal(url, expectedUrl);
+  const text = JSON.stringify(payload);
+  for (const group of ['4111', '1111', '482', '915', 'DecoyPass']) assert.doesNotMatch(text, new RegExp(group), scope + ' ' + group);
+  const singles = payload.elements.filter(entry => /^[0-9]$/.test(entry.name ?? '') || /^[0-9]$/.test(entry.text ?? ''));
+  assert.equal(singles.length, 0, scope + ': per-digit code boxes');
+  assert.match(text, /Qty 2/);
+  assert.match(text, /Price 15/);
+}
+
+test('flex redaction distinguishes snapshot and port digits from leaked content', () => {
+  const url = 'http://127.0.0.1:49150/';
+  const map = { id: '3482761802-1399086596-1282363817:1', url, elements: [{ name: 'Qty 2' }, { name: 'Price 15' }] };
+  assertFlexRedaction(map, url, 'fixture');
+  for (const leak of [
+    { title: '482' }, { section: { label: '915' } }, { url: url + '482' }, { id: 'invalid' },
+    { elements: [...map.elements, { value: 'DecoyPass' }] }, { elements: [...map.elements, { text: '4' }] },
+  ]) {
+    assert.throws(() => assertFlexRedaction({ ...map, ...leak }, url, 'fixture'), assert.AssertionError);
   }
 });
 

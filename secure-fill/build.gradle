@@ -42,7 +42,11 @@ abstract class SecureFillPageMapAssets extends DefaultTask {
             asset.setText(script, 'UTF-8')
         }
         def manifest = new JsonSlurper().parse(pageMapAssets.file('lemma-page-map/manifest.json').get().asFile)
-        def top = manifest.content_scripts.find { !it.all_frames }.js
+        // B48 Part E: the page-map scripts run in every frame, so the top-document entry is identified by the
+        // script that holds the native bridge, not by all_frames. Exactly one entry must hold it.
+        def holders = manifest.content_scripts.findAll { it.js.contains('bridge.js') }
+        if (holders.size() != 1) throw new GradleException('The page-map manifest must have exactly one entry with bridge.js')
+        def top = holders.first().js
         top.add(top.indexOf('privacy.js') + 1, 'fill-fields.js')
         top.add(top.indexOf('bridge.js'), 'secure-input.js')
         outputDirectory.file('lemma-page-map/manifest.json').get().asFile.text = JsonOutput.toJson(manifest)

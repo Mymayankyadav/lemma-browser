@@ -227,6 +227,9 @@ data class CompanionSay @JvmOverloads constructor(
     val ask: CompanionAsk? = null,
 )
 
+/** Display and replay protection only. A cancelled question has no choices or reply authority. */
+internal data class CancelledAsk(val id: String, val question: String)
+
 internal data class CompanionMessage(
     val question: String? = null,
     val answer: CompanionSay? = null,
@@ -238,6 +241,7 @@ internal data class CompanionMessage(
     val askAttachment: CompanionAttachment? = null,
     val drawingPreview: ByteArray? = null,
     val attachmentLabels: Map<CompanionChip, String> = emptyMap(),
+    val cancelledAsk: CancelledAsk? = null,
 )
 
 internal data class CompanionAnswerRoute(
@@ -268,8 +272,36 @@ internal class CompanionThread {
     val answeredAsks = mutableSetOf<String>()
     val answeringAsks = mutableSetOf<String>()
 
-    fun pendingAsk(now: Instant): CompanionMessage? = messages.lastOrNull { message ->
+    private fun pending(message: CompanionMessage, now: Instant): Boolean =
         message.answer?.ask?.let { !it.expired(now) && it.id !in answeredAsks } == true
+
+    fun pendingAsk(now: Instant): CompanionMessage? = messages.lastOrNull { pending(it, now) }
+
+    fun hasPendingDecision(tabId: String, now: Instant): Boolean =
+        messages.any { it.page?.id == tabId && pending(it, now) }
+
+    fun cancelPendingDecision(tabId: String, now: Instant) {
+        for (index in messages.indices) {
+            val message = messages[index]
+            if (message.page?.id != tabId) continue
+            val answer = message.answer ?: continue
+            val ask = answer.ask ?: continue
+            if (!pending(message, now) && ask.id !in answeringAsks) continue
+            answeringAsks.remove(ask.id)
+            messages[index] = message.copy(answer = answer.copy(ask = null), askAttachment = null,
+                cancelledAsk = CancelledAsk(ask.id, ask.question))
+        }
+        if (liveReply?.page?.id == tabId) liveReply = null
+    }
+
+    /** A completion queued before a switch cannot put the retired reply back into the thread. */
+    fun finishReply(id: String, page: CompanionTab, reply: String?): Boolean {
+        if (!answeringAsks.remove(id)) return false
+        if (reply != null) {
+            answeredAsks.add(id)
+            messages.add(CompanionMessage(question = reply, page = page))
+        }
+        return true
     }
     private val turns = mutableMapOf<String, CompanionAnswerRoute>()
     val pendingLaunches = mutableMapOf<CompanionTab, CompanionWire.Turn>()
@@ -290,10 +322,12 @@ internal class CompanionThread {
                 askAttachment: CompanionAttachment? = null) {
         val ask = answer.ask
         // A relay replay must not create a second card or bind an old question to a new attachment.
-        if (ask != null && messages.any { it.answer?.ask?.id == ask.id }) return
+        if (ask != null && seenAsk(ask.id)) return
         messages.add(CompanionMessage(answer = answer, page = route.page, referenceSources = route.sources,
             pinPage = pinPage, linkTabs = route.tabs, askAttachment = askAttachment))
     }
+
+    private fun seenAsk(id: String) = messages.any { it.answer?.ask?.id == id || it.cancelledAsk?.id == id }
 
     fun rememberHandOff(code: String, route: CompanionAnswerRoute) {
         turns[code] = route
@@ -305,7 +339,7 @@ internal class CompanionThread {
         if (!allowed(page)) return null
         if (turn != null) {
             if (turn.topic == topic) receive(answer, turn, pinPage)
-        } else if (topic == 0L) {
+        } else if (topic == 0L && answer.ask?.let { seenAsk(it.id) } != true) {
             // After recreation only the saved page is known. Bind its reference to the live tab on return.
             messages.add(CompanionMessage(answer = answer, pinPage = page))
         }

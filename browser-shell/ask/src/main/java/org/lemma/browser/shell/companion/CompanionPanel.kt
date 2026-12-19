@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -146,6 +147,10 @@ internal class CompanionPanel(
         visibility = GONE
     }
     private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private var taskAvailable = false
+    private var taskActive = false
+    private val taskBody = FrameLayout(context).apply { visibility = GONE; isSaveFromParentEnabled = false }
+    private var showComposerAdd = true
     private val state = text(14f).apply {
         id = R.id.companion_state
         typeface = Typeface.DEFAULT_BOLD
@@ -321,6 +326,7 @@ internal class CompanionPanel(
         composer.addView(question, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         composer.addView(send)
         addView(composer)
+        addView(taskBody, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         palette = if (BrowserChromePreferences(context).v12Look) V12Tokens.palette(context) else null
         restyle()
     }
@@ -473,9 +479,9 @@ internal class CompanionPanel(
     }
 
     private fun placeComposer(v12: Boolean) {
-        if (!v12 && composer.childCount == 4 && composer.getChildAt(1) === pen) return
+        if (!v12 && composer.childCount == 4 && composer.getChildAt(0) === add && composer.getChildAt(1) === pen) return
         composer.removeAllViews()
-        composer.addView(add)
+        if (add.parent == null) composer.addView(add)
         if (!v12) composer.addView(pen)
         composer.addView(question, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         if (v12) {
@@ -483,6 +489,29 @@ internal class CompanionPanel(
             composer.addView(voice)
         }
         composer.addView(send)
+    }
+
+    // Keep one Add context action in the whole panel, including its hidden children.
+    // A task can start from a page where the ordinary composer is unavailable.
+    private fun placeAdd(taskOnly: Boolean) {
+        if (taskOnly && add.parent === composer) {
+            composer.removeView(add)
+            addView(add, indexOfChild(taskBody), LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        } else if (!taskOnly && add.parent === this) {
+            removeView(add)
+            composer.addView(add, 0)
+        }
+        add.visibility = if (taskOnly || showComposerAdd) VISIBLE else GONE
+    }
+
+    fun taskSurface(available: Boolean, view: View?) {
+        taskAvailable = available
+        taskActive = view != null
+        if (taskBody.getChildAt(0) !== view) {
+            taskBody.removeAllViews()
+            if (view != null) taskBody.addView(view, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        reflectVisibility()
     }
 
     fun state(
@@ -496,7 +525,7 @@ internal class CompanionPanel(
         searchable = allowed
         this.unavailable = unavailable
         modeAvailable = available
-        add.visibility = if (contextAllowed || (v12 && allowed)) VISIBLE else GONE
+        showComposerAdd = contextAllowed || (v12 && allowed)
         pen.visibility = if (contextAllowed) VISIBLE else GONE
         canOpenChat = reopen
         val next = if (listening) R.string.companion_send else R.string.companion_send_claude
@@ -700,6 +729,12 @@ internal class CompanionPanel(
             message.answer?.let { answer ->
                 if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page, message.linkTabs)
                 if (v12) answer.ask?.let { messages.addView(askCard(message, it, peek = false)) }
+                message.cancelledAsk?.let { cancelled ->
+                    messages.addView(text(13f).apply {
+                        text = context.getString(R.string.b49_cancelled_question, cancelled.question)
+                        palette?.let { v12Text(it.muted, 13f) }
+                    })
+                }
             }
         }
         scroll.post { scroll.fullScroll(FOCUS_DOWN) }
@@ -787,6 +822,12 @@ internal class CompanionPanel(
         send.visibility = VISIBLE
         // The earlier look keeps its legacy header text; the v12 one shows the state under the avatar.
         if (p != null && !searchable) state.visibility = GONE else state.visibility = VISIBLE
+        placeAdd(taskAvailable && !taskActive && !searchable && !showingPeek)
+        taskBody.visibility = if (taskActive) VISIBLE else GONE
+        if (taskActive) {
+            for (view in listOf(header, peekAsk, scroll, empty, statusCard, modeAction, openChat, chipsScroll, composer)) view.visibility = GONE
+            head.visibility = VISIBLE
+        }
     }
 
     private fun text(size: Float) = TextView(context).apply {

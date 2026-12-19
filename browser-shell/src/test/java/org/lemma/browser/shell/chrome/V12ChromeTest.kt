@@ -31,6 +31,16 @@ class V12ChromeTest {
         }
     }
 
+    @Test fun theBoundProfileSwitchHasItsOwnSlotImmediatelyBeforeAsk() {
+        for (wide in listOf(false, true)) for (top in listOf(false, true)) {
+            val layout = V12ChromeLayout.of(wide = wide, addressAtTop = top, profileSwitch = true)
+            assertEquals(listOf(V12Slot.CLOSE, V12Slot.OMNIBOX, V12Slot.PROFILE, V12Slot.ASK, V12Slot.TABS, V12Slot.MENU), layout.browserRow)
+            assertEquals(emptyList<V12Slot>(), layout.focusBar)
+            assertEquals(emptyList<V12Slot>(), layout.band)
+            assertEquals(top, layout.omniboxAtTop)
+        }
+    }
+
     @Test fun theSizesAreTheSpecSizes() {
         assertEquals(56, V12Size.FOCUS_BAR_PHONE)
         assertEquals(64, V12Size.FOCUS_BAR_WIDE)

@@ -27,8 +27,15 @@ import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.approval.ApprovalAuthority
 import org.lemma.browser.agent.collect.CollectionPage
 import org.lemma.browser.agent.collect.captureCollectionPage
+import org.lemma.browser.agent.deliverRead
 import org.lemma.browser.agent.media.resolveMediaApp
+import org.lemma.browser.agent.geckoObservations
+import org.lemma.browser.agent.tabs.DriveInvalidation
+import org.lemma.browser.agent.tabs.DriveObservationHost
+import org.lemma.browser.agent.tabs.DriveObservations
+import org.lemma.browser.agent.tabs.DriveReadGate
 import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.PersonalDriveNotice
 import org.lemma.browser.approvals.DriveSetupRequest
 import org.lemma.browser.approvals.DriveSetupSelection
 import org.lemma.browser.approvals.LemmaColors
@@ -66,6 +73,9 @@ class ClassifiedGeckoDriveSeat internal constructor(
     onTabSession: (String, GeckoSession) -> Unit,
     private val network: GuardedNetwork? = null,
     approvalAuthority: ApprovalAuthority? = null,
+    private val taskTabsEnabled: Boolean = false,
+    private val personalHandoff: ((String, GeckoSession, URI?) -> Unit)? = null,
+    verifyPersonalScreenLock: ((String, () -> Unit) -> Unit)? = null,
     private val onStop: () -> Unit,
 ) : AutoCloseable {
     constructor(
@@ -103,14 +113,19 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     internal class GuardedNetwork(val owner: NetworkGuard, val scope: DriveScope, val watchSession: Boolean = true)
 
-    private class MapRead(val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState, val mediaInfo: Boolean) {
-        val reply = CompletableFuture<MappedPage>()
+    private class MapRead(
+        val binding: GeckoDriveBrowser.ReadBinding, val state: DriveState, val mediaInfo: Boolean,
+        val reply: CompletableFuture<MappedPage>,
+    ) {
         var pending: CompletableFuture<GuardedPage>? = null
         var deadline: AutoCloseable? = null
         var target: StepTarget? = null
     }
 
     private data class Session(val client: String, val task: String, val expiresAt: Long)
+
+    private val b48Kinds = setOf(org.lemma.browser.agent.StepKind.POINT_TAP, org.lemma.browser.agent.StepKind.POINT_DRAG,
+        org.lemma.browser.agent.StepKind.POINT_SCROLL, org.lemma.browser.agent.StepKind.KEY, org.lemma.browser.agent.StepKind.TYPE_FOCUSED)
 
     private val scheduler = AndroidDriveScheduler()
     private val gecko = DriveGeckoView(activity)
@@ -121,13 +136,14 @@ class ClassifiedGeckoDriveSeat internal constructor(
         pause = { if (::runner.isInitialized) runner.pause(it) },
     )
     private val browser = GeckoDriveBrowser(gecko, runtime, extension, lifecycle::isAvailable, allowsUri,
-        receiveDownload, allowOwnedPopups = true, onTabSession = onTabSession)
+        receiveDownload, allowOwnedPopups = true, onTabSession = onTabSession, handoffPersonal = personalHandoff)
     private val reader = GuardedPageReader(browser, guard, scheduler)
     private val keepScreenOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
     private val keptScreenOn = activity.window.attributes.flags and keepScreenOn != 0
     private var session: Session? = null
     private var expiry: AutoCloseable? = null
     private var reading: MapRead? = null
+    private val reads = DriveReadGate(scheduler) { reading != null }
     private val collectionSelections = linkedMapOf<String, CollectionPage>()
     private var paymentObservation: AutoCloseable? = null
     private var restoringGuard = false
@@ -139,8 +155,17 @@ class ClassifiedGeckoDriveSeat internal constructor(
         browser::locateForDisplay, { browser.refreshApproval(runner.stepRunner, it) })
 
     init {
-        runner = classifiedRunner(browser, policy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
+        if (taskTabsEnabled) browser.enableTaskTabs()
+        val taskPolicy = if (taskTabsEnabled) browser.protectTaskPolicy(policy) { binding, site ->
+            PersonalDriveNotice.requestRead(view, browser, scheduler, binding, site, verifyPersonalScreenLock,
+                active = { !closed && runner.state.mode != DriveMode.STOPPED },
+                takeOver = { runner.pause(PauseReason.TAKE_OVER) })
+        } else policy
+        runner = classifiedRunner(browser, taskPolicy, classifier, guard, audit, scheduler, ::display, { view.showBlocked() },
             approvalAuthority)
+        if (taskTabsEnabled) configureTaskGroup({ emptyList() }, {})
+        // B48 Part F: the ripple and the key label appear only after the browser has delivered the input.
+        browser.onTrustedDispatch = { step, screenshot -> view.showDispatchedB48Step(step, gecko, screenshot) }
         try {
             if (network != null) {
                 if (network.watchSession) network.owner.watchSession(::close)
@@ -155,6 +180,18 @@ class ClassifiedGeckoDriveSeat internal constructor(
             runCatching { browser.close() }
             throw failure
         }
+    }
+
+    private var observations: DriveObservations? = null
+
+    /** Install once from the native task host. With no host, workflow waits are disabled. */
+    fun bindWorkflowObservations(host: DriveObservationHost): DriveObservations {
+        org.lemma.browser.core.BrowserRuntime.requireUiThread()
+        check(taskTabsEnabled && !closed && runner.state.mode != DriveMode.STOPPED && observations == null)
+        return geckoObservations(scheduler, host, browser, runner,
+            { session?.expiresAt?.takeUnless { closed } }, ::read,
+            { step, renew -> reads.command { runner.runBoundCommand(listOf(step), renew) } }
+        ).also { observations = it }
     }
 
     fun showSetup(request: DriveSetupRequest, configure: (DriveSetupSelection) -> Boolean) {
@@ -174,14 +211,21 @@ class ClassifiedGeckoDriveSeat internal constructor(
 
     fun run(steps: List<DriveStep>): CompletableFuture<List<StepResult>> = when {
         session == null || runner.state.mode == DriveMode.STOPPED -> failed("Drive is not active")
-        reading != null -> failed("A page map is in progress")
-        else -> runner.run(steps)
+        else -> reads.command { runner.run(steps) }
+    }
+
+    fun runBound(steps: List<org.lemma.browser.agent.BoundDriveStep>): CompletableFuture<List<StepResult>> = when {
+        session == null || runner.state.mode == DriveMode.STOPPED -> failed("Drive is not active")
+        else -> reads.command { runner.runBound(steps) }
     }
 
     fun read(request: PageRead = PageRead()): CompletableFuture<MappedPage> {
         val binding = browser.readBinding()
-        if (binding == null || reading != null || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
-        val job = MapRead(binding, runner.state, request.mediaInfo)
+        if (binding == null || reads.busy || !runner.canRead(binding.context)) return failed("Drive cannot read this page")
+        val state = runner.state
+        val job = MapRead(binding, state, request.mediaInfo, browser.readReply(binding, request) {
+            state === runner.state && runner.canRead(binding.context)
+        })
         reading = job
         job.deadline = scheduler.after(15_000) { finishRead(job, null) }
         val beforeRead: (() -> CompletableFuture<Boolean>)? = if (request.scope == PageScope.ELEMENT) {
@@ -227,15 +271,20 @@ class ClassifiedGeckoDriveSeat internal constructor(
             return
         }
         reading = null
+        reads.publishing(job.reply)
         job.deadline?.close()
         job.pending?.cancel(false)
         if (job.target != null) runCatching { renderState(runner.state) }
         val publication = result?.publication?.takeIf { authorized(job) }
+        browser.watchPublication(job.reply, result?.page)
         val audited = CompletableFuture<MappedPage>()
         audited.whenComplete { page, failure ->
-            if (failure != null) job.reply.completeExceptionally(failure)
-            else if (!authorized(job)) {
+            if (failure != null) {
+                browser.discardUnpublishedScreenshot()
+                job.reply.completeExceptionally(failure)
+            } else if (!authorized(job)) {
                 page.screenshot?.recycle()
+                browser.discardUnpublishedScreenshot()
                 job.reply.completeExceptionally(IllegalStateException("The collection page or session changed"))
             } else {
                 if (!job.mediaInfo) {
@@ -244,7 +293,13 @@ class ClassifiedGeckoDriveSeat internal constructor(
                         while (collectionSelections.size > 64) collectionSelections.remove(collectionSelections.keys.first())
                     }
                 }
-                if (!job.reply.complete(page)) page.screenshot?.recycle()
+                // B48 Part A: the point-addressable store receives the screenshot only here, after the
+                // guard check and the audit record of this read. A screenshot that cannot be retained
+                // is not delivered at all.
+                if (!job.reply.deliverRead(page, browser::publishedPage)) {
+                    page.screenshot?.recycle()
+                    browser.discardUnpublishedScreenshot()
+                }
             }
         }
         try {
@@ -277,6 +332,22 @@ class ClassifiedGeckoDriveSeat internal constructor(
         val current = browser.readBinding()?.takeIf { runner.canRead(it.context) }?.let(::CollectionPage) ?: return null
         return if (snapshotId == null) current else collectionSelections[snapshotId]?.takeIf { it == current }
     }
+    fun configureTaskGroup(files: () -> List<org.lemma.browser.approvals.DriveEndFile>, openTaskChat: () -> Unit) {
+        check(taskTabsEnabled)
+        view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
+            browser::closeOwnerTab, files, openTaskChat,
+            switchMode = browser::switchOwnerProfile, canSwitch = { personalHandoff != null },
+            openPersonal = browser::openOwnerPersonalTab,
+            pendingRequest = { runner.stepRunner.hasPendingWork() || browser.hasPendingRequests() })
+    }
+
+    fun showModeSwitch() {
+        if (!taskTabsEnabled) return
+        browser.currentTabBinding()?.tabRef?.let(view::showTaskProfileSwitch)
+    }
+
+    fun setTaskTabActivity(activity: Map<String, String>) = view.setTaskTabActivity(activity)
+    fun showTaskGroup() = view.showTaskGroup()
     fun setTabTray(tray: View?) = view.setTabTray(tray)
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
@@ -320,6 +391,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
     }
 
     private fun display(state: DriveState) {
+        if (state.mode == DriveMode.STOPPED) observations?.close()
+        else if (state.mode != DriveMode.DRIVING) observations?.invalidate(DriveInvalidation.UNAVAILABLE)
         if (state.mode != DriveMode.DRIVING) reading?.let { finishRead(it, null) }
         if (state.mode == DriveMode.DRIVING || state.mode == DriveMode.WAITING_FOR_YOU) activity.window.addFlags(keepScreenOn)
         else if (!keptScreenOn) activity.window.clearFlags(keepScreenOn)
@@ -331,6 +404,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
             expiry = null
             try {
                 stopObservingPayments()
+                if (taskTabsEnabled) browser.close()
             } finally {
                 onStop()
             }
@@ -340,6 +414,32 @@ class ClassifiedGeckoDriveSeat internal constructor(
     private fun renderState(state: DriveState) {
         val current = session
         val target = reading?.takeIf { it.state === state }?.target
+        // B48 Part F: a point or key approval is presented with its crop and key, bound to this exact approval.
+        state.approval?.let { approval ->
+            val step = approval.step
+            if (step != null && step.kind in b48Kinds) {
+                val shot = when (step) {
+                    is DriveStep.PointTap -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointDrag -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointScroll -> browser.screenshots.get(step.screenshot)
+                    else -> null
+                }
+                view.bindB48Approval(approval, step, shot)
+            }
+        }
+        // B48 Part F: a point step's passkey approval is presented with its crop, bound to this exact prompt.
+        state.passkeyApproval?.let { prompt ->
+            val step = state.passkeyStep
+            if (step != null && step.kind in b48Kinds) {
+                val shot = when (step) {
+                    is DriveStep.PointTap -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointDrag -> browser.screenshots.get(step.screenshot)
+                    is DriveStep.PointScroll -> browser.screenshots.get(step.screenshot)
+                    else -> null
+                }
+                view.bindB48PasskeyApproval(prompt, step, shot, state.passkeyTarget)
+            }
+        }
         view.update(if (target == null) state else state.copy(activeTarget = target),
             current?.client.orEmpty(), current?.task.orEmpty(), current?.expiresAt ?: 0)
     }
@@ -384,6 +484,9 @@ class ClassifiedGeckoDriveSeat internal constructor(
             receiveDownload: (WebResponse) -> Boolean,
             onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
             approvalAuthority: ApprovalAuthority? = null,
+            taskTabsEnabled: Boolean = false,
+            personalHandoff: ((String, GeckoSession, URI?) -> Unit)? = null,
+            verifyPersonalScreenLock: ((String, () -> Unit) -> Unit)? = null,
             onStop: () -> Unit,
         ): GeckoResult<ClassifiedGeckoDriveSeat> {
             BrowserRuntime.requireUiThread()
@@ -433,7 +536,8 @@ class ClassifiedGeckoDriveSeat internal constructor(
                         check(!activity.isFinishing && !activity.isDestroyed) { "The Drive activity has ended" }
                         val seat = ClassifiedGeckoDriveSeat(activity, runtime, extension, initialPage, theme, policy,
                             policy.classifier, guard, audit, allowsUri, receiveDownload, onTabSession,
-                            GuardedNetwork(owner, scope), approvalAuthority) {
+                            GuardedNetwork(owner, scope), approvalAuthority, taskTabsEnabled,
+                            personalHandoff, verifyPersonalScreenLock) {
                             if (published) {
                                 park()
                                 onStop()

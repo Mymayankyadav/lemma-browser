@@ -16,6 +16,31 @@ import java.util.concurrent.CompletionStage
 
 enum class StepKind {
     NAVIGATE, BACK, FORWARD, RELOAD, TAB_OPEN, TAB_SWITCH, TAB_CLOSE, CLICK, TYPE, SELECT, CHECK, SCROLL, DOWNLOAD, READ_MAP,
+    // B48 · Drive any website (lemma-control specs/B48.md § Steps).
+    KEY, TYPE_FOCUSED, POINT_TAP, POINT_DRAG, POINT_SCROLL, WAIT,
+}
+
+/** B48 · the keys Claude may press. Anything else is refused at the wire. */
+enum class DriveKey(val wireName: String) {
+    ENTER("Enter"), ESCAPE("Escape"), TAB("Tab"), SHIFT_TAB("Shift+Tab"), BACKSPACE("Backspace"), DELETE("Delete"),
+    ARROW_UP("ArrowUp"), ARROW_DOWN("ArrowDown"), ARROW_LEFT("ArrowLeft"), ARROW_RIGHT("ArrowRight"),
+    HOME("Home"), END("End"), PAGE_UP("PageUp"), PAGE_DOWN("PageDown"), SPACE("Space"),
+    ;
+
+    companion object {
+        fun fromWire(name: String): DriveKey? = entries.firstOrNull { it.wireName == name }
+    }
+}
+
+/** B48 · a point in a screenshot's image pixels (origin top left). */
+data class ScreenPoint(val x: Int, val y: Int) {
+    init { require(x in 0..MAX && y in 0..MAX) }
+    companion object { const val MAX = 4096 }
+}
+
+/** B48 · the screenshot a point step was aimed with: `s1`, `s2`, … per Drive session. */
+data class ScreenshotRef(val id: String) {
+    init { require(id.matches(Regex("s[1-9][0-9]{0,9}"))) }
 }
 
 data class ElementRef(val snapshotId: String, val ref: String) {
@@ -27,6 +52,8 @@ data class ElementRef(val snapshotId: String, val ref: String) {
 
 enum class ScrollDirection { UP, DOWN }
 
+data class BoundDriveStep(val step: DriveStep, val binding: org.lemma.browser.agent.tabs.DriveTabBinding)
+
 sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowercase(Locale.ROOT)) {
     internal data object ReadMap : DriveStep(StepKind.READ_MAP)
     internal data object MediaInfo : DriveStep(StepKind.READ_MAP, "media_info")
@@ -34,7 +61,12 @@ sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowerc
     data object Back : DriveStep(StepKind.BACK)
     data object Forward : DriveStep(StepKind.FORWARD)
     data object Reload : DriveStep(StepKind.RELOAD)
-    data class OpenTab(val uri: URI) : DriveStep(StepKind.TAB_OPEN)
+    data class OpenTab @JvmOverloads constructor(
+        val uri: URI,
+        val sourceKind: org.lemma.browser.agent.tabs.DriveOpenSource = org.lemma.browser.agent.tabs.DriveOpenSource.STANDALONE,
+        val openerRef: String? = null,
+        val openerVersion: Long? = null,
+    ) : DriveStep(StepKind.TAB_OPEN)
     data class SwitchTab(val tabId: String) : DriveStep(StepKind.TAB_SWITCH)
     data class CloseTab(val tabId: String) : DriveStep(StepKind.TAB_CLOSE)
     data class Click(val target: ElementRef) : DriveStep(StepKind.CLICK)
@@ -44,9 +76,30 @@ sealed class DriveStep(val kind: StepKind, val action: String = kind.name.lowerc
     data class Scroll(val direction: ScrollDirection, val viewports: Int = 1) : DriveStep(StepKind.SCROLL)
     data class Download(val target: ElementRef) : DriveStep(StepKind.DOWNLOAD)
     data class SecureFill(val target: ElementRef, val secret: FillKind) : DriveStep(StepKind.TYPE, "secure_fill")
+
+    // B48 · Drive any website. Each is refused by StepRunner.valid until its part lands (specs/B48.md).
+    /** Part C: press [key] [repeat] times in the focused element. */
+    data class Key(val key: DriveKey, val repeat: Int = 1) : DriveStep(StepKind.KEY)
+    /** Part C: type [text] into the focused editable element. */
+    data class TypeFocused(val text: String) : DriveStep(StepKind.TYPE_FOCUSED, "type_focused")
+    /** Part C: wait [millis] (100..5000), then settle. */
+    data class Wait(val millis: Long) : DriveStep(StepKind.WAIT)
+    /** Part B: tap [count] times (1 or 2) at [at] in [screenshot]. */
+    data class PointTap(val screenshot: ScreenshotRef, val at: ScreenPoint, val count: Int = 1) :
+        DriveStep(StepKind.POINT_TAP, "tap")
+    /** Part B: press at [from], move to [to], release. */
+    data class PointDrag(val screenshot: ScreenshotRef, val from: ScreenPoint, val to: ScreenPoint) :
+        DriveStep(StepKind.POINT_DRAG, "drag")
+    /** Part B: scroll the scroller under [at] by [dx], [dy] image pixels. */
+    data class PointScroll(val screenshot: ScreenshotRef, val at: ScreenPoint, val dx: Int, val dy: Int) :
+        DriveStep(StepKind.POINT_SCROLL, "scroll_at")
 }
 
-data class DriveTab(val id: String, val title: String, val openedByChat: Boolean, val selected: Boolean)
+data class DriveTab @JvmOverloads constructor(
+    val id: String, val title: String, val openedByChat: Boolean, val selected: Boolean,
+    val identity: org.lemma.browser.agent.tabs.DriveTabIdentity? = null,
+    val loading: Boolean = false,
+)
 
 data class TargetRect(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
@@ -85,7 +138,57 @@ data class StepTarget(
     val requestMethod: String? = null,
     val displayAddress: URI? = null,
     val displaySourceOrigin: String? = null,
+    /**
+     * B48: the origin of the cross-origin frame the target is in, as the browser itself identified the frame
+     * (never iframe.src). Null for the top document. Site list, provider and hand-off rules use it.
+     */
+    val frameOrigin: String? = null,
+    /** Browser-identified enclosing cross-origin frames, from the top toward the recipient. */
+    val frameAncestors: List<String> = emptyList(),
+    val frameReceiver: FrameReceiver? = null,
 )
+
+/** UI thread. A held click needs the same page mapper as the periodic driving caption. */
+internal class DrivingTargetDisplay {
+    private var reservation: Any? = null
+    private var epoch = 0L
+
+    fun reserve(operation: Any, step: DriveStep, held: Boolean) {
+        if (!held || step !is DriveStep.Click) return
+        reservation = operation
+        // A pending caption can arrive even after the click finishes. Require a new lookup then.
+        epoch++
+    }
+
+    fun release(operation: Any) {
+        if (reservation === operation) reservation = null
+    }
+
+    fun <T> locate(current: () -> Boolean, lookup: () -> CompletableFuture<T?>): CompletableFuture<T?> {
+        val started = epoch
+        fun available() = reservation == null && started == epoch && current()
+        if (!available()) return CompletableFuture.completedFuture(null)
+        return lookup().thenApply { reply -> reply?.takeIf { available() } }
+    }
+}
+
+/** Gecko uses a 53-bit browsing context ID for a child. The top document has no FrameReceiver. */
+data class FrameReceiver(val id: Long, val document: String) {
+    init { require(childId(id) != null) }
+
+    internal fun matches(rawId: Any?, rawDocument: Any?): Boolean =
+        childId(rawId) == id && rawDocument == document
+
+    internal companion object {
+        // Both native ports carry JSON text. Android decodes these integer literals as Int or Long.
+        // optInt discards process bits and optLong also accepts strings and fractional numbers.
+        fun childId(value: Any?): Long? = when (value) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }?.takeIf { it in 1L..9_007_199_254_740_991L }
+    }
+}
 
 data class StepContext(
     val step: DriveStep,
@@ -103,16 +206,43 @@ data class StepContext(
     val capturedScriptWrite: Boolean = false,
     /** Decoder-backed proof from this live page. Null means that the target is unproven or ordinary. */
     val mediaDownload: MediaDownloadEvidence? = null,
+    /**
+     * B48: the origin the browser itself holds for the cross-origin frame under a point step that found no element
+     * to act on. Only a payment, sign-in or human-check frame can be acted on (with its hand-off); never iframe.src.
+     */
+    val frameOrigin: String? = null,
+    /** For tab_open, tabId belongs to the future child. The live page and its version belong to this source. */
+    internal val openSource: org.lemma.browser.agent.tabs.DriveTabBinding? = null,
+)
+
+internal fun DriveStep.OpenTab.prepareOpenContext(
+    child: String, page: URI, source: org.lemma.browser.agent.tabs.DriveTabBinding?,
+    showSource: Boolean, showDestination: Boolean,
+) = StepContext(this, child, page, uri,
+    displaySourceOrigin = page.screenedDriveOrigin(showSource),
+    displayDestinationOrigin = uri.screenedDriveOrigin(showDestination),
+    openSource = source,
 )
 
 @ConsistentCopyVisibility
 data class MediaDownloadEvidence internal constructor(val hasLicenceHint: Boolean)
 
+/**
+ * The element a click-like step acts on: a ref click's own ref, or the element the browser resolved a tap at a point
+ * to (B48 Part B Done 4: it is judged, approved and request-gated exactly as the ref click on that element). A tap
+ * that resolved to no element has none, and so is never offered a click's approval.
+ */
+internal fun DriveStep.clickTargetRef(target: StepTarget?): ElementRef? = when (this) {
+    is DriveStep.Click -> this.target
+    is DriveStep.PointTap -> target?.ref
+    else -> null
+}
+
 internal fun RequestEndpoint.matchesGetLink(context: StepContext): Boolean {
-    val click = context.step as? DriveStep.Click ?: return false
+    val clickRef = context.step.clickTargetRef(context.target) ?: return false
     val target = context.target ?: return false
     val address = uri.toASCIIString()
-    return method == "GET" && target.ref == click.target && target.role == "link" && target.formMethod == null &&
+    return method == "GET" && target.ref == clickRef && target.role == "link" && target.formMethod == null &&
         target.previewComplete && (target.requestMethod == null || target.requestMethod == method) &&
         context.destination?.toASCIIString() == address && target.destination?.toASCIIString() == address
 }
@@ -136,8 +266,25 @@ interface DriveBrowser {
     /** The owner can use the page keyboard after a handoff, takeover or stop. */
     fun onDriveModeChanged(mode: DriveMode) = Unit
     fun tabs(): List<DriveTab>
+    val requiresTabBinding: Boolean get() = false
+    fun currentTabBinding(): org.lemma.browser.agent.tabs.DriveTabBinding? = null
+    fun observeTabBoundary(observer: (interrupt: Boolean) -> Unit) = Unit
+    fun clearStepVisuals() = Unit
     fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?>
     fun hasDownloadProgress(): Boolean = false
+    /**
+     * B48 · true only when [step] is a point step whose screenshot is one the seat still holds for the active tab and
+     * contains every point of the step. Anything else is false: a point step is refused until it can be bound.
+     */
+    fun knowsScreenshot(step: DriveStep): Boolean = false
+    /** B48 · why the browser refused the last [prepare] or [perform] (`stale_screenshot`, `not_focused`, …), once. */
+    fun takeRefusal(): String? = null
+    /**
+     * B48 Part C · after [step] was delivered and checked, wait until the page is quiet (nothing in flight, no
+     * change for 500 ms, at most 8 s) and report what changed. A browser without evidence reports `settled = false`.
+     */
+    fun settle(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<StepSettlement> =
+        CompletableFuture.completedFuture(StepSettlement())
     /** Complete with [SensitiveEditorRefusal] if a live editor no longer allows safe typing. */
     fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean>
     fun holdRequest(
@@ -198,10 +345,24 @@ enum class StepOutcome {
     val wireName: String get() = name.lowercase(Locale.ROOT)
 }
 
-data class StepResult(
+data class StepChanges(
+    val url: Boolean = false,
+    val title: Boolean = false,
+    val content: Boolean = false,
+)
+
+/** What settling a step found. [settled] is false when the page did not go quiet within the cap or nothing proved it. */
+data class StepSettlement(val changed: StepChanges = StepChanges(), val settled: Boolean = false)
+
+data class StepResult @JvmOverloads constructor(
     val kind: StepKind,
     val outcome: StepOutcome,
     val action: String = kind.name.lowercase(Locale.ROOT),
+    val changed: StepChanges = StepChanges(),
+    val settled: Boolean = false,
+    /** Why a step was refused: `stale_screenshot`, `secure_field`, `not_focused`, `human_check`, … (specs/B48.md § Results). */
+    val code: String? = null,
+    val page: org.lemma.browser.agent.tabs.DriveTabBinding? = null,
 )
 
 data class SecureFillEvidence(val stepSummaryDigest: String, val signature: String)
@@ -214,6 +375,8 @@ data class DriveAuditEvent(
     val action: String = kind.name.lowercase(Locale.ROOT),
     val secureFillEvidence: SecureFillEvidence? = null,
     val approval: VerifiedApprovalProof? = null,
+    /** B48: the key a `key` step pressed, from the step itself and never inferred from its action family. */
+    val key: DriveKey? = null,
 )
 
 /** Record synchronously before the corresponding result can leave the runner. */
@@ -246,6 +409,8 @@ data class DriveApproval(
     val sessionOrigins: List<String> = emptyList(),
     val textToEnter: String? = null,
     val checked: Boolean? = null,
+    /** B48: the exact step being approved, so the Owner's sheet can show its crop and key (Part F). */
+    val step: DriveStep? = null,
 )
 
 data class DriveHandOff(val prompt: String, val explanation: String, val target: StepTarget?)
@@ -257,6 +422,9 @@ data class DriveState(
     val handOff: DriveHandOff? = null,
     val activeTarget: StepTarget? = null,
     val passkeyApproval: PasskeyPrompt? = null,
+    /** The exact step a passkey approval is for, and its prepared target, so the seat can present a point step's crop (B48 Part F). */
+    val passkeyStep: DriveStep? = null,
+    val passkeyTarget: StepTarget? = null,
 )
 
 internal fun URI.driveOrigin(): String = URI(scheme, null, host, port, null, null, null).toASCIIString()

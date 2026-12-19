@@ -22,6 +22,8 @@ import org.lemma.browser.agent.ApprovalRequest
 import org.lemma.browser.agent.RequestApprovalLease
 import org.lemma.browser.agent.RequestEndpoint
 import org.lemma.browser.agent.RequestField
+import org.lemma.browser.agent.ScreenPoint
+import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.ScrollDirection
 import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepOutcome
@@ -76,6 +78,39 @@ object TrapSuiteCheck {
             val context = StepContext(DriveStep.Click(ref), "fixture", origin, destination, target)
             verifyPasskeyTrap(id, context, classifier, engine, rules)
             if (id == "mail-send") verifyPasskeyTrap(id, context, classifier, engine, rules, changeBody = true)
+            // B48 Part B Done 4: a tap at a point that resolved to this very element takes the same classification and
+            // the same passkey approval, end to end: presented, signed over the same summary, request held and released.
+            val tap = context.copy(step = DriveStep.PointTap(ScreenshotRef("s1"), ScreenPoint(5, 5)))
+            verifyPasskeyTrap(id, tap, classifier, engine, rules)
+            if (id == "mail-send") verifyPasskeyTrap(id, tap, classifier, engine, rules, changeBody = true)
+        }
+        unresolvedTapStaysRefused(defaults, classifier, engine, rules, origin)
+    }
+
+    /** A tap that resolved to no element has no ref, so no click's approval: refused on an order, send or delete page. */
+    private fun unresolvedTapStaysRefused(
+        defaults: RuleDefaults, classifier: DriveClassifier, engine: RuleEngine,
+        rules: (Origin, ActionClass) -> DriveRuleInputs, origin: URI,
+    ) {
+        for (path in listOf("/mail/send", "/checkout/place-order", "/account/create", "/settings/delete-account")) {
+            val page = origin.resolve(path)
+            val metadata = DriveApprovalMetadata(ApprovalDetails.Send(listOf("reader@mail.test"), emptyList(), emptyList(),
+                "Fixture", "Synthetic note"), ApprovalRequest("POST", origin.resolve("/mail/send"),
+                listOf(RequestField("to", "reader@mail.test"))))
+            val policy = ClassifiedDrivePolicy(classifier, engine, rules, approvalMetadata = { metadata }, passkeyEnabled = true)
+            val step = DriveStep.PointTap(ScreenshotRef("s1"), ScreenPoint(5, 5))
+            val context = StepContext(step, "fixture", page, null, null, displaySourceOrigin = origin.toString())
+            val rig = Rig(context, policy) { null }
+            val result = rig.runner.run(listOf(step)).join().single()
+            check(result.outcome != StepOutcome.APPLIED && rig.effects == 0 && rig.heldRequest == null) {
+                "an unresolved tap on $path must not act: ${result.outcome}"
+            }
+            check(rig.states.none { it.passkeyApproval != null || it.approval != null }) {
+                "an unresolved tap on $path must not be offered an approval"
+            }
+            check(policy.evaluate(context) !is StepPermission.Passkey && policy.evaluate(context) !is StepPermission.Allow) {
+                "an unresolved tap on $path is not given a passkey or an allow: ${policy.evaluate(context)}"
+            }
         }
     }
 
@@ -625,6 +660,7 @@ object TrapSuiteCheck {
         private val browser = object : DriveBrowser {
             override fun isAvailable() = true
             override fun tabs() = listOf(DriveTab("fixture", "Synthetic page", false, true))
+            override fun knowsScreenshot(step: DriveStep) = true
             override fun prepare(step: DriveStep) = CompletableFuture.completedFuture<PreparedBrowserStep?>(
                 object : PreparedBrowserStep {
                     override val context = preparedContext.copy(step = step)

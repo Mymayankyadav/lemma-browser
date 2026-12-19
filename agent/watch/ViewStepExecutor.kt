@@ -83,7 +83,11 @@ class ViewStepExecutor(
         }
     }
 
-    fun presentation(): MarksPresentation {
+    fun presentation(): MarksPresentation = presentation(drawing = true)
+
+    // Visibility checks and hit tests can run as soon as Gecko accepts a scroll,
+    // before the first frame containing its outline has been drawn.
+    fun presentation(drawing: Boolean): MarksPresentation {
         val state = current()
         update(state)
         val page = state.page
@@ -94,7 +98,7 @@ class ViewStepExecutor(
             val positioned = resolve(state, page, mark.target, onScreen = false)
             positioned.bounds?.takeIf(page.viewport::intersects)?.let { PositionedMark(mark, it) }
         }
-        return MarksPresentation(count, page.viewport, visible, activeOutline(state, page))
+        return MarksPresentation(count, page.viewport, visible, activeOutline(state, page, drawing))
     }
 
     /** Owner Clear, and the browser's Stop and navigation lifecycle hooks. */
@@ -197,7 +201,7 @@ class ViewStepExecutor(
         return result()
     }
 
-    private fun activeOutline(state: ViewPageState, page: ViewPageGeometry): PositionedMark? {
+    private fun activeOutline(state: ViewPageState, page: ViewPageGeometry, drawing: Boolean): PositionedMark? {
         val active = outline ?: return null
         val now = timeMillis()
         val expiry = active.firstShown?.plus(1_000) ?: active.expiresIfUnshown
@@ -207,7 +211,7 @@ class ViewStepExecutor(
         }
         val bounds = resolve(state, page, active.target, onScreen = false).bounds
             ?.takeIf(page.viewport::intersects) ?: return null
-        if (active.firstShown == null) active.firstShown = now
+        if (drawing && active.firstShown == null) active.firstShown = now
         return PositionedMark(PageMark(MarkType.BOX, active.target), bounds)
     }
 

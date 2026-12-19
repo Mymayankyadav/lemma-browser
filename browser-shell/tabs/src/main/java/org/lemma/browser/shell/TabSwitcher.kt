@@ -71,6 +71,7 @@ internal class TabSwitcher(
         fun open(id: String)
         fun newTab()
         fun close(ids: List<String>, label: Int = R.string.switcher_tab_closed)
+        fun closeAll()
         fun closeGroup(id: String)
         fun restore(entry: ClosedTabs)
         fun change(action: () -> Unit)
@@ -580,9 +581,7 @@ internal class TabSwitcher(
         val count = tabs.snapshot.tabs.size
         val choices = mutableListOf(
             Choice(R.string.switcher_select, enabled = count > 0) { selectMode(true) },
-            Choice(R.string.switcher_close_all, enabled = count > 0) {
-                host.close(tabs.snapshot.tabs.map(ManualTab::id), R.string.switcher_tabs_closed)
-            },
+            Choice(R.string.switcher_close_all, enabled = count > 0, action = host::closeAll),
             Choice(R.string.switcher_groups) { showGroups(anchor) },
         )
         if (style.isV12 && privateMode) {

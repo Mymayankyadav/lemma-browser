@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.profiles.TabProfileKind
+
 /** Kotlin `by` does not forward Java interface default methods. Preserve every engine callback. */
 internal fun <T : Any> menuDelegate(type: Class<T>, original: T, overrides: T): T {
     val implementations = overrides.javaClass.declaredMethods.filterNot { it.isSynthetic }
@@ -288,6 +290,8 @@ class MenuHost {
     var saveToLemma: ((MenuContext) -> Unit)? = null
     var openInMiniBrowser: ((MenuMiniBrowserRequest) -> Unit)? = null
     var askAbout: ((MenuAskRequest) -> Unit)? = null
+    internal var privateCompanionAsk: ((MenuAskRequest) -> Unit)? = null
+    internal var privateCompanionCanAsk: (MenuContext) -> Boolean = { false }
     var saveOptions: ((MenuContext) -> Unit)? = null
     var findImageSource: ((MenuContext) -> Unit)? = null
     var researchThis: ((MenuContext) -> Unit)? = null
@@ -310,7 +314,10 @@ data class MenuAction(
     val label: String,
     val visible: (MenuContext) -> Boolean = { true },
     val handler: (MenuContext) -> Unit,
-)
+) {
+    var destination: TabProfileKind? = null
+        internal set
+}
 
 /** Stable IDs for the slots reserved by the browser menu. */
 object MenuIds {
@@ -355,6 +362,7 @@ object MenuIds {
     const val OpenLinkNewTab = "link.new-tab"
     const val OpenLinkInGroup = "link.new-tab-in-group"
     const val OpenLinkPrivateTab = "link.private-tab"
+    const val OpenLinkPersonalTab = "link.personal-tab"
     const val OpenLinkInMiniBrowser = "link.mini"
     const val PreviewLink = "link.preview"
     const val CopyLink = "link.copy"
@@ -425,8 +433,22 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
      */
     fun actions(context: MenuContext): List<MenuAction> = slots(context.target).mapNotNull { slot ->
         if (resolve(slot, context) == null) return@mapNotNull null
-        val group = if (context.isPrivate && slot.id == MenuIds.BackToWorkspace) MenuGroup.WORKSPACE else slot.group
-        MenuAction(slot.id, group, slot.label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }
+        val group = when {
+            context.isPrivate && slot.id == MenuIds.BackToWorkspace -> MenuGroup.WORKSPACE
+            context.isPrivate && slot.id == MenuIds.AskAboutPage -> MenuGroup.THIS_PAGE
+            else -> slot.group
+        }
+        val profileRows = handlers.containsKey(MenuIds.OpenLinkPersonalTab)
+        val label = if (profileRows && slot.id == MenuIds.NewPrivateTab) "New Personal tab" else slot.label
+        MenuAction(slot.id, group, label, { isAvailable(slot.id, it) }) { perform(slot.id, it) }.also {
+            if (profileRows) it.destination = when (slot.id) {
+                MenuIds.NewTab, MenuIds.OpenLinkPrivateTab -> TabProfileKind.PRIVATE
+                MenuIds.NewPrivateTab, MenuIds.OpenLinkPersonalTab -> TabProfileKind.PERSONAL
+                MenuIds.OpenLinkNewTab, MenuIds.OpenLinkInGroup, MenuIds.OpenImageNewTab ->
+                    if (context.isPrivate) TabProfileKind.PRIVATE else TabProfileKind.PERSONAL
+                else -> null
+            }
+        }
     }.distinctBy { it.label.trim().lowercase() }
 
     /** R19/v9-b08: apply the frame's selection order only for the v12 selection surface.
@@ -460,7 +482,12 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
     }
 
     private fun resolve(slot: MenuSlot, context: MenuContext): (() -> Unit)? {
+        if (context.isPrivate && slot.id in setOf(MenuIds.AskAboutPage, MenuIds.SelectionAsk)) {
+            if (!slot.visible(context) || !host.privateCompanionCanAsk(context)) return null
+            return host.privateCompanionAsk?.bind(MenuAskRequest(context, MenuAskIntent.ASK))
+        }
         if ((context.isPrivate && !slot.privateAllowed) || !slot.visible(context)) return null
+        if (context.isPrivate && slot.id == MenuIds.OpenLinkPrivateTab && handlers.containsKey(MenuIds.OpenLinkPersonalTab)) return null
         slot.hook?.let { return host.resolve(it, context) }
         val binding = handlers[slot.id]?.takeIf { it.visible(context) } ?: return null
         return { binding.handler(context) }
@@ -603,6 +630,7 @@ private val menuSlots = mapOf(
         row(MenuIds.OpenLinkNewTab, "Open in new tab") { it.linkUrl.isMenuWebAddress() }
         row(MenuIds.OpenLinkInGroup, "Open in new tab in group") { it.linkUrl.isMenuWebAddress() }
         row(MenuIds.OpenLinkPrivateTab, "Open in private tab") { it.linkUrl.isMenuWebAddress() }
+        row(MenuIds.OpenLinkPersonalTab, "Open in Personal tab") { it.isPrivate && it.linkUrl.isMenuWebAddress() }
         row(MenuIds.OpenLinkInMiniBrowser, "Open in mini browser", privateAllowed = false, hook = MenuHook.OPEN_MINI) {
             it.linkUrl.isMenuWebAddress()
         }
@@ -671,7 +699,13 @@ internal object V12BrowserOverflow {
         MenuIds.PagePictureInPicture, MenuIds.Zoom, MenuIds.Print, MenuIds.AddToHomeScreen,
         MenuIds.OpenInApp, MenuIds.PinnedAnswers, MenuIds.BrowsingMemories, MenuIds.DriveTasks, MenuIds.QuickDelete)
 
-    fun actions(offered: List<MenuAction>): List<MenuAction> = ordered(icons + rows, offered)
+    fun actions(offered: List<MenuAction>): List<MenuAction> {
+        val shared = ordered(icons + rows, offered)
+        // Only the live Private capability projects Ask into THIS_PAGE. Personal's
+        // ordinary Ask stays in WITH_CLAUDE, outside the v12 overflow.
+        val privateAsk = offered.singleOrNull { it.id == MenuIds.AskAboutPage && it.group == MenuGroup.THIS_PAGE }
+        return if (privateAsk == null) shared else shared + privateAsk
+    }
 
     fun moreActions(offered: List<MenuAction>): List<MenuAction> = ordered(moreTools, offered)
 
