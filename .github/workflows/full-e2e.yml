@@ -13,7 +13,8 @@ name: full-e2e
 # Shards (BB111w, Mayank, 16 Dec 2026: "Add both, 3 shards", "cache and create shards"): a full run splits the device
 # suite into SHARDS legs, each on its own emulator, through the sample runner's numShards/shardIndex arguments (BB111).
 # The merge job checks every leg saw the same suite (LemmaShard line: total and digest) and that the legs together ran
-# every case exactly once, then the report posts one status. An early check runs one leg with no shard arguments.
+# every case exactly once, then the report posts one status. Large focused selections use the same SHARDS legs;
+# small selections keep one leg and their original order. Core tests run once, in shard 0.
 # Gradle dependencies and the API 35 system image and emulator are cached, so a leg downloads only what changed.
 # Focused chain (Mayank, 17 Dec 2026, scripts/ci/focused.mjs): focused-e2e.yml dispatches an early check with `chain`
 # 1, 2 or 3 for a PR body's `Focused tests:` line. Such a run posts `e2e-focused` (not `e2e-check`) as "K of 3 passed"
@@ -56,7 +57,7 @@ defaults:
   run:
     shell: bash
 env:
-  # Number of device-suite shards in a full run (BB111w). Change only through a rules: PR.
+  # Number of device-suite shards in a full or large focused run. Change only through a rules: PR.
   SHARDS: '3'
 
 jobs:
@@ -65,6 +66,8 @@ jobs:
     timeout-minutes: 3
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
+      tests: ${{ steps.plan.outputs.tests }}
+      focused_shards: ${{ steps.plan.outputs.focused_shards }}
     steps:
       - name: Mark full-e2e as running
         env:
@@ -90,13 +93,39 @@ jobs:
         env:
           TESTS: ${{ inputs.tests }}
           OFFSET: ${{ inputs.shard_offset }}
+          CHAIN: ${{ inputs.chain }}
         run: |
-          [[ $SHARDS =~ ^[1-9]$ && $OFFSET =~ ^[0-9]{1,2}$ ]]
-          if [[ -n $TESTS ]]; then
-            echo 'shards=[0]' >>"$GITHUB_OUTPUT"
-          else
-            echo "shards=[$(seq -s , 0 $((SHARDS - 1)))]" >>"$GITHUB_OUTPUT"
-          fi
+          python3 - <<'PYPLAN'
+          import json, os, re
+          shards, offset = os.environ['SHARDS'], os.environ['OFFSET']
+          tests, chain = os.environ['TESTS'], os.environ['CHAIN']
+          if not re.fullmatch(r'[1-9]', shards) or not re.fullmatch(r'[0-9]{1,2}', offset):
+              raise SystemExit('invalid shard count or offset')
+          if chain and (chain not in ('1', '2', '3') or not tests):
+              raise SystemExit('chain must be 1, 2 or 3, and only with tests')
+          parts = []
+          if tests:
+              if len(tests) > (1000 if chain else 500):
+                  raise SystemExit('selected test input exceeds the existing limit')
+              name = r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*'
+              parts = list(dict.fromkeys(tests.split(',')))
+              if any(not re.fullmatch(name + r'(?:#[A-Za-z_][A-Za-z0-9_]*)?', p) for p in parts):
+                  raise SystemExit('invalid selected class or method')
+              # A complete class already includes its named methods. Preserve the selected set and first-seen order,
+              # but do not ask the platform runner to execute overlapping or repeated selections twice.
+              complete = {p for p in parts if '#' not in p}
+              parts = [p for p in parts if '#' not in p or p.split('#', 1)[0] not in complete]
+          sample = [p for p in parts if p.startswith('org.lemma.browser.sample.')]
+          complete_sample = sum('#' not in p for p in sample)
+          # A class-count threshold avoids guessing case counts from source. Three complete sample classes use the
+          # existing full-run shard count. Core-only, method-only and smaller class selections stay on one leg.
+          focused = int(shards) if complete_sample >= 3 else 1
+          count = focused if tests else int(shards)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('shards=' + json.dumps(list(range(count)), separators=(',', ':')) + '\n')
+              out.write('tests=' + ','.join(parts) + '\n')
+              out.write(f'focused_shards={focused}\n')
+          PYPLAN
 
   instrumentation:
     needs: start
@@ -188,10 +217,11 @@ jobs:
         # and most were cut off at 15 with cases still running.
         timeout-minutes: 45
         env:
-          TESTS: ${{ inputs.tests }}
+          TESTS: ${{ needs.start.outputs.tests }}
           CHAIN: ${{ inputs.chain }}
           SHARD: ${{ matrix.shard }}
           SHARD_OFFSET: ${{ inputs.shard_offset }}
+          FOCUSED_SHARDS: ${{ needs.start.outputs.focused_shards }}
         run: |
           # Automatic focused runs expand bare class names with a package prefix.
           if [[ $CHAIN =~ ^[123]$ ]]; then
@@ -283,11 +313,25 @@ jobs:
               [[ -z $t ]] && continue
               if [[ $t == org.lemma.browser.sample.* ]]; then sample+=("$t"); else core+=("$t"); fi
             done
+            focused_args=()
+            if (( FOCUSED_SHARDS > 1 )); then
+              # ShardingTestRunner selects from the platform's class-filtered suite, not the full catalogue.
+              # Focused checks do not use the full-run-only shard_offset input.
+              focused_args=(
+                "-Pandroid.testInstrumentationRunnerArguments.numShards=$FOCUSED_SHARDS"
+                "-Pandroid.testInstrumentationRunnerArguments.shardIndex=$SHARD"
+                '-Pandroid.testInstrumentationRunnerArguments.shardOffset=0'
+              )
+            fi
             if (( ${#sample[@]} )); then
               ./gradlew --dependency-verification strict :sample:connectedDebugAndroidTest -x :browser-core:connectedDebugAndroidTest \
-                "-Pandroid.testInstrumentationRunnerArguments.class=$(IFS=,; echo "${sample[*]}")" || failed=1
+                "-Pandroid.testInstrumentationRunnerArguments.class=$(IFS=,; echo "${sample[*]}")" "${focused_args[@]}" || failed=1
             fi
-            if (( ${#core[@]} )); then
+            if (( FOCUSED_SHARDS > 1 )); then
+              # Preserve all matches: multiple runner proofs must fail aggregation, not hide behind the first line.
+              { grep -o 'LemmaShard: index=.*' evidence/logcat.txt || true; } | sed 's/^LemmaShard: //' | tr -d '\r' >evidence/shard.txt
+            fi
+            if (( ${#core[@]} && SHARD == 0 )); then
               ./gradlew --dependency-verification strict :browser-core:connectedDebugAndroidTest \
                 "-Pandroid.testInstrumentationRunnerArguments.class=$(IFS=,; echo "${core[*]}")" || failed=1
             fi
@@ -302,9 +346,15 @@ jobs:
           if os.environ.get('TESTS'):
               core = Path('browser-core/build/outputs/androidTest-results/connected').rglob('TEST-*.xml')
               tests += [t for path in core for t in ElementTree.parse(path).iter('testcase')]
-              for want in filter(None, os.environ['TESTS'].split(',')):
-                  cls, _, method = want.partition('#')
-                  assert any(t.get('classname') == cls and (not method or t.get('name') == method) for t in tests), f'{want} did not run'
+              if int(os.environ['FOCUSED_SHARDS']) > 1:
+                  # The requested union is checked only after every leg's XML has arrived. A single leg intentionally
+                  # contains only its selected cases, so requiring every class here would reject correct sharding.
+                  assert tests, 'No selected instrumentation results in this shard'
+                  assert Path('evidence/shard.txt').read_text().startswith('index='), 'LemmaShard line missing'
+              else:
+                  for want in filter(None, os.environ['TESTS'].split(',')):
+                      cls, _, method = want.partition('#')
+                      assert any(t.get('classname') == cls and (not method or t.get('name') == method) for t in tests), f'{want} did not run'
           else:
               # A full run is sharded: the merge job checks the key fixture and the counts across every shard.
               assert tests, 'No instrumentation results in this shard'
@@ -441,23 +491,28 @@ jobs:
       - name: Check the shards together
         id: check
         env:
+          # Keep every original request as a proof obligation, including an explicit method covered by a class.
+          # The execution plan may deduplicate it, but a misspelled method must still fail the merged evidence.
           TESTS: ${{ inputs.tests }}
           EXPECTED: ${{ needs.start.outputs.shards }}
           INSTRUMENTATION: ${{ needs.instrumentation.result }}
         run: |
           python3 - <<'PYMERGE'
-          import json, os, re
+          import hashlib, json, os, re
           from pathlib import Path
           from xml.etree import ElementTree
 
           expected = json.loads(os.environ['EXPECTED'])
           root = Path('shards')
-          dirs = {}
+          dirs, duplicate_dirs = {}, []
           if root.is_dir():
               for d in root.iterdir():
                   m = re.search(r'-shard(\d+)$', d.name)
                   if d.is_dir() and m:
-                      dirs[int(m.group(1))] = d
+                      index = int(m.group(1))
+                      if index in dirs:
+                          duplicate_dirs.append(index)
+                      dirs[index] = d
           infra, infra_shards = [], set()
           for i, d in sorted(dirs.items()):
               for f in d.rglob('infra.txt'):
@@ -492,9 +547,66 @@ jobs:
                           real_failures += i not in infra_shards
                           sample_failures += not core
           if os.environ['TESTS']:
-              # Early check: one leg, no shard arguments; the leg itself checked that the requested tests ran.
               if os.environ['INSTRUMENTATION'] != 'success':
                   problems.append('selected instrumentation tests did not pass')
+              if duplicate_dirs or set(dirs) - set(expected):
+                  problems.append('duplicate or unexpected focused shard evidence')
+              wanted = [s.partition('#') for s in os.environ['TESTS'].split(',') if s]
+              seen, sample_seen = {}, {}
+              for i, cases in sorted(cases_by_shard.items()):
+                  for case, core, bad in cases:
+                      cls, method = case.get('classname'), case.get('name')
+                      name = f'{cls}#{method}'
+                      if not cls or not method or not any(cls == c and (not m or method == m) for c, _, m in wanted):
+                          problems.append(f'shard {i}: unrequested or unnamed selected case {name}')
+                      seen.setdefault(name, []).append(i)
+                      if core:
+                          if i != 0:
+                              problems.append(f'shard {i}: core selected tests must run only in shard 0')
+                      else:
+                          sample_seen.setdefault(name, []).append(i)
+                      if len(expected) > 1 and bool(cls and cls.startswith('org.lemma.browser.sample.')) == core:
+                          problems.append(f'shard {i}: selected case {name} is in the wrong APK report')
+              for cls, _, method in wanted:
+                  if not any(n.partition('#')[0] == cls and (not method or n.partition('#')[2] == method) for n in seen):
+                      problems.append(f'{cls}{"#" + method if method else ""} did not run')
+              repeated = sorted(n for n, where in seen.items() if len(where) != 1)
+              if repeated:
+                  problems.append('selected cases ran more than once: ' + ', '.join(repeated[:10]))
+              if len(expected) > 1:
+                  # Every runner proves the entire class-filtered suite. Recompute its digest from the union of XML,
+                  # then check the actual case-to-shard assignment as well as the count. Missing or substituted cases,
+                  # duplicated XML, mixed suites and a successful leg without evidence cannot produce a pass.
+                  names = sorted(sample_seen)
+                  digest = hashlib.sha256('\n'.join(names).encode('utf-8')).hexdigest()
+                  for i in expected:
+                      d = dirs.get(i)
+                      files = list(d.rglob('shard.txt')) if d else []
+                      if len(files) != 1:
+                          problems.append(f'shard {i}: missing or ambiguous focused LemmaShard line')
+                          continue
+                      try:
+                          tokens = files[0].read_text().strip().split()
+                          pairs = [token.split('=', 1) for token in tokens]
+                          fields = dict(pairs)
+                      except (OSError, ValueError):
+                          fields = {}
+                      keys = {'index', 'of', 'offset', 'selected', 'total', 'digest'}
+                      if set(fields) != keys or len(tokens) != len(keys) or any(
+                              not re.fullmatch(r'[0-9]+', fields.get(k, '')) for k in keys - {'digest'}):
+                          problems.append(f'shard {i}: malformed focused LemmaShard line')
+                          continue
+                      values = {k: int(fields[k]) for k in keys - {'digest'}}
+                      ran = sum(not core for _, core, _ in cases_by_shard.get(i, []))
+                      if values['index'] != i or values['of'] != len(expected) or values['offset'] != 0:
+                          problems.append(f'shard {i}: focused shard identity or offset mismatch')
+                      if values['selected'] != ran or ran == 0:
+                          problems.append(f'shard {i}: chose {values["selected"]} cases but {ran} reported a result')
+                      if values['total'] != len(names) or fields['digest'] != digest:
+                          problems.append(f'shard {i}: selected suite total or digest differs from complete XML')
+                  for position, name in enumerate(names):
+                      if sample_seen[name] != [position % len(expected)]:
+                          problems.append(f'wrong focused shard assignment for {name}')
               total = sum(len(cases) for cases in cases_by_shard.values())
               if total == 0:
                   problems.append('selected instrumentation XML results are missing')

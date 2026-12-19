@@ -6,7 +6,7 @@ import { repoPath } from '../lib.mjs';
 
 const sha = n => n.toString(16).padStart(40, '0');
 const anchor = sha(1), anchorTree = sha(11), agent = 'Agent: chat-912454#wnmf';
-const file = (filename = 'sample/PinTest.kt') => ({ filename, status: 'modified', sha: sha(50), patch: '@@\n+fixed' });
+const file = (filename = 'sample/App.kt') => ({ filename, status: 'modified', sha: sha(50), patch: '@@\n+fixed' });
 const commit = (id, parent) => ({ sha: id, parents: [{ sha: parent }],
   commit: { tree: { sha: sha(Number.parseInt(id, 16) + 10) }, message: `Fix persistence race\n\n${agent}` }, files: [file()] });
 function fixture() {
@@ -18,8 +18,15 @@ function fixture() {
     FOREIGN: { repo: 'lemma-android', scope_open: false, scope: ['**'] },
   };
   const commits = [];
+  const treePath = id => `/git/trees/${id}?recursive=1`;
+  other.set(treePath(anchorTree), { sha: anchorTree, tree: [entry('sample/App.kt', 49)], truncated: false });
   const add = (n, parent = commits.at(-1)?.sha || anchor) => {
-    const c = commit(sha(n), parent); details.set(c.sha, c); commits.push({ sha: c.sha }); return c;
+    const c = commit(sha(n), parent);
+    const before = details.get(parent)?.commit.tree.sha || anchorTree;
+    const rows = other.get(treePath(before)).tree.map(e => e.path === 'sample/App.kt' ? entry(e.path, n + 100) : { ...e });
+    c.files[0].sha = sha(n + 100);
+    other.set(treePath(c.commit.tree.sha), { sha: c.commit.tree.sha, tree: rows, truncated: false });
+    details.set(c.sha, c); commits.push({ sha: c.sha }); return c;
   };
   const cycle = (head = anchor, context = 'e2e-focused', state = 'failure') => {
     const id = 501 + statuses.size;
@@ -43,7 +50,8 @@ function fixture() {
     assert.ok(other.has(path), path); return other.get(path);
   };
   const run = () => checkRepairSequence({ commits, board, componentIds: ['B48', 'B51'], anchor, anchorTree, read });
-  return { details, statuses, runs, other, calls, board, commits, add, cycle, run };
+  return { details, statuses, runs, other, calls, board, commits, add, cycle, run,
+    tree: id => other.get(treePath(id)) };
 }
 
 test('one arbitrary scoped repair follows a completed failed focused chain', async () => {
@@ -164,6 +172,7 @@ test('a tested sync supersedes older failure evidence, including a still-running
 test('a repair followed by a tested main sync can consume that sync cycle once', async () => {
   const x = withSync(), first = commit(sha(4), anchor);
   first.commit.tree.sha = sha(14);
+  first.files[0].sha = sha(52);
   x.details.set(first.sha, first); x.commits.unshift({ sha: first.sha });
   x.sync.parents[0].sha = first.sha;
   x.other.set(`/compare/${first.sha}...${x.main}`, { base_commit: { sha: first.sha },
@@ -215,4 +224,37 @@ test('sync includes approved deletions and additions exactly and refuses a redun
   const y = withSync(); y.trees.get(y.mainTree)[1] = entry('scripts/ci/gate.mjs', 60);
   y.trees.get(y.sync.commit.tree.sha)[1] = entry('scripts/ci/gate.mjs', 60);
   assert.match((await y.run()).issue, /Invalid approved-main sync/);
+});
+
+test('direct repair files must account for the complete path, blob and mode delta', async () => {
+  const invalid = [
+    (before, after) => after.tree.push(entry('scripts/ci/hidden.mjs', 70)),
+    (before, after) => after.tree.push(entry('sample/Second.kt', 70)),
+    (before, after) => before.tree.push(entry('sample/Deleted.kt', 70)),
+    (before, after) => { before.tree.push(entry('sample/Old.kt', 70)); after.tree.push(entry('sample/New.kt', 70)); },
+    (before, after) => after.tree[0].sha = sha(107),
+    (before, after) => after.tree[0].mode = '100755',
+    (before, after) => after.tree[0].mode = '120000',
+    (before, after) => after.truncated = true,
+    (before, after) => { before.tree.push(entry('agent/Mode.kt', 90)); after.tree.push(entry('agent/Mode.kt', 90, '100755')); },
+    (before, after) => before.tree[0].sha = after.tree[0].sha,
+    (before, after) => before.tree = [],
+    (before, after) => after.tree = [],
+    (before, after) => after.tree.push(after.tree[0]),
+  ];
+  for (const mutate of invalid) {
+    const x = fixture(), repair = x.add(2); x.cycle();
+    mutate(x.tree(anchorTree), x.tree(repair.commit.tree.sha));
+    assert.match((await x.run()).issue, /tree/, String(mutate));
+  }
+});
+
+test('an explicitly declared scoped repair addition or deletion still verifies', async () => {
+  const x = fixture(), add = x.add(2), remove = x.add(3);
+  x.cycle(); x.cycle(add.sha);
+  add.files[0].status = 'added';
+  x.tree(anchorTree).tree = [];
+  remove.files[0] = { ...add.files[0], status: 'removed' };
+  x.tree(remove.commit.tree.sha).tree = [];
+  assert.deepEqual(await x.run(), { repairs: [add.sha, remove.sha], syncs: [] });
 });
