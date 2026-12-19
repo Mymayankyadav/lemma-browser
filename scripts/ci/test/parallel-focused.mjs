@@ -460,3 +460,19 @@ test('reject a list under 500 raw characters when its expansion exceeds the exis
   assert.ok(line.length<500);
   assert.match(parseFocused('Focused tests: '+line).problem,/1000/);
 });
+
+
+test('literal selection keeps interior carriage returns while normal CRLF lines keep their proof', async () => {
+  const h = harness(); await h.launch();
+  for (const n of [1,2,3]) h.event(n, 'pass');
+  h.add(await h.inspect());
+  const lf = { ...pr, body: pr.body + '\nMore evidence\n' };
+  const crlf = { ...lf, body: lf.body.replace(/\n/g, '\r\n') };
+  const changed = { ...lf, body: lf.body.replace('ExampleTest,', 'ExampleTest\r,') };
+  assert.deepEqual(parseFocused(changed.body), parseFocused(lf.body));
+  assert.equal(selection(crlf, tests).key, selection(lf, tests).key);
+  assert(await h.confirmed(crlf));
+  assert.equal(await h.confirmed(changed), null);
+  assert.notEqual(selection(changed, tests).key, selection(lf, tests).key);
+  assert.equal(reservation(h.rows, selection(changed, tests)).changed, true);
+});
