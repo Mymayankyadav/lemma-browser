@@ -22,6 +22,7 @@ import org.lemma.browser.agent.settle.PageSettle
 import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabIdentity
 import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.agent.tabs.ObservationWindow
 import org.lemma.browser.agent.tabs.PersonalDriveTabs
 import org.lemma.browser.agent.tabs.PersonalReadGate
 import org.lemma.browser.agent.tabs.SettlementAuthority
@@ -349,6 +350,32 @@ class GeckoDriveBrowser(
     private var taskTabs: org.lemma.browser.agent.tabs.DriveTabs? = null
     private var personalAccess: PersonalDriveTabs? = null
     private var tabBoundary: (Boolean) -> Unit = {}
+    private var observationRetired: (() -> Unit)? = null
+    internal var beforeObservedDispatch: (() -> Boolean)? = null
+    internal var publishedRevision: String? = null
+        private set
+
+    internal fun watchObservedTab(listener: () -> Unit): AutoCloseable {
+        check(observationRetired == null && requiresTabBinding && !closed)
+        observationRetired = listener
+        return AutoCloseable { if (observationRetired === listener) observationRetired = null }
+    }
+
+    internal fun observationWindow(
+        expiresAt: Long, canRead: (StepContext) -> Boolean,
+    ): ObservationWindow? {
+        val selected = currentTabBinding() ?: return null
+        val tab = tabs[activeId] ?: return null
+        if (selected.tabRef != tab.id || !isAvailable() || !canExpose(tab)) return null
+        if (tab.loading || tab.loaded && !tab.mapper.isReady) {
+            return ObservationWindow(selected, expiresAt, null)
+        }
+        val read = readBinding() ?: return null
+        if (!tab.loaded || selected.profile == DriveTabProfile.PERSONAL && read.personalScope == null ||
+            !canRead(read.context) || selected != currentTabBinding() || read != readBinding()) return null
+        val until = minOf(expiresAt, read.personalScope?.expiresAt ?: expiresAt)
+        return ObservationWindow(selected, until, read)
+    }
     override val requiresTabBinding: Boolean get() = taskTabs != null
     override fun currentTabBinding() = taskTabs?.binding()
     override fun observeTabBoundary(observer: (Boolean) -> Unit) { tabBoundary = observer }
@@ -386,6 +413,7 @@ class GeckoDriveBrowser(
         cancelInput()
         tabBoundary(true) // revoke B50 approvals and any paused work before changing the native session
         onFileDocumentRetired?.invoke(ref)
+        if (activeId == ref) observationRetired?.invoke()
         personalAccess?.revokeTab(ref)
         val changed = registry.switchOwner(ref, target) ?: return false
         // A new blank GeckoSession is mandatory: never retarget the old document's cookies.
@@ -678,6 +706,7 @@ class GeckoDriveBrowser(
      * or the store retained it, otherwise a copy without it. Call only at that publication boundary.
      */
     internal fun publishedPage(page: MappedPage): MappedPage {
+        publishedRevision = page.snapshotProof?.snapshot
         if (page.data.optString("id").isNotBlank()) currentTabBinding()?.let {
             page.data.put("profile", it.profile.wireName).put("tab_ref", it.tabRef).put("tab_version", it.tabVersion)
         }
@@ -822,7 +851,10 @@ class GeckoDriveBrowser(
 
     override fun onDriveModeChanged(mode: DriveMode) {
         this.mode = mode
-        if (mode == DriveMode.STOPPED) tabs.values.forEach { it.mapper.releaseSnapshot() }
+        if (mode == DriveMode.STOPPED) {
+            publishedRevision = null
+            tabs.values.forEach { it.mapper.releaseSnapshot() }
+        }
         // A point step can wait for the Owner's approval, so WAITING_FOR_YOU keeps the screenshots (its
         // staleness checks still apply). Anything that hands the page back to the Owner, and the end
         // of Drive, drops every one of them.
@@ -1344,7 +1376,7 @@ class GeckoDriveBrowser(
         val context = prepared.context
         val tab = prepared.source
         fun beforeDispatch(): Boolean {
-            if (!stillAuthorized()) return false
+            if (!stillAuthorized() || beforeObservedDispatch?.invoke() == false) return false
             val samePage = activeId == prepared.originalActive && tabs[tab.id] === tab &&
                 tab.navigation == prepared.revision && tab.uri == context.page
             if (!samePage && prepared.point != null) refusal = "stale_screenshot"
@@ -2203,6 +2235,7 @@ class GeckoDriveBrowser(
         val registry = taskTabs ?: return
         if (tabs[tab.id] !== tab) return
         registry.replace(tab.id)
+        if (activeId == tab.id) observationRetired?.invoke()
         onFileDocumentRetired?.invoke(tab.id)
         screenshotStore.clear()
         if (!intentional) {
@@ -2215,6 +2248,7 @@ class GeckoDriveBrowser(
         val previous = tabs[activeId]
         if (previous !== tab && taskTabs != null) {
             taskTabs?.select(tab.id)
+            observationRetired?.invoke()
             screenshotStore.clear()
             previous?.let { old ->
                 requestTransports.filterValues { it === old }.keys.toList().forEach { runCatching { it.cancel() } }
@@ -2237,6 +2271,7 @@ class GeckoDriveBrowser(
         BrowserRuntime.discardPersonalDriveSession(tab.session)
         onFileDocumentRetired?.invoke(tab.id)
         tabs.remove(tab.id)
+        if (activeId == tab.id) observationRetired?.invoke()
         val registry = taskTabs
         registry?.retire(tab.id)
         requestTransports.filterValues { it === tab }.keys.forEach { lease -> runCatching { lease.cancel() } }
@@ -2295,6 +2330,7 @@ class GeckoDriveBrowser(
     override fun close() {
         if (closed) return
         closed = true
+        observationRetired?.invoke()
         personalAccess?.stop()
         screenshotStore.close()
         cancelInput()
