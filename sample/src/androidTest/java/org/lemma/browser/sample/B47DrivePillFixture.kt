@@ -404,16 +404,41 @@ internal object B47DrivePillFixture {
         val editor = onUi(test) { chrome.descendants().filterIsInstance<EditText>().single() }
         val scroll = onUi(test) { chrome.findViewById<ScrollView>(CoreR.id.b47c_setup_scroll) }
         val fullHeight = onUi(test) { scroll.height }
-        fun showIme() {
+        var last = "no UI sample"
+        fun ready(visible: Boolean): Boolean {
+            val same = chrome.findViewById<ScrollView>(CoreR.id.b47c_setup_scroll) === scroll &&
+                scroll.descendants().filterIsInstance<EditText>().singleOrNull() === editor
+            val ime = imeVisible(editor)
+            val focused = editor.hasWindowFocus() && editor.hasFocus()
+            last = "sameEditor=$same shown=${editor.isShown} focused=$focused ime=$ime height=${scroll.height}/$fullHeight"
+            if (!same || !editor.isShown) return false
+            return if (visible) ime && focused && scroll.height in 1 until fullHeight
+            else !ime && scroll.height == fullHeight
+        }
+        fun showIme(dispatchBack: Boolean = false) {
             onUi(test) {
                 check(editor.requestFocus())
                 editor.setText(draft)
                 activity.getSystemService(InputMethodManager::class.java).showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
             }
-            await(test, "setup IME visible") { imeVisible(editor) }
+            val stage = if (dispatchBack) "setup IME reopened before BACK" else "setup IME visible"
+            await(test, stage, { last }) {
+                if (!ready(visible = true)) return@await false
+                // A hide can still be settling on the next UI turn. Dispatch once in the same
+                // turn that observed the reopened, focused editor above the real keyboard.
+                if (dispatchBack) {
+                    check(editor.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))) {
+                        "Setup did not handle BACK down ($last)"
+                    }
+                    check(editor.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))) {
+                        "Setup did not handle BACK up ($last)"
+                    }
+                }
+                true
+            }
         }
         fun retained() {
-            await(test, "setup IME hidden") { !imeVisible(editor) }
+            await(test, "setup IME hidden", { last }) { ready(visible = false) }
             onUi(test) { check(editor.isShown && editor.text.toString() == draft) }
         }
         showIme()
@@ -437,11 +462,7 @@ internal object B47DrivePillFixture {
             check(chrome.dismissSheet())
         }
         retained()
-        showIme()
-        onUi(test) {
-            check(editor.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
-            check(editor.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK)))
-        }
+        showIme(dispatchBack = true)
         retained()
         showIme()
         val outside = onUi(test) {
@@ -515,13 +536,14 @@ internal object B47DrivePillFixture {
             100 * view.resources.displayMetrics.density
     }
 
-    private fun await(test: Instrumentation, description: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 10_000L
+    private fun await(test: Instrumentation, description: String, detail: (() -> String)? = null, condition: () -> Boolean) {
+        val start = SystemClock.elapsedRealtime()
+        val deadline = start + 10_000L
         while (SystemClock.elapsedRealtime() < deadline) {
             if (onUi(test, condition)) return
             SystemClock.sleep(50)
         }
-        error(description)
+        error(if (detail == null) description else "$description after ${SystemClock.elapsedRealtime() - start} ms (${detail()})")
     }
 
     private fun assertEdge(page: View, accent: Int, background: Int, stroke: Int) {
