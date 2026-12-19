@@ -9,6 +9,7 @@ import org.lemma.browser.agent.DriveApproval
 import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.DriveLifecycle
+import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveStep
 import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.GeckoDriveBrowser
@@ -33,6 +34,7 @@ import java.net.ServerSocket
 import java.net.URI
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -110,7 +112,7 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
         top: URI, childOrigin: String, publish: Boolean, secureFocus: Boolean, admitPoint: Boolean?, ancestor: URI?,
         gated: FixturePage?,
     ) {
-        val activity = activity
+        val activity = b52DriveActivity()
         val instrumentation = instrumentation
         val installed = CompletableFuture<WebExtension>()
         val runtime = instrumentation.onUi { DriveRuntimeFixture.runtime(activity) }
@@ -121,6 +123,8 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
         val extension = installed.get(90, TimeUnit.SECONDS)
         val scheduler = AndroidDriveScheduler()
         val approvalOffered = CompletableFuture<DriveApproval>()
+        val proofs = gated?.let { DriveRuntimeFixture.ProofTrace() }
+        lateinit var view: DriveGeckoView
         lateinit var browser: GeckoDriveBrowser
         lateinit var runner: StepRunner
         lateinit var lifecycle: DriveLifecycle
@@ -131,9 +135,10 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
         fun allowed(uri: URI): Boolean = uri.scheme == "http" && uri.host == "127.0.0.1" &&
             uri.port in allowedPorts && uri.rawUserInfo == null
         instrumentation.onUi {
-            val view = DriveGeckoView(activity)
+            view = DriveGeckoView(activity)
             lifecycle = DriveLifecycle(activity, view) { runner.pause(it) }
-            browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, ::allowed, { false })
+            browser = GeckoDriveBrowser(view, runtime, extension, lifecycle::isAvailable, ::allowed, { false },
+                onTabSession = { _, session -> proofs?.attach(session, extension) })
             // A step in the frame is judged by the origin the browser itself holds for that frame (StepTarget.frameOrigin),
             // never by the top document's page address (StepContext.page stays the top document).
             runner = StepRunner(browser, { context ->
@@ -183,7 +188,26 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
             }
             awaitMap { it.optString("title") == "Cross origin frame fixture" }
             check(instrumentation.onUi(runner::giveBack))
-            val ready = awaitMap { map -> entries(map).any { it.optString("name") == "Apply frame form" } }
+            // Give back adds the native driving band beside the weighted page. A map of the first button
+            // alone can precede that traversal. Keep the same map deadline and publish only after layout.
+            val laidOut = CompletableFuture<Unit>()
+            if (gated != null) instrumentation.onUi {
+                chrome.postOnAnimation { chrome.postOnAnimation { laidOut.complete(Unit) } }
+            }
+            fun submitReady(map: JSONObject) = entries(map).any {
+                it.optString("name") == "Submit child form" && it.optString("frame") == childOrigin &&
+                    it.optString("role") == "button" && it.optString("type") == "submit" &&
+                    it.optString("where") == "in_view" && it.optString("ref").isNotEmpty() &&
+                    it.optJSONObject("states")?.optBoolean("disabled") != true
+            }
+            val ready = awaitMap { map ->
+                entries(map).any { it.optString("name") == "Apply frame form" } &&
+                    (gated == null || laidOut.isDone && submitReady(map) && instrumentation.onUi {
+                        check(runner.state.mode == DriveMode.DRIVING) { "Drive paused before the child submission" }
+                        browser.isAvailable() && view.isLaidOut && view.width > 0 && view.height > 0 &&
+                            !view.isLayoutRequested && !chrome.isLayoutRequested
+                    })
+            }
             val mapped = if (!publish) ready else instrumentation.onUi {
                 DriveRuntimeFixture.auditedRead(browser, PageRead(PageScope.PAGE, publish = true)) {}
             }.get(8, TimeUnit.SECONDS).data
@@ -202,8 +226,23 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                 }
             }
             if (gated != null) {
-                val submitted = instrumentation.onUi { runner.run(listOf(DriveStep.Click(ref(mapped, "Submit child form")))) }
-                val approval = approvalOffered.get(25, TimeUnit.SECONDS)
+                check(submitReady(mapped)) { "Published child submit control is unavailable" }
+                val (submitted, ended) = instrumentation.onUi {
+                    val receipt = runner.run(listOf(DriveStep.Click(ref(mapped, "Submit child form"))))
+                    // A refused step can finish without opening a sheet. Capture only the native outcome
+                    // and bounded proof stages on the runner thread, never form contents or addresses.
+                    receipt to receipt.handle { results, failure ->
+                        val step = results?.singleOrNull()
+                        "outcome=${step?.outcome} code=${step?.code} error=${failure?.javaClass?.simpleName} " +
+                            "mode=${runner.state.mode} pause=${runner.state.pauseReason} proofs=[$proofs]"
+                    }
+                }
+                val approval = try {
+                    CompletableFuture.anyOf(approvalOffered, ended).get(25, TimeUnit.SECONDS)
+                } catch (timeout: TimeoutException) {
+                    throw AssertionError("No child approval in 25s. Done=${submitted.isDone} posts=${gated.submissions.get()}", timeout)
+                }
+                check(approval is DriveApproval) { "Child submission ended before approval. $approval posts=${gated.submissions.get()}" }
                 check(approval.target?.fields == listOf(PreviewField("city", "Pune", false))) {
                     "Part E Done 3: the Owner must see the held child form fields"
                 }
