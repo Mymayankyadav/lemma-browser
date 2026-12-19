@@ -7,6 +7,8 @@ const SHA = /^[0-9a-f]{40}$/;
 const REPOSITORY = 'Mymayankyadav/lemma-browser';
 const REPOSITORY_ID = 1479538172;
 const WORKFLOW_ID = 440950951;
+// approve.mjs and focused.mjs dispatch focused runs on main and full runs on the PR's own head branch.
+const FULL_BRANCH = 'integration/lemma-browser';
 // Builders who may sign an integration repair: dot-control and wave 1 (Control, 19 Dec 2026).
 // Each signs with its own name; nobody signs for another agent.
 const AGENTS = new Set(['Agent: chat-912454#wnmf', 'Agent: chat-731283#c3dy']);
@@ -57,7 +59,7 @@ async function completedRun(latest, read) {
   return String(run?.id) === match[1] && run.repository?.id === REPOSITORY_ID &&
     run.repository?.full_name === REPOSITORY && run.workflow_id === WORKFLOW_ID &&
     run.path === '.github/workflows/full-e2e.yml' && run.event === 'workflow_dispatch' &&
-    run.head_branch === 'main' && run.status === 'completed' &&
+    run.head_branch === (latest.context === 'full-e2e' ? FULL_BRANCH : 'main') && run.status === 'completed' &&
     (latest.state === 'success' ? run.conclusion === 'success' : ['failure', 'timed_out'].includes(run.conclusion));
 }
 

@@ -34,7 +34,8 @@ function fixture() {
       target_url: `https://github.com/Mymayankyadav/lemma-browser/actions/runs/${id}` };
     statuses.set(head, { sha: head, statuses: [status] });
     const run = { id, repository: { id: 1479538172, full_name: 'Mymayankyadav/lemma-browser' }, workflow_id: 440950951,
-      path: '.github/workflows/full-e2e.yml', event: 'workflow_dispatch', head_branch: 'main',
+      path: '.github/workflows/full-e2e.yml', event: 'workflow_dispatch',
+      head_branch: context === 'full-e2e' ? 'integration/lemma-browser' : 'main',
       status: 'completed', conclusion: state };
     runs.set(String(id), run); return { status, run };
   };
@@ -94,6 +95,15 @@ test('missing, pending, partial, mismatched, cancelled and unrelated cycles fail
     const x = fixture(); x.add(2); const { status, run } = x.cycle(); change(x, status, run);
     assert.match((await x.run()).issue, /No completed CI cycle/, String(change));
   }
+});
+
+test('a full run counts only from the integration branch and a focused run only from main', async () => {
+  const full = fixture(); full.add(2); full.cycle(anchor, 'full-e2e', 'failure').run.head_branch = 'main';
+  assert.match((await full.run()).issue, /No completed CI cycle/);
+  const focused = fixture(); focused.add(2); focused.cycle().run.head_branch = 'integration/lemma-browser';
+  assert.match((await focused.run()).issue, /No completed CI cycle/);
+  const ok = fixture(); const c = ok.add(2); ok.cycle(anchor, 'full-e2e', 'failure');
+  assert.deepEqual(await ok.run(), { repairs: [c.sha], syncs: [] });
 });
 
 test('a full success does not count when its run failed', async () => {
