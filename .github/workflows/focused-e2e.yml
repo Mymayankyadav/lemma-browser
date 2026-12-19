@@ -43,7 +43,7 @@ jobs:
         run: |
           [[ $PR =~ ^[1-9][0-9]{0,6}$ && $SHA =~ ^[0-9a-f]{40}$ ]]
           changed=$(jq -r '
-            def lines: (. // "") | split("\n") | map(rtrimstr("\r") | select(startswith("Focused tests:")));
+            def lines: (. // "") | gsub("\r\n"; "\n") | split("\n") | map(select(startswith("Focused tests:")));
             (.changes.body.from | lines) != (.pull_request.body | lines)' "$GITHUB_EVENT_PATH")
           [[ $changed == true ]] || exit 0
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success \

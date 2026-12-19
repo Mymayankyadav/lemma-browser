@@ -476,3 +476,35 @@ test('literal selection keeps interior carriage returns while normal CRLF lines 
   assert.notEqual(selection(changed, tests).key, selection(lf, tests).key);
   assert.equal(reservation(h.rows, selection(changed, tests)).changed, true);
 });
+
+test('the real edit step agrees with the controller at every CR and LF boundary', () => {
+  const event = (from, body) => JSON.stringify({ changes: { body: { from } }, pull_request: { body } });
+  for (const [from, body, changed] of [
+    [pr.body, pr.body + '\r', true],
+    [pr.body + '\n', pr.body + '\r\n', false],
+    [pr.body + '\r\n', pr.body + '\r\r\n', true],
+    [pr.body, pr.body.replace('ExampleTest,', 'ExampleTest\r,'), true],
+    [pr.body, pr.body + '\r\nOther prose\r', false],
+  ]) {
+    const result = shell(edited, {}, event(from, body));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.includes('context=e2e-focused-edited/123'), changed);
+    assert.equal(result.stdout.includes('workflows/focused-e2e.yml/dispatches'), changed);
+  }
+  // Batch all 32 x 32 pairs through the exact jq expression used by the shell.
+  const bodies = [];
+  for (const prefix of ['', 'Notes\r\n']) for (const inner of ['', '\r']) {
+    for (const suffix of ['', '\r', '\n', '\r\n', '\r\r\n', '\r\r', '\nNotes', '\r\nNotes\r']) {
+      const body = prefix + pr.body.replace('ExampleTest,', 'ExampleTest' + inner + ',') + suffix;
+      const parsed = parseFocused(body);
+      assert.equal(parsed.tests, tests);
+      bodies.push({ body, key: selection({ ...pr, body }, parsed.tests).key });
+    }
+  }
+  const cases = bodies.flatMap(a => bodies.map(b => ({ input: event(a.body, b.body), changed: a.key !== b.key })));
+  const filter = edited.split("changed=$(jq -r '")[1].split("' \"$GITHUB_EVENT_PATH\"")[0];
+  const result = spawnSync('jq', ['-c', filter], { encoding: 'utf8', input: cases.map(c => c.input).join('\n') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(cases.length, 1024);
+  assert.deepEqual(result.stdout.trim().split('\n').map(JSON.parse), cases.map(c => c.changed));
+});
