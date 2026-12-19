@@ -115,6 +115,15 @@ test('repair identity, direct parent, tree and the unique final Agent are mandat
   }
 });
 
+test('wave 1 may sign a repair with its own name; other chats may not', async () => {
+  const ok = fixture(); const c = ok.add(2); ok.cycle(); c.commit.message = 'Fix fixture\n\nAgent: chat-731283#c3dy';
+  assert.deepEqual(await ok.run(), { repairs: [c.sha], syncs: [] });
+  for (const name of ['chat-731283#c3dz', 'chat-2#abcd', 'claude-control']) {
+    const x = fixture(); const d = x.add(2); x.cycle(); d.commit.message = `Fix fixture\n\nAgent: ${name}`;
+    assert.match((await x.run()).issue, /identity, ordered parents, tree or Agent/, name);
+  }
+});
+
 test('explicit component Scope only; no protected paths, dependencies, renames, empty or truncated file list', async () => {
   const invalid = [
     x => x.details.get(sha(2)).files = [],
