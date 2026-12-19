@@ -3,6 +3,7 @@
 // reads the PR only through the API, so a PR can never change the code that judges it. On failure it writes one PR
 // comment (edited in place) naming each failing rule and how to comply.
 import { readFileSync } from 'node:fs';
+import { parseFocused } from './focused.mjs';
 import { checkRepairSequence } from './integration-repairs.mjs';
 import {
   CONFIG, CONTROL_REPO, OWNER, api, paginate, repoPath, appendSummary, matchesAny, validAgentName, NAME_FORMATS,
@@ -106,7 +107,7 @@ async function checkRepair120(pr, board, commits, landed, read) {
       pr.title !== 'Integration: lemma-browser' || boardTaskFor(pr.number, pr.title, board) ||
       pr.head.repo.id !== 1479538172 || pr.head.repo.full_name !== 'Mymayankyadav/lemma-browser' ||
       commits.length < COMPONENTS_120.length + 1 || commits[COMPONENTS_120.length]?.sha !== REPAIR_120 ||
-      landed.some(p => commits.slice(COMPONENTS_120.length).some(c => c.sha === p.merge_commit_sha))) return 'Unexpected PR, repository or repair history.';
+      landed.some(p => p.merge_commit_sha === REPAIR_120)) return 'Unexpected PR, repository or repair history.';
 
   for (const [i, [number, id, sha]] of COMPONENTS_120.entries()) {
     const matches = landed.filter(p => p.merge_commit_sha === sha);
@@ -132,6 +133,44 @@ async function checkRepair120(pr, board, commits, landed, read) {
   return null;
 }
 
+const SHA = /^[0-9a-f]{40}$/;
+const sameRepo = repo => repo?.id === 1479538172 && repo.full_name === 'Mymayankyadav/lemma-browser';
+
+// The closed list identifies candidates only. Re-read each PR and require the
+// same landed squash, task head and full task identity on both responses.
+async function laterTask(pr, row, board, sha, read) {
+  const id = boardTaskFor(row.number, row.title, board)?.id;
+  const task = board[id];
+  const line = parseLine1(row.body);
+  const focused = parseFocused(row.body);
+  if (!id || boardTaskFor(null, row.title, board)?.id !== id || task.lane === 'control' ||
+      (task.pr != null && Number(task.pr) !== row.number) ||
+      Object.entries(board).some(([key, t]) => key !== id && t?.repo === CONFIG.repo && Number(t.pr) === row.number) ||
+      !Number.isSafeInteger(row.number) || row.number <= 0 || row.number === pr.number ||
+      !line || line.legacy || line.task !== id || !validAgentName(line.agent) || !focused?.tests ||
+      /^rules:/.test(row.title.trim()) || !Array.isArray(task.scope) || !task.scope.length ||
+      task.scope.some(s => typeof s !== 'string' || !s)) return null;
+  const valid = p => p?.state === 'closed' && p.number === row.number &&
+    p.user?.login === OWNER && p.user.id === 69465219 && p.title === row.title && p.body === row.body &&
+    p.merged_at === row.merged_at && Number.isFinite(Date.parse(p.merged_at)) &&
+    p.merge_commit_sha === sha && p.base?.ref === pr.head.ref && sameRepo(p.base.repo) &&
+    sameRepo(p.head?.repo) && /^task\/.+/.test(p.head.ref) && p.head.ref === row.head.ref &&
+    SHA.test(p.head.sha) &&
+    p.head.sha !== sha && p.head.sha === row.head.sha;
+  if (!valid(row)) return null;
+  const actual = await read('GET', repoPath('/pulls/' + row.number));
+  if (!valid(actual) || actual.merged !== true || actual.merged_by?.login !== OWNER ||
+      actual.merged_by.id !== 69465219 || actual.merged_by.type !== 'User') return null;
+  return { id, pr: actual };
+}
+
+function completeScope(p, files, scope) {
+  return Array.isArray(files) && files.length > 0 && files.length === p.changed_files &&
+    new Set(files.map(f => f.filename)).size === files.length &&
+    files.every(f => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]
+      .every(path => typeof path === 'string' && matchesAny(path, scope) && !matchesAny(path, CONFIG.protected)));
+}
+
 // Task PRs are squash-merged by approve.mjs. Match only commits in this PR,
 // excluding previous integrations and closed PRs that were never merged.
 export async function integrationGate(pr, ctx, list = paginate, read = api) {
@@ -147,21 +186,36 @@ export async function integrationGate(pr, ctx, list = paginate, read = api) {
   const merged = new Map(landed.map(p => [p.merge_commit_sha, p]));
   const repair = pr.number === 120 || commits.some(c => c.sha === REPAIR_120);
   const extra = repair ? commits.slice(COMPONENTS_120.length + 1) : [];
-  let verified = { repairs: [], syncs: [] };
+  const later = new Map();
+  const ids = COMPONENTS_120.map(([, id]) => id);
   if (repair) {
     const issue = await checkRepair120(pr, ctx.board, commits, landed, read);
     if (issue) failures.push(fail('INTEGRATION-REPAIR', issue, 'verify the protected #120 repair record and original task PRs.'));
     else {
-      verified = await checkRepairSequence({ commits: extra, board: ctx.board,
-        componentIds: COMPONENTS_120.map(([, id]) => id), anchor: REPAIR_120,
-        anchorTree: 'be06507489f14ca1c7f6ee04862c34311c3dddaf', read });
-      if (verified.issue) failures.push(fail('INTEGRATION-REPAIR', verified.issue, 'complete the preceding CI cycle and preserve the signed, scoped history.'));
+      const used = new Set(ids);
+      const heads = new Set([...commits.map(c => c.sha),
+        ...COMPONENTS_120.map(([, , sha]) => merged.get(sha).head.sha)]);
+      for (const { sha } of extra) {
+        const rows = closed.filter(p => p.merge_commit_sha === sha && (p.merged_at || p.merged));
+        if (!rows.length) continue; // Direct entry: must pass the repair or approved-main checks below.
+        const row = rows[0];
+        const task = rows.length === 1 && landed.filter(p => p.number === row.number).length === 1 &&
+          await laterTask(pr, row, ctx.board, sha, read);
+        if (!task || used.has(task.id) || heads.has(task.pr.head.sha)) {
+          failures.push(fail('INTEGRATION-PR', `Invalid or duplicate later task squash at ${sha}.`, 'verify the merged board task and its recorded head.'));
+          break;
+        }
+        used.add(task.id);
+        heads.add(task.pr.head.sha);
+        later.set(sha, task);
+      }
     }
   }
-  const repairShas = new Set([REPAIR_120, ...extra.map(c => c.sha)]);
+  const suffix = new Set([REPAIR_120, ...extra.map(c => c.sha)]);
   for (const { sha } of commits) {
-    if (repair && repairShas.has(sha)) continue; // Checked above, never attributed to a task PR.
-    const p = merged.get(sha);
+    const added = later.get(sha);
+    if (repair && suffix.has(sha) && !added) continue;
+    const p = added?.pr || merged.get(sha);
     if (!p) {
       failures.push(fail('INTEGRATION-PR', `No merged task PR for ${sha}.`, 'use the task PR merge bot.'));
       continue;
@@ -174,15 +228,35 @@ export async function integrationGate(pr, ctx, list = paginate, read = api) {
       // The foreman marks tasks done after their merge. Apply the original
       // task checks to each component, never a union of everyone's scope.
       const board = { ...ctx.board, [task.id]: { ...ctx.board[task.id], done: false } };
+      const files = await list(repoPath(`/pulls/${p.number}/files`));
+      if (added) {
+        if (!completeScope(p, files, board[task.id].scope)) {
+          failures.push(fail('TASK-SCOPE', `#${p.number} lacks a complete file list inside ${task.id}'s explicit Scope.`,
+            'verify all paths including the source of a rename.'));
+          continue;
+        }
+        added.files = files;
+      }
+      // A rename out of a dependency manifest also removes the old manifest.
+      const renamed = added ? files.filter(f => f.previous_filename)
+        .map(f => ({ filename: f.previous_filename, status: 'removed' })) : [];
       const result = evaluateGate({ ...ctx, board, number: p.number, title: p.title,
-        body: p.body, author: p.user?.login, files: await list(repoPath(`/pulls/${p.number}/files`)) });
+        body: p.body, author: p.user?.login, files: files.concat(renamed) });
       for (const f of result.failures) failures.push({ ...f, msg: `#${p.number}: ${f.msg}` });
       warnings.push(...result.warnings.map(w => `#${p.number}: ${w}`));
     }
     const comments = await list(repoPath(`/issues/${p.number}/comments`));
-    if (!signalsFor(comments, p.head.sha).ready) {
+    const eligible = added ? comments.filter(c => Date.parse(c.created_at) <= Date.parse(p.merged_at)) : comments;
+    if (!signalsFor(eligible, p.head.sha).ready) {
       failures.push(fail('INTEGRATION-READY', `#${p.number} lacks Ready for ${p.head.sha}.`, 'provide the signed Ready comment on that task PR.'));
     }
+  }
+  let verified = { repairs: [], syncs: [] };
+  if (repair && !failures.length) {
+    verified = await checkRepairSequence({ commits: extra, board: ctx.board, componentIds: ids,
+      anchor: REPAIR_120, anchorTree: 'be06507489f14ca1c7f6ee04862c34311c3dddaf', read, taskSquashes: later });
+    if (verified.issue) failures.push(fail('INTEGRATION-REPAIR', verified.issue,
+      'verify each task squash, completed repair cycle and approved-main sync.'));
   }
   return { failures, warnings, tasks, repair: repair && !failures.length ? REPAIR_120 : null,
     repairs: !failures.length ? verified.repairs : [], syncs: !failures.length ? verified.syncs : [] };
