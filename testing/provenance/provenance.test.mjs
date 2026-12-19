@@ -210,3 +210,6 @@ test('the native bridge delivers operations only to the matching non-private fra
   native.onMessage.send({ token, operation: 'provenance-pixels', request: -4 });
   assert.deepEqual(JSON.parse(native.sent.at(-1)), { request: -4, ok: false });
 });
+
+// Exercise the host protocol on every provenance run, after the existing fixture cases.
+await import('./chromium-startup.test.mjs');
