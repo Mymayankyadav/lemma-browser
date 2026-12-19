@@ -6,10 +6,6 @@ name: review-merge
 # Runs from the default branch only and never checks out or runs PR code.
 on:
   # Bot-dispatched PR gates can finish without a follow-up workflow_run.
-  # A trusted main installation also covers heads already green before this fix.
-  push:
-    branches: [main]
-    paths: ['.github/workflows/review-merge.yml', 'scripts/ci/approve.mjs']
   schedule:
     - cron: '7,17,27,37,47,57 * * * *'
   issue_comment:
@@ -33,11 +29,11 @@ permissions:
   actions: write
 concurrency:
   group: review-merge-${{ github.event.issue.number || github.event.pull_request.number || inputs.pr || github.event.workflow_run.head_sha }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' && github.event_name != 'push' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 jobs:
   reconcile-ready:
     if: >-
-      (github.event_name == 'schedule' || github.event_name == 'push') &&
+      github.event_name == 'schedule' &&
       github.repository == 'Mymayankyadav/lemma-browser' &&
       github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
     permissions:
