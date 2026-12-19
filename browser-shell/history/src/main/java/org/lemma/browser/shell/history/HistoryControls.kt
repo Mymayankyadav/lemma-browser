@@ -122,7 +122,7 @@ internal class HistoryControls(
                 .setMessage(R.string.history_clear_confirmation)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.history_clear) { _, _ ->
-                    store.query({ clearHistory() }) { result ->
+                    store.clearHistory(Long.MIN_VALUE, Long.MAX_VALUE) { result ->
                         if (result.isFailure) toast(R.string.history_unavailable)
                         refresh()
                     }

@@ -11,6 +11,7 @@ import org.lemma.browser.shell.history.BookmarkFolder
 import org.lemma.browser.shell.history.BookmarkSort
 import org.lemma.browser.shell.history.HistoryDatabase
 import org.lemma.browser.shell.history.HistoryEntry
+import org.lemma.browser.shell.history.HistoryPrivacy
 import org.lemma.browser.shell.history.HistoryStore
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -129,6 +130,34 @@ object B33MigrationFixture {
         val byOpened = await<List<Bookmark>> { store.bookmarks(folder.id, "", BookmarkSort.LAST_OPENED, it) }
         assertEquals(listOf(newest.id, legacy.id), byDate.map(Bookmark::id))
         assertEquals(listOf(legacy.id, newest.id), byOpened.map(Bookmark::id))
+        assertPrivacyErasure(store, visit, newest)
+    }
+
+    private fun assertPrivacyErasure(store: HistoryStore, visit: HistoryEntry, bookmark: Bookmark) {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val allowed = java.util.concurrent.atomic.AtomicBoolean(false)
+        HistoryPrivacy.install { calls.incrementAndGet(); allowed.get() }.use {
+            fun visits() = await<List<HistoryEntry>> { store.historyInRange(100, 100, it) }
+            assertEquals(visit.id, visits().single().id)
+            val bookmarks = await<List<Bookmark>> { store.deleteBookmarks(listOf(bookmark.id), it) }
+            await { store.restoreBookmarks(bookmarks, it) }
+            assertTrue(await<List<HistoryEntry>> { store.deleteVisits(emptyList(), it) }.isEmpty())
+            assertEquals(0, calls.get())
+            val refused = runCatching { await<Int> { store.clearHistory(100, 100, it) } }
+            assertTrue(refused.isFailure)
+            assertEquals(visit.id, visits().single().id)
+            assertEquals(1, calls.get())
+            allowed.set(true)
+            assertEquals(1, await<Int> { store.clearHistory(100, 100, it) })
+            assertTrue(visits().isEmpty())
+            await { store.restoreVisits(listOf(visit), it) }
+            assertEquals(2, calls.get())
+            val deleted = await<List<HistoryEntry>> { store.deleteVisits(listOf(visit.id, visit.id), it) }
+            assertEquals(visit.id, deleted.single().id)
+            await { store.restoreVisits(deleted, it) }
+            assertEquals(visit.id, visits().single().id)
+            assertEquals(3, calls.get())
+        }
     }
 
     private fun <T> await(operation: ((Result<T>) -> Unit) -> Unit): T {

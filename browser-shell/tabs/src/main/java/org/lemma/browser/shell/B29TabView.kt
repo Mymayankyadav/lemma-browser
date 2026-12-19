@@ -28,6 +28,7 @@ import android.text.TextUtils
 import android.util.Base64
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -75,6 +76,12 @@ import org.lemma.browser.shell.profiles.TabTransferOrigin
 import org.lemma.browser.shell.ask.AskChatTransport
 import org.lemma.browser.shell.ask.AskControls
 import org.lemma.browser.shell.ask.AttachedAskPanel
+import org.lemma.browser.shell.activity.ManualSiteActivity
+import org.lemma.browser.shell.activity.SiteActivityGrant
+import org.lemma.browser.shell.activity.SiteActivityHost
+import org.lemma.browser.shell.activity.SiteActivityTracker
+import org.lemma.browser.shell.activity.SiteNavigation
+import org.lemma.browser.shell.activity.SiteTabSource
 import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.lemma.browser.shell.ask.companionEntry
@@ -222,6 +229,7 @@ class ManualTabView private constructor(
     }
     private val downloadOwner = WeakReference(this)
     // Private activities never construct a personal history, memory, or pinned-answer store.
+    private var siteActivity: ManualSiteActivity? = null
     private val history = if (privateMode) null else HistoryStore.personal(activity)
     private val historyControls = history?.let { HistoryControls(activity, it, ::navigate) }
     private val libraryTabTimes = history?.let { LibraryTabTimes(activity) }
@@ -483,6 +491,25 @@ class ManualTabView private constructor(
 
     data class SelectedTab(val id: String, val address: String)
 
+    /** Bind only after local owner consent. Close the returned handle to discard tracking state. */
+    fun bindSiteActivity(grant: SiteActivityGrant, host: SiteActivityHost): AutoCloseable? {
+        if (privateMode || closed || enclosingDriveChrome() != null) return null
+        siteActivity?.revoke()
+        siteActivity = null
+        val tracker = SiteActivityTracker.attach(SiteTabSource.MANUAL_PERSONAL, grant, host,
+            SystemClock::elapsedRealtime) ?: return null
+        val binding = ManualSiteActivity(this, tracker) {
+            if (tabs.switchPending || heldForSwitch != null || enclosingDriveChrome() != null) null
+            else attached?.attendedTab()
+        }
+        siteActivity = binding
+        binding.sample()
+        return AutoCloseable {
+            binding.revoke()
+            if (siteActivity === binding) siteActivity = null
+        }
+    }
+
     /** Incoming handoffs are Personal only; they do not require a currently loaded page. */
     fun canReceivePersonalTab(): Boolean = !closed && !privateMode && !privateLocked
 
@@ -696,12 +723,15 @@ class ManualTabView private constructor(
             PrivateTabsActivity.open(activity, target)
         } else {
             // Android 8/9 have no isolated Strict runtime; keep B47's Personal VIEW behaviour.
-            openPersonalAddress(target)
+            openPersonalAddress(target, origin = null, ownerOpened = false)
         }
     }
 
     /** Native owner hand-off only; the receiving activity must authenticate its capability first. */
-    fun openPersonalAddress(location: String, origin: TabTransferOrigin? = null): Boolean {
+    fun openPersonalAddress(location: String, origin: TabTransferOrigin? = null): Boolean =
+        openPersonalAddress(location, origin, ownerOpened = true)
+
+    private fun openPersonalAddress(location: String, origin: TabTransferOrigin?, ownerOpened: Boolean): Boolean {
         if (closed || privateMode || tabs.switchPending || origin?.switching == true ||
             (location == BLANK && popups.isNotEmpty())) return false
         val target = if (location == BLANK) NATIVE_NEW_TAB_ADDRESS else webAddress(location)?.toASCIIString() ?: return false
@@ -721,6 +751,9 @@ class ManualTabView private constructor(
             val tab = tabs.snapshot.tabs.firstOrNull { it.id == tabs.snapshot.selected && it.id != before }
             if (tab != null && origin != null) {
                 pages[tab.id] = Page(tab.id, tabStartAddress(tab), profile = newProfile(incoming = origin))
+            }
+            if (tab != null && ownerOpened && siteActivity != null && target != NATIVE_NEW_TAB_ADDRESS) {
+                pages.getOrPut(tab.id) { Page(tab.id, tabStartAddress(tab), tab.title) }.ownerOpenIdentity = siteActivity?.identity
             }
         }
         if (accepted) closeSwitcher()
@@ -758,6 +791,7 @@ class ManualTabView private constructor(
     }
 
     override fun onUserLeaveHint() {
+        siteActivity?.sample(false)
         if (!closed && !privateLocked && fullscreen.supportsPictureInPicture && fullscreenPage != null &&
             browserSettingsDialog?.isShowing != true && siteInformationDialog?.isShowing != true &&
             browserPreferences[BrowserPreferences.PictureInPictureOnLeave]
@@ -768,6 +802,7 @@ class ManualTabView private constructor(
 
     fun onPictureInPictureModeChanged(enabled: Boolean) {
         pictureInPicture = enabled
+        siteActivity?.sample()
         if (enabled) {
             attached?.cancelSiteInteraction()
             dismissMenuSurfaces()
@@ -844,6 +879,7 @@ class ManualTabView private constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        siteActivity?.sample()
         if (closed) return
         updatePlacement()
         preferenceObserver = chromePreferences.observeChromeChanges { updatePlacement() }
@@ -853,6 +889,7 @@ class ManualTabView private constructor(
     }
 
     override fun onDetachedFromWindow() {
+        siteActivity?.sample(false)
         if (privateMode) retirePrivateCompanion()
         attached?.invalidateMenuActions()
         attached?.dismissEditorSelection()
@@ -870,6 +907,7 @@ class ManualTabView private constructor(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
+        siteActivity?.sample(hasWindowFocus)
         if (hasWindowFocus && !closed) {
             pageTools.onHostFocus()
             resumeAttachedPage()
@@ -885,6 +923,7 @@ class ManualTabView private constructor(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
+        siteActivity?.sample(visibility == VISIBLE)
         if (visibility != VISIBLE) {
             attached?.invalidateMenuActions()
             if (privateMode) retirePrivateCompanion()
@@ -908,7 +947,18 @@ class ManualTabView private constructor(
         return AutoCloseable { dispatcher.unregisterOnBackInvokedCallback(callback) }
     }
 
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        siteActivity?.sample(isVisible)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) siteActivity?.interaction()
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) siteActivity?.interaction()
         if (event.keyCode == KeyEvent.KEYCODE_BACK && !event.isCanceled &&
             event.action == KeyEvent.ACTION_UP && handleBack()
         ) return true
@@ -1181,6 +1231,7 @@ class ManualTabView private constructor(
         prunePages()
         if (snapshot.selected == null) switcherOpen = true
         val covered = switcherOpen || omnibox.isShowing
+        if (covered) siteActivity?.sample(false)
         browserChrome.importantForAccessibility = if (covered) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         else IMPORTANT_FOR_ACCESSIBILITY_AUTO
         // B43: the v12 focus bar and band are not under browserChrome; hide them from TalkBack while a layer covers them.
@@ -1202,6 +1253,7 @@ class ManualTabView private constructor(
                 pages.getOrPut(tab.id) { Page(tab.id, tabStartAddress(tab), tab.title) }
             }
             if (page != null) showPage(page)
+            siteActivity?.sample()
         }
         updateUndo()
         updateToolbar()
@@ -1240,6 +1292,7 @@ class ManualTabView private constructor(
         hideFind()
         viewport.removeAllViews()
         attached = null
+        siteActivity?.sample(false)
         // A locked or closed tray may not render another page to replace these bindings.
         if (boundProfileSwitch === page) {
             boundProfileSwitch = null
@@ -1661,6 +1714,7 @@ class ManualTabView private constructor(
             setAutoHidden(false, animate = false)
             page.scroll.resetMovement()
             attached = page
+            siteActivity?.sample()
             if (!privateMode && page.tabId != null) {
                 val previous = lastForegroundTabId
                 if (previous != null && previous != page.tabId) libraryTabTimes?.noteUse(page.tabId)
@@ -1737,6 +1791,9 @@ class ManualTabView private constructor(
                 else -> tabs.open(nativeHome = true)
             }
             val id = tabs.snapshot.selected
+            if (siteActivity != null && homepage != null && homepage != BLANK_TAB_ADDRESS && id != null && id != current) {
+                pages[id] = Page(id, homepage).apply { ownerOpenIdentity = siteActivity?.identity }
+            }
             if (opener != null && id != null && id != current && seed == null) {
                 pages[id] = Page(id, profile = newProfile(opener))
             }
@@ -1784,6 +1841,7 @@ class ManualTabView private constructor(
         browserChrome.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         browserChrome.importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         omnibox.showAskStatus(answers?.status)
+        siteActivity?.sample(false)
         omnibox.show(if (forAsk) null else attached?.displayAddress, effectiveAddressPosition(), toolbar.address)
         if (forAsk) findViewById<EditText>(R.id.browser_address)?.apply {
             setText(ASK_PREFIX)
@@ -1795,6 +1853,7 @@ class ManualTabView private constructor(
     }
 
     private fun afterOmniboxDismissed() {
+        siteActivity?.sample()
         if (!privateLocked && !switcherOpen) {
             browserChrome.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
             if (!privateMode) browserChrome.importantForAutofill = IMPORTANT_FOR_AUTOFILL_AUTO
@@ -1875,6 +1934,7 @@ class ManualTabView private constructor(
                 hideFind()
                 page.browser?.let { browser ->
                     page.tabId?.let { libraryTabTimes?.noteUse(it) }
+                    page.tabId?.let { siteActivity?.request(it, SiteNavigation.RELOAD) }
                     browser.reload()
                 }
             }
@@ -2183,6 +2243,7 @@ class ManualTabView private constructor(
         change {
             val id = menuTabs.openBackground(url, group) ?: return@change
             pages[id] = Page(id, url, checkInitialAttachment = true, profile = newProfile(attached?.profile))
+                .apply { ownerOpenIdentity = siteActivity?.identity }
         }
     }
 
@@ -2891,6 +2952,7 @@ class ManualTabView private constructor(
     }
 
     private fun closePage(page: Page) {
+        page.tabId?.let { siteActivity?.tracker?.closeTab(it) }
         if (attached === page) {
             detachPage()
         }
@@ -3054,6 +3116,8 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        siteActivity?.close()
+        siteActivity = null
         if (privateMode) retirePrivateCompanion()
         switchMetadata.clear()
         val recovery = tabs.snapshot.switchRecovery
@@ -3116,6 +3180,12 @@ class ManualTabView private constructor(
     ) : BrowserPage.Events, ProfileSwitchHost {
         val profile = profile
         private val createdProfileVersion = profile.version
+        var ownerOpenIdentity: Any? = null
+
+        fun attendedTab(): String? = tabId?.takeIf {
+            profile.kind == TabProfileKind.PERSONAL && !switchingProfile && ownsVisiblePage() &&
+                tabs.snapshot.selected == it
+        }
         var switchingProfile = false
             private set
         private var beforeUnloadPending = false
@@ -3781,6 +3851,7 @@ class ManualTabView private constructor(
                 }
 
                 override fun onCrash(session: GeckoSession) {
+                    tabId?.let { siteActivity?.tracker?.closeTab(it, crashed = true) }
                     val crashedAddress = displayAddress?.let { webAddress(it)?.toASCIIString() }
                     invalidateMenuActions()
                     tools?.startNavigation(BLANK)
@@ -3791,6 +3862,7 @@ class ManualTabView private constructor(
                 }
 
                 override fun onKill(session: GeckoSession) {
+                    tabId?.let { siteActivity?.tracker?.closeTab(it, crashed = true) }
                     val crashedAddress = displayAddress?.let { webAddress(it)?.toASCIIString() }
                     invalidateMenuActions()
                     tools?.startNavigation(BLANK)
@@ -3906,6 +3978,7 @@ class ManualTabView private constructor(
         fun setRetainedForUndo(retained: Boolean) {
             if (retainedForUndo == retained) return
             retainedForUndo = retained
+            if (retained) tabId?.let { siteActivity?.tracker?.closeTab(it) }
             media.setRetained(retained)
             browserSettings?.apply()
             if (retained) {
@@ -4002,6 +4075,11 @@ class ManualTabView private constructor(
 
         fun open(): BrowserPage? {
             val address = initialAddress ?: return null
+            val ownerOpen = ownerOpenIdentity
+            ownerOpenIdentity = null
+            if (ownerOpen != null && siteActivity?.identity === ownerOpen) {
+                tabId?.let { siteActivity?.request(it, SiteNavigation.USER) }
+            }
             loadAfterBind = false
             return try {
                 val page = when {
@@ -4105,6 +4183,7 @@ class ManualTabView private constructor(
             pendingAddress = address
             // A first load can be denied by the host. Only a committed location replaces the snapshot.
             val live = browser
+            tabId?.let { siteActivity?.request(it, SiteNavigation.USER) }
             if (live == null) initialAddress = address else live.navigate(address)
             if (attached !== this) return
             if (wasHome || hadFailure || browser == null) renderPage(this)
@@ -4121,6 +4200,7 @@ class ManualTabView private constructor(
                 return true
             }
             if (!navigation.canMove(back)) return false
+            tabId?.let { siteActivity?.request(it, SiteNavigation.USER) }
             when {
                 navigation.atNativeHome -> {
                     val first = navigation.forwardJumpFromHome(location)
@@ -4160,11 +4240,13 @@ class ManualTabView private constructor(
             hideFind()
             setAutoHidden(false)
             navigation.atNativeHome = false
+            tabId?.let { siteActivity?.request(it, SiteNavigation.USER) }
             gecko?.jump(entry.index)
             if (attached === this) renderPage(this)
         }
 
         fun showHome() {
+            tabId?.let { siteActivity?.tracker?.closeTab(it) }
             cancelOwnerInteraction()
             hideFind()
             setAutoHidden(false)
@@ -4184,6 +4266,7 @@ class ManualTabView private constructor(
         }
 
         fun showFailure(newFailure: BrowserFailure, retainsPage: Boolean = false) {
+            tabId?.let { siteActivity?.tracker?.closeTab(it) }
             failure = newFailure
             failureRetainsPage = retainsPage
             finishLoad()
@@ -4286,6 +4369,7 @@ class ManualTabView private constructor(
                 cancelOwnerInteraction()
                 if (!released && !retainedForUndo) tabActivity.locationChanged(address != null)
             }
+            tabId?.let { siteActivity?.tracker?.location(it, location) }
             visits?.onLocation(location)
             if (privateLocked || released) return
             if (attached === this) {
@@ -4319,6 +4403,7 @@ class ManualTabView private constructor(
             if (privateMode) cancelFeatureInteraction() else invalidateMenuActions()
             clearFavicon()
             painted = false
+            tabId?.let { siteActivity?.tracker?.pageStart(it, location) }
             visits?.onPageStart(location)
             pendingAddress = geckoWebAddress(location)?.toASCIIString()
             tools?.startNavigation(pendingAddress ?: location) ?: bindPageTools()
@@ -4340,6 +4425,10 @@ class ManualTabView private constructor(
             if (loaded && loadingInitialDocument) checkInitialAttachment = false
             loadingInitialDocument = false
             if (!released && !retainedForUndo) tabActivity.loaded(loaded, actionAddress != null)
+            if (tabId != null && !released && !retainedForUndo) siteActivity?.let {
+                it.sample()
+                it.tracker.pageStop(tabId, loaded)
+            }
             visits?.onPageStop(loaded)
             finishLoad()
             if (attached === this) updateToolbar()
@@ -4396,6 +4485,11 @@ class ManualTabView private constructor(
             val session = if (privateMode) null else (browser?.view as? GeckoView)?.session
             if (session != null && BrowserDownloadRetry.allowBlobReplay(session, request)) {
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+            if (target != null && tabId != null && !retainedForUndo && !request.isRedirect && !request.isDirectNavigation &&
+                request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
+                val navigation = if (request.hasUserGesture) SiteNavigation.USER else SiteNavigation.AUTOMATIC
+                siteActivity?.request(tabId, navigation)
             }
             return features.links.decide(request)
         }

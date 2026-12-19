@@ -37,6 +37,12 @@ import org.lemma.browser.shell.profiles.TabProfileKind
 /** Uses the actual dedicated Private process and Gecko storage, not a fake context. */
 @Suppress("DEPRECATION")
 class B49ProfilesFixture : GuardedBrowserFixtureTest() {
+    fun testManualSiteActivityOnlyForTheOptedInOwner() {
+        PersonalTabsFixture.withFreshB49Tabs(instrumentation, this::getActivity) { activity, _, _ ->
+            RootPage().use { page -> B55SiteActivitySurface.exercise(activity, instrumentation, page.address) }
+        }
+    }
+
     fun testTemporaryRootDoesNotSurvivePrivateProcessDeath() {
         val test = instrumentation
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
