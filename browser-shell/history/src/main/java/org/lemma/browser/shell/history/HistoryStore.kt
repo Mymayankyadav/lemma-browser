@@ -69,13 +69,15 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         query({ historyInRange(since, until) }, finished)
 
     fun clearHistory(since: Long, until: Long, finished: (Result<Int>) -> Unit) =
-        query({ deleteHistoryInRange(since, until) }, finished)
+        query({ HistoryPrivacy.delete { deleteHistoryInRange(since, until) } }, finished)
 
     fun deleteVisits(ids: Collection<String>, finished: (Result<List<HistoryEntry>>) -> Unit) {
         val batches = LibrarySelection.batches(ids)
         transaction({
-            batches.flatMap { batch ->
-                visitsById(batch).also { deleteVisitsById(batch) }
+            if (batches.isEmpty()) emptyList() else HistoryPrivacy.delete {
+                batches.flatMap { batch ->
+                    visitsById(batch).also { deleteVisitsById(batch) }
+                }
             }
         }, finished)
     }
