@@ -4,6 +4,7 @@ package org.lemma.browser.core
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.SystemClock
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveGeckoView
@@ -249,6 +250,7 @@ object DriveRuntimeFixture {
 
     class ProofTrace {
         private val stages = ArrayDeque<String>()
+        private var delayedValidationPostedAt: Long? = null
         private var hitDelayMillis = 0L
         private var pressedDelayMillis = 0L
         var validations = 0
@@ -275,7 +277,11 @@ object DriveRuntimeFixture {
         fun attach(session: GeckoSession, extension: WebExtension) {
             val mapper = session.webExtensionController.getMessageDelegate(extension, "lemma.page_map") as PageMapper
             mapper.proofReplyDelayMillis = { operation ->
-                if (operation == "input-validate") validations++
+                if (operation == "input-validate") {
+                    validations++
+                    // The mapper invokes this hook after posting and before delaying the reply.
+                    delayedValidationPostedAt = if (hitDelayMillis > 0) SystemClock.uptimeMillis() else null
+                }
                 if (operation == "input-hit") hitRequests++
                 if (operation == "input-validate" && hitDelayMillis > 0) {
                     val delay = hitDelayMillis
@@ -291,7 +297,14 @@ object DriveRuntimeFixture {
             }
             mapper.onProofResult = { operation, status ->
                 if (operation != "input-locate" && operation != "read") {
-                    val stage = "$operation=$status"
+                    // Observe the raw reply separately from the eventual refusal or tap report.
+                    val posted = delayedValidationPostedAt
+                    val timing = if (posted != null && (operation == "input-validate" ||
+                        operation == "input-dispatch" || operation == "native-tap")) {
+                        if (operation != "input-validate") delayedValidationPostedAt = null
+                        " (+${SystemClock.uptimeMillis() - posted}ms from validate post)"
+                    } else ""
+                    val stage = "$operation=$status$timing"
                     if (stages.lastOrNull() != stage) {
                         if (stages.size == 32) stages.removeFirst()
                         stages.addLast(stage)
