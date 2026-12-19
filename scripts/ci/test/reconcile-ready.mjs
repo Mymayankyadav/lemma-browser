@@ -3,7 +3,9 @@
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
@@ -49,7 +51,7 @@ function probe(change={}, env={}) {
     import fs from 'node:fs';
     import {pathToFileURL} from 'node:url';
     const x=JSON.parse(fs.readFileSync(0,'utf8')), calls=[];
-    let reads=0, historyReads=0;
+    let reads=0, historyReads=0, ticks=0;
     Date.now=()=>x.now || 0;
     globalThis.fetch=async(url,opts={})=>{
       const {pathname,search}=new URL(url);
@@ -65,6 +67,10 @@ function probe(change={}, env={}) {
       if (route.endsWith('/comments')) return response(x.maxPage ? Array(100).fill(x.ready) : x.comments || [x.ready]);
       if (route.endsWith('/commits')) return response([]);
       if (route.endsWith('/check-runs')) return response({check_runs:x.checks});
+      if (route==='/actions/runs/50491192772' && x.gate) {
+        const gate=x.gate;
+        return response(ticks++<(x.busy || 0) ? {...gate,status:'in_progress',conclusion:null} : gate);
+      }
       if (route.startsWith('/actions/runs/')) return response(x.runs?.[route.split('/').at(-1)] || {});
       if (route.endsWith('/statuses')) return response(++historyReads>1 && x.late ? x.late : x.rows);
       if (route.endsWith('/status')) return response({sha:x.statusHead||x.pr.head.sha,statuses:x.focused ? [x.focused] : []});
@@ -72,7 +78,8 @@ function probe(change={}, env={}) {
       throw Error('unexpected read '+route);
     };
     process.on('exit',()=>console.log('CALLS '+JSON.stringify(calls)));
-    process.argv[2]='--reconcile-ready';
+    if(x.mode==='--watch-gate') globalThis.setTimeout=(fn,ms)=>{ if(ms!==60000) throw Error('bad interval'); fn(); };
+    process.argv[2]=x.mode || '--reconcile-ready';
     await import(pathToFileURL(process.argv[1]));
   `;
   const result=spawnSync(process.execPath,['--input-type=module','-e',worker,script],{
@@ -233,5 +240,103 @@ test('schedule requires the live selection and all three hosted receipts before 
     const rejected=probe({...active,...change});
     assert.equal(rejected.status,0,rejected.error);
     assert.deepEqual(rejected.writes,[]);
+  }
+});
+
+const nativeRepo={id:1479538172,full_name:repo};
+const task={...pr,head:{...pr.head,repo:nativeRepo},base:{...pr.base,repo:nativeRepo}};
+const botActor={id:41898282,login:'github-actions[bot]'};
+const gate={id:50491192772,workflow_id:440848897,path:'.github/workflows/pr-gate.yml',
+  head_sha:head,head_branch:task.head.ref,actor:botActor,triggering_actor:botActor,
+  event:'workflow_dispatch',repository:nativeRepo,head_repository:nativeRepo,run_attempt:1,
+  status:'completed',conclusion:'success'};
+const gateEnv={GITHUB_ACTOR:botActor.login,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_RUN_ATTEMPT:'1',
+  PR_NUMBER:'132',GATE_RUN:String(gate.id),GATE_HEAD:head};
+const completion=(change={},env={})=>probe({pr:task,last:task,gate,mode:'--completed-gate',...change},{...gateEnv,...env});
+
+test('real ready-label shell sends the returned gate ID and exact head to trusted main only',()=>{
+  const source=readFileSync(new URL('../../../.github/workflows/ready-label.yml',import.meta.url),'utf8');
+  const shell=source.split('        run: |\n').at(-1).split('\n').map(x=>x.slice(10)).join('\n');
+  const run=env=>spawnSync('bash',['-eo','pipefail','-c',
+    'gh() { echo "$*" >&2; if [[ $* == *pr-gate.yml* ]]; then echo "$RUN_ID"; fi; }\n'+shell],
+    {encoding:'utf8',env:{GITHUB_REPOSITORY:repo,PR:'132',HEAD_REF:task.head.ref,HEAD_SHA:head,
+      BASE_REF:base,RUN_ID:String(gate.id),...env}});
+  const actual=run({});
+  assert.equal(actual.status,0,actual.stderr);
+  const [one,two,...extra]=actual.stderr.trim().split('\n');
+  assert.match(one,/X-GitHub-Api-Version: 2026-03-10 .*pr-gate.yml.*--jq .workflow_run_id/);
+  assert.match(two,/review-merge.yml.*ref=main.*inputs\[pr\]=132.*inputs\[gate_run\]=50491192772/);
+  assert.ok(two.endsWith('inputs[gate_head]='+head));
+  assert.deepEqual(extra,[]);
+  for(const env of [{HEAD_SHA:'stale'},{RUN_ID:'null'},{RUN_ID:'no;echo wrong'},{BASE_REF:'main'},{HEAD_REF:'rules/example'}]){
+    assert.doesNotMatch(run(env).stderr,/review-merge.yml/);
+  }
+  const workflow=readFileSync(new URL('../../../.github/workflows/review-merge.yml',import.meta.url),'utf8');
+  const watch=workflow.split('  gate-completion:\n')[1].split('  reconcile-ready:')[0];
+  assert.match(watch,/github.actor == 'github-actions\[bot\]'/);
+  assert.match(watch,/github.ref == 'refs\/heads\/main'/);
+  assert.match(watch,/ref: .*github.sha/);
+  assert.match(watch,/watch-gate[\s\S]*steps.watch.outputs.green == 'true'[\s\S]*CI_BOT_TOKEN[\s\S]*completed-gate/);
+  assert.doesNotMatch(watch.split('steps.watch.outputs.green')[0],/CI_BOT_TOKEN|pull_request.head/);
+  assert.deepEqual(watch.match(/[a-z-]+: write/g),['actions: write']);
+  assert.match(workflow,/format\('gate-\{0\}', inputs.gate_run\)/);
+  assert.match(workflow,/cancel-in-progress: .*&& !inputs.gate_run/);
+  assert.match(workflow,/== 'workflow_dispatch' && !inputs.gate_run && !inputs.gate_head/);
+});
+
+test('the real watcher waits through a 17-minute gate and hands a still-running gate over exactly once', t=>{
+  const tmp=mkdtempSync(join(tmpdir(),'gate-follow-'));
+  t.after(()=>rmSync(tmp,{recursive:true,force:true}));
+  const watch=busy=>completion({mode:'--watch-gate',busy},{GITHUB_OUTPUT:join(tmp,String(busy)),CI_BOT_TOKEN:''});
+  const completed=watch(17);
+  assert.equal(completed.status,0,completed.error);
+  assert.deepEqual(completed.writes,[]);
+  assert.equal(completed.calls.filter(([,p])=>p.includes('/actions/runs/')).length,18);
+  assert.equal(readFileSync(join(tmp,'17'),'utf8'),'green=true\n');
+  const slow=watch(45);
+  assert.equal(slow.status,0,slow.error);
+  assert.equal(slow.calls.filter(([,p])=>p.includes('/actions/runs/')).length,41);
+  assert.equal(slow.calls.filter(([,p])=>p==='/pulls/132').length,9);
+  assert.deepEqual(slow.writes,[['POST','/actions/workflows/review-merge.yml/dispatches',
+    {ref:'main',inputs:{pr:'132',gate_run:'50491192772',gate_head:head}}]]);
+  assert.throws(()=>readFileSync(join(tmp,'45')));
+  assert.equal(watch(5).status,0);
+  assert.equal(readFileSync(join(tmp,'5'),'utf8'),'green=true\n');
+});
+
+test('a gate wake only reuses the strict current Ready decision, without extra comments or dispatches',()=>{
+  const ok=completion();
+  assert.equal(ok.status,0,ok.error);
+  assert.deepEqual(ok.writes.map(([m,p,d])=>[m,p,d.sha]),[['PUT','/pulls/132/merge',head]]);
+  for (const change of [
+    {comments:[]}, {focused:null}, {checks:[green]}, {last:{...task,labels:[{name:'hold'}]}},
+    {pr:{...task,state:'closed'}}, {pr:{...task,head:{...task.head,sha:other}}},
+    {pr:{...task,base:{...task.base,ref:'main'}}},
+    {checks:[{...green,name:'gate'},{...green,name:'pr-gate',conclusion:'skipped'}]},
+    {board:{B55:{...fixture.board.B55,done:true}}},
+  ]) {
+    const out=completion(change);
+    assert.equal(out.status,0,out.error);
+    assert.deepEqual(out.writes,[]);
+  }
+});
+
+test('late, foreign, ambiguous and non-green completions cannot acquire a merge',()=>{
+  for (const change of [
+    {id:gate.id-1}, {workflow_id:1}, {path:'.github/workflows/full-e2e.yml'}, {event:'pull_request'},
+    {head_sha:other}, {head_branch:'task/other'}, {run_attempt:2}, {actor:{...botActor,id:1}},
+    {triggering_actor:{...botActor,login:'other'}}, {head_repository:{...nativeRepo,id:1}},
+    {repository:{...nativeRepo,full_name:'someone/else'}}, {status:'queued',conclusion:null},
+    {conclusion:'skipped'}, {conclusion:'failure'}, {conclusion:'cancelled'},
+  ]) {
+    const out=completion({gate:{...gate,...change}});
+    assert.equal(out.status,0,out.error);
+    assert.deepEqual(out.writes,[]);
+  }
+  for (const env of [{GITHUB_REF:'refs/heads/task/other'},{GITHUB_EVENT_NAME:'schedule'},
+    {GITHUB_ACTOR:'other'},{GATE_RUN:'0'},{GATE_HEAD:'bad'},{PR_NUMBER:'132.2'},{GITHUB_RUN_ATTEMPT:'2'}]) {
+    const out=completion({},env);
+    assert.notEqual(out.status,0);
+    assert.deepEqual(out.calls,[]);
   }
 });

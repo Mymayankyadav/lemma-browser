@@ -20,6 +20,12 @@ on:
       pr:
         description: PR number to evaluate
         required: true
+      gate_run:
+        description: Exact PR gate run started by the trusted ready label workflow
+        required: false
+      gate_head:
+        description: Expected head of that task
+        required: false
 permissions:
   contents: read
   issues: write
@@ -28,9 +34,45 @@ permissions:
   statuses: write
   actions: write
 concurrency:
-  group: review-merge-${{ github.event.issue.number || github.event.pull_request.number || inputs.pr || github.event.workflow_run.head_sha }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+  # Keep watchers separate from comments, label changes and scheduled probes.
+  group: review-merge-${{ inputs.gate_run && format('gate-{0}', inputs.gate_run) || github.event.issue.number || github.event.pull_request.number || inputs.pr || github.event.workflow_run.head_sha }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && !inputs.gate_run }}
 jobs:
+  gate-completion:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.gate_run && inputs.gate_head &&
+      github.repository == 'Mymayankyadav/lemma-browser' && github.actor == 'github-actions[bot]' &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+      actions: write
+      issues: read
+    env:
+      PR_NUMBER: ${{ inputs.pr }}
+      GATE_RUN: ${{ inputs.gate_run }}
+      GATE_HEAD: ${{ inputs.gate_head }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: watch
+        name: Follow the exact bot-dispatched gate from trusted main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/approve.mjs --watch-gate
+      - name: Recheck the existing Ready decision after a green gate
+        if: steps.watch.outputs.green == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_BOT_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+        run: node scripts/ci/approve.mjs --completed-gate
   reconcile-ready:
     if: >-
       github.event_name == 'schedule' &&
@@ -62,7 +104,8 @@ jobs:
         startsWith(github.event.comment.body, 'Rework') || startsWith(github.event.comment.body, 'Spec question') ||
         startsWith(github.event.comment.body, 'Fixed'))) ||
       (github.event_name == 'pull_request_target' && (github.event.label.name == 'ready' || github.event.label.name == 'hold')) ||
-      github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
+      github.event_name == 'workflow_run' ||
+      (github.event_name == 'workflow_dispatch' && !inputs.gate_run && !inputs.gate_head)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

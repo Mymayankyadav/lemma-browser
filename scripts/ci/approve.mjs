@@ -14,7 +14,7 @@
 //      focused runs must pass on H, and the PR needs a `Focused tests:` line);
 //   5. it is a board task's PR, not a rules: PR (the Owner or Control merges those).
 // Runs from the default branch only and never checks out or runs PR code. Without CI_BOT_TOKEN it refuses to merge.
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import {
   CONFIG, api, paginate, repoPath, appendSummary, REPO, GhError, parseLine1, validAgentName, signalsFor, orderApprovals,
   commitTrailers, loadBoard, boardTaskFor, reviewerOrderIds, renderFeedback, upsertFeedback, parseReady, parseVerdict,
@@ -187,12 +187,16 @@ async function reconcileReady() {
   const rows = list.filter(eligible).sort((a,b) => a.number - b.number);
   if (!rows.length) return;
   const row = rows[Math.floor(Date.now() / 600000) % rows.length];
+  return reconcileOne(row, token);
+}
+
+async function reconcileOne(row, token) {
   const ctx = await loadContext(row.number, true);
   if (!ctx || ctx.defaultBranch !== 'main' || !unchanged(row,ctx.pr) || ctx.comments.length >= 3000) return;
   const res = evaluateMerge(ctx);
   console.log(`#${row.number}: evaluateMerge=${res.merge}`);
   if (!res.merge || res.dispatchE2e || res.retryE2e) return;
-  // A scheduled pass only handles unambiguous current board tasks and the exact
+  // A recovery pass only handles unambiguous current board tasks and the exact
   // terminal status written by full-e2e.yml. Leave every other case to normal events.
   const ready = ctx.comments.find(c => c.id === res.ready?.id);
   if (!Number.isSafeInteger(ready?.id) || !Number.isFinite(Date.parse(ready.created_at)) ||
@@ -206,6 +210,65 @@ async function reconcileReady() {
   const result = await squash(ctx, res, token);
   if (!result?.merged) throw Error('GitHub did not accept the exact-head squash');
   console.log(`#${row.number}: squash-merged`);
+}
+
+// A bot-dispatched gate can finish without a workflow_run notification.
+// Bind this independent wake to the dispatch ID, never the newest run on a branch.
+const browserRepo = r => r?.full_name === REPO && r.id === 1479538172;
+const actionsBot = a => a?.login === 'github-actions[bot]' && a.id === 41898282;
+const positive = s => /^[1-9]\d*$/.test(s) && Number.isSafeInteger(Number(s));
+function completionInputs(env) {
+  const { GATE_HEAD: head, PR_NUMBER: pr, GATE_RUN: run } = env;
+  if (REPO !== 'Mymayankyadav/lemma-browser' || env.GITHUB_REF !== 'refs/heads/main' ||
+      env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_ACTOR !== 'github-actions[bot]' ||
+      env.GITHUB_RUN_ATTEMPT !== '1' || !positive(pr) || !positive(run) || !sha.test(head)) {
+    throw Error('Invalid gate completion request');
+  }
+  return {pr:Number(pr),run:Number(run),head};
+}
+
+async function gateState({pr,run,head},request,prior=null) {
+  const row = prior ?? await request('GET',repoPath('/pulls/'+pr));
+  if (!eligible(row) || row.number !== pr || row.head.sha !== head ||
+      !browserRepo(row.head.repo) || !browserRepo(row.base.repo)) return null;
+  const gate = await request('GET',repoPath('/actions/runs/'+run));
+  if (gate.id !== run || gate.workflow_id !== 440848897 || gate.path !== '.github/workflows/pr-gate.yml' ||
+      gate.event !== 'workflow_dispatch' || gate.head_sha !== head || gate.head_branch !== row.head.ref ||
+      !browserRepo(gate.repository) || !browserRepo(gate.head_repository) || gate.run_attempt !== 1 ||
+      !actionsBot(gate.actor) || !actionsBot(gate.triggering_actor)) return null;
+  if (gate.status === 'completed') return gate.conclusion === 'success' ? {row,green:true} : null;
+  if (!['requested','queued','waiting','pending','in_progress'].includes(gate.status) || gate.conclusion !== null) return null;
+  return {row,green:false};
+}
+
+// Keep one watcher for this exact run. A slow queue can outlive a job, so pass
+// a still-live watch to the next main job in the same non-cancelling group.
+// This code has no merge credential. It never starts another PR gate.
+export async function watchGate(env, request=api, delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))) {
+  const target = completionInputs(env);
+  let prior=null;
+  for (let i=0;i<=40;i++) {
+    if (i) await delay(60000);
+    // One run read per minute. Refresh the PR at least every five minutes,
+    // at handoff, and again without any cached state in the credentialed step.
+    const state = await gateState(target,request,i%5===0 ? null : prior);
+    if (!state) return false;
+    if (state.green) return true;
+    prior=state.row;
+  }
+  await request('POST',repoPath('/actions/workflows/review-merge.yml/dispatches'),{
+    ref:'main',inputs:{pr:String(target.pr),gate_run:String(target.run),gate_head:target.head},
+  });
+  return false;
+}
+
+async function completedGate() {
+  const token = process.env.CI_BOT_TOKEN;
+  if (!token) throw Error('No merge credential configured');
+  // Independently recheck the exact run and current task. A skipped pr-gate,
+  // stale result, hold or missing Ready still fails the original strict recovery.
+  const state = await gateState(completionInputs(process.env),api);
+  if (state?.green) return reconcileOne(state.row,token);
 }
 
 async function handle(number) {
@@ -251,6 +314,11 @@ async function prNumbers() {
 }
 
 async function main() {
+  if (process.argv[2] === '--watch-gate') {
+    if (await watchGate(process.env)) appendFileSync(process.env.GITHUB_OUTPUT,'green=true\n');
+    return;
+  }
+  if (process.argv[2] === '--completed-gate') return completedGate();
   if (process.argv[2] === '--reconcile-ready') return reconcileReady();
   const numbers = await prNumbers();
   const lines = ['## review-merge', ''];
