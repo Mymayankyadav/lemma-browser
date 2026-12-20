@@ -11,7 +11,8 @@ public class B49MediaPlacementTest {
         assertFalse(personal.contains("media."));
         assertFalse(personal.contains("localhost"));
 
-        String strict = personal + "  media.utility-process.enabled: false\n";
+        String strict = personal + "  media.utility-process.enabled: false\n" +
+                "  layers.gpu-process.enabled: false\n";
         assertEquals(strict, BrowserRuntime.INSTANCE.startupPrefs(true, false));
         assertEquals(strict + "  urlclassifier.features.socialtracking.blacklistHosts: localhost\n",
                 BrowserRuntime.INSTANCE.startupPrefs(true, true));
