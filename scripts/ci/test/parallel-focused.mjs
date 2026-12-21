@@ -258,6 +258,37 @@ test('production handler launches a parallel batch, tolerates report-before-comp
   assert.equal(h.writes.length,num);
 });
 
+test('the last passing receipt wakes an already Ready integration task once, after publishing the aggregate', async t => {
+  const h=harness(), calls=[];
+  let live={...pr,labels:[{name:'ready'}]};
+  intercepted(t,h,(method,path,body)=>{
+    if(path.endsWith('/pulls/123')) return live;
+    if(method==='POST') calls.push([path,body]);
+    if(path.endsWith('/review-merge.yml/dispatches')) return {};
+  });
+  const wakes=()=>calls.filter(([p])=>p.endsWith('/review-merge.yml/dispatches'));
+  await handle(123);
+  h.event(3,'pass'); h.event(2,'pass');
+  await handle(123);
+  assert.deepEqual(wakes(),[]);
+  h.event(1,'pass');
+  await handle(123);
+  assert.equal(calls.at(-2)[0],'/repos/'+repo+'/statuses/'+sha);
+  assert.equal(calls.at(-2)[1].state,'success');
+  assert.deepEqual(wakes(),[['/repos/'+repo+'/actions/workflows/review-merge.yml/dispatches',
+    {ref:'main',inputs:{pr:'123',focus_head:sha}}]]);
+  await handle(123);
+  assert.equal(wakes().length,1);
+  assert.equal(h.dispatch.length,3);
+  for (const delta of [{labels:[]},{labels:[{name:'ready'},{name:'hold'}]},{draft:true},
+      {head:{...pr.head,ref:'rules/sample'}},{base:{...pr.base,ref:'integration/other'}}]) {
+    live={...pr,labels:[{name:'ready'}],...delta};
+    h.rows.splice(0,1);
+    await handle(123);
+    assert.equal(wakes().length,1);
+  }
+});
+
 test('full starts exactly once after verified 3/3 on main, and never on an early failed slot', async t => {
   const h=harness();
   intercepted(t,h,(_m,p)=>p.endsWith('/pulls/123') ? {...pr,base:{...pr.base,ref:'main'}} : undefined);
