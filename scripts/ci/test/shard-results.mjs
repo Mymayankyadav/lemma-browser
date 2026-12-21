@@ -66,6 +66,17 @@ test('missing, malformed and incomplete focused evidence cannot pass', () => {
   }
 });
 
+test('missing XML results identify every affected shard without claiming zero failures', () => {
+  for (const config of [{ evidence: false }, { cases: [] }, { malformed: true }]) {
+    const r = run({ ...config, expected: [0, 1] });
+    assert.equal(r.code, 1); assert.equal(r.values.failed, '0'); assert.equal(r.values.real_failed, '0');
+    assert.equal(r.values.case_note, 'no XML cases on shards 0, 1');
+  }
+  assert.equal(run({ instrumentation: 'failure' }).values.case_note, '');
+  assert.equal(run({ cases: [caseXml('one', 'error'), caseXml('two', 'skipped')] }).values.case_note, '2 failed test cases');
+  assert.equal(run({ cases: [], core: [caseXml('guard')] }).values.case_note, '');
+});
+
 test('full suite still counts sample results and enforces the core guard evidence', () => {
   const cases = [caseXml('testGuestReachesReadyFixtureAndGeckoLoadsTitle')];
   const good = run({ focused: false, cases, core: [caseXml('guardPass')] });
@@ -215,6 +226,31 @@ test('workflow success needs aggregated evidence; retry uses real failures, not 
       ({ dirs }) => writeFileSync(join(dirs[0], 'sample', 'outputs', 'TEST-fixture.xml'), '<broken'),
     ];
     for (const mutate of mutations) { const r = merge({ mutate }); assert.equal(r.code, 1, r.log); }
+  });
+
+  test('a failed case and a different shard without XML are both visible in focused and full failures', () => {
+    for (const tests of [selected, '']) {
+      const r = merge({ tests, instrumentation: 'failure', mutate: ({ dirs, groups, xml }) => {
+        groups[0][0].bad = 'failure'; xml(0);
+        rmSync(join(dirs[1], 'sample'), { recursive: true });
+      } });
+      assert.equal(r.code, 1); assert.equal(r.values.failed, '1'); assert.equal(r.values.real_failed, '1');
+      assert.equal(r.values.case_note, '1 failed test case, no XML cases on shard 1');
+    }
+    assert.match(workflow, /case_note: \$\{\{ steps\.check\.outputs\.case_note \}\}/);
+    assert.match(workflow, /CASE_NOTE: \$\{\{ needs\.merge\.outputs\.case_note \}\}/);
+    const failures = workflow.split('\n').filter(line => line.trim().startsWith('status failure '));
+    assert.equal(failures.length, 2);
+    // Only evaluate the two status arguments. Do not invoke a GitHub client.
+    for (const line of failures) {
+      const result = spawnSync('/bin/bash', ['-eu', '-c', 'status() { printf "%s" "${2:0:140}"; }\n' + line], {
+        encoding: 'utf8', env: { PATH: '', CHAIN: '2', ATTEMPT: '1', INSTRUMENTATION: 'failure', MERGE: 'failure',
+          APK_SIZE: 'success', CASE_NOTE: '1 failed test case, no XML cases on shard 1', INFRA: 'x'.repeat(180) }
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /1 failed test case, no XML cases on shard 1/);
+      if (line.includes('$CHAIN')) assert.match(result.stdout, /^run 2 of 3 failed:/);
+    }
   });
 
   test('duplicate, unrequested and substituted cases cannot satisfy the selected suite digest', () => {

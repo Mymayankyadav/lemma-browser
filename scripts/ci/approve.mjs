@@ -14,12 +14,13 @@
 //      focused runs must pass on H, and the PR needs a `Focused tests:` line);
 //   5. it is a board task's PR, not a rules: PR (the Owner or Control merges those).
 // Runs from the default branch only and never checks out or runs PR code. Without CI_BOT_TOKEN it refuses to merge.
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import {
   CONFIG, api, paginate, repoPath, appendSummary, REPO, GhError, parseLine1, validAgentName, signalsFor, orderApprovals,
   commitTrailers, loadBoard, boardTaskFor, reviewerOrderIds, renderFeedback, upsertFeedback, parseReady, parseVerdict,
 } from './lib.mjs';
 import { parseFocused, parseChain, isIntegrationBase, FOCUSED, REPEATS } from './focused.mjs';
+import { confirmed, history } from './parallel-focused.mjs';
 
 export const E2E = 'full-e2e';
 const STALE_E2E_MS = 2 * 3600e3; // a full run still pending after 2 hours lost its runner: one retry
@@ -97,28 +98,49 @@ export function mergeMessage(res, prBody) {
   return `Task: ${res.task}\nAgent: ${author}\nApproved by: ${res.approvals.length ? res.approvals.map((a) => `${a.agent} (order ${a.order})`).join(', ') : 'no review (integration branch: gate and three focused runs passed)'}\nMerged by CI (scripts/ci/approve.mjs).`;
 }
 
-async function checkStates(sha) {
+async function checkStates(sha, recovery) {
   const runs = await paginate(repoPath(`/commits/${sha}/check-runs`));
   const out = {};
   for (const name of CONFIG.requiredChecks) {
     const mine = runs.filter((r) => r.name === name).sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
+    if (recovery && (runs.length >= 3000 || mine.some(r => r.head_sha !== sha || r.app?.slug !== 'github-actions' ||
+        r.status !== 'completed' || !Number.isFinite(Date.parse(r.started_at))) ||
+        (mine.length > 1 && Date.parse(mine[0].started_at) === Date.parse(mine[1].started_at)))) return {};
     out[name] = mine[0] ? (mine[0].status === 'completed' ? mine[0].conclusion : 'pending') : 'missing';
   }
   return out;
 }
 
-async function loadContext(number) {
+async function matchesFocus(pr, focused) {
+  const result = await confirmed(pr, parseFocused(pr.body)?.tests, await history(pr.head.sha));
+  return result && result.id === focused.id && result.description === focused.description &&
+    result.state === focused.state && result.target_url === focused.target_url;
+}
+
+// A late older callback or selection edit invalidates an earlier decision.
+async function currentProof({pr, focused}) {
+  if (!await matchesFocus({number:pr.number, body:pr.body, head:{sha:pr.headSha}},focused)) return false;
+  return unchanged(await api('GET', repoPath('/pulls/' + pr.number)), pr);
+}
+
+async function loadContext(number, recovery = false) {
   const pr = await api('GET', repoPath(`/pulls/${number}`));
+  if (recovery && (pr.number !== number || !eligible(pr))) return null;
   let board = null;
   let boardError = null;
   try { board = await loadBoard(); } catch (e) { boardError = e.message; }
   const combined = await api('GET', repoPath(`/commits/${pr.head.sha}/status`));
+  if (recovery && (combined.sha !== pr.head.sha || combined.statuses.filter(s => s.context === FOCUSED).length !== 1)) return null;
+  let focused = (combined.statuses || []).find(s => s.context === FOCUSED) || null;
+  if (isIntegrationBase(pr.base.ref) && focused?.state === 'success') {
+    if (!await matchesFocus(pr, focused)) focused = null;
+  }
   const e2e = (combined.statuses || []).find((s) => s.context === E2E) || null; // newest first
   return {
-    pr: { number, title: pr.title, body: pr.body || '', draft: pr.draft, state: pr.state, baseRef: pr.base.ref, headSha: pr.head.sha, headRef: pr.head.ref, headRepo: pr.head.repo?.full_name, labels: pr.labels.map((l) => l.name) },
+    pr: { number, title: pr.title, body: pr.body || '', draft: pr.draft, state: pr.state, baseRef: pr.base.ref, baseSha: pr.base.sha, baseRepo: pr.base.repo?.full_name, headSha: pr.head.sha, headRef: pr.head.ref, headRepo: pr.head.repo?.full_name, labels: pr.labels.map((l) => l.name) },
     defaultBranch: process.env.DEFAULT_BRANCH || (await api('GET', repoPath(''))).default_branch, repo: REPO,
-    comments: await paginate(repoPath(`/issues/${number}/comments`)), checks: await checkStates(pr.head.sha), e2e,
-    focused: (combined.statuses || []).find((s) => s.context === FOCUSED) || null,
+    comments: await paginate(repoPath(`/issues/${number}/comments`)), checks: await checkStates(pr.head.sha, recovery), e2e,
+    focused,
     board, boardError,
     orders: boardTaskFor(number, pr.title, board) ? await reviewerOrderIds() : new Set(),
     trailers: commitTrailers(await paginate(repoPath(`/pulls/${number}/commits`))),
@@ -130,6 +152,154 @@ async function dispatchE2e(ctx, attempt) {
   await api('POST', repoPath(`/actions/workflows/full-e2e.yml/dispatches`), { ref: ctx.pr.headRef, inputs: { pr: String(ctx.pr.number), sha: ctx.pr.headSha, attempt: String(attempt) } });
   await api('POST', repoPath(`/statuses/${ctx.pr.headSha}`), { state: 'pending', context: E2E, description: `queued by the merge bot (attempt ${attempt})` });
   console.log(`#${ctx.pr.number}: ${E2E} dispatched for ${ctx.pr.headSha} (attempt ${attempt})`);
+}
+
+function squash(ctx, res, token) {
+  const { number } = ctx.pr;
+  return api('PUT', repoPath(`/pulls/${number}/merge`), { merge_method: 'squash', sha: ctx.pr.headSha, commit_title: `${ctx.pr.title} (#${number})`, commit_message: mergeMessage(res, ctx.pr.body) }, { token });
+}
+
+// One bounded, oldest-first list page and one rotating candidate per ten-minute slot.
+// Discovery confers no merge credit. Re-use the ordinary live context and decision,
+// but never its dispatch, retry, or PR feedback paths.
+const target = `integration/${CONFIG.repo}`;
+const sha = /^[a-f0-9]{40}$/;
+function eligible(p) {
+  const labels = p?.labels?.map(l => l.name) ?? [];
+  return Number.isSafeInteger(p?.number) && p.number > 0 && p.state === 'open' && p.draft === false &&
+    p.base?.repo?.full_name === REPO && p.head?.repo?.full_name === REPO &&
+    p.base.ref === target && p.base.sha !== p.head.sha && sha.test(p.base.sha) && sha.test(p.head.sha) &&
+    /^task\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(p.head.ref) && !p.head.ref.includes('..') &&
+    labels.includes('ready') && !labels.includes('hold');
+}
+function unchanged(row, pr) {
+  return eligible(row) && row.number === pr.number && row.head.sha === pr.headSha &&
+    row.head.ref === pr.headRef && row.head.repo.full_name === pr.headRepo &&
+    row.base.sha === pr.baseSha && row.base.ref === pr.baseRef && row.base.repo.full_name === pr.baseRepo &&
+    row.title === pr.title && row.body === pr.body;
+}
+async function reconcileReady() {
+  const { CI_BOT_TOKEN: token, GITHUB_EVENT_NAME: event, GITHUB_REF: ref } = process.env;
+  if (!token || REPO !== `${CONFIG.owner}/${CONFIG.repo}` || ref !== 'refs/heads/main' ||
+      event !== 'schedule') throw Error('Expected a trusted main reconciliation');
+  return reconcileWaiting(token);
+}
+
+async function reconcileWaiting(token) {
+  const list = await api('GET', repoPath(`/pulls?state=open&base=${encodeURIComponent(target)}&sort=created&direction=asc&per_page=100&page=1`));
+  if (!Array.isArray(list) || list.length > 100) throw Error('Unexpected candidate page');
+  const rows = list.filter(eligible).sort((a,b) => a.number - b.number);
+  if (!rows.length) return;
+  const row = rows[Math.floor(Date.now() / 600000) % rows.length];
+  return reconcileOne(row, token);
+}
+
+async function reconcileOne(row, token) {
+  const ctx = await loadContext(row.number, true);
+  if (!ctx || ctx.defaultBranch !== 'main' || !unchanged(row,ctx.pr) || ctx.comments.length >= 3000) return;
+  const res = evaluateMerge(ctx);
+  console.log(`#${row.number}: evaluateMerge=${res.merge} ${JSON.stringify(res.reasons)}`);
+  if (!res.merge || res.dispatchE2e || res.retryE2e) return;
+  // A recovery pass only handles unambiguous current board tasks and the exact
+  // terminal status written by full-e2e.yml. Leave every other case to normal events.
+  const ready = ctx.comments.find(c => c.id === res.ready?.id);
+  if (!Number.isSafeInteger(ready?.id) || !Number.isFinite(Date.parse(ready.created_at)) ||
+      ready.created_at !== ready.updated_at) return;
+  const task = ctx.board[res.task];
+  if (task.done !== false || (task.pr != null && Number(task.pr) !== row.number) ||
+      parseLine1(ctx.pr.body)?.task !== res.task || ctx.pr.body.match(/^Focused tests:/gm)?.length !== 1 ||
+      !/^3 of 3 passed \(attempt [12]\)$/.test(ctx.focused.description)) return;
+  // A retarget, edited task, hold, or label change during the reads invalidates this probe.
+  if (!await currentProof(ctx)) return;
+  const result = await squash(ctx, res, token);
+  if (!result?.merged) throw Error('GitHub did not accept the exact-head squash');
+  console.log(`#${row.number}: squash-merged`);
+}
+
+// A bot-dispatched gate can finish without a workflow_run notification.
+// Bind this independent wake to the dispatch ID, never the newest run on a branch.
+const browserRepo = r => r?.full_name === REPO && r.id === 1479538172;
+const actionsBot = a => a?.login === 'github-actions[bot]' && a.id === 41898282;
+const positive = s => /^[1-9]\d*$/.test(s) && Number.isSafeInteger(Number(s));
+// Completion is only a signal to read the current decision. Reuse the same
+// strict Ready, board, gate, receipt and last-minute PR checks as recovery.
+async function completionRecheck() {
+  const { CI_BOT_TOKEN: token, GITHUB_EVENT_NAME: event, GITHUB_REF: ref,
+    GITHUB_RUN_ATTEMPT: attempt, PR_NUMBER: number, FOCUS_HEAD: head } = process.env;
+  if (!token || REPO !== 'Mymayankyadav/lemma-browser' || ref !== 'refs/heads/main' ||
+      attempt !== '1') throw Error('Expected a trusted main completion');
+  const payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+  if (!browserRepo(payload.repository) || payload.repository.default_branch !== 'main') {
+    throw Error('Unexpected completion repository');
+  }
+  if (event === 'workflow_dispatch' && process.env.GITHUB_ACTOR === 'github-actions[bot]' &&
+      actionsBot(payload.sender) && positive(number) && sha.test(head) &&
+      payload.inputs?.pr === number && payload.inputs.focus_head === head &&
+      !payload.inputs.gate_run && !payload.inputs.gate_head) {
+    const row = await api('GET', repoPath('/pulls/' + number));
+    if (eligible(row) && row.number === Number(number) && row.head.sha === head &&
+        browserRepo(row.base.repo) && browserRepo(row.head.repo)) return reconcileOne(row, token);
+    return;
+  }
+  const rules = payload.pull_request;
+  if (event === 'pull_request_target' && payload.action === 'closed' && rules?.merged === true &&
+      rules.base?.ref === 'main' && browserRepo(rules.base.repo) && browserRepo(rules.head?.repo) &&
+      /^rules\//.test(rules.head.ref) && /^rules:/.test(rules.title)) return reconcileWaiting(token);
+  throw Error('Invalid completion signal');
+}
+
+function completionInputs(env) {
+  const { GATE_HEAD: head, PR_NUMBER: pr, GATE_RUN: run } = env;
+  if (REPO !== 'Mymayankyadav/lemma-browser' || env.GITHUB_REF !== 'refs/heads/main' ||
+      env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_ACTOR !== 'github-actions[bot]' ||
+      env.GITHUB_RUN_ATTEMPT !== '1' || !positive(pr) || !positive(run) || !sha.test(head)) {
+    throw Error('Invalid gate completion request');
+  }
+  return {pr:Number(pr),run:Number(run),head};
+}
+
+async function gateState({pr,run,head},request,prior=null) {
+  const row = prior ?? await request('GET',repoPath('/pulls/'+pr));
+  if (!eligible(row) || row.number !== pr || row.head.sha !== head ||
+      !browserRepo(row.head.repo) || !browserRepo(row.base.repo)) return null;
+  const gate = await request('GET',repoPath('/actions/runs/'+run));
+  if (gate.id !== run || gate.workflow_id !== 440848897 || gate.path !== '.github/workflows/pr-gate.yml' ||
+      gate.event !== 'workflow_dispatch' || gate.head_sha !== head || gate.head_branch !== row.head.ref ||
+      !browserRepo(gate.repository) || !browserRepo(gate.head_repository) || gate.run_attempt !== 1 ||
+      !actionsBot(gate.actor) || !actionsBot(gate.triggering_actor)) return null;
+  if (gate.status === 'completed') return gate.conclusion === 'success' ? {row,green:true} : null;
+  if (!['requested','queued','waiting','pending','in_progress'].includes(gate.status) || gate.conclusion !== null) return null;
+  return {row,green:false};
+}
+
+// Keep one watcher for this exact run. A slow queue can outlive a job, so pass
+// a still-live watch to the next main job in the same non-cancelling group.
+// This code has no merge credential. It never starts another PR gate.
+export async function watchGate(env, request=api, delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))) {
+  const target = completionInputs(env);
+  let prior=null;
+  for (let i=0;i<=40;i++) {
+    if (i) await delay(60000);
+    // One run read per minute. Refresh the PR at least every five minutes,
+    // at handoff, and again without any cached state in the credentialed step.
+    const state = await gateState(target,request,i%5===0 ? null : prior);
+    if (!state) return false;
+    if (state.green) return true;
+    prior=state.row;
+  }
+  await request('POST',repoPath('/actions/workflows/review-merge.yml/dispatches'),{
+    ref:'main',inputs:{pr:String(target.pr),gate_run:String(target.run),gate_head:target.head},
+  });
+  return false;
+}
+
+async function completedGate() {
+  const token = process.env.CI_BOT_TOKEN;
+  if (!token) throw Error('No merge credential configured');
+  // Independently recheck the exact run and current task. A skipped pr-gate,
+  // stale result, hold or missing Ready still fails the original strict recovery.
+  const state = await gateState(completionInputs(process.env),api);
+  if (state?.green) return reconcileOne(state.row,token);
 }
 
 async function handle(number) {
@@ -148,8 +318,11 @@ async function handle(number) {
     await upsertFeedback({ pr: number, gate: 'merge', text: renderFeedback({ gate: 'merge', sha: ctx.pr.headSha, ok: false, items: ['CI_BOT_TOKEN is not configured, so CI will not merge. Ask the Owner.'] }) });
     return { ...res, merge: false };
   }
+  if (isIntegrationBase(ctx.pr.baseRef) && !await currentProof(ctx)) {
+    throw Error('PR changed during focused verification');
+  }
   try {
-    await api('PUT', repoPath(`/pulls/${number}/merge`), { merge_method: 'squash', sha: ctx.pr.headSha, commit_title: `${ctx.pr.title} (#${number})`, commit_message: mergeMessage(res, ctx.pr.body) }, { token });
+    await squash(ctx, res, token);
     console.log(`#${number}: squash-merged`);
     await upsertFeedback({ pr: number, gate: 'merge', text: renderFeedback({ gate: 'merge', sha: ctx.pr.headSha, ok: true, note: `Merged by CI after ${res.approvals.length ? `the approval by ${res.approvals.map((a) => a.agent).join(', ')}` : 'the gate and three focused runs (integration branch, no review)'}.` }), createIfMissing: false });
   } catch (e) {
@@ -172,6 +345,13 @@ async function prNumbers() {
 }
 
 async function main() {
+  if (process.argv[2] === '--completion-recheck') return completionRecheck();
+  if (process.argv[2] === '--watch-gate') {
+    if (await watchGate(process.env)) appendFileSync(process.env.GITHUB_OUTPUT,'green=true\n');
+    return;
+  }
+  if (process.argv[2] === '--completed-gate') return completedGate();
+  if (process.argv[2] === '--reconcile-ready') return reconcileReady();
   const numbers = await prNumbers();
   const lines = ['## review-merge', ''];
   for (const n of numbers) {

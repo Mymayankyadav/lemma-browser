@@ -22,6 +22,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR: ${{ github.event.pull_request.number }}
-        run: >-
-          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/pr-gate.yml/dispatches"
-          -f ref="$HEAD_REF" -f "inputs[pr]=$PR"
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          # The versioned response identifies this dispatch even if other checks overlap.
+          run=$(gh api -X POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/pr-gate.yml/dispatches" \
+            -f ref="$HEAD_REF" -f "inputs[pr]=$PR" --jq .workflow_run_id)
+          if [[ $BASE_REF == integration/lemma-browser && $HEAD_REF == task/* ]]; then
+            [[ $run =~ ^[1-9][0-9]+$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-merge.yml/dispatches" \
+              -f ref=main -f "inputs[pr]=$PR" -f "inputs[gate_run]=$run" -f "inputs[gate_head]=$HEAD_SHA"
+          fi

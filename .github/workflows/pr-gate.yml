@@ -91,7 +91,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Gate and merge bot tests
-        run: node --test scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs scripts/ci/test/focused-rules.mjs scripts/ci/test/integration-repairs.mjs scripts/ci/test/shard-results.mjs
+        run: node --test scripts/ci/test/gate-rules.mjs scripts/ci/test/merge-rules.mjs scripts/ci/test/focused-rules.mjs scripts/ci/test/integration-repairs.mjs scripts/ci/test/shard-results.mjs scripts/ci/test/reconcile-ready.mjs scripts/ci/test/parallel-focused.mjs
 
   pr-gate:
     name: pr-gate
