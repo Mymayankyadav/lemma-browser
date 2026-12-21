@@ -268,6 +268,27 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
         refusedOpens(context, relay, replacement, fresh, retired)
     }
 
+    // BB113: GeckoView 145 runs one app-wide GPU service. Its child serves only the runtime that started it and
+    // answers any other runtime "busy", logging "different GeckoRuntime owner", and the asking runtime retries
+    // without a pause. Start Private fresh beside a Personal runtime that already runs the GPU process: neither
+    // runtime may be refused an app-wide service. The CI flood began about five seconds after Private started,
+    // so the check watches the log for ten seconds after the Private page is shown.
+    fun testPrivateBesidePersonalLeavesTheGpuServiceToPersonal() = fixture { test, _, context, _, open ->
+        privatePid(context)?.let { stale ->
+            Process.killProcess(stale)
+            await("an earlier Private process ends before the check") { privatePid(context) != stale }
+        }
+        await("the Personal runtime runs the app's GPU process") { appProcess(context, ":gpu") != null }
+        val since = System.currentTimeMillis()
+        open()
+        val pid = checkNotNull(privatePid(context)) { "Private did not start its own process" }
+        SystemClock.sleep(10_000)
+        assertTrue("Private kept its process for the whole check", privatePid(context) == pid)
+        val refusals = shell(test, "logcat -d -v epoch -T " + logcatTime(since) + " -s ServiceChildProcess:W")
+            .lineSequence().count { it.contains("This process belongs to a different GeckoRuntime owner") }
+        assertTrue("A runtime was refused an app-wide Gecko service $refusals times", refusals == 0)
+    }
+
     fun testLockClearsPrivateThread() = fixture { test, activity, context, relay, open ->
         val prefs = TabPreferences(context)
         val keyguard = context.getSystemService(KeyguardManager::class.java)
@@ -591,6 +612,15 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             listOf(personal.authorizations, personal.captureRequests.toList(), personal.prompts.toList(),
                 personal.messages.mapValues { it.value.toString() }, personal.uploads.mapValues { it.value.toString() })
         }
+
+    private fun appProcess(context: Context, suffix: String): Int? =
+        context.getSystemService(ActivityManager::class.java).runningAppProcesses?.singleOrNull {
+            it.uid == Process.myUid() && it.processName == context.packageName + suffix
+        }?.pid
+
+    // logcat -T takes seconds since the epoch with milliseconds; -v epoch prints the same clock.
+    private fun logcatTime(millis: Long): String =
+        String.format(java.util.Locale.ROOT, "%d.%03d", millis / 1000, millis % 1000)
 
     private fun privatePid(context: Context): Int? =
         context.getSystemService(ActivityManager::class.java).runningAppProcesses?.singleOrNull {
