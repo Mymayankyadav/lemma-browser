@@ -164,8 +164,18 @@ export async function handle(number) {
     } else {
       const f = ctx.focused;
       if (f?.state !== result.state || f.description !== result.description || f.target_url !== result.target_url) {
-        await unchanged();
+        const live = await unchanged();
         await api('POST', repoPath('/statuses/' + sha), result);
+        // Ready and the gate can both arrive before the last receipt. A status
+        // published by Actions does not necessarily trigger a merge evaluation.
+        // Notify once, on publication only. Never authorize the merge here.
+        if (result.state === 'success' && live.base.ref === 'integration/lemma-browser' &&
+            live.head.ref.startsWith('task/') && !live.draft && live.labels.some(l => l.name === 'ready') &&
+            !live.labels.some(l => l.name === 'hold')) {
+          await api('POST', repoPath('/actions/workflows/review-merge.yml/dispatches'), {
+            ref: 'main', inputs: { pr: String(number), focus_head: sha },
+          });
+        }
       }
       ctx.focused = result;
     }

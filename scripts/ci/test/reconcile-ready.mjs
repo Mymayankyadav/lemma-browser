@@ -3,7 +3,7 @@
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -253,6 +253,63 @@ const gate={id:50491192772,workflow_id:440848897,path:'.github/workflows/pr-gate
 const gateEnv={GITHUB_ACTOR:botActor.login,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_RUN_ATTEMPT:'1',
   PR_NUMBER:'132',GATE_RUN:String(gate.id),GATE_HEAD:head};
 const completion=(change={},env={})=>probe({pr:task,last:task,gate,mode:'--completed-gate',...change},{...gateEnv,...env});
+
+test('focused completion uses the strict Ready decision on the exact task head and never launches tests',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'focus-completion-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const event=join(dir,'event.json');
+  const payload={repository:{...nativeRepo,default_branch:'main'},sender:botActor,inputs:{pr:'132',focus_head:head}};
+  const wake=(change={},env={},data={})=>{
+    writeFileSync(event,JSON.stringify({...payload,...data}));
+    return probe({pr:task,last:task,mode:'--completion-recheck',...change},{
+      GITHUB_ACTOR:botActor.login,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_RUN_ATTEMPT:'1',
+      PR_NUMBER:'132',FOCUS_HEAD:head,GITHUB_EVENT_PATH:event,...env});
+  };
+  const ok=wake();
+  assert.equal(ok.status,0,ok.error);
+  assert.deepEqual(ok.writes.map(([m,p,d])=>[m,p,d.sha]),[['PUT','/pulls/132/merge',head]]);
+  assert.equal(ok.calls.filter(([,p])=>p.startsWith('/pulls?')).length,0);
+  for(const change of [{comments:[]},{focused:null},{checks:[green]},{rows:[]},{board:{}},
+      {pr:{...task,head:{...task.head,sha:other}}},{last:{...task,labels:[{name:'hold'}]}},
+      {last:{...task,body:task.body+' '}},{last:{...task,head:{...task.head,sha:other}}}]) {
+    const out=wake(change);
+    assert.equal(out.status,0,out.error);
+    assert.deepEqual(out.writes,[]);
+  }
+  for(const env of [{GITHUB_ACTOR:'other'},{GITHUB_REF:'refs/heads/task/other'},{GITHUB_RUN_ATTEMPT:'2'},
+      {GITHUB_EVENT_NAME:'pull_request'},{PR_NUMBER:'133'},{FOCUS_HEAD:other},{CI_BOT_TOKEN:''}]) {
+    assert.deepEqual(wake({},env).calls,[]);
+  }
+  for(const data of [{sender:{...botActor,id:1}},{repository:{...nativeRepo,default_branch:'other'}},
+      {inputs:{...payload.inputs,gate_run:'55'}}]) assert.deepEqual(wake({},{},data).calls,[]);
+
+  const rules={merged:true,title:'rules: recheck after focused success',base:{repo:nativeRepo,ref:'main'},
+    head:{repo:nativeRepo,ref:'rules/focused-completion'}};
+  const landed=(delta={},action='closed')=>wake({},{GITHUB_EVENT_NAME:'pull_request_target',GITHUB_ACTOR:'owner',
+    PR_NUMBER:'',FOCUS_HEAD:''},{action,pull_request:{...rules,...delta},inputs:undefined,sender:undefined});
+  const recovery=landed();
+  assert.equal(recovery.status,0,recovery.error);
+  assert.equal(recovery.calls.filter(([,p])=>p.startsWith('/pulls?')).length,1);
+  assert.deepEqual(recovery.writes.map(([m,p,d])=>[m,p,d.sha]),[['PUT','/pulls/132/merge',head]]);
+  assert.deepEqual(landed({},'labeled').calls,[]);
+  for(const delta of [{merged:false},{title:'B55 task'},{base:{...rules.base,ref:base}},
+      {head:{...rules.head,ref:'task/other'}},{head:{...rules.head,repo:{full_name:'foreign/fork'}}}]) {
+    assert.deepEqual(landed(delta).calls,[]);
+  }
+});
+
+test('only trusted completion events select the read-only recheck job',()=>{
+  const wf=readFileSync(new URL('../../../.github/workflows/review-merge.yml',import.meta.url),'utf8');
+  const job=wf.split('  completion-recheck:\n')[1].split('  gate-completion:\n')[0];
+  assert.match(job,/github\.ref == 'refs\/heads\/main'/);
+  assert.match(job,/github\.actor == 'github-actions\[bot\]'/);
+  assert.match(job,/github\.event\.pull_request\.merged/);
+  assert.match(job,/persist-credentials: false/);
+  assert.match(job,/node scripts\/ci\/approve.mjs --completion-recheck/);
+  assert.doesNotMatch(job,/: write|ref: .*pull_request/);
+  assert.match(wf,/!inputs.gate_run && !inputs.gate_head && !inputs.focus_head/);
+  assert.match(wf,/inputs.gate_run && inputs.gate_head && !inputs.focus_head/);
+});
 
 test('real ready-label shell sends the returned gate ID and exact head to trusted main only',()=>{
   const source=readFileSync(new URL('../../../.github/workflows/ready-label.yml',import.meta.url),'utf8');

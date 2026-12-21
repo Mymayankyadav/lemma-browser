@@ -14,7 +14,7 @@ on:
     workflows: ['PR gate']
     types: [completed]
   pull_request_target:
-    types: [labeled, unlabeled]
+    types: [labeled, unlabeled, closed]
   workflow_dispatch:
     inputs:
       pr:
@@ -26,6 +26,9 @@ on:
       gate_head:
         description: Expected head of that task
         required: false
+      focus_head:
+        description: Task head whose three focused runs just passed
+        required: false
 permissions:
   contents: read
   issues: write
@@ -35,12 +38,46 @@ permissions:
   actions: write
 concurrency:
   # Keep watchers separate from comments, label changes and scheduled probes.
-  group: review-merge-${{ inputs.gate_run && format('gate-{0}', inputs.gate_run) || github.event.issue.number || github.event.pull_request.number || inputs.pr || github.event.workflow_run.head_sha }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' && !inputs.gate_run }}
+  group: review-merge-${{ inputs.gate_run && format('gate-{0}', inputs.gate_run) || inputs.focus_head && format('focus-{0}-{1}', inputs.pr, inputs.focus_head) || github.event.issue.number || github.event.pull_request.number || inputs.pr || github.event.workflow_run.head_sha || 'scheduled' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && !inputs.gate_run && !inputs.focus_head }}
 jobs:
+  # A completed selection wakes its own PR. When new merge rules land, also
+  # recheck one already-waiting task without rerunning any of its jobs.
+  completion-recheck:
+    if: >-
+      github.repository == 'Mymayankyadav/lemma-browser' && github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' && github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && inputs.focus_head &&
+        !inputs.gate_run && !inputs.gate_head && github.actor == 'github-actions[bot]') ||
+       (github.event_name == 'pull_request_target' && github.event.action == 'closed' &&
+        github.event.pull_request.merged && github.event.pull_request.base.ref == 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'rules/') &&
+        startsWith(github.event.pull_request.title, 'rules:')))
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+      actions: read
+      issues: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Recheck the existing Ready decision against the current task
+        env:
+          PR_NUMBER: ${{ inputs.pr }}
+          FOCUS_HEAD: ${{ inputs.focus_head }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_BOT_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+        run: node scripts/ci/approve.mjs --completion-recheck
   gate-completion:
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.gate_run && inputs.gate_head &&
+      github.event_name == 'workflow_dispatch' && inputs.gate_run && inputs.gate_head && !inputs.focus_head &&
       github.repository == 'Mymayankyadav/lemma-browser' && github.actor == 'github-actions[bot]' &&
       github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
       github.run_attempt == 1
@@ -105,7 +142,7 @@ jobs:
         startsWith(github.event.comment.body, 'Fixed'))) ||
       (github.event_name == 'pull_request_target' && (github.event.label.name == 'ready' || github.event.label.name == 'hold')) ||
       github.event_name == 'workflow_run' ||
-      (github.event_name == 'workflow_dispatch' && !inputs.gate_run && !inputs.gate_head)
+      (github.event_name == 'workflow_dispatch' && !inputs.gate_run && !inputs.gate_head && !inputs.focus_head)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -182,6 +182,10 @@ async function reconcileReady() {
   const { CI_BOT_TOKEN: token, GITHUB_EVENT_NAME: event, GITHUB_REF: ref } = process.env;
   if (!token || REPO !== `${CONFIG.owner}/${CONFIG.repo}` || ref !== 'refs/heads/main' ||
       event !== 'schedule') throw Error('Expected a trusted main reconciliation');
+  return reconcileWaiting(token);
+}
+
+async function reconcileWaiting(token) {
   const list = await api('GET', repoPath(`/pulls?state=open&base=${encodeURIComponent(target)}&sort=created&direction=asc&per_page=100&page=1`));
   if (!Array.isArray(list) || list.length > 100) throw Error('Unexpected candidate page');
   const rows = list.filter(eligible).sort((a,b) => a.number - b.number);
@@ -194,7 +198,7 @@ async function reconcileOne(row, token) {
   const ctx = await loadContext(row.number, true);
   if (!ctx || ctx.defaultBranch !== 'main' || !unchanged(row,ctx.pr) || ctx.comments.length >= 3000) return;
   const res = evaluateMerge(ctx);
-  console.log(`#${row.number}: evaluateMerge=${res.merge}`);
+  console.log(`#${row.number}: evaluateMerge=${res.merge} ${JSON.stringify(res.reasons)}`);
   if (!res.merge || res.dispatchE2e || res.retryE2e) return;
   // A recovery pass only handles unambiguous current board tasks and the exact
   // terminal status written by full-e2e.yml. Leave every other case to normal events.
@@ -217,6 +221,33 @@ async function reconcileOne(row, token) {
 const browserRepo = r => r?.full_name === REPO && r.id === 1479538172;
 const actionsBot = a => a?.login === 'github-actions[bot]' && a.id === 41898282;
 const positive = s => /^[1-9]\d*$/.test(s) && Number.isSafeInteger(Number(s));
+// Completion is only a signal to read the current decision. Reuse the same
+// strict Ready, board, gate, receipt and last-minute PR checks as recovery.
+async function completionRecheck() {
+  const { CI_BOT_TOKEN: token, GITHUB_EVENT_NAME: event, GITHUB_REF: ref,
+    GITHUB_RUN_ATTEMPT: attempt, PR_NUMBER: number, FOCUS_HEAD: head } = process.env;
+  if (!token || REPO !== 'Mymayankyadav/lemma-browser' || ref !== 'refs/heads/main' ||
+      attempt !== '1') throw Error('Expected a trusted main completion');
+  const payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+  if (!browserRepo(payload.repository) || payload.repository.default_branch !== 'main') {
+    throw Error('Unexpected completion repository');
+  }
+  if (event === 'workflow_dispatch' && process.env.GITHUB_ACTOR === 'github-actions[bot]' &&
+      actionsBot(payload.sender) && positive(number) && sha.test(head) &&
+      payload.inputs?.pr === number && payload.inputs.focus_head === head &&
+      !payload.inputs.gate_run && !payload.inputs.gate_head) {
+    const row = await api('GET', repoPath('/pulls/' + number));
+    if (eligible(row) && row.number === Number(number) && row.head.sha === head &&
+        browserRepo(row.base.repo) && browserRepo(row.head.repo)) return reconcileOne(row, token);
+    return;
+  }
+  const rules = payload.pull_request;
+  if (event === 'pull_request_target' && payload.action === 'closed' && rules?.merged === true &&
+      rules.base?.ref === 'main' && browserRepo(rules.base.repo) && browserRepo(rules.head?.repo) &&
+      /^rules\//.test(rules.head.ref) && /^rules:/.test(rules.title)) return reconcileWaiting(token);
+  throw Error('Invalid completion signal');
+}
+
 function completionInputs(env) {
   const { GATE_HEAD: head, PR_NUMBER: pr, GATE_RUN: run } = env;
   if (REPO !== 'Mymayankyadav/lemma-browser' || env.GITHUB_REF !== 'refs/heads/main' ||
@@ -314,6 +345,7 @@ async function prNumbers() {
 }
 
 async function main() {
+  if (process.argv[2] === '--completion-recheck') return completionRecheck();
   if (process.argv[2] === '--watch-gate') {
     if (await watchGate(process.env)) appendFileSync(process.env.GITHUB_OUTPUT,'green=true\n');
     return;
