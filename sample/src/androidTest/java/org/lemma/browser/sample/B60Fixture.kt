@@ -32,18 +32,20 @@ abstract class B60Fixture : GuardedBrowserFixtureTest() {
             test.runOnMainSync { preferences.oneWindow = true }
             PersonalTabsFixture.withFreshProfileRouting(test, this::getActivity, newTabsPrivate) { activity, context, _ ->
                 B49ProfilesFixture.RootPage().use { page ->
-                    try {
-                        run(test, activity, context, page)
-                    } finally {
-                        test.runOnMainSync { PrivateTabsActivity.stop(context) }
-                        if (!onMain(test, activity::isDestroyed)) {
-                            PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
-                        }
-                    }
+                    // use() reports the case's own failure first, and one of the clean-up beside it.
+                    AutoCloseable { finishPrivate(test, activity, context) }.use { run(test, activity, context, page) }
                 }
             }
         } finally {
             test.runOnMainSync { preferences.oneWindow = before }
+        }
+    }
+
+    /** Personal has to be usable again: a dialog that a case leaves open keeps the focus from it. */
+    private fun finishPrivate(test: Instrumentation, activity: MainActivity, context: Context) {
+        test.runOnMainSync { PrivateTabsActivity.stop(context) }
+        if (!onMain(test, activity::isDestroyed)) {
+            PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
         }
     }
 
@@ -132,6 +134,10 @@ abstract class B60Fixture : GuardedBrowserFixtureTest() {
         }
         throw AssertionError("No window of $activityName")
     }
+
+    /** The list that named a Private tab is protected until one frame without the name has been drawn. */
+    protected fun awaitUnprotectedPersonal(test: Instrumentation, message: String) =
+        await(message) { !secure(test, MainActivity::class.java.name) }
 
     protected fun packageInFront(test: Instrumentation, context: Context) =
         test.uiAutomation.rootInActiveWindow?.packageName?.toString() == context.packageName

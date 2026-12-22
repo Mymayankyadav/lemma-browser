@@ -115,8 +115,9 @@ class B60OneWindowFixture : B60Fixture() {
         open(test, activity, page.address + "/read")
         assertTrue("Private cannot", secure(test, PRIVATE))
         toPersonal(test, activity)
+        awaitUnprotectedPersonal(test, "Personal is not protected because of it")
         assertTrue("Private stays protected behind Personal", secure(test, PRIVATE))
-        assertFalse("Personal is not protected because of it", secure(test, MainActivity::class.java.name))
+        assertFalse("and Personal stays as it is", secure(test, MainActivity::class.java.name))
     }
 
     fun testBackReturnsToTheOtherWindowWithoutClosingIt() = oneWindow { test, activity, context, page ->
@@ -200,9 +201,11 @@ class B60OneWindowFixture : B60Fixture() {
         open()
         val question = ask(test, activity, relay)
         val tab = checkNotNull(relay.lastTab.get())
-        val issued = issuedToken(tab)
         val pid = checkNotNull(privatePid(context))
-        B49DeviceControls.click(test, "Close")
+        val closes = relay.closed.get()
+        click(test, "Close Companion")
+        await("the visible tab has a fresh endpoint") { relay.closed.get() > closes && relay.active.get() == 1 }
+        val issued = issuedToken(tab)
         toPersonal(test, activity)
         await("the hidden tab has no live endpoint") { relay.active.get() == 0 }
         refusedOpen(context, relay, pid, issued, tab)
@@ -210,6 +213,7 @@ class B60OneWindowFixture : B60Fixture() {
         await("a visible return creates a fresh lifetime") { relay.active.get() == 1 && relay.lastTab.get() == tab }
         assertTrue("with a different token", issuedToken(tab) !== issued)
         B49DeviceControls.clickId(test, activity, R.id.browser_ask)
+        visible(test, "Private · Not saved in Lemma")
         assertFalse("and without the old thread", PersonalTabsFixture.findControl(test, question, false, 500, null))
     }
 

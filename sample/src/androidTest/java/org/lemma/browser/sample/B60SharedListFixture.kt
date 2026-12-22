@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Parcel
 import android.os.Process
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
 import java.net.InetAddress
@@ -76,17 +77,19 @@ class B60SharedListFixture : B60Fixture() {
         B49DeviceControls.clickId(test, activity, R.id.tab_switcher_overflow)
         click(test, "Recently closed")
         visible(test, "Restore ${page.title}")
+        test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close Recently closed")
     }
 
     fun testNamesStandOnlyInAProtectedWindow() = titled { test, activity, _, page ->
         open(test, activity, page.address)
         toPersonal(test, activity)
-        assertFalse("a Personal page can be captured", secure(test, MainActivity::class.java.name))
+        awaitUnprotectedPersonal(test, "a Personal page can be captured")
         B49DeviceControls.clickId(test, activity, R.id.browser_tabs)
         tile(test, "${page.title}, Private, Preview hidden")
         assertTrue("the list with a Private name cannot", secure(test, MainActivity::class.java.name))
         click(test, "Back to the page")
-        await("the protection ends with the names") { !secure(test, MainActivity::class.java.name) }
+        awaitUnprotectedPersonal(test, "the protection ends with the names")
     }
 
     fun testLeavingLemmaTakesTheNames() = titled { test, activity, context, page ->
