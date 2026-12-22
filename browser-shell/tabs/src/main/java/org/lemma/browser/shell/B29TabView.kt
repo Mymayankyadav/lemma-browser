@@ -161,6 +161,10 @@ import org.lemma.browser.shell.siteinfo.GeckoSiteInformation
 import org.lemma.browser.shell.pagetools.PageReaderHost
 import org.lemma.browser.shell.pagetools.PageTools
 import org.lemma.browser.shell.pagetools.pageToolRuntime
+import org.lemma.browser.shell.window.LinkedWindow
+import org.lemma.browser.shell.window.OneWindow
+import org.lemma.browser.shell.window.ShowRequest
+import org.lemma.browser.shell.window.WindowPair
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.GeckoResult
@@ -384,7 +388,7 @@ class ManualTabView private constructor(
         destination = { route -> workspaceDestination?.invoke(route) ?: leaveBrowser() },
         privateMode = privateMode,
         privateAvailable = openPrivate != null,
-        switchSpace = { if (!privateLocked && !closed) { if (privateMode) leavePrivate() else openPrivate?.invoke() } },
+        switchSpace = { if (!privateLocked && !closed) switchWindow(list = false) },
         capture = { captureRequested?.invoke() },
         perform = { id ->
             val context = attached?.menuContext(MenuTarget.PAGE)
@@ -398,6 +402,12 @@ class ManualTabView private constructor(
     private var boundProfileFlag: Boolean? = null
     private var lastForegroundTabId: String? = null
     private var closed = false
+    /** B60: this tray's window and the Private one share a task. The Private window owns its own half. */
+    private val windowPair: WindowPair? = if (!privateMode && OneWindow.on(activity)) {
+        WindowPair(activity, privateMode = false, own = object : LinkedWindow {
+            override fun show(request: ShowRequest) { showShared(request) }
+        })
+    } else null
     private var privateCompanionVisible = false
     private val privateCompanionBinding = PrivateCompanionBinding<PrivateCompanionBridge>()
     private var privateCompanionPanel: PrivateCompanionPanel? = null
@@ -2980,8 +2990,45 @@ class ManualTabView private constructor(
         page.closeBrowser()
     }
 
-    private fun leaveBrowser() {
-        if (privateMode) leavePrivate() else if (!activity.isFinishing) activity.finish()
+    /**
+     * Leaves the browser for whatever was there before it. A host calls this where it would close its browser window:
+     * while a Private window belongs to the same task, the whole browser steps back, so that closing one window never
+     * uncovers the other.
+     */
+    fun leaveBrowser() {
+        if (privateMode) leavePrivate()
+        else if (!activity.isFinishing && !(windowPair?.otherMayBeOpen == true && activity.moveTaskToBack(true))) activity.finish()
+    }
+
+    /** B60: a host forwards this from its browser activity, so that Private locks beside another app as it always has. */
+    fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        windowPair?.setTopResumed(isTopResumedActivity)
+    }
+
+    /** The other half of the browser. One window brings its live peer forward, with the same screen where it can. */
+    private fun switchWindow(list: Boolean) {
+        val request = ShowRequest(list = list)
+        if (privateMode) {
+            if (!list || (activity as? PrivateTabsActivity)?.showPersonal(request) != true) leavePrivate()
+        } else if (!PrivateTabsActivity.show(activity, request)) openPrivate?.invoke()
+    }
+
+    /** The other window asked for one of these tabs, or for the list. The tab may have closed meanwhile. */
+    internal fun showShared(request: ShowRequest): Boolean {
+        if (closed || privateLocked || tabs.switchPending) return false
+        val id = request.tab?.let { key ->
+            tabs.snapshot.tabs.firstOrNull { profileForTab(it.id).run { ref == key.ref && version == key.version } }?.id
+        }
+        if (id != null && popups.isEmpty()) {
+            vacantPrivateId = null
+            if (selectFullTab(id, touchIfSelected = true)) {
+                libraryTabTimes?.noteUse(id)
+                closeSwitcher()
+                return true
+            }
+        }
+        if (request.list || request.tab != null) openTabSwitcher()
+        return true
     }
 
     private fun leaveFullscreen() {
@@ -3134,6 +3181,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        windowPair?.close()
         siteActivity?.close()
         siteActivity = null
         if (privateMode) retirePrivateCompanion()
@@ -4652,7 +4700,7 @@ class ManualTabView private constructor(
 
         override fun switchProfile() {
             if (privateLocked || closed) return
-            if (privateMode) leavePrivate() else openPrivate?.invoke()
+            switchWindow(list = true)
         }
 
         override fun open(id: String) {

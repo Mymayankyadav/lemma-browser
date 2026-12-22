@@ -22,16 +22,21 @@ enum class ToolbarShortcut(val value: String) {
     }
 }
 
+/** B60: a window that knows its own answer. The Private process does not hold the host's setting. */
+internal interface OneWindowHolder { val oneWindow: Boolean }
+
 /** Device-local settings contract used by the toolbar and the Browser settings screen. */
 class BrowserChromePreferences internal constructor(
     private val store: SharedPreferences,
     private val launchLook: Boolean? = null,
     private val launchPrivateByDefault: Boolean? = null,
+    private val launchOneWindow: Boolean? = null,
 ) {
     constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE),
         (context as? PrivateTabsActivity)?.launchLook,
         (context as? PrivateTabsActivity)?.launchPrivateByDefault,
+        (context as? OneWindowHolder)?.oneWindow,
     )
 
     var addressBarPosition: AddressBarPosition
@@ -76,6 +81,18 @@ class BrowserChromePreferences internal constructor(
     internal fun profileRoutingEnabled(apiLevel: Int = Build.VERSION.SDK_INT): Boolean =
         apiLevel >= Build.VERSION_CODES.Q && privateByDefault
 
+    /**
+     * B60: Personal and Private tabs share one Android window stack, one tab list and one count. The embedding host
+     * opts in after its browser window allows it (see docs/current/B60.md); with it off, Private keeps its own task.
+     */
+    var oneWindow: Boolean
+        get() = launchOneWindow ?: store.getBoolean(KEY_ONE_WINDOW, false)
+        set(enabled) { store.edit().putBoolean(KEY_ONE_WINDOW, enabled).apply() }
+
+    /** The shared list and lock need the v12 list and the isolated Private runtime. */
+    internal fun oneWindowEnabled(apiLevel: Int = Build.VERSION.SDK_INT): Boolean =
+        oneWindow && v12Look && profileRoutingEnabled(apiLevel)
+
     fun searchTerms(address: String): String? = searchEngine.searchTerms(address, customSearchUrl)
 
     internal fun searchAddress(query: String): String? = searchEngine.searchAddress(query, customSearchUrl)
@@ -109,5 +126,6 @@ class BrowserChromePreferences internal constructor(
         const val KEY_CUSTOM_SEARCH_URL = "custom_search_url"
         const val KEY_V12_LOOK = "v12_look"
         const val KEY_B49_PRIVATE_BY_DEFAULT = "b49_private_by_default"
+        const val KEY_ONE_WINDOW = "b60_one_window"
     }
 }
