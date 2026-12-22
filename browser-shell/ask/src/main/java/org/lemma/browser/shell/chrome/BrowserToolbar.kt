@@ -37,6 +37,7 @@ import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.marks.MarksRail
 import org.lemma.browser.shell.omnibox.AddressBarPosition
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.ToolbarShortcut
 import org.lemma.browser.shell.profiles.ProfileSwitchHost
 import java.net.URI
@@ -425,8 +426,12 @@ internal class BrowserToolbar(
     fun setPrivateCompanionAvailable(available: Boolean) {
         if (!privateMode || privateCompanionAvailable == available) return
         privateCompanionAvailable = available
-        ask.visibility = if (v12 && !available) View.GONE else View.VISIBLE
+        placeAsk()
         state?.let(::render)
+    }
+
+    private fun placeAsk() {
+        ask.visibility = askVisibility(v12, privateMode, privateCompanionAvailable, BrowserChromePreferences(context).oneWindow)
     }
 
     private fun applyLook() {
@@ -435,7 +440,7 @@ internal class BrowserToolbar(
         bottom.setBackgroundColor(background)
         wideRow.setBackgroundColor(if (v12) palette.page else Color.TRANSPARENT)
         wideRow.setPadding(0, 0, 0, 0)
-        ask.visibility = if (v12 && privateMode && !privateCompanionAvailable) View.GONE else View.VISIBLE
+        placeAsk()
         (pill.background as GradientDrawable).setColor(if (v12) palette.sunken else colors.pill)
         // B46C: the pill owns the fill; a focused inner ripple otherwise paints a rectangle.
         address.background = if (v12) null else ripple(colors.secondary)
