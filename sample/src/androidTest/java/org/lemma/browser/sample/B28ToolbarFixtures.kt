@@ -55,6 +55,8 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -313,7 +315,8 @@ object B28ToolbarFixtures {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             awaitUntil(instrumentation, "Back did not close the new tab's omnibox and keyboard", keyboardDeadline) {
                 newTabReady() && !activity.findViewById<View>(R.id.omnibox_overlay).isShown &&
-                    activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false
+                    activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false &&
+                    !keyboardTakesBack(activity)
             }
         } finally {
             instrumentation.onMain { root.setWindowInsetsAnimationCallback(null) }
@@ -752,6 +755,13 @@ object B28ToolbarFixtures {
         matches.forEach { it.recycle() }
         root.recycle()
         instrumentation.waitForIdleSync()
+    }
+
+    /** The keyboard keeps Back until its own process has closed it, a moment after this window reports it gone. */
+    private fun keyboardTakesBack(activity: Activity): Boolean {
+        val state = StringWriter().also { activity.dump("", null, PrintWriter(it), null) }.toString()
+        val receiver = state.lineSequence().firstOrNull { "Top Callback: " in it }
+        return "ImeOnBackInvokedCallback" in checkNotNull(receiver) { "Android did not say who gets Back" }
     }
 
     private fun <T> Instrumentation.onMain(block: () -> T): T {
