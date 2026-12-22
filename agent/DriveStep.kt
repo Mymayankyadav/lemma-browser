@@ -123,7 +123,13 @@ data class RequestEndpoint(val method: String, val uri: URI) {
 }
 
 /** A control by the role and the screened name the page gives it. */
-data class StepControl(val role: String, val name: String)
+data class StepControl(val role: String, val name: String, val unproved: UnprovedNames? = null)
+
+/**
+ * What the page calls a control beside its proved name. Only the checks of a step read it, and no surface shows it.
+ * Where [cleared] is false, the page kept a name back because it repeats a secret.
+ */
+data class UnprovedNames(val names: List<String>, val cleared: Boolean = true)
 
 data class StepTarget(
     val ref: ElementRef,
@@ -150,10 +156,10 @@ data class StepTarget(
     val frameAncestors: List<String> = emptyList(),
     val frameReceiver: FrameReceiver? = null,
     /**
-     * What the step acts on besides this: the submit button that Enter presses, or the control a drag ends on. For a
-     * focused control whose caption is not proved, that control by its own text.
+     * What the step acts on besides this: the submit button that Enter presses, or the control a drag ends on.
      */
     val reached: StepControl? = null,
+    val unproved: UnprovedNames? = null,
 )
 
 /** UI thread. A held click needs the same page mapper as the periodic driving caption. */
@@ -227,12 +233,14 @@ data class StepContext(
 internal fun StepContext.onReachedControl(): StepContext? {
     val control = target?.reached ?: return null
     if (step !is DriveStep.PointDrag) {
-        return copy(target = target.copy(role = control.role, name = control.name, type = "submit", reached = null))
+        return copy(target = target.copy(role = control.role, name = control.name, type = "submit", reached = null,
+            unproved = control.unproved))
     }
     // Only the control's role and name are known. A link without its address counts as a button.
     val role = if (control.role == "link") "button" else control.role
     return copy(destination = null, target = target.copy(role = role, name = control.name, type = "", destination = null,
-        formMethod = null, fields = emptyList(), downloadTarget = false, requestMethod = null, reached = null))
+        formMethod = null, fields = emptyList(), downloadTarget = false, requestMethod = null, reached = null,
+        unproved = control.unproved))
 }
 
 internal fun DriveStep.OpenTab.prepareOpenContext(

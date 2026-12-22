@@ -21,6 +21,7 @@ const lemmaPageMap = (() => {
     '::search-text:current'].filter(pseudo => CSS.supports(`selector(${pseudo})`));
   const fixedListMarkers = new Set(['none', 'disc', 'circle', 'square', 'disclosure-open', 'disclosure-closed']);
   const titleAttrRoles = new Set(['button', 'link', 'heading', 'option', 'summary', 'tab', 'menuitem', 'clickable']);
+  const captionRoles = new Set([...titleAttrRoles, 'switch', 'checkbox', 'radio', 'slider', 'img']);
   // DriveClassifier uses these labels as evidence of a human check or
   // order. An unreadable control may be beside the current key recipient.
   const dialogReviewRoles = new Set([
@@ -2303,6 +2304,68 @@ const lemmaPageMap = (() => {
     finally { backdropProbes = previous; }
   }
 
+  /**
+   * What the page calls a control beside [name], its proved name: labels, a caption that paint does not prove, the names
+   * of images inside. Only the checks of a step read these. Null stands for words that repeat a secret.
+   */
+  function unprovedNames(node, role, name, secrets) {
+    if (!captionRoles.has(role) && !pagePrivacy.editable(node)) return [];
+    // A value can be spread over neighbours of the control, so then every painted text of the page counts.
+    const painted = root => {
+      const { nodes, limited } = scan(root, embeddingFrames(root) ?? [], MAX_INSPECTED, true);
+      return renderedRuns(nodes, secrets, true, limited);
+    };
+    const page = secrets.length ? painted(document.documentElement) : null;
+    const words = element => {
+      const shown = visibleLabel(element, page ?? painted(element), true);
+      if (pagePrivacy.plain(shown)) return shown;
+      const written = writtenLabel(element), tight = written.replace(/\s/gu, '');
+      return tight && secrets.some(secret => secret.replace(/\s/gu, '').includes(tight)) ? pagePrivacy.MASK : written;
+    };
+    const texts = [
+      ...['aria-label', 'alt', 'placeholder', 'title'].map(key => node.getAttribute(key)), inputButtonLabel(node, true),
+      ...[...pagePrivacy.referencedLabels(node), ...node.labels ?? []].map(words),
+      ...captionRoles.has(role) && !pagePrivacy.editable(node) ? [words(node), ...innerNames(node)] : [],
+    ];
+    const names = new Set();
+    for (const text of texts) {
+      const cleared = pagePrivacy.clean(text, secrets);
+      if (cleared === name || !cleared) continue;
+      if (text === pagePrivacy.MASK || redacts(text, secrets)) {
+        // The proved name is masked already, and the step is judged by that.
+        if (!name.includes(pagePrivacy.MASK)) names.add(null);
+      } else if (/[\p{L}\p{N}]/u.test(cleared)) names.add(cleared);
+    }
+    return [...names];
+  }
+
+  // The text of an element that paints none, as a button does whose caption waits for a wider screen.
+  function writtenLabel(element) {
+    const stack = [...children(element, true)].reverse();
+    const parts = [];
+    for (let inspected = 0; stack.length && inspected < 128; inspected++) {
+      const node = stack.pop();
+      if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
+      else if (node.nodeType === Node.ELEMENT_NODE && !pagePrivacy.editable(node) &&
+          !node.matches('script,style,template,noscript,iframe,frame')) stack.push(...[...children(node, true)].reverse());
+    }
+    return parts.join('');
+  }
+
+  // Images, icons and text that CSS adds. A control inside keeps its own names.
+  function innerNames(element) {
+    const win = pagePrivacy.ownerDocument(element).defaultView;
+    const names = ['::before', '::after'].map(kind => win.getComputedStyle(element, kind).content)
+      .filter(content => content?.startsWith('"')).map(content => content.replace(/"/g, ''));
+    for (const child of [...element.querySelectorAll('[aria-label],[alt],[title],title')].slice(0, 128)) {
+      const control = child.closest(NESTED_CONTROL);
+      if (control !== element && element.contains(control) || isHidden(child, true)) continue;
+      names.push(child.getAttribute('aria-label') || child.getAttribute('alt') || child.getAttribute('title') ||
+        (child.localName === 'title' ? child.textContent : ''));
+    }
+    return names;
+  }
+
   function labelRedacts(node, role, secrets, runs) {
     if (redacts(inputButtonLabel(node, true), secrets)) return true;
     if (!titleAttrRoles.has(role)) return false;
@@ -3079,7 +3142,7 @@ const lemmaPageMap = (() => {
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
     frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets, nestedRepeats,
-    viewport, viewportRect, hiddenAncestry, roleOf, clickableRole, liveNames, confirmedEditorName,
+    viewport, viewportRect, hiddenAncestry, roleOf, clickableRole, liveNames, unprovedNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();

@@ -124,7 +124,13 @@ class DriveRulePolicy private constructor(
         if (other != null && reached == null && !dragged) return StepPermission.Block
         fun vetoes(action: ActionClass) = action.permanentlyBlocked || action.requiresPasskey ||
             action == ActionClass.SIGN_IN || action == ActionClass.UPLOAD
-        val veto = reached?.takeIf { if (dragged) it == ActionClass.ORDER || it == ActionClass.PAYMENT else vetoes(it) }
+        val purchases = setOf(ActionClass.ORDER, ActionClass.PAYMENT)
+        // The host's classifier reads the names that are not proved too, where they make the step the Owner's.
+        fun StepTarget.unprovedClass(owned: Set<ActionClass>) = unproved?.names.orEmpty()
+            .firstNotNullOfOrNull { classifyTarget(copy(name = it))?.takeIf(owned::contains) }
+        val veto = other?.target?.unprovedClass(if (dragged) purchases else purchases + ActionClass.SIGN_IN)
+            ?: target?.unprovedClass(purchases + ActionClass.SIGN_IN)
+            ?: reached?.takeIf { if (dragged) it in purchases else vetoes(it) }
             ?: classified?.takeIf(::vetoes)
         // B48: every step kind is named here. A point step on an element is classified, site-listed, approved
         // and request-gated as the ref step on that element would be (CLICK); it never falls to NAVIGATE.

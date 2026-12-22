@@ -27,6 +27,7 @@ import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepSettlement
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.agent.UnprovedNames
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleEngine
@@ -180,6 +181,7 @@ object B48PolicyCheck {
         for ((seat, rules) in seats) {
             keysFollowTheirControl(seat, rules)
             slidersFollowTheirName(seat, rules)
+            everyNameCounts(seat, rules)
         }
         runnerChecks()
         println("B48 point, key, wait and typed-text policy and runner checks passed")
@@ -290,12 +292,61 @@ object B48PolicyCheck {
         check(found is StepPermission.Ask && found.awaitRequest || found is StepPermission.AllowRequest) { "$seat search: $found" }
         // A focused button whose caption is not proved is known by its own text.
         for (key in listOf(DriveKey.ENTER, DriveKey.SPACE)) for (own in listOf(button, button.copy(type = "button", formMethod = null, destination = null))) {
-            val decision = evaluate(DriveStep.Key(key), own.copy(reached = StepControl("button", "Place order")))
-            check(decision is StepPermission.YourTurn && decision.prompt == "Place the order yourself") { "$seat ${key.wireName}: $decision" }
+            for (pressed in listOf(own.copy(reached = StepControl("button", "Place order")), own.copy(unproved = UnprovedNames(listOf("Place order"))))) {
+                val decision = evaluate(DriveStep.Key(key), pressed)
+                check(decision is StepPermission.YourTurn && decision.prompt == "Place the order yourself") { "$seat ${key.wireName}: $decision" }
+            }
         }
         // The field's own name still counts, and another key presses nothing.
         check(evaluate(enter, search.copy(name = "Pay now")) is StepPermission.YourTurn) { "$seat: the field's own name" }
         check(rules.evaluate(StepContext(enter, "t1", page, null, target("textbox", "Note", "text"))) == StepPermission.Allow)
+    }
+
+    /** An order, a payment and a sign-in are the Owner's by any name of the control, on either seat. */
+    private fun everyNameCounts(seat: String, rules: DrivePolicy) {
+        fun evaluate(step: DriveStep, target: StepTarget) = rules.evaluate(StepContext(step, "t1", page, target.destination, target))
+        val drag = DriveStep.PointDrag(shot, at, ScreenPoint(90, 60))
+        val enter = DriveStep.Key(DriveKey.ENTER)
+        val steps = listOf(DriveStep.Click(ref), DriveStep.PointTap(shot, at), enter, DriveStep.Key(DriveKey.SPACE), drag)
+        val controls = listOf(target("button", "", "submit", form = "post"), target("button", "", "button"))
+        val field = target("textbox", "Coupon code", "text", form = "post")
+        val area = target("region", "")
+        val kept = UnprovedNames(emptyList(), cleared = false)
+        val prompts = mapOf("Place order" to "Place the order yourself", "Pay now" to "Complete the payment yourself",
+            "Log in" to "Sign in yourself")
+        fun handsOff(step: DriveStep, target: StepTarget, prompt: String) {
+            val (outcome, runner) = drive(rules, step, target)
+            check(outcome == StepOutcome.YOUR_TURN && runner.state.handOff?.prompt == prompt) {
+                "$seat ${step.kind} ${target.type} ${target.unproved ?: target.reached}: $outcome"
+            }
+        }
+        for ((name, prompt) in prompts) {
+            val names = UnprovedNames(listOf("Volume", name))
+            for (control in controls) for (step in steps) {
+                handsOff(step, control.copy(unproved = names), prompt)
+                handsOff(step, control.copy(name = "Continue", unproved = names), prompt)
+                check(evaluate(step, control.copy(unproved = names)) == evaluate(step, control.copy(name = name))) { "$seat ${step.kind} $name" }
+            }
+            handsOff(enter, field.copy(reached = StepControl("button", "", names)), prompt)
+            if (name != "Log in") handsOff(drag, area.copy(reached = StepControl("button", "", names)), prompt)
+        }
+        val private = "Enter sensitive information yourself"
+        for (control in controls) for (step in steps) handsOff(step, control.copy(unproved = kept), private)
+        handsOff(enter, field.copy(reached = StepControl("button", "", kept)), private)
+        handsOff(drag, area.copy(reached = StepControl("button", "", kept)), private)
+        // Any other name changes nothing.
+        val volume = UnprovedNames(listOf("Volume"))
+        for (control in controls) for (step in steps) {
+            val decision = evaluate(step, control.copy(unproved = volume))
+            check(decision == evaluate(step, control)) { "$seat ${step.kind}: $decision" }
+            check(if (control.formMethod == null) decision == StepPermission.Allow else decision !is StepPermission.YourTurn &&
+                decision != StepPermission.Block) { "$seat ${step.kind} ${control.type}: $decision" }
+        }
+        check(evaluate(enter, field.copy(reached = StepControl("button", "", volume))) == evaluate(enter, field.copy(reached = StepControl("button", ""))))
+        for (names in listOf(kept, UnprovedNames(listOf("Pay now")))) {
+            val scroll = evaluate(DriveStep.PointScroll(shot, at, 0, 100), controls.last().copy(unproved = names))
+            check(scroll == StepPermission.Allow) { "$seat: a scroll that starts on a button moves the page" }
+        }
     }
 
     /** A slider follows its name, whatever step reaches it, and so does the control a drag ends on. */

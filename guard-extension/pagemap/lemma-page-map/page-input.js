@@ -595,8 +595,9 @@ const lemmaPageInput = (() => {
     const submit = secrets ? submission(node, secrets) ??
       (options.key === 'Enter' ? implicitSubmission(node, secrets) : null) : null;
     const form = submit?.preview ?? null;
-    const reached = !secrets ? null : options.drop ? dropControl(options.drop, names) :
-      ['Enter', 'Space'].includes(options.key) ? pressedControl(node, liveRole, name, submit?.submitter, names, secrets) : null;
+    const reached = !secrets ? null : options.drop ? dropControl(options.drop, names, secrets) :
+      ['Enter', 'Space'].includes(options.key) && submit?.submitter ? named(submit.submitter, 'button', false, names, secrets) : null;
+    const unproved = secrets && !initial && options.action === 'click' ? map.unprovedNames(node, liveRole, name, secrets) : [];
     let eligible = false;
     let choice = null;
     let selectedId = null;
@@ -651,6 +652,7 @@ const lemmaPageInput = (() => {
       role, name, type, sensitive, eligible: eligible && !sensitive,
       destination, displayAddress, displaySource: secrets && pagePrivacy.safeUrl(location.origin, null, secrets),
       form, rect, view, choice, choiceId: selectedId, already, downloadTarget, ...(reached && { reached }),
+      ...(unproved.length && { unproved }),
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.
     const proof = JSON.stringify([
@@ -1012,9 +1014,16 @@ const lemmaPageInput = (() => {
   }
 
   // The control a drag ends on, by the role and the name a tap on it would have.
-  function dropControl(node, names) {
+  function dropControl(node, names, secrets) {
     const role = map.roleOf(node);
-    return POINT_ANCESTOR_ROLES.includes(role) ? { role, name: names(node, role, pagePrivacy.sensitive(node)) } : null;
+    return POINT_ANCESTOR_ROLES.includes(role) ? named(node, role, pagePrivacy.sensitive(node), names, secrets) : null;
+  }
+
+  // Another control that the step acts on. A button that is not shown is pressed all the same.
+  function named(node, role, sensitive, names, secrets) {
+    const name = names(node, role, sensitive);
+    const unproved = name === null ? [] : map.unprovedNames(node, role, name, secrets);
+    return { role, name, ...(unproved.length && { unproved }) };
   }
 
   // The focused element, through shadow roots and same-origin frames. [code] refuses; a cross-origin frame has no
@@ -1064,19 +1073,6 @@ const lemmaPageInput = (() => {
     return [...formControls(node), ...images].filter(control => control.form === node.form &&
       control.matches('button,input') && ['submit', 'image'].includes(control.type) && !control.matches(':disabled'))
       .sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)[0];
-  }
-
-  // What the key presses besides the focused field: the submit button of its form, by the name a tap on it would have.
-  // A button that is not shown is pressed all the same, and a focus ring can hide the caption of a focused control.
-  // Its own text names it then.
-  function pressedControl(node, role, name, submitter, names, secrets) {
-    const text = control => pagePrivacy.clean(control.localName === 'input' ? control.value : control.textContent, secrets);
-    if (submitter) {
-      const shown = names(submitter, 'button', false);
-      return { role: 'button', name: shown === '' ? text(submitter) : shown };
-    }
-    const own = name === '' && ['button', 'link', 'tab', 'menuitem', 'clickable'].includes(role) ? text(node) : '';
-    return own ? { role, name: own } : null;
   }
 
   function implicitSubmission(node, secrets) {
@@ -1208,7 +1204,7 @@ const lemmaPageInput = (() => {
     const secrets = map.redactionSecrets('map');
     if (!item || !secrets) return null;
     const result = inspect(item, { action: 'click', point: true }, { currentSecrets: secrets });
-    return result ? { ...result.description, eligible: false, snapshot: options.snapshot, ref: options.ref } : null;
+    return result ? { ...result.description, unproved: undefined, eligible: false, snapshot: options.snapshot, ref: options.ref } : null;
   }
 
   function handle(operation, options, notify) {

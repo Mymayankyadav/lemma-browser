@@ -176,5 +176,6 @@ private fun DriveClassifier.ownerAction(
     context: StepContext, permission: StepPermission, reviewed: Boolean,
 ): ClassifiedAction? {
     if (permission is StepPermission.Passkey && permission.requirement.action == ActionClass.ORDER) return ClassifiedAction.ORDER
-    return classify(context).takeIf { reviewed || it == ClassifiedAction.ORDER || it == ClassifiedAction.PAYMENT }
+    val kept = context.target?.unproved?.cleared == false || context.target?.reached?.unproved?.cleared == false
+    return classify(context).takeIf { reviewed || kept || it == ClassifiedAction.ORDER || it == ClassifiedAction.PAYMENT }
 }

@@ -60,14 +60,30 @@ class DriveClassifier(
     internal fun isCartEndpoint(uri: URI?): Boolean = cartRoute.containsMatchIn(path(uri))
 
     fun classify(context: StepContext): ClassifiedAction {
-        val own = classifyTarget(context)
-        val reached = context.onReachedControl()?.let(::classifyTarget) ?: return own
+        val own = classifyControl(context)
+        val other = context.onReachedControl() ?: return own
+        val reached = classifyControl(other)
         return when {
             // Things are dragged onto controls all the time. Only an order or a payment is the Owner's there.
-            context.step.kind == StepKind.POINT_DRAG -> if (reached in ownerPurchases) reached else own
+            context.step.kind == StepKind.POINT_DRAG ->
+                if (reached in ownerPurchases || other.target?.unproved?.cleared == false) reached else own
             own.strictness() > reached.strictness() -> own
             else -> reached
         }
+    }
+
+    /** A name that is not proved counts where it makes the step the Owner's. It permits nothing, and nothing shows it. */
+    private fun classifyControl(context: StepContext): ClassifiedAction {
+        val proved = classifyTarget(context)
+        val target = context.target
+        val other = target?.unproved
+        if (other == null || proved.handoff() != null) return proved
+        // A name that repeats a secret stayed in the page, so nobody can say what the control does.
+        if (!other.cleared && (context.step.kind !in readSteps || target.role.equals("slider", ignoreCase = true))) {
+            return ClassifiedAction.CREDENTIALS
+        }
+        return other.names.map { classifyTarget(context.copy(target = target.copy(name = it))) }
+            .firstOrNull { it.handoff() != null } ?: proved
     }
 
     private fun ClassifiedAction.strictness() = when (restriction()) {

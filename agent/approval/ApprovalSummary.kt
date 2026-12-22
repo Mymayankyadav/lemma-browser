@@ -134,9 +134,15 @@ internal fun b48ActionLabel(kind: StepKind, key: DriveKey? = null): String? = wh
     else -> null
 }
 
-/** The button that this key presses in the target's form, for the Owner's sheet. */
-internal fun b48PressedButton(kind: StepKind, target: StepTarget?): String? =
-    target?.reached?.takeIf { kind == StepKind.KEY }?.name?.ifBlank { "No name" }
+/** The button that this step presses, for the Owner's sheet: in the target's form for a key, else where it has no name. */
+internal fun b48PressedButton(kind: StepKind, target: StepTarget?): String? {
+    val reached = target?.reached?.takeIf { kind == StepKind.KEY }
+    if (reached != null) return reached.name.ifBlank { if (reached.unproved == null) "No name" else UNCONFIRMED_NAME }
+    return UNCONFIRMED_NAME.takeIf { target?.unproved != null && target.name.isBlank() && target.role in pressedRoles }
+}
+
+private val pressedRoles = setOf("button", "link", "tab", "menuitem")
+private const val UNCONFIRMED_NAME = "The name could not be confirmed"
 
 /** The host binds trusted metadata and the live target before offering an approval. */
 class ApprovalSummary(

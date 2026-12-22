@@ -284,7 +284,7 @@ test('clearing an expired held-input ticket removes its fence and preserves a ne
     clearTimeout(callback) { timers.delete(callback); },
     lemmaPageMap: {
       currentTarget: () => item, viewport: () => ({ left: 0, top: 0 }), viewportRect: () => [10, 10, 40, 40],
-      roleOf: () => 'button', redactionSecrets: () => [], liveNames: () => () => 'Update cart',
+      roleOf: () => 'button', redactionSecrets: () => [], unprovedNames: () => [], liveNames: () => () => 'Update cart',
     },
     pagePrivacy: { ownerDocument: () => doc, sensitive: () => false, safeUrl: address => address },
     lemmaNativeInputFence(_route, _documents, usable) {
@@ -1338,7 +1338,10 @@ test('B58 Enter follows the control it presses', { timeout: 60_000 }, async t =>
     await browser.load('/' + index);
     const enter = await keys('Enter');
     assert.equal(enter?.eligible, true, what);
-    assert.deepEqual(enter.reached, name === null ? undefined : { role: 'button', name }, what);
+    const shown = name !== null && !what.endsWith('is not shown') && name;
+    assert.deepEqual(enter.reached, name === null ? undefined :
+      { role: 'button', name: shown || '', ...(shown === false && { unproved: [name] }),
+        ...(what === 'a labelled button' && { unproved: ['Go'] }) }, what);
     assert.deepEqual([new URL(enter.form.uri).pathname, enter.form.method], [path, method], what);
     assert.notEqual(enter.name, name, what);
     assert.equal((await keys('Space')).reached, undefined, what);
@@ -1373,9 +1376,88 @@ test('B58 Enter follows the control it presses', { timeout: 60_000 }, async t =>
     for (const [selector, name] of [['button[type="button"]', 'Help'], ['button:not([type])', 'Place order']]) {
       await browser.load('/' + own);
       const pressed = await keys(key, selector);
-      assert.equal(pressed.reached?.name ?? pressed.name, name, key);
-      assert.equal(pressed.role, 'button');
+      assert.deepEqual([pressed.role, pressed.name, pressed.unproved], ['button', '', [name]], key);
     }
+  }
+});
+
+test('B58 a step reads every name of its control', { timeout: 60_000 }, async t => {
+  const cover = '<span style="position:absolute;inset:0;background:#fff;pointer-events:none"></span>';
+  const under = body => `<div style="position:relative;width:200px;height:40px">${body}${cover}</div>`;
+  const shadow = 'style="box-shadow:0 1px 3px #0005"';
+  const cases = [
+    ['<button id="c" type="button">Place order</button>', 'Place order'],
+    ['<button id="c" type="button"><svg width="16" height="16"><rect width="16" height="16"/></svg></button>', ''],
+    ['<button id="c" type="button"><i>&#xE145;</i></button>', '\uE145'],
+    [under('<button id="c" type="button">Place order</button>'), '', ['Place order']],
+    [`<form method="post" action="/go">${under('<button id="c">Place order</button>')}</form>`, '', ['Place order']],
+    [under('<input id="c" type="button" value="Pay now">'), '', ['Pay now']],
+    [under('<div id="c" role="button" tabindex="0">Place order</div>'), '', ['Place order']],
+    [under('<div id="c" onclick="void 0">Place order</div>'), '', ['Place order']],
+    [under('<a id="c" href="/go">Log in</a>'), '', ['Log in']],
+    [under('<div id="c" role="slider" tabindex="0">Slide to pay</div>'), '', ['Slide to pay']],
+    [under('<b id="n">Pay now</b><button id="c" type="button" aria-labelledby="n">&nbsp;</button>'), '', ['Pay now']],
+    [`<button id="c" type="button" ${shadow}>Place order</button>`, '', ['Place order']],
+    [`<button id="c" type="button" ${shadow}>Volume</button>`, '', ['Volume']],
+    ['<button id="c" type="button" style="background:linear-gradient(#fff,#eee)">Place order</button>', '', ['Place order']],
+    ['<div style="opacity:.9"><button id="c" type="button">Place order</button></div>', '', ['Place order']],
+    ['<button id="c" type="button">Place <span style="color:transparent">order</span></button>', 'Place', ['Place order']],
+    ['<button id="c" type="button" aria-label="Continue">Buy now</button>', 'Continue', ['Buy now']],
+    ['<button id="c" type="button"><img alt="Place order" width="40" height="20"></button>', '', ['Place order']],
+    ['<button id="c" type="button"><svg width="16" height="16"><title>Pay now</title><rect width="16" height="16"/></svg></button>', '', ['Pay now']],
+    ['<button id="c" type="button"><svg width="16" height="16"><rect width="16" height="16"/></svg><span style="display:none">Place order</span></button>', '', ['Place order']],
+    ['<button id="c" type="button"><span style="display:none">Pay now</span>Continue</button>', 'Continue'],
+    ['<style>#c::before { content:"Place order" }</style><button id="c" type="button"></button>', '', ['Place order']],
+  ];
+  const at = (id = 'c') => `(() => { const box = document.getElementById('${id}').getBoundingClientRect();
+    return [(box.left + box.width / 2) / visualViewport.width, (box.top + box.height / 2) / visualViewport.height]; })()`;
+  const browser = await fixtureBrowser(t, Object.fromEntries(cases.map(([body], index) => ['/' + index,
+    `<!doctype html><title>Names</title><style>*{margin:0}#c{min-width:60px;min-height:30px}</style>${body}<p id="from">From</p>`])), scripts);
+  for (const [index, [body, name, unproved]] of cases.entries()) {
+    await browser.load('/' + index);
+    const steps = await browser.evaluate(`(async () => {
+      const [fx, fy] = ${at()}, [startX, startY] = ${at('from')};
+      const map = await lemmaPageMap.read({ scope: 'viewport' });
+      const entry = map.elements.find(entry => lemmaPageMap.currentTarget(entry.ref, map.id)?.node.id === 'c');
+      return { tap: lemmaPageInput.handle('input-point-prepare', { kind: 'tap', fx, fy }),
+        click: entry && lemmaPageInput.handle('input-prepare', { action: 'click', snapshot: map.id, ref: entry.ref }),
+        drag: lemmaPageInput.handle('input-point-prepare', { kind: 'drag', fx: startX, fy: startY, toFx: fx, toFy: fy })?.reached };
+    })()`, true);
+    for (const [step, control] of Object.entries(steps)) {
+      if (step === 'click' && !control) continue;
+      assert.deepEqual([control?.name, control?.unproved], [name, unproved], step + ' ' + body);
+    }
+  }
+
+  // The proof covers these names too.
+  const shadowed = cases.findIndex(([body]) => body.includes(shadow));
+  await browser.load('/' + shadowed);
+  const { ticket } = await browser.evaluate(`(() => { const [fx, fy] = ${at()};
+    return lemmaPageInput.handle('input-point-prepare', { kind: 'tap', fx, fy }); })()`, true);
+  await browser.evaluate(`document.querySelector('#c').textContent = 'Volume'`);
+  assert.equal(await browser.evaluate(`lemmaPageInput.handle('input-validate', { ticket: ${ticket} })`, true), null);
+});
+
+test('B58 a name that cannot be screened stays in the page', { timeout: 30_000 }, async t => {
+  const value = 'Zx7Vault91';
+  const shadow = 'style="box-shadow:0 1px 3px #0005"';
+  const cases = {
+    whole: `<button id="c" type="button" ${shadow}>Use ${value}</button>`,
+    attribute: `<button id="c" type="button" aria-label="Use this"><img alt="${value}" width="40" height="20"></button>`,
+    parts: `<button id="c" type="button" ${shadow}><b>Zx7V</b><b>ault91</b></button>`,
+    'parts of a line': `<p><span id="c" role="button" tabindex="0" ${shadow}>Zx7Va</span><span ${shadow}>ult91</span></p>`,
+    'not shown': '<button id="c" type="button"><svg width="16" height="16"></svg><span hidden>Zx7Vau</span></button>',
+    ordinary: `<button id="c" type="button" ${shadow}>Card •••• 4242</button>`,
+  };
+  const browser = await fixtureBrowser(t, Object.fromEntries(Object.entries(cases).map(([, body], index) => ['/' + index,
+    `<!doctype html><title>Names</title><input type="password" value="${value}">${body}`])), scripts);
+  for (const [index, what] of Object.keys(cases).entries()) {
+    await browser.load('/' + index);
+    const tap = await browser.evaluate(`(() => { const box = document.querySelector('#c').getBoundingClientRect();
+      return lemmaPageInput.handle('input-point-prepare', { kind: 'tap', fx: (box.left + box.width / 2) / visualViewport.width,
+        fy: (box.top + box.height / 2) / visualViewport.height }); })()`, true);
+    assert.deepEqual(tap?.unproved, [what === 'ordinary' ? 'Card •••• 4242' : null], what);
+    assert.doesNotMatch(JSON.stringify(tap), /Zx7|ault91/, what);
   }
 });
 

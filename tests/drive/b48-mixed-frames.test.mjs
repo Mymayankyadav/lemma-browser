@@ -302,3 +302,44 @@ for (const [kind, [field, value]] of Object.entries(secrets)) {
     });
   });
 }
+
+test('B58 a step in a frame reads every name of its control', { timeout: 120_000 }, async t => {
+  const value = 'FixtureFrameSecret';
+  const named = name => `<button type="button" style="left:15px;top:25px;width:250px;box-shadow:0 1px 3px #0005">${name}</button>`;
+  const inner = name => `${style}${run}${named(name)}${button('Inner action', 15, 80)}`;
+  const top = extra => `${style}${extra}<iframe src="OTHER/outer" style="left:20px;top:60px;width:440px;height:420px"></iframe>`;
+  const cases = {
+    'one frame': [['Place order'], top(''), { '/outer': inner('Place order') }],
+    'two frames': [['Place order'], top(''), { '/outer': `${style}${run}${frame('/inner')}`, '/inner': inner('Place order') }],
+    'one frame, second case': [[null], top(`<input type="password" value="${value}">`), { '/outer': inner(`Use ${value}`) }],
+    'two frames, second case': [[null], top(''),
+      { '/outer': `${style}${run}<input type="password" value="${value}">${frame('/inner')}`, '/inner': inner(`Use ${value}`) }],
+    'two sites': [[null], top(''), { '/outer': `${style}${run}<input type="password" value="${value}">${frame('THIRD/inner')}` },
+      { '/inner': inner(`Use ${value}`) }],
+  };
+  for (const [what, [unproved, page, other, third]] of Object.entries(cases)) await t.test(what, async t => {
+    const { browser, call, read } = await open(t, { own: { '/': page }, other, third });
+    const map = await read('Inner action');
+    const target = map.elements.find(entry => entry.role === 'button' && entry.name === '');
+    assert.ok(target, JSON.stringify(map.elements));
+    const inside = what.startsWith('two') ? ['frames[0]', 'frames[0].frames[0]'] : ['frames[0]'];
+    for (const operation of ['input-prepare', 'input-point-prepare', 'input-key-prepare']) {
+      if (operation === 'input-key-prepare') {
+        await browser.evaluate("document.querySelector('iframe').focus()");
+        for (const path of inside) await browser.evaluate(
+          `${path}.postMessage({ run: "document.querySelector('iframe,button').focus()" }, '*')`);
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const prepared = await call(operation, operation === 'input-prepare' ? { action: 'click', snapshot: map.id, ref: target.ref } :
+        operation === 'input-key-prepare' ? { key: 'Enter' } : await pointOf(browser, target.rect));
+      assert.deepEqual([prepared?.name, prepared?.unproved, prepared?.eligible], ['', unproved, true], `${operation} ${JSON.stringify(prepared)}`);
+      assert.doesNotMatch(JSON.stringify(prepared), new RegExp(value));
+      if (operation !== 'input-key-prepare') {
+        const proof = await call('input-validate', { ticket: prepared.ticket });
+        assert.ok(proof?.rect, operation);
+        assert.equal(proof.unproved, undefined);
+      }
+      await call('input-clear', { ticket: prepared.ticket });
+    }
+  });
+});

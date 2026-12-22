@@ -2487,8 +2487,18 @@ class GeckoDriveBrowser(
             frameOrigin = frameOrigin,
             frameAncestors = frameAncestors,
             frameReceiver = frameReceiver,
-            reached = data.optJSONObject("reached")?.let { StepControl(it.optString("role"), it.optString("name")) },
+            reached = data.optJSONObject("reached")?.let {
+                StepControl(it.optString("role"), it.optString("name"), parseUnproved(it))
+            },
+            unproved = parseUnproved(data),
         )
+    }
+
+    private fun parseUnproved(control: JSONObject): UnprovedNames? {
+        if (!control.has("unproved")) return null
+        val names = control.optJSONArray("unproved") ?: return UnprovedNames(emptyList(), cleared = false)
+        val screened = List(names.length()) { names.opt(it) as? String }
+        return UnprovedNames(screened.filterNotNull(), cleared = null !in screened)
     }
 
     private fun parseUri(value: String?): URI? =

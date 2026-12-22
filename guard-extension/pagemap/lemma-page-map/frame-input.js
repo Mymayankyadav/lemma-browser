@@ -189,6 +189,7 @@
     // frame of the same site is given the text to type.
     async function screened(current, data, text) {
       const { origin, path } = current.route;
+      await screenUnproved(current, data);
       if (!path?.length) return true;
       const labels = [data.name, data.choice, data.reached?.name, ...(data.form?.fields ?? []).flatMap(field => [field.name, field.value])]
         .filter(label => typeof label === 'string');
@@ -199,6 +200,21 @@
       if (data.ticket) void relay(current, 'input-clear', { ticket: data.ticket });
       return false;
     }
+
+    // A name that is not proved never leaves with a value of a document around the frame. Null stands for it, and the
+    // step is the Owner's then.
+    async function screenUnproved(current, data) {
+      const controls = [data, data.reached].filter(control => control?.unproved);
+      const labels = controls.flatMap(control => control.unproved).filter(name => name !== null);
+      if (!labels.length) return;
+      const screen = { labels, address: null };
+      const checks = await Promise.all((current.route.path ?? []).map(link => relay({ route: link }, 'input-parent-screen', screen)));
+      if (repeatsNothing(screen) && checks.every(check => check?.data === true)) return;
+      for (const control of controls) control.unproved = [null];
+    }
+
+    // Only the prepared description carries those names: that is where they were screened.
+    const checked = data => data && { ...data, unproved: undefined, reached: undefined };
 
     async function prepareDescendant(current, operation, options) {
       for (let depth = 0; depth < 4; depth++) {
@@ -326,7 +342,7 @@
       if (!proved || !await screened(current, data)) return null;
       gesture = current;
       current.timer = setTimeout(() => { if (gesture === current) release(); }, GESTURE_LIFETIME_MS);
-      return proved;
+      return data.unproved ? { ...proved, unproved: data.unproved } : proved;
     }
 
     function heldGesture(target) {
@@ -392,7 +408,7 @@
         const first = await relay(current, 'input-validate', options);
         if (!first?.data) return reject('child-proof');
         if (current.revoked || gesture !== current) return reject('boundary');
-        if (first.data.already) return await provedDescription(current, first.data) ?? reject('geometry');
+        if (first.data.already) return await provedDescription(current, checked(first.data)) ?? reject('geometry');
         await paint();
         const gate = boundary();
         if (current.revoked || gesture !== current || !gate) return reject('boundary');
@@ -414,7 +430,7 @@
         const hit = await relay(current, 'input-hit', { ...options, leased: true });
         if (!hit?.data) return reject('hit');
         if (current.revoked || gesture !== current) return reject('boundary');
-        const proved = await provedDescription(current, hit.data);
+        const proved = await provedDescription(current, checked(hit.data));
         if (current.revoked || gesture !== current) return reject('boundary');
         return proved ?? reject('geometry');
       }
@@ -439,7 +455,7 @@
       const answer = await relay(current, operation, options);
       if (current.revoked || gesture !== current) return refused(operation);
       if (operation === 'input-hit') {
-        const proved = answer?.data ? await provedDescription(current, answer.data) : null;
+        const proved = answer?.data ? await provedDescription(current, checked(answer.data)) : null;
         return current.revoked || gesture !== current ? null : proved;
       }
       return answer?.data ?? refused(operation);

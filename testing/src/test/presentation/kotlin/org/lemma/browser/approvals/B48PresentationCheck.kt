@@ -14,6 +14,7 @@ import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.agent.approval.B48StepSummary
 import org.lemma.browser.agent.approval.b48ActionLabel
+import org.lemma.browser.agent.UnprovedNames
 import org.lemma.browser.agent.approval.b48PressedButton
 import org.lemma.browser.agent.approval.isB48Point
 
@@ -58,6 +59,18 @@ object B48PresentationCheck {
         check(b48PressedButton(StepKind.KEY, field.copy(reached = StepControl("button", ""))) == "No name")
         check(b48PressedButton(StepKind.KEY, field.copy(reached = null)) == null)
         check(b48PressedButton(StepKind.POINT_DRAG, field) == null)
+        // A name that is not proved is never on the sheet.
+        val other = UnprovedNames(listOf("Subscribe"))
+        val unconfirmed = "The name could not be confirmed"
+        check(b48PressedButton(StepKind.KEY, field.copy(reached = StepControl("button", "", other))) == unconfirmed)
+        check(b48PressedButton(StepKind.KEY, field.copy(reached = StepControl("button", "Go", other))) == "Go")
+        for (kind in listOf(StepKind.KEY, StepKind.CLICK, StepKind.POINT_TAP)) {
+            val button = field.copy(role = "button", name = "", reached = null, unproved = other)
+            check(b48PressedButton(kind, button) == unconfirmed)
+            check(b48PressedButton(kind, button.copy(unproved = UnprovedNames(emptyList(), cleared = false))) == unconfirmed)
+            check(b48PressedButton(kind, button.copy(unproved = null)) == null)
+            check(b48PressedButton(kind, button.copy(name = "Go")) == null)
+        }
         check(DriveActivityEntry(StepKind.KEY, null, StepOutcome.BLOCKED).label == "Press key")
         check(b48ActionLabel(StepKind.CLICK) == null)
         check(B48StepSummary.from(DriveStep.Back) == null)
