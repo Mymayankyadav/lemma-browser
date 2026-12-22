@@ -2487,6 +2487,7 @@ class GeckoDriveBrowser(
             frameOrigin = frameOrigin,
             frameAncestors = frameAncestors,
             frameReceiver = frameReceiver,
+            reached = data.optJSONObject("reached")?.let { StepControl(it.optString("role"), it.optString("name")) },
         )
     }
 

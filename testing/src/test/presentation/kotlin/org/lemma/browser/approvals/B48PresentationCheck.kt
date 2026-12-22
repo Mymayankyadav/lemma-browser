@@ -4,12 +4,17 @@ package org.lemma.browser.approvals
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.DriveStep
+import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.ScreenPoint
 import org.lemma.browser.agent.ScreenshotRef
+import org.lemma.browser.agent.StepControl
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
+import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.agent.approval.B48StepSummary
 import org.lemma.browser.agent.approval.b48ActionLabel
+import org.lemma.browser.agent.approval.b48PressedButton
 import org.lemma.browser.agent.approval.isB48Point
 
 object B48PresentationCheck {
@@ -46,6 +51,13 @@ object B48PresentationCheck {
             check(summary.key == key)
             check(b48ActionLabel(summary.kind, summary.key) == "Press ${key.wireName}")
         }
+        // Enter follows the control it presses: the sheet names the button beside the field.
+        val field = StepTarget(ElementRef("1-2-3:1", "e1"), "textbox", "Email", "email", false, null, "post", emptyList(),
+            true, TargetRect(0f, 0f, 9f, 9f), reached = StepControl("button", "Subscribe"))
+        check(b48PressedButton(StepKind.KEY, field) == "Subscribe")
+        check(b48PressedButton(StepKind.KEY, field.copy(reached = StepControl("button", ""))) == "No name")
+        check(b48PressedButton(StepKind.KEY, field.copy(reached = null)) == null)
+        check(b48PressedButton(StepKind.POINT_DRAG, field) == null)
         check(DriveActivityEntry(StepKind.KEY, null, StepOutcome.BLOCKED).label == "Press key")
         check(b48ActionLabel(StepKind.CLICK) == null)
         check(B48StepSummary.from(DriveStep.Back) == null)

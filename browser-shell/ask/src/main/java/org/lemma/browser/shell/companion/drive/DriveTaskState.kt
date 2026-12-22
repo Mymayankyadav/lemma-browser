@@ -13,6 +13,9 @@ internal class DriveTaskState {
     private var livePrivate = emptyMap<String, Int>()
     /** A Private tab that closed or left Private, with the last tab version that belonged to that earlier life. */
     private val closedPrivate = mutableMapOf<String, Int>()
+    /** The sequences of Private events by tab, and those that arrived in an earlier life. */
+    private val livePrivateEvents = mutableMapOf<String, MutableSet<Long>>()
+    private val closedPrivateEvents = mutableSetOf<Long>()
     // A sequence number is enough to prevent replay without retaining any card or receipt.
     private val retiredDecisions = mutableSetOf<Long>()
     var events: List<DriveTaskEvent> = emptyList()
@@ -26,7 +29,7 @@ internal class DriveTaskState {
         }
         val live = snapshot.liveTabs.groupBy { it.ref }.values.mapNotNull { it.singleOrNull() }.associateBy { it.ref }
         val privateTabs = live.values.filter { it.profile == TabProfileKind.PRIVATE }.associate { it.ref to it.version }
-        for ((ref, version) in livePrivate - privateTabs.keys) closedPrivate[ref] = version
+        for ((ref, version) in livePrivate - privateTabs.keys) closedPrivate.merge(ref, version, ::maxOf)
         for ((ref, version) in closedPrivate.toMap()) {
             val tab = live[ref] ?: continue
             // The version seen first in a new Private life is the earliest one that can belong to it.
@@ -34,6 +37,10 @@ internal class DriveTaskState {
             else if (ref !in livePrivate) closedPrivate[ref] = maxOf(version, tab.version - 1)
         }
         livePrivate = privateTabs
+        for (event in snapshot.events) event.scope.takeIf { it.profile == TabProfileKind.PRIVATE }?.tabRef?.let {
+            livePrivateEvents.getOrPut(it) { mutableSetOf() }.add(event.scope.sequence)
+        }
+        for (ref in livePrivateEvents.keys - privateTabs.keys) closedPrivateEvents += livePrivateEvents.remove(ref).orEmpty()
         events = visibleEvents(snapshot, now)
         events.filterIsInstance<DriveTaskEvent.Decision>().forEach { retireIfSuperseded(it, snapshot) }
         return events
@@ -103,11 +110,25 @@ internal class DriveTaskState {
         if (event is DriveTaskEvent.Receipt && scope.tabRef == null) return false
         if (!isPrivate) return true
         if (scope.sessionRef == null || scope.sessionRef != snapshot.sessionRef || scope.tabRef == null) return false
-        // The same slot can become Private again. Only an event that names its new version belongs to that new life.
+        // The same slot can become Private again. An event of an earlier life stays hidden in the new one.
         val closed = closedPrivate[scope.tabRef].takeIf { task == snapshot.task && session == snapshot.sessionRef }
         val tab = snapshot.liveTabs.singleOrNull { it.ref == scope.tabRef } ?: return false
-        if (closed != null && (scope.tabVersion == null || scope.tabVersion <= closed || tab.version <= closed)) return false
+        if (closed != null && (tab.version <= closed || !after(closed, event, snapshot))) return false
         return tab.profile == TabProfileKind.PRIVATE
+    }
+
+    /** A decision names its tab version, and a receipt has that of its decision. An event without any version belongs
+     * to the life in which it first arrived.
+     */
+    private fun after(closed: Int, event: DriveTaskEvent, snapshot: DriveTaskSnapshot): Boolean {
+        val versions = listOfNotNull(event.scope.tabVersion) + when (event) {
+            is DriveTaskEvent.Decision -> listOf(event.request.tabVersion)
+            is DriveTaskEvent.Receipt -> snapshot.events.filterIsInstance<DriveTaskEvent.Decision>()
+                .filter { it.request.ref == event.ref && it.request.revision == event.revision }.map { it.request.tabVersion }
+            else -> emptyList()
+        }
+        if (versions.isEmpty()) return event !is DriveTaskEvent.Receipt && event.scope.sequence !in closedPrivateEvents
+        return versions.all { it > closed }
     }
 
     fun discardEvents() { events = emptyList() }
@@ -117,6 +138,8 @@ internal class DriveTaskState {
         session = null
         livePrivate = emptyMap()
         closedPrivate.clear()
+        livePrivateEvents.clear()
+        closedPrivateEvents.clear()
         retiredDecisions.clear()
         events = emptyList()
     }

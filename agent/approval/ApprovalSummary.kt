@@ -7,6 +7,7 @@ import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.ScreenPoint
 import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.containsCardNumber
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
@@ -132,6 +133,10 @@ internal fun b48ActionLabel(kind: StepKind, key: DriveKey? = null): String? = wh
     StepKind.WAIT -> "Wait"
     else -> null
 }
+
+/** The button that this key presses in the target's form, for the Owner's sheet. */
+internal fun b48PressedButton(kind: StepKind, target: StepTarget?): String? =
+    target?.reached?.takeIf { kind == StepKind.KEY }?.name?.ifBlank { "No name" }
 
 /** The host binds trusted metadata and the live target before offering an approval. */
 class ApprovalSummary(

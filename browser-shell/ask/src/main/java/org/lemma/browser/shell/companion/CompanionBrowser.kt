@@ -61,6 +61,7 @@ import org.lemma.browser.shell.chrome.v12SheetDialog
 import org.lemma.browser.shell.companion.drive.DriveTaskPane
 import org.lemma.browser.shell.companion.drive.DriveTaskRef
 import org.lemma.browser.shell.companion.drive.DriveTaskSetup
+import org.lemma.browser.shell.companion.drive.SetupPicker
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.personal
@@ -118,6 +119,7 @@ class CompanionBrowser private constructor(
     private var drivePane: DriveTaskPane? = null
     private var showingDriveTask = false
     private var driveSetup: Dialog? = null
+    private var setupPicker = SetupPicker()
     private var backRegistration: AutoCloseable? = null
     private var consumeKeyboardTap = false
     private var picking = false
@@ -293,6 +295,7 @@ class CompanionBrowser private constructor(
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(poll)
         unregisterBack()
+        driveSetup?.dismiss()
         deactivateAll()
         pageMarks?.close()
         pageMarks = null
@@ -760,7 +763,14 @@ class CompanionBrowser private constructor(
         chooser?.dismiss()
         driveSetup?.dismiss()
         lateinit var dialog: Dialog
-        val setup = DriveTaskSetup.view(activity, binding.operations, binding.pickFile, binding.viewSettings,
+        val picker = SetupPicker().also { setupPicker = it }
+        val setup = DriveTaskSetup.view(activity, binding.operations, pickFile = { done ->
+            picker.ask()
+            binding.pickFile { file ->
+                handler.post(picker::answered)
+                done(file)
+            }
+        }, binding.viewSettings,
             stillOpen = { !closed && expanded && dialog.isShowing && driveHost === binding && ownerCanListen() },
             abandon = binding.stopTask,
         ) { _, _, failed ->
@@ -1319,11 +1329,13 @@ class CompanionBrowser private constructor(
             val cancelOffer = bubble || activity.isInPictureInPictureMode || activity.isFinishing || deviceLocked()
             threads.keys.toList().forEach { stopGroup(it, cancelOffer) }
             drivePane?.clear(retire = false)
-            driveSetup?.dismiss()
+            if (!setupPicker.covers(resumed = ownerVisible, ended = cancelOffer)) driveSetup?.dismiss()
             panel.taskSurface(false, null)
             showingDriveTask = false
-        } else if (access.refusal(tab) != null) tab?.group?.let(::stopGroup)
-        else activatePending()
+        } else {
+            setupPicker.returned()
+            if (access.refusal(tab) != null) tab?.group?.let(::stopGroup) else activatePending()
+        }
     }
 
     private fun ownerCanListen(): Boolean =

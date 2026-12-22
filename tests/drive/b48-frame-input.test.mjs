@@ -65,6 +65,7 @@ function harness(overrides = {}) {
     },
     frameMaps,
     pointFrame: () => state.hit ? node : null,
+    repeatsNothing: () => state.repeats !== true,
     boundary: () => gate,
     paint: async () => {},
     retireLocal: () => log.push({ type: 'retire-local' }),
@@ -160,6 +161,54 @@ test('Part B Done 3: a point uses each nested frame’s own viewport and proves 
   state.innerHit = false;
   assert.equal(await api.operate('input-hit', { ticket: result.ticket }), null);
   await api.operate('input-clear', { ticket: result.ticket });
+});
+
+test('B58 a step in a nested frame is prepared only when every document around it has answered', async () => {
+  const leaf = 'https://leaf.example';
+  for (const [around, top, prepared] of [[true, false, true], [false, false, false], [null, false, false], [true, true, false]]) {
+    const { api, node, log, state } = harness({ repeats: top });
+    state.answer = message => {
+      state.answerOrigin = message.frameId === 8 ? leaf : ORIGIN;
+      state.answerDocument = message.frameId === 8 ? 'leaf-doc' : DOC;
+      if (message.operation === 'input-parent-screen') return around ?? { unknown: true };
+      if (message.frameId === 7 && message.operation.endsWith('-prepare')) {
+        return { nextFrame: { frameId: 8, box: [20, 20, 220, 200], clip: [20, 20, 220, 200] } };
+      }
+      if (message.operation.endsWith('-prepare')) return { ticket: 4, snapshot: 'leaf:1', ref: 'e1', rect: [10, 10, 100, 70],
+        role: 'button', name: 'Nested action', eligible: true, displayAddress: leaf + '/next' };
+    };
+    for (const step of [() => api.preparePoint(node, { kind: 'tap', fx: 70 / 400, fy: 145 / 600 }),
+      () => api.prepareFocused(node, { key: 'Enter' })]) {
+      log.length = 0;
+      const description = await step();
+      assert.equal(description?.name ?? null, prepared ? 'Nested action' : null, JSON.stringify([around, top]));
+      const asked = frameMessages(log).filter(message => message.operation === 'input-parent-screen');
+      assert.deepEqual(asked.map(({ frameId, options }) => [frameId, plain(options)]),
+        [[7, { labels: ['Nested action'], address: leaf + '/next' }]]);
+      assert.equal(frameMessages(log).some(message => message.frameId === 8 && message.operation === 'input-clear'), !prepared);
+    }
+  }
+});
+
+test('B58 only a frame of the same site is given the text to type into a nested one', async () => {
+  for (const [origin, labels] of [[ORIGIN, ['Frame city', 'Pune']], ['https://leaf.example', ['Frame city']]]) {
+    const { api, node, log, state, routes } = harness();
+    routes.set('e12', { frameId: 9, documentId: 'leaf', origin, snapshot: 'child:1', localRef: 'e1', node,
+      box: [30, 130, 230, 290], clip: [45, 135, 230, 260],
+      path: [{ frameId: 7, documentId: DOC, origin: ORIGIN, box: [10, 100, 310, 350], childFrameId: 9, childBox: [20, 30, 220, 190] }] });
+    state.answer = message => {
+      state.answerOrigin = message.frameId === 9 ? origin : ORIGIN;
+      state.answerDocument = message.frameId === 9 ? 'leaf' : DOC;
+      return message.operation === 'input-parent-screen' ? state.screened : undefined;
+    };
+    const type = { action: 'type', ref: 'e12', snapshot: 'top:1', text: 'Pune' };
+    state.screened = true;
+    assert.equal((await api.prepare(type)).eligible, true);
+    assert.deepEqual(plain(frameMessages(log).find(message => message.operation === 'input-parent-screen').options), { labels, address: null });
+    state.screened = false;
+    assert.equal(await api.prepare(type), null);
+    assert.equal(api.active(), false);
+  }
 });
 
 test('a frame target is prepared by the frame under its own ref and the description is stitched to the top viewport', async () => {
@@ -417,6 +466,13 @@ test('Part E Done 1–2: a live parent report is composed only with its authenti
   const { port, message } = await background('frame-hub.js');
   const top = { tab: { id: 1 }, frameId: 0 };
   const outer = port('lemma-frame', 1, 7, ORIGIN);
+  // The outer frame screens the inner report.
+  const answers = { screen: [{ repeats: [], children: [] }] };
+  outer.onPost = ({ request, op, options }) => {
+    if (op !== 'screen') return;
+    answers.asked = options.frames;
+    if (answers.screen !== undefined) outer.deliver({ request, ok: true, documentId: answers.documentId ?? DOC, data: answers.screen });
+  };
   const otherTab = port('lemma-frame', 2, 9, 'https://elsewhere.example');
   const leaf = port('lemma-frame', 1, 9, 'https://leaf.example/');
   const read = () => message({ type: 'lemma-frame-read', frames: [7], op: 'read' }, top);
@@ -436,6 +492,24 @@ test('Part E Done 1–2: a live parent report is composed only with its authenti
   assert.equal(first.children[0].origin, 'https://leaf.example');
   assert.equal(first.children[0].documentId, 'leaf-doc');
   assert.equal(first.children[0].reply.elements[0].name, 'Apply');
+  assert.deepEqual(plain(answers.asked), [{ ref: 'e2', elements: [{ ref: 'e1', role: 'button', name: 'Apply' }], children: [] }]);
+
+  // B58: an entry it names goes on without its text. Without its answer nothing of the inner frame goes on.
+  for (const [screen, documentId, expected] of [
+    [[{ repeats: ['e1'], children: [] }], DOC, [{ ref: 'e1', role: 'link', name: '', masked: true }, { ref: 'e2', role: 'text', name: 'Kept' }]],
+    [null, DOC, null], [[null], DOC, null], [[], DOC, null], [[{ repeats: ['e1'] }], DOC, null],
+    [[{ repeats: [], children: [] }], 'replaced-doc', null], [undefined, DOC, null],
+  ]) {
+    Object.assign(answers, { screen, documentId });
+    const again = read();
+    const asked = new Promise(resolve => { leaf.onPost = resolve; });
+    outerReply();
+    leaf.deliver({ request: (await asked).request, documentId: 'leaf-doc', ok: true, data: { id: 'leaf:1', elements: [
+      { ref: 'e1', role: 'link', name: 'Repeats', href: 'https://leaf.example/repeats' }, { ref: 'e2', role: 'text', name: 'Kept' }] } });
+    const child = (await again).frames[0].children[0];
+    assert.equal(child.origin, 'https://leaf.example');
+    assert.deepEqual(plain(child.reply?.elements ?? null), expected);
+  }
 
   const stale = read();
   const requestedAgain = new Promise(resolve => { leaf.onPost = resolve; });

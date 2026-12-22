@@ -117,9 +117,15 @@ class DriveRulePolicy private constructor(
     private fun evaluateOrdinary(context: StepContext): StepPermission {
         val target = context.target
         val classified = target?.let(classifyTarget)
-        val veto = classified?.takeIf {
-            it.permanentlyBlocked || it.requiresPasskey || it == ActionClass.SIGN_IN || it == ActionClass.UPLOAD
-        }
+        val other = context.onReachedControl()
+        val reached = other?.target?.let(classifyTarget)
+        val dragged = context.step.kind == StepKind.POINT_DRAG
+        // Enter needs what a tap on the button it presses needs. A drag may end on any control but an order or a payment.
+        if (other != null && reached == null && !dragged) return StepPermission.Block
+        fun vetoes(action: ActionClass) = action.permanentlyBlocked || action.requiresPasskey ||
+            action == ActionClass.SIGN_IN || action == ActionClass.UPLOAD
+        val veto = reached?.takeIf { if (dragged) it == ActionClass.ORDER || it == ActionClass.PAYMENT else vetoes(it) }
+            ?: classified?.takeIf(::vetoes)
         // B48: every step kind is named here. A point step on an element is classified, site-listed, approved
         // and request-gated as the ref step on that element would be (CLICK); it never falls to NAVIGATE.
         val action = veto ?: when (context.step.kind) {

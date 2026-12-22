@@ -122,6 +122,9 @@ data class RequestEndpoint(val method: String, val uri: URI) {
     }
 }
 
+/** A control by the role and the screened name the page gives it. */
+data class StepControl(val role: String, val name: String)
+
 data class StepTarget(
     val ref: ElementRef,
     val role: String,
@@ -146,6 +149,11 @@ data class StepTarget(
     /** Browser-identified enclosing cross-origin frames, from the top toward the recipient. */
     val frameAncestors: List<String> = emptyList(),
     val frameReceiver: FrameReceiver? = null,
+    /**
+     * What the step acts on besides this: the submit button that Enter presses, or the control a drag ends on. For a
+     * focused control whose caption is not proved, that control by its own text.
+     */
+    val reached: StepControl? = null,
 )
 
 /** UI thread. A held click needs the same page mapper as the periodic driving caption. */
@@ -214,6 +222,18 @@ data class StepContext(
     /** For tab_open, tabId belongs to the future child. The live page and its version belong to this source. */
     internal val openSource: org.lemma.browser.agent.tabs.DriveTabBinding? = null,
 )
+
+/** The same step on the other control it reaches, or null. Enter presses a button of the target's own form. */
+internal fun StepContext.onReachedControl(): StepContext? {
+    val control = target?.reached ?: return null
+    if (step !is DriveStep.PointDrag) {
+        return copy(target = target.copy(role = control.role, name = control.name, type = "submit", reached = null))
+    }
+    // Only the control's role and name are known. A link without its address counts as a button.
+    val role = if (control.role == "link") "button" else control.role
+    return copy(destination = null, target = target.copy(role = role, name = control.name, type = "", destination = null,
+        formMethod = null, fields = emptyList(), downloadTarget = false, requestMethod = null, reached = null))
+}
 
 internal fun DriveStep.OpenTab.prepareOpenContext(
     child: String, page: URI, source: org.lemma.browser.agent.tabs.DriveTabBinding?,

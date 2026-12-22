@@ -44,6 +44,35 @@ data class DriveTaskDraft(val title: String, val goal: String, val publicBrief: 
     }
 }
 
+/** The New task sheet stays open under the file picker it opened, for one trip away and back.
+ * It grants nothing: every task and Drive check still asks whether the owner is here.
+ */
+internal class SetupPicker {
+    private enum class Stage { NONE, ASKED, AWAY, BACK }
+    private var stage = Stage.NONE
+
+    fun ask() { stage = Stage.ASKED }
+
+    /** An answer before the owner left means that no picker covers the sheet. */
+    fun answered() { if (stage == Stage.ASKED) stage = Stage.NONE }
+
+    fun returned() { if (stage != Stage.ASKED) stage = Stage.NONE }
+
+    /** Called while the owner cannot see the sheet. A resumed activity can still wait for its window. [ended] is a
+     * locked device, a closing browser, a bubble or picture-in-picture, which close the sheet even under the picker.
+     */
+    fun covers(resumed: Boolean, ended: Boolean): Boolean {
+        stage = when {
+            ended -> Stage.NONE
+            stage == Stage.ASKED && !resumed -> Stage.AWAY
+            stage == Stage.AWAY -> if (resumed) Stage.BACK else Stage.AWAY
+            stage == Stage.BACK && resumed -> Stage.BACK
+            else -> Stage.NONE
+        }
+        return stage != Stage.NONE
+    }
+}
+
 /** Native, opt-in task preparation. File selection and research settings remain host-owned.
  * No file is staged, and no task is created, until the explicit Create task press.
  */

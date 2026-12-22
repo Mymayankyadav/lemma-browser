@@ -57,8 +57,11 @@ internal class DriveThread(
         })
     }
 
+    /** The thread's own sheet takes the window focus that [available] can ask for. */
+    private fun present() = available() || sheet?.window?.decorView?.hasWindowFocus() == true
+
     private fun current(): DriveTaskSnapshot? =
-        if (!available()) null else runCatching { binding.snapshot() }.getOrNull()
+        if (!present()) null else runCatching { binding.snapshot() }.getOrNull()
             ?.takeIf { it.task == task && it.sessionRef == session }
 
     private fun currentEvent(event: DriveTaskEvent): Boolean =
@@ -109,23 +112,24 @@ internal class DriveThread(
         val live = current() ?: return
         val latest = live.events.lastOrNull { (it is DriveTaskEvent.SecurityCase || it is DriveTaskEvent.SecurityStatus) && currentEvent(it) }
         val content = if (latest == null) driveCard(context).apply { line("No active Security review.") }
-            else securityCard(latest)
+            else securityCard(latest) { sheet?.dismiss() }
         sheet?.dismiss()
         sheet = org.lemma.browser.shell.chrome.v12SheetDialog(activity, org.lemma.browser.shell.chrome.V12Tokens.palette(activity),
             "Security", "Close", content, secure = true).also { it.show() }
     }
 
-    private fun securityCard(event: DriveTaskEvent): LinearLayout {
+    /** [claimed] closes the sheet that holds the card before the claimed action starts. */
+    private fun securityCard(event: DriveTaskEvent, claimed: () -> Unit = {}): LinearLayout {
         fun canAct(): Boolean = currentEvent(event) && when (event) {
             is DriveTaskEvent.SecurityCase -> event.preview.ref !in cases
             is DriveTaskEvent.SecurityStatus -> event.appointment?.ref !in appointments
             else -> true
         }
-        fun claim(): Boolean = canAct() && when (event) {
+        fun claim(): Boolean = (canAct() && when (event) {
             is DriveTaskEvent.SecurityCase -> cases.add(event.preview.ref)
             is DriveTaskEvent.SecurityStatus -> event.appointment?.let { appointments.add(it.ref) } ?: false
             else -> false
-        }
+        }).also { if (it) claimed() }
         val taskRef = event.scope.task
         val caseRef = when (event) {
             is DriveTaskEvent.SecurityCase -> event.preview.ref
@@ -135,7 +139,8 @@ internal class DriveThread(
         return SecurityCards.view(context, event, binding.operations, current = ::canAct, claim = ::claim,
             takeOver = binding.takeOver?.let { run -> { if (currentEvent(event)) run(taskRef) } },
             cancel = caseRef?.let { ref -> binding.cancelCase?.let { run -> { if (currentEvent(event)) run(ref) } } },
-            keepLocal = caseRef?.let { ref -> binding.keepReviewOnDevice?.let { run -> { if (currentEvent(event)) run(ref) } } })
+            // The claim has checked the event, and its sheet is closed now.
+            keepLocal = caseRef?.let { ref -> binding.keepReviewOnDevice?.let { run -> { run(ref) } } })
     }
 
     private fun send() {

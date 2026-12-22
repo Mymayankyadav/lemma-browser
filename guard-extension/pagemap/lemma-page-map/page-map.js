@@ -460,19 +460,41 @@ const lemmaPageMap = (() => {
     return true;
   }
 
-  function outerClickables(nodes, secrets, runs) {
-    const named = new WeakSet();
+  // Which elements the map names as `clickable` controls. Under a modal, nothing outside the dialog is one.
+  function namedControls(label) {
+    const dialog = dialogScope?.dialog;
+    const known = new WeakMap();
+    return node => {
+      if (!known.has(node)) known.set(node, (!dialog || dialog.contains(node)) && roleOf(node) === 'clickable' &&
+        Boolean(label(node, 'clickable', pagePrivacy.sensitive(node))));
+      return known.get(node);
+    };
+  }
+
+  function insideControl(node, isControl, root = null) {
+    while (node !== root && (node = parentOf(node))) if (isControl(node)) return true;
+    return false;
+  }
+
+  // The outer control has the action. A heading or a result inside it stays what it is.
+  function entryRole({ node, role, container }, isControl) {
+    return container && insideControl(node, isControl) ? container : role;
+  }
+
+  /**
+   * The role a new map would give a target that roleOf calls `clickable`. Every later check of a mapped element asks
+   * this with the names of liveNames, so the map and the check agree. A point or key target stands for its own action.
+   */
+  function clickableRole({ node, own }, names) {
+    return own ? 'clickable' : entryRole({ node, role: 'clickable', container: containerOf(node) }, namedControls(names));
+  }
+
+  function outerClickables(nodes, isControl, root) {
     return nodes.filter(item => {
       if (item.role !== 'clickable') return true;
-      for (let ancestor = parentOf(item.node); ancestor; ancestor = parentOf(ancestor)) {
-        if (!named.has(ancestor)) continue;
-        if (!item.container) return false;
-        // The outer control has the action. A heading or a result inside it stays what it is.
-        item.role = item.container;
-        delete item.container;
-        return true;
-      }
-      if (nameOf(item.node, item.role, item.sensitive, secrets, runs)) named.add(item.node);
+      if (!item.container) return !insideControl(item.node, isControl, root);
+      item.role = entryRole(item, isControl);
+      if (item.role !== 'clickable') delete item.container;
       return true;
     });
   }
@@ -1690,7 +1712,11 @@ const lemmaPageMap = (() => {
     const ref = refFor(node);
     if (!role) return { ref, role: 'text', name: item.text };
     const entry = { ref, role, name: nameOf(node, role, sensitive, secrets, runs) };
-    if (item.container) entry.container = item.container;
+    if (item.container) {
+      entry.container = item.container;
+      // A control is named by all its text. A result is named only by a label of its own.
+      if (nameOf(node, item.container, sensitive, secrets, runs)) entry.labelled = true;
+    }
     const states = {};
     if (node.matches(':disabled,[aria-disabled="true"]')) states.disabled = true;
     if (node.matches('[readonly],[aria-readonly="true"]')) states.readonly = true;
@@ -1922,11 +1948,15 @@ const lemmaPageMap = (() => {
         if (kept.length >= 150) break;
         continue;
       }
-      const copy = { ref: entry.ref, role: String(entry.role), name: clean(entry.name ?? '') };
+      const copy = { ref: entry.ref, role: String(entry.role),
+        name: entry.masked === true ? pagePrivacy.MASK : clean(entry.name ?? '') };
       for (const key of ['type', 'autocomplete', 'where', 'rect', 'states', 'value', 'href']) {
         if (entry[key] !== undefined) copy[key] = key === 'value' || key === 'href' ? clean(entry[key]) : entry[key];
       }
-      if (structuralRoles.has(entry.container)) copy.container = entry.container;
+      if (structuralRoles.has(entry.container)) {
+        copy.container = entry.container;
+        if (entry.labelled === true) copy.labelled = true;
+      }
       if (Array.isArray(entry.options)) {
         copy.options = entry.options.map(option => ({ ...option, name: clean(option.name ?? '') }));
       }
@@ -1934,6 +1964,53 @@ const lemmaPageMap = (() => {
       if (kept.length >= 150) break;
     }
     return kept;
+  }
+
+  // Screens the reports of the frames inside this one with this document's own values, and the reports inside those.
+  // Only the refs of the entries to cover are returned, or null for a frame that cannot be screened.
+  function nestedRepeats(reports) {
+    const secrets = credentialState()?.secrets;
+    if (!secrets || !Array.isArray(reports)) return null;
+    const lower = secrets.map(secret => secret.toLowerCase());
+    const tight = text => text.replace(/\s/gu, '');
+    const whole = secrets.map(tight).filter(Boolean);
+    return reports.map(report => {
+      const frame = currentTarget(report?.ref)?.node;
+      const parts = frame && spreadSecrets(frame, secrets);
+      if (!parts) return null;
+      const repeats = text => Boolean(text) && (pagePrivacy.containsCredential(text, secrets) ||
+        whole.some(secret => tight(text).includes(secret)) || !parts.reduce((rest, part) => rest.replaceAll(part, ' '), text).trim() ||
+        // A name is cut at 160 characters, perhaps inside a value.
+        text.length >= 160 && parts.some(part => text.includes(part) || part.includes(text)));
+      const screen = ({ elements, children }) => Array.isArray(elements) ? {
+        repeats: elements.filter(entry => [entry.name, ...(entry.options ?? []).map(option => option.name)].some(repeats) ||
+          entry.href && !pagePrivacy.safeUrl(entry.href, null, secrets) ||
+          pagePrivacy.containsCredential(entry.autocomplete, lower)).map(entry => entry.ref),
+        children: children.map(screen),
+      } : null;
+      return screen(report);
+    });
+  }
+
+  // The texts of a readable frame that renderedRuns masks for these values, as it does in this document. Null when that
+  // frame cannot be inspected in full.
+  function spreadSecrets(frame, secrets) {
+    const parts = new Set();
+    const documents = secrets.length && frame.contentDocument ? [frame.contentDocument] : [];
+    glyphInk.clear();
+    for (const doc of documents) {
+      if (!doc.documentElement) continue;
+      const { nodes, limited } = scan(doc.documentElement, []);
+      if (limited) return null;
+      const held = renderedRuns(nodes, secrets), ordinary = renderedRuns(nodes, []);
+      for (const { node } of nodes) {
+        if (node.nodeType !== Node.TEXT_NODE) {
+          if (routedFrame(node) && node.contentDocument) documents.push(node.contentDocument);
+        } else if (held.byNode.get(node)?.masked && !ordinary.byNode.get(node)?.masked) parts.add(pagePrivacy.plain(node.data));
+      }
+    }
+    parts.delete('');
+    return [...parts].sort((a, b) => b.length - a.length);
   }
 
   function screenedFrame(report, secrets, depth = 1) {
@@ -1984,7 +2061,8 @@ const lemmaPageMap = (() => {
     const subtree = anchor && scan(anchor.node, anchor.frames, MAX_INSPECTED, false, !companion);
     const runs = renderedRuns(nodes, secrets, false, limited);
     const view = viewport();
-    const candidates = outerClickables(subtree?.nodes ?? nodes, secrets, runs);
+    const isControl = namedControls((node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs));
+    const candidates = outerClickables(subtree?.nodes ?? nodes, isControl, anchor?.node);
     // A visible label that only forwards activation to its visible input is an alias,
     // not a second identically named action. Preserve labels with their own name or
     // handler, and labels that are the only reachable control in this view.
@@ -2185,8 +2263,11 @@ const lemmaPageMap = (() => {
     const label = (node, role, sensitive) => nameOf(node, role, sensitive, secrets, runs);
     // Fail closed at preparation and every recheck, even if the focused
     // button is still named and the unproved label belongs to a sibling.
-    if (dialog && (limited || nodes.some(item => dialogReviewRoles.has(item.role) &&
-        !provedDialogLabel(label(item.node, item.role, item.sensitive))))) return () => null;
+    const isControl = dialog && namedControls(label);
+    if (dialog && (limited || nodes.some(item => {
+      const role = entryRole(item, isControl);
+      return dialogReviewRoles.has(role) && !provedDialogLabel(label(item.node, role, item.sensitive));
+    }))) return () => null;
     return label;
   }
 
@@ -2990,15 +3071,15 @@ const lemmaPageMap = (() => {
     // The node's own name in this document, the same in every snapshot.
     const ref = refFor(node);
     const role = roleOf(node) ?? 'region';
-    const targets = new Map([[ref, { node, frames, role }]]);
+    const targets = new Map([[ref, { node, frames, role, own: true }]]);
     for (const [prior, version] of snapshots) if (version.point) snapshots.delete(prior);
     snapshots.set(id, { root: document.documentElement, url: location.href, historyRevision: credentials.historyRevision,
       liveRevision: credentials.liveRevision, targets, point: true, dialog: credentials.dialog });
     return { snapshot: id, ref };
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
-    frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets,
-    viewport, viewportRect, hiddenAncestry, roleOf, liveNames, confirmedEditorName,
+    frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets, nestedRepeats,
+    viewport, viewportRect, hiddenAncestry, roleOf, clickableRole, liveNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };
 })();

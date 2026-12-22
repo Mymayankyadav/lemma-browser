@@ -43,6 +43,7 @@ import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabProfile
 import org.lemma.browser.agent.approval.B48StepSummary
+import org.lemma.browser.agent.approval.b48PressedButton
 import org.lemma.browser.agent.approval.isB48Point
 import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.agent.approval.PasskeyPrompt
@@ -1488,6 +1489,7 @@ class DriveChrome(
                 }
             }
         }
+        b48PressedButton(approval.kind, target)?.let { fieldRow(table, "Button", it) }
         if (target != null && (target.formMethod != null || target.requestMethod != null)) {
             table.addView(heading("Fields to submit"))
             if (target.fields.isEmpty()) table.addView(label("No fields", LemmaTokens.Type.supporting, palette.textSecondary))

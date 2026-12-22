@@ -20,7 +20,7 @@
   const ARMED_LIFETIME_MS = 8_000;
 
   function create(deps) {
-    const { frameIdOf, send, map, frameMaps, boundary, paint, retireLocal, bindWidget, widget, pointFrame } = deps;
+    const { frameIdOf, send, map, frameMaps, boundary, paint, retireLocal, bindWidget, widget, pointFrame, repeatsNothing } = deps;
     let gesture = null;
     let fileRoute = null;
     // The readable frames of this page around the iframe element. It is shown, hit and focused only through them.
@@ -185,6 +185,21 @@
       return checks.every(check => check?.data === true);
     }
 
+    // Every document around a nested frame screens the description of a step in it, or the step is not prepared. Only a
+    // frame of the same site is given the text to type.
+    async function screened(current, data, text) {
+      const { origin, path } = current.route;
+      if (!path?.length) return true;
+      const labels = [data.name, data.choice, data.reached?.name, ...(data.form?.fields ?? []).flatMap(field => [field.name, field.value])]
+        .filter(label => typeof label === 'string');
+      const address = data.displayAddress ?? null;
+      const checks = await Promise.all(path.map(link => relay({ route: link }, 'input-parent-screen',
+        { labels: typeof text === 'string' && link.origin === origin ? [...labels, text] : labels, address })));
+      if (repeatsNothing({ labels, address }) && checks.every(check => check?.data === true)) return true;
+      if (data.ticket) void relay(current, 'input-clear', { ticket: data.ticket });
+      return false;
+    }
+
     async function prepareDescendant(current, operation, options) {
       for (let depth = 0; depth < 4; depth++) {
         const { route, box } = current;
@@ -240,6 +255,7 @@
         console.warn('B48: frame input prepare has no valid ticket');
         return null;
       }
+      if (!await screened(current, data, options.text)) return null;
       current.ticket = data.ticket;
       current.description = data;
       gesture = current;
@@ -267,7 +283,8 @@
           ...(current.route.path?.length ? { frameAncestors: current.route.path.map(link => link.origin) } : {}) });
         return null;
       }
-      if (data.code || !Number.isSafeInteger(data.ticket) || data.ticket < 1) return null;
+      if (data.code || !Number.isSafeInteger(data.ticket) || data.ticket < 1 ||
+          !await screened(current, data, options.text)) return null;
       current.ticket = data.ticket;
       current.ref = data.ref;
       current.snapshot = data.snapshot;
@@ -306,7 +323,7 @@
       current.snapshot = data.snapshot;
       current.description = data;
       const proved = await provedDescription(current, data);
-      if (!proved) return null;
+      if (!proved || !await screened(current, data)) return null;
       gesture = current;
       current.timer = setTimeout(() => { if (gesture === current) release(); }, GESTURE_LIFETIME_MS);
       return proved;

@@ -4,6 +4,7 @@ package org.lemma.browser.agent.classify
 import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveScheduler
@@ -18,6 +19,7 @@ import org.lemma.browser.agent.ScreenPoint
 import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.StepChanges
 import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepControl
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
@@ -167,6 +169,18 @@ object B48PolicyCheck {
         cartFramesFollowSiteList(policy)
 
         humanChecks(classifier, policy)
+        val plain = DriveRulePolicy(engine, inputs) { t ->
+            when (t.name) {
+                "Log in" -> ActionClass.SIGN_IN
+                "Create account" -> ActionClass.ACCOUNT_CREATE
+                else -> if (t.type == "range") ActionClass.FIELD_EDIT else ActionClass.READ
+            }
+        }
+        val seats = mapOf("plain" to plain.withOwnerActions(), "classified" to policy.withOwnerActions { true })
+        for ((seat, rules) in seats) {
+            keysFollowTheirControl(seat, rules)
+            slidersFollowTheirName(seat, rules)
+        }
         runnerChecks()
         println("B48 point, key, wait and typed-text policy and runner checks passed")
     }
@@ -220,6 +234,101 @@ object B48PolicyCheck {
         check(handoff is StepPermission.YourTurn && handoff.prompt == "Complete the payment yourself") {
             "A provider ancestor must hand off before its ordinary-looking child can act"
         }
+    }
+
+    /** What the seat does with one step on [target]: its result, and whether any input was sent. */
+    private fun drive(rules: DrivePolicy, step: DriveStep, target: StepTarget): Pair<StepOutcome, StepRunner> {
+        val browser = object : DriveBrowser by Browser() {
+            var sent = false
+            override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> = CompletableFuture.completedFuture(
+                object : PreparedBrowserStep { override val context = StepContext(step, "t1", page, target.destination, target) })
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+                sent = true
+                return CompletableFuture.completedFuture(stillAuthorized())
+            }
+        }
+        val runner = StepRunner(browser, rules, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }, {}, scheduler)
+        check(runner.giveBack()) { "the runner must start" }
+        val outcome = runner.run(listOf(step)).get().single().outcome
+        check(browser.sent == (outcome == StepOutcome.APPLIED)) { "${step.kind} on ${target.name}: $outcome, sent ${browser.sent}" }
+        return outcome to runner
+    }
+
+    /** Enter follows the control it presses: it is decided as a tap on that button, on either seat. */
+    private fun keysFollowTheirControl(seat: String, rules: DrivePolicy) {
+        val enter = DriveStep.Key(DriveKey.ENTER)
+        fun evaluate(step: DriveStep, target: StepTarget) = rules.evaluate(StepContext(step, "t1", page, target.destination, target))
+        val button = target("button", "", "submit", form = "post")
+        for ((role, type) in listOf("textbox" to "text", "searchbox" to "search", "textbox" to "email", "spinbutton" to "number",
+            "textbox" to "date", "checkbox" to "checkbox", "radio" to "radio")) {
+            val field = target(role, "Coupon code", type, form = "post")
+            for ((name, prompt) in mapOf("Place order" to "Place the order yourself", "Pay now" to "Complete the payment yourself",
+                "Log in" to "Sign in yourself")) {
+                val pressed = field.copy(reached = StepControl("button", name))
+                val decision = evaluate(enter, pressed)
+                check(decision == evaluate(DriveStep.PointTap(shot, at), button.copy(name = name)) &&
+                    decision is StepPermission.YourTurn && decision.prompt == prompt) { "$seat $type $name: $decision" }
+                check(drive(rules, enter, pressed).second.state.handOff?.prompt == prompt) { "$seat $type $name must pause first" }
+            }
+            check(evaluate(enter, field.copy(reached = StepControl("button", "Create account"))) == StepPermission.Block) {
+                "$seat $type: an account is not created by a key"
+            }
+            for (name in listOf("Subscribe", "")) {
+                val decision = evaluate(enter, field.copy(reached = StepControl("button", name)))
+                check(decision is StepPermission.Ask && decision.awaitRequest && decision == evaluate(enter, field)) {
+                    "$seat $type $name: $decision"
+                }
+            }
+        }
+        val search = target("searchbox", "Search", "search", form = "get").copy(reached = StepControl("button", "Search"))
+        val found = evaluate(enter, search)
+        check(found is StepPermission.Ask && found.awaitRequest || found is StepPermission.AllowRequest) { "$seat search: $found" }
+        // A focused button whose caption is not proved is known by its own text.
+        for (key in listOf(DriveKey.ENTER, DriveKey.SPACE)) for (own in listOf(button, button.copy(type = "button", formMethod = null, destination = null))) {
+            val decision = evaluate(DriveStep.Key(key), own.copy(reached = StepControl("button", "Place order")))
+            check(decision is StepPermission.YourTurn && decision.prompt == "Place the order yourself") { "$seat ${key.wireName}: $decision" }
+        }
+        // The field's own name still counts, and another key presses nothing.
+        check(evaluate(enter, search.copy(name = "Pay now")) is StepPermission.YourTurn) { "$seat: the field's own name" }
+        check(rules.evaluate(StepContext(enter, "t1", page, null, target("textbox", "Note", "text"))) == StepPermission.Allow)
+    }
+
+    /** A slider follows its name, whatever step reaches it, and so does the control a drag ends on. */
+    private fun slidersFollowTheirName(seat: String, rules: DrivePolicy) {
+        val away = ScreenPoint(90, 60)
+        val steps = listOf(DriveStep.PointTap(shot, at), DriveStep.PointDrag(shot, at, away), DriveStep.Key(DriveKey.END),
+            DriveStep.Key(DriveKey.ARROW_RIGHT), DriveStep.PointScroll(shot, at, 0, 100), DriveStep.Click(ref), DriveStep.Type(ref, "100"))
+        val names = mapOf("Slide to pay" to "Complete the payment yourself", "Swipe to place order" to "Place the order yourself")
+        for ((name, prompt) in names) {
+            for (type in listOf("div", "range")) for (step in steps) {
+                val (outcome, runner) = drive(rules, step, target("slider", name, type))
+                check(outcome == StepOutcome.YOUR_TURN && runner.state.handOff?.prompt == prompt) { "$seat $type ${step.kind} $name: $outcome" }
+            }
+            val (outcome, runner) = drive(rules, DriveStep.PointDrag(shot, at, away), target("button", name))
+            check(outcome == StepOutcome.YOUR_TURN && runner.state.handOff?.prompt == prompt) { "$seat drag of a button $name: $outcome" }
+            for (role in listOf("button", "link", "slider", "clickable")) for (from in listOf(target("region", ""), target("slider", "Volume", "range"))) {
+                val end = drive(rules, DriveStep.PointDrag(shot, at, away), from.copy(reached = StepControl(role, name)))
+                check(end.first == StepOutcome.YOUR_TURN && end.second.state.handOff?.prompt == prompt) { "$seat drag onto a $role $name: ${end.first}" }
+            }
+        }
+        for (step in steps - DriveStep.Type(ref, "100")) {
+            val permission = rules.evaluate(StepContext(step, "t1", page, null, target("slider", "Volume", "div")))
+            check(permission == StepPermission.Allow) { "$seat ${step.kind} on an ordinary slider: $permission" }
+        }
+        for (name in listOf("Volume", "Trash", "Log in", "Delete")) {
+            val drag = DriveStep.PointDrag(shot, at, away)
+            val volume = target("slider", "Volume", "range")
+            val onto = rules.evaluate(StepContext(drag, "t1", page, null, volume.copy(reached = StepControl("button", name))))
+            check(onto == rules.evaluate(StepContext(drag, "t1", page, null, volume)) && onto !is StepPermission.YourTurn &&
+                onto != StepPermission.Block) { "$seat drag onto $name: $onto" }
+        }
+        val scroll = rules.evaluate(StepContext(DriveStep.PointScroll(shot, at, 0, 100), "t1", page, null, target("button", "Pay now")))
+        check(scroll == StepPermission.Allow) { "$seat: a scroll that starts on a button moves the page" }
     }
 
     private fun humanChecks(classifier: DriveClassifier, policy: ClassifiedDrivePolicy) {

@@ -25,7 +25,7 @@ const extension = `
   const event = () => { const listeners = []; return { listeners, addListener: listener => listeners.push(listener) }; };
   const hub = { onConnect: event(), onMessage: event() };
   const content = event();
-  const relayed = [];
+  const relayed = [], heard = [];
   let native, response;
   var browser = { dom: { openOrClosedShadowRoot: node => node.shadowRoot }, runtime: {
     id: 'fixture', getFrameId: node => frameIdOf(node.contentWindow), onMessage: content,
@@ -53,7 +53,10 @@ const extension = `
     if (!data?.fixtureConnect) return;
     for (const listener of hub.onConnect.listeners) listener({ name: 'lemma-frame',
       sender: { id: 'fixture', tab: { id: 1 }, frameId: frameIdOf(source), url: origin + '/' },
-      onMessage: { addListener(receive) { port.onmessage = ({ data }) => receive(JSON.parse(data)); } }, onDisconnect: event(),
+      onMessage: { addListener(receive) { port.onmessage = ({ data }) => {
+        heard.push([frameIdOf(source), data]);
+        receive(JSON.parse(data));
+      }; } }, onDisconnect: event(),
       postMessage: message => port.postMessage(JSON.stringify(message)), disconnect() {} });
   });
   async function callAsync(operation, options) {
@@ -75,18 +78,25 @@ const style = '<!doctype html><style>body{margin:0}button{position:absolute;widt
 const button = (name, left, top) =>
   `<button type="button" style="left:${left}px;top:${top}px" onclick="window.top.postMessage('${name}', '*')">${name}</button>`;
 
-async function open(t, page) {
-  const other = createServer((request, response) => {
-    const body = page.other[new URL(request.url, 'http://127.0.0.1').pathname];
+async function site(t, pages) {
+  const server = createServer((request, response) => {
+    const body = pages[new URL(request.url, 'http://127.0.0.1').pathname];
     response.writeHead(body ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
     response.end(body);
   });
-  other.listen(0, '127.0.0.1');
-  await once(other, 'listening');
-  t.after(() => { other.closeAllConnections(); other.close(); });
-  const origin = 'http://127.0.0.1:' + other.address().port;
-  const browser = await fixtureBrowser(t, Object.fromEntries(Object.entries(page.own).map(([path, body]) =>
-    [path, body.replaceAll('OTHER', origin)])), scripts);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+async function open(t, page) {
+  const third = page.third && await site(t, page.third);
+  const named = (pages, name, origin) => Object.fromEntries(Object.entries(pages).map(([path, body]) => [path, body.replaceAll(name, origin)]));
+  const origin = await site(t, named(page.other, 'THIRD', third));
+  // The third site holds a frame of the other one, whose address is known only now.
+  for (const path of Object.keys(page.third ?? {})) page.third[path] = page.third[path].replaceAll('OTHER', origin);
+  const browser = await fixtureBrowser(t, named(page.own, 'OTHER', origin), scripts);
   await browser.load('/');
   await browser.evaluate("window.taps = []; addEventListener('message', ({ data }) => typeof data === 'string' && taps.push(data))");
   const call = (operation, options) => browser.evaluate(
@@ -185,3 +195,110 @@ test('Part E Done 1–3: a frame of another site and the frame it holds of itsel
   const outer = map.elements.find(entry => entry.name === 'Outer action');
   await click('input-prepare', { action: 'click', snapshot: map.id, ref: outer.ref }, 'Outer action');
 });
+
+const secrets = { password: ['<input id="field" type="password">', 'FixtureFrameSecret'],
+  'one-time code': ['<input id="field" autocomplete="one-time-code">', '482915'] };
+const run = '<script>addEventListener("message", ({ data }) => { if (data?.run) eval(data.run); });</script>';
+const echo = value => `${run}<p style="position:absolute;top:0">Code ${value}</p>
+  <p style="position:absolute;top:40px;display:flex;gap:12px">${[...value].map(letter => `<span>${letter}</span>`).join('')}</p>
+  <a href="/kept/${value}/page" style="position:absolute;top:80px">Receipt</a>
+  <button type="button" style="left:10px;top:110px;width:250px">Copy ${value}</button>${button('Echo action', 10, 150)}`;
+const frame = (path, width = 340, height = 200) =>
+  `<iframe src="${path}" style="left:20px;top:90px;width:${width}px;height:${height}px"></iframe>`;
+// The frame answers, and its entries are masked alone and together.
+const keeps = (map, value, what) => {
+  const elements = JSON.stringify(map.elements);
+  assert.ok(map.elements.some(entry => entry.name === 'Echo action'), `${what}: ${elements}`);
+  assert.ok(!elements.includes(value), `${what}: ${elements}`);
+  const names = map.elements.map(entry => entry.name);
+  assert.ok(!names.join('').includes(value), `${what}: ${names}`);
+  assert.ok(names.filter(name => name.includes('••••')).length >= 3, `${what}: ${names}`);
+  assert.equal(map.elements.find(entry => entry.name === 'Receipt')?.href ?? null, null, what);
+};
+
+for (const [kind, [field, value]] of Object.entries(secrets)) {
+  const own = { '/': `${style}${button('Top action', 10, 10)}<iframe src="OTHER/outer" style="left:20px;top:60px;width:440px;height:420px"></iframe>` };
+  const inFrame = (browser, path, code) => browser.evaluate(`${path}.postMessage({ run: ${JSON.stringify(code)} }, '*')`);
+  const next = { '/next': `${style}${echo(value)}`, '/inner': `${style}${run}${button('Inner action', 15, 25)}` };
+
+  test(`B58 a nested frame keeps the page's masking: ${kind}`, { timeout: 120_000 }, async t => {
+    const steps = {
+      'one frame, first case': ["field.value = ''", "frames[0].location = '/next'"],
+      'one frame, second case': ['field.remove()', "frames[0].location = '/next'"],
+      'one frame, third case': ["frames[0].location = '/next'"],
+    };
+    for (const [what, after] of Object.entries(steps)) await t.test(what, async t => {
+      const { browser, call, read } = await open(t, { own,
+        other: { ...next, '/outer': `${style}${run}${field}${frame('/inner')}` } });
+      await read('Inner action');
+      await inFrame(browser, 'frames[0]', `field.value = ${JSON.stringify(value)}`);
+      assert.ok(!JSON.stringify(await read('Inner action')).includes(value));
+      for (const code of after) await inFrame(browser, 'frames[0]', code);
+      const map = await read('Echo action');
+      keeps(map, value, what);
+      // The outer frame names entries, and no text.
+      const said = await browser.evaluate('heard.filter(([frame]) => frame === 1).map(([, data]) => data)', true);
+      assert.equal(said.some(data => JSON.parse(data).data?.[0]?.repeats?.length >= 3), after.length > 1, what);
+      assert.ok(!said.join().includes(value), what);
+      // The description of a step names the control as the map does, or the step is not prepared.
+      const copy = map.elements.find(entry => entry.role === 'button' && entry.name.includes('••••'));
+      const prepared = [await call('input-prepare', { action: 'click', snapshot: map.id, ref: copy.ref }),
+        await call('input-point-prepare', await pointOf(browser, copy.rect))];
+      await inFrame(browser, 'frames[0].frames[0]', "document.querySelector('button').focus()");
+      await browser.evaluate("document.querySelector('iframe').focus()");
+      await inFrame(browser, 'frames[0]', "document.querySelector('iframe').focus()");
+      await inFrame(browser, 'frames[0].frames[0]', "document.querySelector('button').focus()");
+      prepared.push(await call('input-key-prepare', { key: 'Enter' }));
+      assert.ok(!JSON.stringify(prepared).includes(value), `${what}: ${JSON.stringify(prepared)}`);
+      const other = map.elements.find(entry => entry.name === 'Echo action');
+      const step = await call('input-prepare', { action: 'click', snapshot: map.id, ref: other.ref });
+      assert.equal(step?.eligible, true, `${what}: ${JSON.stringify(step)}`);
+    });
+
+    await t.test('one frame, fourth case', async t => {
+      const { browser, read } = await open(t, { own,
+        other: { ...next, '/outer': `${style}${run}${field}${frame('/inner')}` } });
+      await read('Inner action');
+      await inFrame(browser, 'frames[0]', `field.value = ${JSON.stringify(value)}`);
+      await read('Inner action');
+      await inFrame(browser, 'frames[0]', "field.value = ''");
+      await inFrame(browser, 'frames[0].frames[0]', `document.body.innerHTML = ${JSON.stringify(echo(value))}`);
+      keeps(await read('Echo action'), value, 'fourth case');
+    });
+
+    await t.test('one frame, fifth case', async t => {
+      const { browser, read } = await open(t, { own,
+        other: { ...next, '/outer': `${style}${run}${frame('/inner')}`, '/inner': next['/inner'] + field } });
+      await read('Inner action');
+      await inFrame(browser, 'frames[0].frames[0]', `field.value = ${JSON.stringify(value)}`);
+      await read('Inner action');
+      await inFrame(browser, 'frames[0]', "frames[0].location = '/next'");
+      keeps(await read('Echo action'), value, 'fifth case');
+    });
+
+    await t.test('two frames', async t => {
+      const { browser, read } = await open(t, { own, other: { ...next,
+        '/outer': `${style}${run}${field}${frame('/middle', 400, 300)}`, '/middle': `${style}${run}${frame('/inner')}` } });
+      await read('Inner action');
+      await inFrame(browser, 'frames[0]', `field.value = ${JSON.stringify(value)}`);
+      await read('Inner action');
+      await inFrame(browser, 'frames[0]', "field.value = ''");
+      await inFrame(browser, 'frames[0].frames[0]', "frames[0].location = '/next'");
+      keeps(await read('Echo action'), value, 'two frames');
+    });
+
+    await t.test('frames of two sites', async t => {
+      const { browser, read } = await open(t, { own, other: { ...next, '/outer': `${style}${run}${field}${frame('THIRD/middle', 400, 300)}` },
+        third: { '/middle': `${style}${run}${frame('OTHER/inner')}` } });
+      await read('Inner action');
+      await inFrame(browser, 'frames[0]', `field.value = ${JSON.stringify(value)}`);
+      await read('Inner action');
+      await inFrame(browser, 'frames[0]', "field.value = ''");
+      await inFrame(browser, 'frames[0].frames[0]', "frames[0].location = new URL('/next', document.querySelector('iframe').src).href");
+      const map = await read('Echo action');
+      const elements = JSON.stringify(map.elements);
+      assert.ok(map.elements.some(entry => entry.name === 'Echo action'), elements);
+      assert.ok(!elements.includes(value), elements);
+    });
+  });
+}

@@ -12,14 +12,22 @@ object ParticipantsSheet {
              current: (DriveParticipant) -> Boolean, revoke: (ParticipantRef) -> Unit,
              replaceSecurity: ((ParticipantRef) -> Unit)?): Dialog {
         val body = driveCard(activity)
+        lateinit var sheet: Dialog
+        // The host's action needs the browser window, so the sheet closes before the action starts.
+        fun act(participant: DriveParticipant, action: (ParticipantRef) -> Unit) {
+            if (!sheet.isShowing || !current(participant)) return
+            sheet.dismiss()
+            action(participant.ref)
+        }
         RolePicker.eligible(participants, now()).forEach { participant ->
             body.line(RolePicker.label(participant), true)
             body.line(participant.scope.joinToString().ifBlank { "No access" })
             body.line(participant.endsAt?.let { timeLeft(now(), it) } ?: "Until Stop")
-            body.control("Revoke") { if (current(participant)) revoke(participant.ref) }
+            body.control("Revoke") { act(participant, revoke) }
             if (participant.role == ParticipantRole.SECURITY && replaceSecurity != null)
-                body.control("Replace") { if (current(participant)) replaceSecurity(participant.ref) }
+                body.control("Replace") { act(participant, replaceSecurity) }
         }
-        return v12SheetDialog(activity, V12Tokens.palette(activity), "Participants", "Close", body, secure = true).also { it.show() }
+        sheet = v12SheetDialog(activity, V12Tokens.palette(activity), "Participants", "Close", body, secure = true)
+        return sheet.also { it.show() }
     }
 }
