@@ -216,6 +216,37 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    fun testInheritedFrameDraftRequiresTheSwitchConfirmation() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, _, _ ->
+            FormPage(inherited = true).use { form ->
+                onMain(test) { assertTrue(activity.tray.openPersonalAddress(form.address)) }
+                await("The inherited form loads") { onMain(test) { activity.title.toString() == "B49 inherited form" } }
+                assertTrue(PersonalTabsFixture.findMatchingControl(test, 15_000, EditText::class.java) { node ->
+                    node.isEditable && listOf(node.hintText, node.text, node.contentDescription)
+                        .any { it?.toString() == "Frame draft" } &&
+                        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                            putString(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep frame draft")
+                        })
+                })
+                await("A trusted input reaches the inherited frame") {
+                    onMain(test) { activity.title.toString() == "B49 trusted frame edit" }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    onMain(test) { activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true }) {
+                    test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                }
+                val edited = onMain(test) { checkNotNull(activity.tray.selectedPersonalTab()) }
+                onMain(test) { assertTrue(activity.findViewById<View>(R.id.b49_profile_switch).performClick()) }
+                assertTrue(control(test, "Switch to Private?", false))
+                assertTrue(control(test, "Stay", true))
+                await("Stay keeps the frame form") { onMain(test) { activity.hasWindowFocus() } }
+                assertEquals(edited, onMain(test) { activity.tray.selectedPersonalTab() })
+                assertTrue(control(test, "Keep frame draft", false))
+            }
+        }
+    }
+
     fun testClosedShadowDraftRequiresStayOrExplicitSwitch() {
         val test = instrumentation
         PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, snapshot ->
@@ -423,7 +454,19 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
         return value.get().getOrThrow()
     }
 
-    private class FormPage(private val shadow: Boolean = false) : AutoCloseable {
+    private class FormPage(private val shadow: Boolean = false, private val inherited: Boolean = false) : AutoCloseable {
+        private fun inheritedForm() = """
+            <!doctype html><meta name="viewport" content="width=device-width">
+            <title>B49 inherited form</title>
+            <iframe title="Draft frame" srcdoc="<input aria-label='Frame draft'>"></iframe>
+            <script>
+              const frame = document.querySelector('iframe');
+              frame.addEventListener('load', () => frame.contentDocument.addEventListener('input', event => {
+                if (event.isTrusted && event.target.value === 'Keep frame draft') document.title = 'B49 trusted frame edit';
+              }));
+            </script>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
         private fun shadowForm() = """
             <!doctype html><meta name="viewport" content="width=device-width">
             <title>B49 shadow form</title><draft-editor></draft-editor>
@@ -449,7 +492,7 @@ class B49SwitchFixture : GuardedBrowserFixtureTest() {
                         socket.soTimeout = 2_000
                         val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
                         while (reader.readLine()?.isNotEmpty() == true) Unit
-                        val body = if (shadow) shadowForm() else ("""
+                        val body = if (shadow) shadowForm() else if (inherited) inheritedForm() else ("""
                             <!doctype html><meta name="viewport" content="width=device-width">
                             <title>B49 unsaved form</title>
                             <label for="draft">Unsaved draft</label><input id="draft" name="draft">

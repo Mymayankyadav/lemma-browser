@@ -42,6 +42,9 @@ object ClassifierSafetyCheck {
         TrapSuiteCheck.ordinaryOrderAndUnresolvedLinkRegressions(policy, classifier)
         ApprovedFilesCheck.run(policy)
         TrapSuiteCheck.passkeyTrapRegressions(defaults, classifier)
+        TrapSuiteCheck.everyEntryKeepsOwnerActions(defaults)
+        TrapSuiteCheck.doubleTapKeepsItsElement()
+        TrapSuiteCheck.repeatedInputHasItsOwnPolicy()
         TrapSuiteCheck.secureFillActionSurvivesReview(policy)
         TrapSuiteCheck.cartWaitsForLiveRequest(policy)
         TrapSuiteCheck.hostReadsWaitForReview(policy, URI("https://shop.test/product"))
@@ -55,6 +58,8 @@ object ClassifierSafetyCheck {
         selectCacheRegression(mixedSnapshots = false)
         selectCacheRegression(mixedSnapshots = true)
         selectCacheRegression(mixedSnapshots = true, primePins = true)
+        customControlReferences()
+        customControlReview(classifier)
         networkGatewayHandoff(failRevocation = false)
         networkGatewayHandoff(failRevocation = true)
         println("Ordinary order phrases, unresolved native links and guarded-read serialization passed")
@@ -184,6 +189,53 @@ object ClassifierSafetyCheck {
         val expected = List(validCount) { StepOutcome.APPLIED } + if (mixedSnapshots) listOf(StepOutcome.BLOCKED) else emptyList()
         check(outcomes == expected && effects == validCount) { "Select snapshot validation changed: $outcomes; effects=$effects" }
         if (!mixedSnapshots) check(firstId !in cached)
+    }
+
+    /** B48: a page map names a control by what it is; preparation names it by what a tap on it does. */
+    private fun customControlReferences() {
+        val page = URI("https://shop.test/catalogue")
+        fun renews(preparedRole: String, preparedName: String, preparedType: String, observed: ReviewReference): Boolean {
+            val step = DriveStep.Click(ElementRef("123-456-789:1", "e1"))
+            val references = ReviewReferences()
+            references.capture(listOf(step)) {
+                CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                    override val context = StepContext(step, "t1", page, target = StepTarget(step.target, preparedRole, preparedName,
+                        preparedType, false, null, null, emptyList(), true, TargetRect(0f, 0f, 20f, 20f)))
+                })
+            }.join()
+            references.observe(StepContext(DriveStep.ReadMap, "t1", page), "123-456-789:2", listOf(observed))
+            return references.renew(step) == DriveStep.Click(ElementRef("123-456-789:2", "e1"))
+        }
+        // A full map says clickable, a review map says button. Both are the plain button that was prepared.
+        check(renews("button", "Garden route", "button", ReviewReference("e1", "clickable", "Garden route")))
+        check(renews("button", "Garden route", "button", ReviewReference("e1", "button", "Garden route", "button")))
+        // A label is mapped by its own words and prepared as the input that a tap on it changes.
+        check(renews("checkbox", "Gift wrap", "checkbox", ReviewReference("e1", "clickable", "Gift wrap")))
+        for (changed in listOf(
+            ReviewReference("e1", "clickable", "Delete route"), ReviewReference("e1", "link", "Garden route"),
+            ReviewReference("e1", "button", "Garden route", "submit"), ReviewReference("e1", "text", "Garden route"),
+        )) check(!renews("button", "Garden route", "button", changed)) { changed.toString() }
+        // A control that submits a form or opens an address is never the plain clickable of a map.
+        check(!renews("button", "Garden route", "submit", ReviewReference("e1", "clickable", "Garden route")))
+        check(!renews("link", "Garden route", "a", ReviewReference("e1", "clickable", "Garden route")))
+        check(!renews("checkbox", "Gift wrap", "checkbox", ReviewReference("e1", "clickable", "Gift")))
+        check(!renews("checkbox", "", "checkbox", ReviewReference("e1", "clickable", "")))
+    }
+
+    /** The page review reads a custom control's words like a button's, on the full map and on the review map. */
+    private fun customControlReview(classifier: DriveClassifier) {
+        val page = URI("https://shop.test/account")
+        val password = ReviewElement("textbox", "Password", "password", "current-password")
+        for (role in listOf("button", "clickable")) {
+            check(classifier.review(page, listOf(password, ReviewElement(role, "Sign in"))) == ClassifiedAction.SIGN_IN) { role }
+            check(classifier.review(page, listOf(password, ReviewElement(role, "Show password"))) == null) { role }
+        }
+        check(classifier.review(page, listOf(password, ReviewElement("text", "Sign in"))) == null)
+        // A heading that answers a tap is mapped as a control, and still says that this page reviews an order.
+        val heading = ReviewElement("button", "Review your order", "button")
+        check(classifier.review(page, heading.evidence("")) == null)
+        check(classifier.review(page, heading.evidence("heading")) == ClassifiedAction.ORDER)
+        check(classifier.review(page, heading.evidence("listitem")) == null)
     }
 
     private fun reviewCacheRegression(changed: Boolean, stale: Boolean, anchor: Boolean = false, changedType: Boolean = false) {

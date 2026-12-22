@@ -74,6 +74,40 @@ test('Part C Done 5: settlement fingerprints screened child text but excludes fi
   assert.equal(samples.before.title, samples.textChanged.title);
 });
 
+test('Part C Done 5: a change past the size of a map still changes the settlement digest', { timeout: 30_000 }, async t => {
+  const [frames, settle] = await Promise.all(['frame-map.js', 'settle.js'].map(file =>
+    readFile(new URL(file, assetRoot), 'utf8')));
+  const earlier = Array.from({ length: 160 }, (_, index) =>
+    `<button style="position:absolute;left:0;top:${2000 + index * 40}px">Earlier fare option number ${index} with a long public label ${'x'.repeat(120)}</button>`).join('');
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html>${earlier}<button id="late" style="position:absolute;left:0;top:10px;width:200px" aria-label="Filter off">Filter</button>
+      <iframe src="/child" sandbox style="position:absolute;left:0;top:60px"></iframe>`,
+    '/child': '<p>Child fixture</p>',
+  }, [mockPort, frames, settle, ...scripts]);
+  await browser.load('/');
+  const samples = await browser.evaluate(`(async () => {
+    let digest = 'child-1';
+    browser.runtime.getFrameId = () => 7;
+    browser.runtime.sendMessage = async message => {
+      if (message.type === 'lemma-settle-sample') return { inFlight: 0, revision: 2, frames: [3] };
+      return { frames: [{ frameId: 7, origin: 'https://booking.example', documentId: 'child',
+        reply: { id: '111-222-333:1', digest, elements: [{ ref: 'e1', role: 'text', name: 'Child', rect: [10, 8, 80, 30] }] } }] };
+    };
+    const sample = async operation => (await callAsync(operation, {})).data;
+    const before = await sample('settle-start'), same = await sample('settle-sample');
+    document.getElementById('late').setAttribute('aria-label', 'Filter on');
+    const labelChanged = await sample('settle-sample');
+    digest = 'child-2';
+    const frameChanged = await sample('settle-sample');
+    await callAsync('settle-stop', {});
+    return { before, same, labelChanged, frameChanged };
+  })()`, true);
+  assert.ok(samples.before.digest);
+  assert.equal(samples.same.digest, samples.before.digest);
+  assert.notEqual(samples.labelChanged.digest, samples.before.digest);
+  assert.notEqual(samples.frameChanged.digest, samples.labelChanged.digest);
+});
+
 test('native publication orders child retention before subsequent map and frame-box reads and retires omitted routes', async t => {
   const frames = await readFile(new URL('frame-map.js', assetRoot), 'utf8');
   const browser = await fixtureBrowser(t, {

@@ -28,7 +28,7 @@ fun pageMapCollector(
         check(documentUrl.scheme in setOf("https", "http") && documentUrl.host != null && documentUrl.rawUserInfo == null)
         ItemSnapshot(documentUrl, data.getString("id"), data.getString("element"), List(elements.length()) { index ->
             val row = elements.getJSONObject(index)
-            ItemElement(row.getString("ref"), row.getString("role"), row.getString("name"), row.opt("href") as? String)
+            itemElement(row)
         })
     }
 }, isAvailable, audit, sink, currentPage, { page, items ->
@@ -74,9 +74,13 @@ private fun collectionSelection(data: JSONObject): CollectionSelection {
     val elements = data.getJSONArray("elements")
     return CollectionSelection(data.getString("id"), scope, data.opt("element") as? String, List(elements.length()) { index ->
         val entry = elements.getJSONObject(index)
-        ItemElement(entry.getString("ref"), entry.getString("role"), entry.getString("name"), entry.opt("href") as? String)
+        itemElement(entry)
     })
 }
+
+/** A result that answers a tap by itself is a `clickable` in the map. `container` still says which kind of result it is. */
+private fun itemElement(entry: JSONObject) = ItemElement(entry.getString("ref"),
+    entry.optString("container").ifEmpty { entry.getString("role") }, entry.getString("name"), entry.opt("href") as? String)
 
 private fun MappedPage.snapshotContaining(ref: ElementRef, scope: PageScope): String? {
     check(data.opt("untrusted") == true && data.optString("scope") == scope.wireName && data.opt("sinceLast") == JSONObject.NULL)

@@ -43,6 +43,14 @@ const lemmaPageMap = (() => {
     'menu', 'menuitem', 'navigation', 'progressbar', 'region', 'status', 'switch',
     'tab', 'tabpanel', 'textbox', 'tree', 'treeitem',
   ]);
+  // B48 Part D · these roles say what an element is, not what it does. One that answers a tap by itself is a
+  // `clickable`, and its entry keeps the role it had in `container`.
+  const structuralRoles = new Set(['article', 'listitem', 'heading', 'region', 'img', 'status', 'alert']);
+  const NESTED_CONTROL = 'a[href],button,input,select,textarea,summary,label,form,iframe,frame,object,embed,' +
+    '[contenteditable],[onclick],[tabindex]:not([tabindex^="-"])';
+  const nestedRoles = new Set(['article', 'listitem', 'button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab',
+    'menuitem', 'option', 'slider', 'textbox', 'searchbox', 'spinbutton', 'combobox', 'listbox', 'treeitem', 'frame',
+    'form', 'clickable']);
   const encoder = new TextEncoder();
   const nodeRefs = new WeakMap();
   const snapshots = new Map();
@@ -122,6 +130,7 @@ const lemmaPageMap = (() => {
       const summary = disclosureSummary(element);
       return summary ? [summary] : [];
     }
+    if (!pixels && routedFrame(element)) return [];
     if (element.localName === 'iframe') {
       // Firefox returns null for foreign origins and sandboxed opaque documents.
       const document = element.contentDocument;
@@ -139,6 +148,28 @@ const lemmaPageMap = (() => {
           shadow.querySelector('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"]')) return [];
     }
     return (shadow ?? element).childNodes;
+  }
+
+  // The browser binds input to one frame at a time. A frame of the page therefore reports only its own document,
+  // and a web frame inside it answers for itself, readable or not. The top document maps readable frames itself.
+  function routedFrame(node) {
+    if (!window.top || window === window.top || !node.matches('iframe,frame')) return false;
+    let child = null;
+    try { child = node.contentDocument; } catch { /* Cross-origin. */ }
+    return !child || /^https?:$/.test(child.location.protocol);
+  }
+
+  // The outermost document around this frame that it can read. Its secrets can be repeated here.
+  function ancestorDocument() {
+    let found = null;
+    for (let win = window; win.top && win !== win.top;) {
+      win = win.parent;
+      let outer = null;
+      try { outer = win.document; } catch { /* Cross-origin. */ }
+      if (!outer?.documentElement) break;
+      found = outer;
+    }
+    return found;
   }
 
   function scan(root, frames, limit = MAX_INSPECTED, pixels = false, discoverClickables = false) {
@@ -174,14 +205,16 @@ const lemmaPageMap = (() => {
         continue;
       }
       const role = roleOf(node, discoverClickables && !pixels);
+      const container = role === 'clickable' ? containerOf(node) : null;
       const editable = pagePrivacy.editable(node);
       const privateInk = pixels && (branch.privateInk || sensitive || editable);
-      nodes.push({ node, frames: branch.frames, role, sensitive, privateInk });
+      nodes.push({ node, frames: branch.frames, role, sensitive, privateInk, ...(container && { container }) });
       if (!pixels && (sensitive || editable && node.localName !== 'select')) continue;
       stack.push({
         children: children(node, pixels)[Symbol.iterator](),
         frames: node.localName === 'iframe' ? [...branch.frames, node] : branch.frames,
-        textOwner: branch.textOwner || titleAttrRoles.has(role),
+        // A result that answers a tap still publishes its own text, as any other result does.
+        textOwner: branch.textOwner || titleAttrRoles.has(container ?? role),
         privateInk,
       });
     }
@@ -224,17 +257,24 @@ const lemmaPageMap = (() => {
     let dialog;
     const stack = [[document.documentElement][Symbol.iterator]()];
     let inspected = 0;
+    // The paint of a document around this one is not this document's to prove. Only its secrets are read.
+    let around = ancestorDocument(), outside = false;
     while (stack.length && inspected < MAX_CREDENTIAL_NODES) {
       const next = stack.at(-1).next();
       if (next.done) {
         stack.pop();
+        if (!stack.length && around) {
+          stack.push([around.documentElement][Symbol.iterator]());
+          around = null;
+          outside = true;
+        }
         continue;
       }
       const node = next.value;
       inspected++;
       // Top-layer paint can escape hidden DOM ancestors. This walk visits
       // every connected author tree independently of the visible paint walk.
-      if (paint && !blockedPaint && node.isConnected) {
+      if (paint && !outside && !blockedPaint && node.isConnected) {
         const win = pagePrivacy.ownerDocument(node).defaultView;
         const topLayer = node.matches(node === nativePicker ? authorTopLayers : topLayerSelector);
         const style = (hasOverlayStyle || paint === 'pixels' || topLayer) && win?.getComputedStyle(node);
@@ -271,15 +311,15 @@ const lemmaPageMap = (() => {
       if (node.childElementCount) stack.push(node.children[Symbol.iterator]());
       const root = pagePrivacy.shadowTree(node);
       if (root) {
-        if (paint && selectionPaints(root)) blockedPaint = true;
+        if (paint && !outside && selectionPaints(root)) blockedPaint = true;
         if (root.childElementCount) stack.push(root.children[Symbol.iterator]());
       }
       if (node.localName === 'template' && node.content.childElementCount) {
         stack.push(node.content.children[Symbol.iterator]());
       }
       const embedded = node.matches('iframe,frame') && node.contentDocument;
-      if (embedded?.documentElement) {
-        if (paint && !documentPaintIsOrdinary(embedded)) blockedPaint = true;
+      if (embedded?.documentElement && !(outside && embedded === document)) {
+        if (paint && !outside && !documentPaintIsOrdinary(embedded)) blockedPaint = true;
         stack.push([embedded.documentElement][Symbol.iterator]());
       }
     }
@@ -337,16 +377,37 @@ const lemmaPageMap = (() => {
     return [...new Set([...baseline, ...companionValues])].sort((a, b) => b.length - a.length);
   }
 
-  function roleOf(element, discoverClickables = true) {
+  function roleOf(element, discoverClickables = true, fromStructure = discoverClickables) {
+    const role = declaredRole(element);
+    if (role && !(fromStructure && structuralRoles.has(role))) return role;
+    return discoverClickables && clickable(element) && (!role || singleAction(element)) ? 'clickable' : role;
+  }
+
+  /** The structural role a `clickable` had before its own action was found, or null. */
+  function containerOf(element) {
+    const role = declaredRole(element);
+    return structuralRoles.has(role) ? role : null;
+  }
+
+  // Nothing inside may be a control or a result of its own: those keep their entries and their names.
+  function singleAction(element) {
+    let inspected = 0;
+    if (pagePrivacy.shadowTree(element)) return false;
+    for (const child of element.querySelectorAll('*')) {
+      if (++inspected > 128 || child.matches(NESTED_CONTROL) || pagePrivacy.shadowTree(child) ||
+          pagePrivacy.editable(child) || nestedRoles.has(roleOf(child, true, false))) return false;
+    }
+    return true;
+  }
+
+  function declaredRole(element) {
     const explicit = pagePrivacy.plain(element.getAttribute('role')).split(' ').find(role => knownRoles.has(role));
     if (explicit) return explicit;
     if (element.localName === 'input') return inputRoles[element.type] ?? 'textbox';
     const native = element.localName === 'a' && !element.hasAttribute('href') ? null : nativeRoles[element.localName];
     if (native) return native;
     if (element.isContentEditable) return 'textbox';
-    const container = element.namespaceURI === HTML_NAMESPACE ? nativeContainerRoles[element.localName] : null;
-    if (container) return container;
-    return discoverClickables && clickable(element) ? 'clickable' : null;
+    return element.namespaceURI === HTML_NAMESPACE ? nativeContainerRoles[element.localName] ?? null : null;
   }
 
   // B48 Part D · privileged listener evidence. The answer comes from the browser's own event listener service,
@@ -404,7 +465,12 @@ const lemmaPageMap = (() => {
     return nodes.filter(item => {
       if (item.role !== 'clickable') return true;
       for (let ancestor = parentOf(item.node); ancestor; ancestor = parentOf(ancestor)) {
-        if (named.has(ancestor)) return false;
+        if (!named.has(ancestor)) continue;
+        if (!item.container) return false;
+        // The outer control has the action. A heading or a result inside it stays what it is.
+        item.role = item.container;
+        delete item.container;
+        return true;
       }
       if (nameOf(item.node, item.role, item.sensitive, secrets, runs)) named.add(item.node);
       return true;
@@ -1624,6 +1690,7 @@ const lemmaPageMap = (() => {
     const ref = refFor(node);
     if (!role) return { ref, role: 'text', name: item.text };
     const entry = { ref, role, name: nameOf(node, role, sensitive, secrets, runs) };
+    if (item.container) entry.container = item.container;
     const states = {};
     if (node.matches(':disabled,[aria-disabled="true"]')) states.disabled = true;
     if (node.matches('[readonly],[aria-readonly="true"]')) states.readonly = true;
@@ -1663,7 +1730,7 @@ const lemmaPageMap = (() => {
       }));
     }
     if (role === 'link') entry.href = pagePrivacy.safeUrl(node.href, node.baseURI, secrets);
-    if (node.localName === 'iframe') entry.opaque = !node.contentDocument;
+    if (node.localName === 'iframe') entry.opaque = routedFrame(node) || !node.contentDocument;
     const form = node.form || (node.localName === 'form' ? node : null);
     if (form) {
       const { action, method } = pagePrivacy.formDetails(form, node);
@@ -1801,8 +1868,29 @@ const lemmaPageMap = (() => {
     });
   }
 
-  // The iframe's content box in this document's viewport, or null when it is transformed or empty.
+  // The iframe's content box in this document's viewport, through every readable frame around it, or null when one of
+  // them is transformed or empty.
   function frameContentBox(iframe, view) {
+    let box = ownContentBox(iframe);
+    for (const outer of (embeddingFrames(iframe) ?? [null]).reverse()) {
+      const around = box && outer && ownContentBox(outer);
+      box = around ? box.map((edge, index) => edge + around[index % 2]) : null;
+    }
+    return box?.map((edge, index) => edge - (index % 2 ? view.top : view.left)) ?? null;
+  }
+
+  // The part of that content box which the readable frames around the iframe let through.
+  function frameClip(iframe, view) {
+    let clip = frameContentBox(iframe, view);
+    for (const outer of embeddingFrames(iframe) ?? []) {
+      const around = clip && frameContentBox(outer, view);
+      clip = around ? intersect(clip, around) : null;
+    }
+    return clip;
+  }
+
+  // The content box of an iframe in the viewport of the document that holds it.
+  function ownContentBox(iframe) {
     const box = iframe.getBoundingClientRect();
     if (!(box.width > 0 && box.height > 0) || Math.abs(box.width - iframe.offsetWidth) > 1 ||
         Math.abs(box.height - iframe.offsetHeight) > 1) return null;
@@ -1814,8 +1902,8 @@ const lemmaPageMap = (() => {
           Number.parseFloat(current.zoom) > 0 && Number.parseFloat(current.zoom) !== 1) return null;
     }
     const padding = name => Number.parseFloat(style[name]) || 0;
-    const left = box.left - view.left + iframe.clientLeft + padding('paddingLeft');
-    const top = box.top - view.top + iframe.clientTop + padding('paddingTop');
+    const left = box.left + iframe.clientLeft + padding('paddingLeft');
+    const top = box.top + iframe.clientTop + padding('paddingTop');
     const width = iframe.clientWidth - padding('paddingLeft') - padding('paddingRight');
     const height = iframe.clientHeight - padding('paddingTop') - padding('paddingBottom');
     return width > 0 && height > 0 ? [left, top, left + width, top + height] : null;
@@ -1838,6 +1926,7 @@ const lemmaPageMap = (() => {
       for (const key of ['type', 'autocomplete', 'where', 'rect', 'states', 'value', 'href']) {
         if (entry[key] !== undefined) copy[key] = key === 'value' || key === 'href' ? clean(entry[key]) : entry[key];
       }
+      if (structuralRoles.has(entry.container)) copy.container = entry.container;
       if (Array.isArray(entry.options)) {
         copy.options = entry.options.map(option => ({ ...option, name: clean(option.name ?? '') }));
       }
@@ -1945,14 +2034,16 @@ const lemmaPageMap = (() => {
 
       const report = byNode.get(item.node);
       const contentBox = report?.reply && frameMaps ? frameContentBox(item.node, view) : null;
-      const staged = contentBox ? frameMaps.stageTree(screenedFrame(report, secrets), contentBox, contentBox,
+      const clip = contentBox && frameClip(item.node, view);
+      const staged = contentBox ? frameMaps.stageTree(screenedFrame(report, secrets), contentBox, clip ?? contentBox,
         () => 'e' + (++refSequence)) : null;
       if (!staged) {
         candidate.unreadable = frameMaps ? frameMaps.unreadable(report?.origin).label : 'Frame (not readable)';
         continue;
       }
       for (const child of staged.entries) {
-        const visible = child.rect && intersect(child.rect, viewBox);
+        const shown = child.rect && clip && intersect(child.rect, clip);
+        const visible = shown && intersect(shown, viewBox);
         child.where = child.rect ? (visible ? 'in_view' : child.rect[3] <= 0 ? 'above' : 'below') : where;
         if (scope === 'viewport' && child.where !== 'in_view') continue;
         if (screenshotMarks && visible) child.rect = visible;
@@ -1985,7 +2076,8 @@ const lemmaPageMap = (() => {
           entry.type = 'button';
         }
       }
-      const cost = tokens(JSON.stringify(entry)) + 1;
+      // The settlement digest never leaves as a map, so the size of a map must not decide what it covers.
+      const cost = contentOnly ? 0 : tokens(JSON.stringify(entry)) + 1;
       if (used + cost > MAX_TOKENS) {
         map.truncated = true;
         break;
@@ -2016,7 +2108,7 @@ const lemmaPageMap = (() => {
     // entries, but place the unique actionable match first within its band.
     // Never substitute one ref for another when handling an input operation.
     if (!semanticOnly && !companion && !contentOnly) {
-      for (const heading of map.elements.filter(entry => entry.role === 'heading' && entry.name)) {
+      for (const heading of map.elements.filter(entry => (entry.container ?? entry.role) === 'heading' && entry.name)) {
         const matches = map.elements.filter(entry => ['textbox', 'searchbox'].includes(entry.role) &&
           entry.name === heading.name && entry.where === heading.where && !entry.states?.disabled);
         if (matches.length !== 1) continue;
@@ -2810,10 +2902,14 @@ const lemmaPageMap = (() => {
         const shadow = pagePrivacy.shadowTree(node);
         if (shadow) roots.push(shadow);
         if (!node.matches('iframe,frame')) continue;
-        const rect = viewportRect(node, [], view);
+        const rect = viewportRect(node, embeddingFrames(node) ?? [], view);
         if (!rect) continue;
         let sameOrigin = null;
-        try { sameOrigin = node.contentDocument?.location.origin ?? null; } catch { sameOrigin = null; }
+        try {
+          sameOrigin = node.contentDocument?.location.origin ?? null;
+          // A readable frame can hold a provider's frame, which has its own box and its own origin.
+          if (node.contentDocument) roots.push(node.contentDocument);
+        } catch { sameOrigin = null; }
         const report = byNode.get(node);
         // A cross-origin ancestor may contain a provider the top DOM cannot inspect.
         const nested = Array.isArray(report?.reply?.embeddings) && report.reply.elements?.some(entry => entry.role === 'frame');
@@ -2891,7 +2987,8 @@ const lemmaPageMap = (() => {
     const credentials = credentialState(key ? 'drive' : 'map');
     if (!credentials || credentials.dialog && (node !== document.activeElement || !credentials.dialog.contains(node))) return null;
     const id = documentId + ':' + (++sequence);
-    const ref = 'e' + (++refSequence);
+    // The node's own name in this document, the same in every snapshot.
+    const ref = refFor(node);
     const role = roleOf(node) ?? 'region';
     const targets = new Map([[ref, { node, frames, role }]]);
     for (const [prior, version] of snapshots) if (version.point) snapshots.delete(prior);
@@ -2900,7 +2997,7 @@ const lemmaPageMap = (() => {
     return { snapshot: id, ref };
   }
   return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
-    frameRoute, frameBoxes, frameContentBox, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets,
+    frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets,
     viewport, viewportRect, hiddenAncestry, roleOf, liveNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
     confirmedChoiceName, redactionSecrets, parentOf, retire };

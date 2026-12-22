@@ -325,7 +325,8 @@ object B50DriveTabsTest {
     }
 
     private fun lateOpenRefusal() {
-        for (code in listOf("missing_opener", "stale_opener")) {
+        // The seat's own policy checks the opener again, so it refuses before the browser is asked to open.
+        for (gated in listOf(false, true)) for (code in listOf("missing_opener", "stale_opener")) {
             val registry = DriveTabs()
             val parent = checkNotNull(registry.open("t1", DriveOpenSource.STANDALONE, null, null))
             checkNotNull(registry.open("t2", DriveOpenSource.STANDALONE, null, null))
@@ -347,11 +348,13 @@ object B50DriveTabsTest {
                 override fun prepare(step: DriveStep): CompletableFuture<PreparedBrowserStep?> {
                     check(step === link && registry.openRefusal(link.sourceKind, link.openerRef, link.openerVersion) == null)
                     return CompletableFuture.completedFuture(object : PreparedBrowserStep {
-                        override val context = StepContext(step, "t3", uri, uri)
+                        override val context = link.prepareOpenContext("t3", uri, parent.binding, true, true)
                     })
                 }
+                override fun openRefusal(step: DriveStep.OpenTab) =
+                    registry.openRefusal(step.sourceKind, step.openerRef, step.openerVersion)
                 override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
-                    check(stillAuthorized() && step.context.step === link)
+                    check(!gated && stillAuthorized() && step.context.step === link)
                     refusal = registry.openRefusal(link.sourceKind, link.openerRef, link.openerVersion)
                     return CompletableFuture.completedFuture(refusal == null)
                 }
@@ -363,7 +366,10 @@ object B50DriveTabsTest {
                 override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable {}
                 override fun dispatch(action: () -> Unit) = action()
             }
-            val runner = StepRunner(browser, { StepPermission.Allow }, { guard }, {}, scheduler, {}, {})
+            val allow = DrivePolicy { StepPermission.Allow }
+            val policy = if (gated) PersonalReadGate({ registry.identity(it)?.binding }, { _, _ -> true }) { _, _ -> }
+                .protect(allow) else allow
+            val runner = StepRunner(browser, policy, { guard }, {}, scheduler, {}, {})
             check(runner.giveBack())
             val pending = runner.runBound(listOf(BoundDriveStep(link, selected)))
             check(!pending.isDone)
@@ -373,7 +379,8 @@ object B50DriveTabsTest {
                 override fun cancel() = Unit
             })
             val result = pending.join().single()
-            check(checked && result.code == code && result.outcome != StepOutcome.APPLIED && result.page == selected)
+            check(checked != gated && result.code == code && result.outcome != StepOutcome.APPLIED && result.page == selected)
+            check(!gated || result.outcome == StepOutcome.BLOCKED)
             check(browser.takeRefusal() == null && registry.contexts() == initial && registry.identity("t3") == null)
         }
     }

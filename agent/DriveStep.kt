@@ -238,6 +238,16 @@ internal fun DriveStep.clickTargetRef(target: StepTarget?): ElementRef? = when (
     else -> null
 }
 
+/**
+ * Whether [next], prepared again at the same point, is still the element that was authorized here. A page names each
+ * node once per document, so the node, its document, its frame and everything it was reviewed with must be equal.
+ * Only the snapshot's counter and the rectangle belong to one preparation alone.
+ */
+internal fun StepTarget.isSameTapTarget(next: StepTarget): Boolean {
+    fun document(target: StepTarget) = target.ref.snapshotId.substringBeforeLast(':')
+    return ref.ref == next.ref.ref && document(this) == document(next) && next == copy(ref = next.ref, rect = next.rect)
+}
+
 internal fun RequestEndpoint.matchesGetLink(context: StepContext): Boolean {
     val clickRef = context.step.clickTargetRef(context.target) ?: return false
     val target = context.target ?: return false
@@ -255,6 +265,11 @@ interface PreparedBrowserStep {
     val auditOrigin: String? get() = context.displaySourceOrigin
     /** Screen the prepared document again after the guard finishes, for the imminent audit row. */
     fun screenAuditOrigin(): CompletionStage<String?> = CompletableFuture.completedFuture(null)
+    /**
+     * The runner's live answer for a new preparation of this same step, for a gesture that needs a second input.
+     * An adapter that was given none has no authority for that input.
+     */
+    fun authorizeRepeat(allows: (StepContext) -> Boolean) = Unit
 }
 
 /** Trusted in-process adapter. Tool calls supply only typed DriveStep values. */
@@ -279,6 +294,8 @@ interface DriveBrowser {
     fun knowsScreenshot(step: DriveStep): Boolean = false
     /** B48 · why the browser refused the last [prepare] or [perform] (`stale_screenshot`, `not_focused`, …), once. */
     fun takeRefusal(): String? = null
+    /** B50 · why [step] can no longer open from its opener (`missing_opener`, `stale_opener`), or null when it can. */
+    fun openRefusal(step: DriveStep.OpenTab): String? = null
     /**
      * B48 Part C · after [step] was delivered and checked, wait until the page is quiet (nothing in flight, no
      * change for 500 ms, at most 8 s) and report what changed. A browser without evidence reports `settled = false`.

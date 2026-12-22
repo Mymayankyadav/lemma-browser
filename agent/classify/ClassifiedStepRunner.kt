@@ -76,8 +76,8 @@ class ClassifiedStepRunner internal constructor(
     private var paymentPause: PaymentPause? = null
     private var batch: Batch? = null
     // Gecko's approval preview and tab read use the same underlying B14 authority.
-    internal val stepRunner = StepRunner(browser, policy, guard, audit, scheduler, { onState(displayState(it)) },
-        onBlocked, approvalAuthority)
+    internal val stepRunner = StepRunner(browser, policy.withOwnerActions { batch != null }, guard, audit, scheduler,
+        { onState(displayState(it)) }, onBlocked, approvalAuthority)
     val state: DriveState get() = displayState(stepRunner.state)
 
     private fun displayState(current: DriveState) =

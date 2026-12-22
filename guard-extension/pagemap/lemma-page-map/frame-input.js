@@ -23,6 +23,8 @@
     const { frameIdOf, send, map, frameMaps, boundary, paint, retireLocal, bindWidget, widget, pointFrame } = deps;
     let gesture = null;
     let fileRoute = null;
+    // The readable frames of this page around the iframe element. It is shown, hit and focused only through them.
+    const wrappers = node => map.embeddingFrames?.(node) ?? [];
 
     async function approvedFile(operation, options) {
       const ticket = options?.ticket;
@@ -137,7 +139,7 @@
         return x >= rect[0] && y >= rect[1] && x < rect[2] && y < rect[3] &&
           current.points.every(([px, py]) => pointFrame(px, py) === node);
       }
-      if (first) return pointFrame?.((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2) === node;
+      if (first || wrappers(node).length) return pointFrame?.((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2) === node;
       const x = (rect[0] + rect[2]) / 2 + view.left;
       const y = (rect[1] + rect[3]) / 2 + view.top;
       const scope = node.getRootNode();
@@ -151,7 +153,9 @@
       if (!data || typeof data !== 'object') return null;
       const view = map.viewport();
       const placed = Array.isArray(data.rect) ? frameMaps.offsetRect(data.rect, current.box) : null;
-      const clipped = placed && current.route.path?.length ? frameMaps.intersect(placed, current.route.clip) : placed;
+      const inChain = placed && current.route.path?.length ? frameMaps.intersect(placed, current.route.clip) : placed;
+      const shown = inChain && wrappers(current.node).length ? map.frameClip(current.node, view) : inChain;
+      const clipped = shown && frameMaps.intersect(inChain, shown);
       const rect = clipped && [Math.max(0, clipped[0]), Math.max(0, clipped[1]),
         Math.min(view.width, clipped[2]), Math.min(view.height, clipped[3])];
       if (!rect || !(rect[0] < rect[2] && rect[1] < rect[3]) || !stillThere(current, rect)) {
@@ -344,8 +348,7 @@
     }
 
     function focusedFrame(node) {
-      const scope = node.getRootNode();
-      return scope.activeElement === node;
+      return [...wrappers(node), node].every(frame => frame.getRootNode().activeElement === frame);
     }
 
     // True when this operation belongs to the frame's live gesture.

@@ -9,10 +9,13 @@ import android.app.NotificationManager
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import android.view.View
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.EditText
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveState
@@ -250,6 +253,39 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                 } finally {
                     test.runOnMainSync { PrivateTabsActivity.stop(context) }
                     PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
+                }
+            }
+        }
+    }
+
+    fun testNewTabsOpenBehindAnEditedPopup() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, _, _ ->
+            RootPage().use { page ->
+                test.runOnMainSync { assertTrue(activity.tray.openPersonalAddress(page.address + "/read")) }
+                visible(test, "B49 cookie=no storage=no")
+                for (openedByOwner in listOf(false, true)) {
+                    click(test, "Open B49 popup")
+                    visible(test, "B49 popup loaded")
+                    assertTrue(PersonalTabsFixture.findMatchingControl(test, 15_000, EditText::class.java) { node ->
+                        node.isEditable && listOf(node.hintText, node.text, node.contentDescription)
+                            .any { it?.toString() == "Popup draft" } &&
+                            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                                putString(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep popup draft")
+                            })
+                    })
+                    visible(test, "B49 trusted popup edit")
+                    test.runOnMainSync {
+                        val tray = activity.tray
+                        if (openedByOwner) tray.javaClass.declaredMethods
+                            .single { it.name.startsWith("openNewTab") && it.parameterCount == 3 }
+                            .apply { isAccessible = true }.invoke(tray, page.address + "/read", false, false)
+                        else assertTrue(tray.openPersonalAddress(page.address + "/read"))
+                    }
+                    visible(test, activity.getString(R.string.popup_kept))
+                    visible(test, "B49 trusted popup edit")
+                    click(test, "Close pop-up")
+                    visible(test, "B49 cookie=no storage=no")
                 }
             }
         }
@@ -637,6 +673,12 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                         }
                         val script = if (path == "/popup") """
                             label.textContent = 'B49 popup loaded';
+                            const draft = document.createElement('input');
+                            draft.setAttribute('aria-label', 'Popup draft');
+                            draft.addEventListener('input', event => {
+                              if (event.isTrusted && draft.value === 'Keep popup draft') label.textContent = 'B49 trusted popup edit';
+                            });
+                            document.body.append(draft);
                         """ else if (path == "/from-blank") """
                             label.textContent = 'B49 followed blank link';
                         """ else if (path == "/seed") """

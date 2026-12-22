@@ -54,10 +54,15 @@
     return current;
   }
 
-  // Only the isolated actor for a trusted context gesture needs a native port.
-  globalThis.lemmaOwnerMenuPost = value => {
+  function post(value) {
+    if (shown) (port ?? connect()).postMessage(value);
+  }
+
+  // Only the isolated actor for a trusted context gesture needs a native port. A document without an address
+  // of its own (a srcdoc frame, a scripted pop-up) has no menu here. It only reports that it was edited.
+  if (location.protocol !== 'about:') globalThis.lemmaOwnerMenuPost = value => {
     if (!shown || typeof value !== 'string') return;
-    (port ?? connect()).postMessage(value);
+    post(value);
     let target;
     try { target = JSON.parse(value); } catch { return; }
     if (target?.type === 'context' && target.targetType === 'image' && target.live) rememberImage(target.token);
@@ -72,7 +77,7 @@
     if (editor instanceof HTMLInputElement || editor instanceof HTMLTextAreaElement ||
         editor instanceof HTMLSelectElement || editor?.isContentEditable ||
         (event.composed && editor instanceof Element)) {
-      globalThis.lemmaOwnerMenuPost?.('{"type":"dirty"}');
+      post('{"type":"dirty"}');
     }
   }, true);
   addEventListener('pageshow', () => { shown = true; });

@@ -121,9 +121,12 @@ class GeckoDriveBrowser(
         var baseline: CompletableFuture<JSONObject?>? = null
         var baselineAuthority: SettlementAuthority? = null
         private val sourceProof = source.mapper.proofFor(context.displaySourceOrigin)
-        private val documentEpoch = source.mapper.documentEpoch
+        val documentEpoch = source.mapper.documentEpoch
         val boundaryEpoch = seatEpoch
         val tabVersion = taskTabs?.identity(source.id)?.binding?.tabVersion
+        var repeats: (StepContext) -> Boolean = { false }
+            private set
+        override fun authorizeRepeat(allows: (StepContext) -> Boolean) { repeats = allows }
         override val auditOrigin: String? get() = sourceProof?.origin
         fun revokeAuditOrigin() { sourceProof?.revoke() }
 
@@ -1387,18 +1390,19 @@ class GeckoDriveBrowser(
         // Check before starting settlement and again on its reply. A swipe can itself change
         // scroll position after DOWN, so the in-progress gesture keeps its own authority check.
         fun ready() = pointStillBound(prepared) && beforeDispatch()
-        if (!ready()) {
+        fun refuse(): CompletableFuture<Boolean> {
             // A nonselected opener may have changed independently of the command tab.
             if (context.step is DriveStep.OpenTab && activeId == prepared.originalActive && prepared.boundaryEpoch == seatEpoch) {
                 refusal = openRefusal(context.step)
             }
             return done(false)
         }
+        if (!ready()) return refuse()
         prepared.baselineAuthority = settlementAuthority(tab)
         val baseline = tab.mapper.settle("start")
         prepared.baseline = baseline
         return baseline.thenCompose {
-            if (ready()) performPrepared(prepared, ::beforeDispatch, stillAuthorized) else done(false)
+            if (ready()) performPrepared(prepared, ::beforeDispatch, stillAuthorized) else refuse()
         }
     }
 
@@ -1925,8 +1929,9 @@ class GeckoDriveBrowser(
 
     /**
      * The second tap of a double tap, 120 ms after the first. The first tap's click ended its release fence, so the
-     * second is a full new preparation of the same point: it must resolve to the same plain target, in the same
-     * region of the same screenshot, and never to a form submit or anything private.
+     * second is a full new preparation of the same point: it must resolve to the same element of the same document
+     * and frame, unchanged, in the same region of the same screenshot, and never to a form submit or anything
+     * private. The runner's policy answers for the new target as well, now and until its input is sent.
      */
     private fun secondTap(
         prepared: Prepared, point: PointF, plan: PointPlan, authorized: () -> Boolean, before: () -> Boolean,
@@ -1944,12 +1949,15 @@ class GeckoDriveBrowser(
         }.thenCompose { next ->
             val again = next as? Prepared
             val target = again?.context?.target
-            if (again == null || target == null || target.role != first.role || target.name != first.name ||
-                target.type != first.type || target.destination != first.destination || target.formMethod != null ||
-                target.sensitive) return@thenCompose done(false)
+            if (again == null || target == null || !first.isSameTapTarget(target) ||
+                again.revision != prepared.revision || again.documentEpoch != prepared.documentEpoch ||
+                again.boundaryEpoch != prepared.boundaryEpoch || again.tabVersion != prepared.tabVersion ||
+                target.formMethod != null || target.sensitive) return@thenCompose done(false)
+            fun allowed() = authorized() && prepared.repeats(again.context)
+            if (!allowed()) return@thenCompose done(false)
             // The first tap's operation is finished: release its hold before the second takes the seat.
             clearNativeInput()
-            elementInput(again, before, authorized)
+            elementInput(again, { before() && allowed() }, ::allowed)
         }
     }
 
@@ -2067,7 +2075,7 @@ class GeckoDriveBrowser(
         return result
     }
 
-    private fun openRefusal(step: DriveStep.OpenTab): String? {
+    override fun openRefusal(step: DriveStep.OpenTab): String? {
         val registry = taskTabs ?: return null
         return registry.openRefusal(step.sourceKind, step.openerRef, step.openerVersion)
             ?: if (step.openerRef != null && tabs[step.openerRef] == null) "missing_opener" else null

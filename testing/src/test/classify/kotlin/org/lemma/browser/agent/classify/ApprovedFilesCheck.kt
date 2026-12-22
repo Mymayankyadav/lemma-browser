@@ -5,6 +5,15 @@ import org.lemma.browser.agent.*
 import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabProfile
 import org.lemma.browser.approvals.*
+import org.lemma.browser.rules.ActionClass
+import org.lemma.browser.rules.Decision
+import org.lemma.browser.rules.Preset
+import org.lemma.browser.rules.RuleDefaults
+import org.lemma.browser.rules.RuleEngine
+import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.rules.RuleScope
+import org.lemma.browser.rules.ScopedRule
+import org.lemma.browser.rules.SiteGroup
 import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
@@ -34,6 +43,9 @@ internal object ApprovedFilesCheck {
         var seatCurrent: () -> Boolean = { true }
         var accepted = true
         var lostReply = false
+        var mayUpload: (List<String>) -> Boolean = { true }
+        var action: String? = request.origin
+        override fun allowsUpload(origins: List<String>) = mayUpload(origins)
         var copied: ByteArray? = null
         var result = CompletableFuture<FileObservation?>()
         val files = ApprovedFiles(this, this) { now }
@@ -50,7 +62,7 @@ internal object ApprovedFilesCheck {
             if (witness != null) check(witness == "native-only" && !files.assignmentPending && effects == 1)
             check(live())
             val policy = ApprovedFilePolicy(request.requestRef, request.revision, request.digest, "file",
-                request.origin, request.frame, request.origin, facts)
+                request.origin, proposal.frame, action, facts)
             return CompletableFuture.completedFuture(FileTarget(ref, "native-only", field, policy))
         }
         override fun assign(
@@ -163,6 +175,7 @@ internal object ApprovedFilesCheck {
             seatCurrent = { files.interrupt(); true }
             check(assign().join().status == ApprovedFileStatus.FAILED && effects == 0 && !files.consumed(claim))
         }
+        liveUploadRule()
         val observed = FileObservation(1, request.name, request.size, "Received")
         Fixture().apply {
             classify()
@@ -223,5 +236,101 @@ internal object ApprovedFilesCheck {
             check(assign().join().status == ApprovedFileStatus.UNCERTAIN && effects == 1)
         }
         println("B50 native file authority, binding changes, receipts and uncertain replay passed")
+    }
+
+    /** The Owner's rules decide an upload at every step up to the effect. A valid claim never lifts a block. */
+    private fun liveUploadRule() {
+        val observed = FileObservation(1, request.name, request.size, "Received")
+        // Blocked before the page is touched: no probe, no facts, no effect.
+        Fixture().apply {
+            mayUpload = { false }
+            check(files.classify(request, this).join() == null && probes == 0)
+            check(assign().join().status == ApprovedFileStatus.FAILED && probes == 0 && effects == 0)
+        }
+        // Tightened after the classification, before the claim is used.
+        Fixture().apply {
+            classify()
+            mayUpload = { false }
+            check(assign().join().status == ApprovedFileStatus.FAILED && probes == 1 && effects == 0 && !files.consumed(claim))
+        }
+        // Tightened while the bytes are being copied: the one authorized commit is refused.
+        Fixture().apply {
+            classify()
+            before = { mayUpload = { false } }
+            check(assign().join().status == ApprovedFileStatus.FAILED && effects == 0 && !files.consumed(claim))
+            check(checkNotNull(copied).all { it == 0.toByte() })
+        }
+        // A rule that cannot be read is a block.
+        Fixture().apply {
+            mayUpload = { error("No rule") }
+            check(files.classify(request, this).join() == null && probes == 0)
+        }
+        // The page, the frame and the form action are each judged by their own rule.
+        val framed = request.copy(frame = "https://frame.test")
+        for (blocked in listOf(request.origin, framed.frame, "https://action.test")) {
+            Fixture().apply {
+                pending = framed
+                action = "https://action.test"
+                mayUpload = { origins -> blocked !in origins }
+                check(files.classify(framed, this).join() == null && effects == 0) { blocked }
+            }
+        }
+        // A field that is refused anyway still reports why, whatever the rule for its form action.
+        Fixture().apply {
+            action = "https://action.test"
+            facts = listOf("prohibited_destination")
+            mayUpload = { origins -> action !in origins }
+            check(files.classify(request, this).join()?.policyFacts == facts && effects == 0)
+        }
+        // After the effect only a read is left. Its evidence is still collected under a new block.
+        Fixture().apply {
+            classify()
+            val answer = assign()
+            check(effects == 1)
+            mayUpload = { false }
+            result.complete(observed)
+            check(answer.join().status == ApprovedFileStatus.CONFIRMED && effects == 1)
+            check(files.reconcile(claim, this).join().status == ApprovedFileStatus.CONFIRMED && effects == 1)
+        }
+
+        val defaults = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
+            .bufferedReader().use { RuleDefaults.parse(it.readText() +
+                "  https://shop.test: general\n  https://frame.test: general\n  https://bank.test: transaction\n") }
+        var decision: Decision? = null
+        var preset = Preset.STANDARD
+        var supplied = setOf(ActionClass.UPLOAD, ActionClass.FIELD_EDIT)
+        val policy = DriveRulePolicy(RuleEngine(defaults), inputs = { origin, action ->
+            val rule = RuleRequest("owner", "phone", "session", defaults.revision, origin, action, preset)
+            DriveRuleInputs(rule, site = decision?.takeIf { action == ActionClass.UPLOAD }?.let {
+                ScopedRule("owner", origin, action, RuleScope.SITE, null, it) })
+                .takeIf { action in supplied && origin.value != "https://unknown.test" }
+        }) { null }
+        check(policy.allowsApprovedUpload(listOf(request.origin, "https://frame.test")))
+        for (refused in listOf(emptyList(), listOf("not an origin"), listOf("https://unknown.test"),
+            listOf("https://bank.test"), listOf(request.origin, "https://bank.test"))) {
+            check(!policy.allowsApprovedUpload(refused)) { refused.toString() }
+        }
+        // Uploads and edits have the same rows in the shipped rules. The approved path relies on that.
+        val rows = checkNotNull(RuleDefaults::class.java.getResourceAsStream("/site-rules.defaults.yaml"))
+            .bufferedReader().use { it.readText() }
+        val grouped = rows.substringAfter("\ngroups:")
+        val edits = Regex("    field\\.edit: (\\S+)").findAll(grouped).map { it.groupValues[1] }.toList()
+        val uploads = Regex("    upload: (\\S+)").findAll(grouped).map { it.groupValues[1] }.toList()
+        check(edits.size == SiteGroup.entries.size + Preset.entries.size && edits == uploads) { "$edits $uploads" }
+
+        // The Owner's exact claim answers an ask. It is not an answer to a block or to a screen lock.
+        for ((rule, expected) in mapOf(Decision.ALLOW to true, Decision.SESSION_ONLY to true, Decision.ASK_EVERY_TIME to true,
+            Decision.PASSKEY to false, Decision.BLOCKED to false)) {
+            decision = rule
+            check(policy.allowsApprovedUpload(listOf(request.origin)) == expected) { rule.name }
+        }
+        decision = null
+        supplied = setOf(ActionClass.READ, ActionClass.FIELD_EDIT)
+        check(!policy.allowsApprovedUpload(listOf(request.origin))) { "A host that has no upload rule cannot upload" }
+        supplied = setOf(ActionClass.READ, ActionClass.UPLOAD)
+        check(!policy.allowsApprovedUpload(listOf(request.origin))) { "A site that cannot be edited cannot take a file" }
+        supplied = setOf(ActionClass.UPLOAD, ActionClass.FIELD_EDIT)
+        preset = Preset.READ_ONLY
+        check(!policy.allowsApprovedUpload(listOf(request.origin))) { "A read-only task cannot upload" }
     }
 }
