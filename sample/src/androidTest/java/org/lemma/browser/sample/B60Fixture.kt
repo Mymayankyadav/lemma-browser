@@ -24,13 +24,13 @@ import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 /** The host opted into one browser window. The older fixtures keep checking a host that did not. */
 @Suppress("DEPRECATION")
 abstract class B60Fixture : GuardedBrowserFixtureTest() {
-    internal fun oneWindow(run: (Instrumentation, MainActivity, Context, B49ProfilesFixture.RootPage) -> Unit) {
+    internal fun oneWindow(newTabsPrivate: Boolean = true, run: (Instrumentation, MainActivity, Context, B49ProfilesFixture.RootPage) -> Unit) {
         val test = instrumentation
         val preferences = BrowserChromePreferences(test.targetContext)
         val before = preferences.oneWindow
         try {
             test.runOnMainSync { preferences.oneWindow = true }
-            PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
+            PersonalTabsFixture.withFreshProfileRouting(test, this::getActivity, newTabsPrivate) { activity, context, _ ->
                 B49ProfilesFixture.RootPage().use { page ->
                     try {
                         run(test, activity, context, page)

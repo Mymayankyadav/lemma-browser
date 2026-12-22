@@ -408,7 +408,7 @@ class ManualTabView private constructor(
     private var closed = false
     /** B60: this tray's window and the Private one share a task. The Private window owns its own half. */
     private val windowPair: WindowPair? = if (privateMode) (activity as? PrivateTabsActivity)?.windowPair
-    else if (OneWindow.on(activity)) WindowPair(activity, privateMode = false, own = object : LinkedWindow {
+    else if (OneWindow.possible(activity, activity.componentName)) WindowPair(activity, privateMode = false, own = object : LinkedWindow {
         override fun show(request: ShowRequest) { showShared(request) }
         override fun close(tab: SharedTabKey) = closeShared(tab)
         override fun sharedTabs(titles: Boolean) = sharedTabs(locked = false, titles)
@@ -1631,11 +1631,15 @@ class ManualTabView private constructor(
         return accepted
     }
 
+    /** The Private window that is still open can switch back here after the owner turned the setting for new tabs off. */
+    private fun takesProfileSwitch(): Boolean =
+        chromePreferences.profileRoutingEnabled() || (!privateMode && OneWindow.on(activity))
+
     /** Only a source held off-tray can transfer its ref. Both receiving trays use this path. */
     internal fun stageProfileSwitch(origin: TabTransferOrigin, deadline: Long, sourceCurrent: () -> Boolean,
         reuseSeed: Boolean = false): PublishHome? {
         if (closed || privateLocked || activity.isFinishing || activity.isDestroyed || !origin.switching ||
-            !chromePreferences.profileRoutingEnabled() || (privateMode && !hasPrivateRoots) ||
+            !takesProfileSwitch() || (privateMode && !hasPrivateRoots) ||
             popups.isNotEmpty() || !canOpenTab() || tabProfiles.values.any { it.ref == origin.ref } ||
             pages.values.any { it.switchingProfile }) return null
         val seed = if (reuseSeed) vacantPrivateId ?: return null else null
@@ -1652,7 +1656,7 @@ class ManualTabView private constructor(
             if (closed) return@settle false
             val current = commit != null && sourceCurrent() && !activity.isFinishing && !activity.isDestroyed &&
                 !privateLocked && previous === attached && previous?.navigationRevision == navigation &&
-                previous?.displayAddress == address && chromePreferences.profileRoutingEnabled()
+                previous?.displayAddress == address && takesProfileSwitch()
             val id = checkNotNull(reservation.selected)
             var incoming: TabProfile? = null
             val committed = try {
@@ -4810,7 +4814,8 @@ class ManualTabView private constructor(
             else change { rememberUndo(tabs.closeGroup(id), R.string.switcher_group_closed) }
         }
 
-        override val oneList: Boolean get() = windowPair != null
+        override val oneList: Boolean get() = windowPair != null &&
+            (privateMode || chromePreferences.profileRoutingEnabled() || windowPair.others.tabs.isNotEmpty())
 
         override val sharedTiles: List<SharedTile> get() = windowPair?.others?.let { others ->
             val kind = if (privateMode) TabProfileKind.PERSONAL else TabProfileKind.PRIVATE

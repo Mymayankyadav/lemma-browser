@@ -91,7 +91,11 @@ class BrowserChromePreferences internal constructor(
 
     /** The shared list and lock need the v12 list and the isolated Private runtime. */
     internal fun oneWindowEnabled(apiLevel: Int = Build.VERSION.SDK_INT): Boolean =
-        oneWindow && v12Look && profileRoutingEnabled(apiLevel)
+        oneWindowPossible(apiLevel) && profileRoutingEnabled(apiLevel)
+
+    /** What the owner's own setting for new tabs decides on top of. */
+    internal fun oneWindowPossible(apiLevel: Int = Build.VERSION.SDK_INT): Boolean =
+        apiLevel >= Build.VERSION_CODES.Q && oneWindow && v12Look
 
     fun searchTerms(address: String): String? = searchEngine.searchTerms(address, customSearchUrl)
 

@@ -77,6 +77,37 @@ class B60OneWindowTest {
         assertFalse(preferences.oneWindowEnabled(35))
     }
 
+    @Test fun theOwnersSettingForNewTabsDecidesOnTopOfTheHost() {
+        val values = mutableMapOf<String, Any?>()
+        val preferences = BrowserChromePreferences(fakePreferences(values))
+        preferences.v12Look = true
+        preferences.privateByDefault = false
+        assertFalse(preferences.oneWindowPossible(35))
+        preferences.oneWindow = true
+        assertTrue(preferences.oneWindowPossible(29))
+        assertFalse(preferences.oneWindowPossible(28))
+        assertFalse(preferences.oneWindowEnabled(35))
+        preferences.v12Look = false
+        assertFalse(preferences.oneWindowPossible(35))
+    }
+
+    @Test fun anOpenPrivateWindowStaysPartOfTheBrowser() {
+        val browser = "Browser"
+        val hidden = "Private"
+        val handover = "Handover"
+        fun both(base: String?, top: String?, count: Int) = holdsBoth(TaskWindows(base, top, count), browser, hidden)
+        assertTrue("Personal in front", both(hidden, browser, 2))
+        assertTrue("Private in front", both(browser, hidden, 2))
+        assertTrue("Personal came forward without a reorder", both(browser, browser, 2))
+        assertTrue("A page on its way to Personal", both(browser, handover, 3))
+        assertTrue(both(hidden, handover, 3))
+        assertFalse("Personal alone", both(browser, browser, 1))
+        assertFalse("Private alone", both(hidden, hidden, 1))
+        assertFalse("A picker above Personal", both(browser, handover, 2))
+        assertFalse("Another task", both(handover, handover, 3))
+        assertFalse(both(null, null, 0))
+    }
+
     @Test fun thePrivateWindowItselfDecidesInItsOwnProcess() {
         val values = mutableMapOf<String, Any?>()
         val store = fakePreferences(values)

@@ -38,6 +38,7 @@ import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.PrivateWindowActivity
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.PrivateCompanionLiveSession
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.companion.PrivateCompanionRelay
 
 /**
@@ -70,6 +71,33 @@ class B60OneWindowFixture : B60Fixture() {
             toPrivate(test, activity)
             assertEquals("round $round: the same Private process and tabs", pid, privatePid(context))
         }
+    }
+
+    /** The owner turns the setting for new tabs off while a Private window is open. */
+    fun testAnOpenPrivateWindowOutlivesItsSetting() = oneWindow { test, activity, context, page ->
+        val manager = context.getSystemService(ActivityManager::class.java)
+        open(test, activity, page.address + "/read")
+        val pid = checkNotNull(privatePid(context))
+        toPersonal(test, activity)
+        test.runOnMainSync { BrowserChromePreferences(context).privateByDefault = false }
+        toPrivate(test, activity)
+        visible(test, "B49 cookie=no storage=no")
+        assertEquals("the same Private window", pid, privatePid(context))
+        assertEquals("in the same task", 2, manager.appTasks.single().taskInfo.numActivities)
+        // The control beside the star, not the list: Personal has to take the switch although its setting is off.
+        B49DeviceControls.click(test, "Private, switch to Personal")
+        PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "switch to Personal with the setting off")
+    }
+
+    /** The browser opened with the setting off. Turning it on needs no restart. */
+    fun testTheSettingJoinsTheWindowsOfAnOpenBrowser() = oneWindow(newTabsPrivate = false) { test, activity, context, page ->
+        val manager = context.getSystemService(ActivityManager::class.java)
+        test.runOnMainSync { BrowserChromePreferences(context).privateByDefault = true }
+        open(test, activity, page.address + "/read")
+        assertEquals("one task for both", activity.taskId, manager.appTasks.single().taskInfo.taskId)
+        toPersonal(test, activity)
+        toPrivate(test, activity)
+        assertEquals(2, manager.appTasks.single().taskInfo.numActivities)
     }
 
     fun testManifestKeepsThePairReorderable() = oneWindow { _, activity, context, _ ->

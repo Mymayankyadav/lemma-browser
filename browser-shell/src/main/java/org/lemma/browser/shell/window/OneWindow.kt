@@ -37,6 +37,14 @@ internal fun canShareOneTask(browser: WindowRules, privateWindow: WindowRules, a
     } && !browser.taskAffinity.isNullOrEmpty() && browser.taskAffinity == privateWindow.taskAffinity &&
         browser.process == application && privateWindow.process == "$application:lemma_private" && !privateWindow.exported
 
+/** One task of this app, as Android describes it: the classes of its first and its last window, and how many it has. */
+internal data class TaskWindows(val base: String?, val top: String?, val count: Int)
+
+/** Whether a task still holds both windows. Android names no window between the first and the last. */
+internal fun holdsBoth(task: TaskWindows, browser: String, privateWindow: String): Boolean =
+    task.count > 1 && (task.base == privateWindow || task.top == privateWindow ||
+        task.base == browser && task.count - (if (task.top == browser) 0 else 1) > 1)
+
 /** B60: the Personal and the Private window of one Lemma browser: one Android task, still two processes. */
 internal object OneWindow {
     /** Bring the existing window forward. Never NEW_TASK or CLEAR_TOP: both would break the pair. */
@@ -48,11 +56,25 @@ internal object OneWindow {
         else -> on(activity, activity.componentName)
     }
 
-    fun on(context: Context, browser: ComponentName): Boolean {
-        if (!BrowserChromePreferences(context).oneWindowEnabled() || browser.packageName != context.packageName) return false
+    /** A Private window that is open stays part of the browser, also after the owner turned the setting for new tabs off. */
+    fun on(context: Context, browser: ComponentName): Boolean = possible(context, browser) &&
+        (BrowserChromePreferences(context).oneWindowEnabled() || bothOpen(context, browser))
+
+    /** The host and its manifest allow one window. The owner's setting may still keep Private apart. */
+    fun possible(context: Context, browser: ComponentName): Boolean {
+        if (!BrowserChromePreferences(context).oneWindowPossible() || browser.packageName != context.packageName) return false
         val first = rules(context, browser) ?: return false
         val second = rules(context, ComponentName(context, PrivateWindowActivity::class.java)) ?: return false
         return canShareOneTask(first, second, context.applicationInfo.processName)
+    }
+
+    private fun bothOpen(context: Context, browser: ComponentName): Boolean {
+        if (!processRuns(context, "${context.applicationInfo.processName}:lemma_private")) return false
+        return context.getSystemService(ActivityManager::class.java)?.appTasks.orEmpty().any { task ->
+            val info = runCatching { task.taskInfo }.getOrNull()
+            info != null && holdsBoth(TaskWindows(info.baseActivity?.className, info.topActivity?.className, info.numActivities),
+                browser.className, PrivateWindowActivity::class.java.name)
+        }
     }
 
     private fun rules(context: Context, component: ComponentName): WindowRules? = try {

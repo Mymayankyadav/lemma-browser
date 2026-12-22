@@ -139,8 +139,10 @@ internal class WindowPair(
         resumed = true
         endSwitch()
         onceHidden = null
-        if (!client.mayBeOpen) privateLocked(true)
-        client.start()
+        if (!OneWindow.on(activity)) unlinked() else {
+            if (!client.mayBeOpen) privateLocked(true)
+            client.start()
+        }
         report(true)
     }
 
