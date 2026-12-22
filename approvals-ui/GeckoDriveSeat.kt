@@ -58,6 +58,7 @@ import org.lemma.browser.agent.tabs.DriveObservationHost
 import org.lemma.browser.agent.tabs.DriveObservations
 import org.lemma.browser.agent.tabs.DriveReadGate
 import org.lemma.browser.guard.NetworkGuard
+import org.lemma.browser.core.WindowProtection
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
@@ -185,7 +186,6 @@ class GeckoDriveSeat @JvmOverloads constructor(
     private val reads = DriveReadGate(scheduler) { reading != null || approvedFiles?.busy == true }
     private var closed = false
     private val hadKeepScreenOn = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
-    private val hadSecureWindow = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
     private val activityLog = DriveActivityLog(audit)
 
     val view = DriveChrome(activity, theme, scheduler, { runner.pause(PauseReason.TAKE_OVER) }, {
@@ -676,6 +676,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
 
     fun configureTaskGroup(files: () -> List<org.lemma.browser.approvals.DriveEndFile>, openTaskChat: () -> Unit) {
         check(taskTabsEnabled)
+        view.setTaskTabTitles(browser.ownerTitles)
         view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
             browser::closeOwnerTab, files, openTaskChat,
             switchMode = browser::switchOwnerProfile, canSwitch = { personalHandoff != null },
@@ -764,8 +765,9 @@ class GeckoDriveSeat @JvmOverloads constructor(
     }
 
     private fun updatePaymentWindow() {
-        if (payment?.prompt != null) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        else if (payment != null && !hadSecureWindow) activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val current = payment ?: return
+        val protection = WindowProtection.of(activity.window)
+        if (current.prompt != null) protection.hold(this) else protection.release(this)
     }
 
     override fun close() {

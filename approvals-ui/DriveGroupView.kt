@@ -19,6 +19,7 @@ class DriveGroupView(context: Context, model: DriveGroupPresentation,
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
     }
+    private val tiles = mutableListOf<(Map<String, String?>) -> Unit>()
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     init {
         isSaveFromParentEnabled = false
@@ -34,7 +35,9 @@ class DriveGroupView(context: Context, model: DriveGroupPresentation,
                 setOnClickListener { openPersonal(row.ref) }
             } else null
             body.addView(Button(context).apply {
-                text = listOf(row.badge, row.preview, row.state).filter(String::isNotEmpty).joinToString(" · ")
+                fun label(title: String?) = listOf(row.badge, title.orEmpty(), row.preview, row.state)
+                    .filter(String::isNotEmpty).joinToString(" · ")
+                text = label(null)
                 isAllCaps = false
                 minHeight = dp(56)
                 setOnClickListener { select(row.ref) }
@@ -45,6 +48,10 @@ class DriveGroupView(context: Context, model: DriveGroupPresentation,
                         true
                     }
                     contentDescription = "$text · Long press for Open in Personal tab"
+                }
+                tiles += { titles ->
+                    text = label(titles[row.ref])
+                    if (personalAction != null) contentDescription = "$text · Long press for Open in Personal tab"
                 }
             })
             if (personalAction != null) body.addView(personalAction)
@@ -77,7 +84,9 @@ class DriveGroupView(context: Context, model: DriveGroupPresentation,
             isAllCaps = false
             setOnClickListener { openPrivate() }
         })
-        body.addView(DriveTabActivity.view(context, model, takeOver, resume))
+        val activity = DriveTabActivity.view(context, model, takeOver, resume)
+        tiles += { DriveTabActivity.titles(activity, model, it) }
+        body.addView(activity)
         body.addView(Button(context).apply {
             text = context.getString(R.string.b50_end_drive)
             isAllCaps = false
@@ -85,4 +94,7 @@ class DriveGroupView(context: Context, model: DriveGroupPresentation,
         })
         body.addView(View(context).apply { minimumHeight = dp(8) })
     }
+
+    /** B60: replaces every page name by its Drive reference. A tab without one says its number, as a new view does. */
+    fun titles(titles: Map<String, String?>) = tiles.forEach { it(titles) }
 }

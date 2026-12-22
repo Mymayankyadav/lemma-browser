@@ -23,6 +23,7 @@ import org.lemma.browser.agent.settle.PageSettle
 import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabIdentity
 import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.agent.tabs.DriveTabTitles
 import org.lemma.browser.agent.tabs.ObservationWindow
 import org.lemma.browser.agent.tabs.PersonalDriveTabs
 import org.lemma.browser.agent.tabs.PersonalReadGate
@@ -36,6 +37,7 @@ import org.lemma.browser.agent.visual.ScreenshotMarks
 import org.lemma.browser.agent.visual.ScreenshotTaker
 import org.lemma.browser.agent.visual.SeatScreenshots
 import org.lemma.browser.core.BrowserRuntime
+import org.lemma.browser.core.shownTitle
 import org.lemma.browser.securefill.CodeDigits
 import org.lemma.browser.securefill.FillExposureBoundary
 import org.lemma.browser.securefill.FillKind
@@ -92,6 +94,8 @@ class GeckoDriveBrowser(
         val id: String, val chat: Boolean, val session: GeckoSession, val mapper: PageMapper, val opener: Tab?,
     ) {
         var uri: URI? = null
+        /** The page's own title, for the owner's screen only. It lives as long as this document. */
+        var title: String? = null
         var navigation = 0L
         var location = 0L
         var loading = false
@@ -848,6 +852,31 @@ class GeckoDriveBrowser(
         DriveTab(it.id, "", it.chat, it.id == activeId, taskTabs?.identity(it.id), it.loading)
     }
 
+    private var titlesChanged: (() -> Unit)? = null
+
+    /** B60: page names for the owner's own tab group. Nothing that leaves this screen reads them. */
+    val ownerTitles: DriveTabTitles = object : DriveTabTitles {
+        override fun read(): Map<DriveTabBinding, String> =
+            if (closed || mode == DriveMode.STOPPED) emptyMap() else buildMap {
+                tabs.values.forEach { tab ->
+                    val binding = taskTabs?.identity(tab.id)?.binding ?: return@forEach
+                    if (canExpose(tab)) shownTitle(tab.title, tab.uri?.toString())?.let { put(binding, it) }
+                }
+            }
+
+        override fun watch(changed: (() -> Unit)?) { titlesChanged = changed }
+    }
+
+    private fun setTitle(tab: Tab, title: String?) {
+        tab.title = title.takeUnless { closed || mode == DriveMode.STOPPED || tabs[tab.id] !== tab }
+        titlesChanged?.invoke()
+    }
+
+    private fun dropTitles() {
+        tabs.values.forEach { it.title = null }
+        titlesChanged?.invoke()
+    }
+
     private fun canExpose(tab: Tab) = fillExposure.permits(tab.id, tab.mapper.documentEpoch)
 
     override fun needsOwnerAfterSecureFill() = tabs[activeId]?.let { !canExpose(it) } == true
@@ -861,6 +890,7 @@ class GeckoDriveBrowser(
         if (mode == DriveMode.STOPPED) {
             publishedRevision = null
             tabs.values.forEach { it.mapper.releaseSnapshot() }
+            dropTitles()
         }
         // A point step can wait for the Owner's approval, so WAITING_FOR_YOU keeps the screenshots (its
         // staleness checks still apply). Anything that hands the page back to the Owner, and the end
@@ -2175,6 +2205,7 @@ class GeckoDriveBrowser(
                 }
                 if (tab.id == activeId) seatEpoch++
                 chrome?.onPageStart(session, url)
+                setTitle(tab, null)
                 tab.navigation++
                 tab.loading = true
                 tab.loaded = false
@@ -2202,6 +2233,7 @@ class GeckoDriveBrowser(
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 chrome?.onTitleChange(session, title)
+                setTitle(tab, title)
             }
 
             override fun onCloseRequest(session: GeckoSession) {
@@ -2210,8 +2242,8 @@ class GeckoDriveBrowser(
                 if (activeId == id) select(parent.takeIf { tabs[it.id] === it } ?: tabs.values.first { it !== tab })
                 closeTab(tab)
             }
-            override fun onCrash(session: GeckoSession) { tab.mapper.invalidateDocument(); replaceTaskDocument(tab, false) }
-            override fun onKill(session: GeckoSession) { tab.mapper.invalidateDocument(); replaceTaskDocument(tab, false) }
+            override fun onCrash(session: GeckoSession) { setTitle(tab, null); tab.mapper.invalidateDocument(); replaceTaskDocument(tab, false) }
+            override fun onKill(session: GeckoSession) { setTitle(tab, null); tab.mapper.invalidateDocument(); replaceTaskDocument(tab, false) }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val pending = download
@@ -2297,6 +2329,7 @@ class GeckoDriveBrowser(
         BrowserRuntime.discardPersonalDriveSession(tab.session)
         onFileDocumentRetired?.invoke(tab.id)
         tabs.remove(tab.id)
+        setTitle(tab, null)
         if (activeId == tab.id) observationRetired?.invoke()
         val registry = taskTabs
         registry?.retire(tab.id)
@@ -2356,6 +2389,7 @@ class GeckoDriveBrowser(
     override fun close() {
         if (closed) return
         closed = true
+        dropTitles()
         observationRetired?.invoke()
         personalAccess?.stop()
         screenshotStore.close()

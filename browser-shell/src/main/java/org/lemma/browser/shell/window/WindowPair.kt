@@ -13,6 +13,7 @@ import android.view.inspector.WindowInspector
 import java.util.WeakHashMap
 import org.lemma.browser.core.ActivityShieldedWindow
 import org.lemma.browser.core.NameShield
+import org.lemma.browser.core.PrivateNames
 
 /**
  * B60: one browser window and its link to the other one. It watches this window's place on the screen by itself, so a
@@ -21,7 +22,7 @@ import org.lemma.browser.core.NameShield
 @TargetApi(Build.VERSION_CODES.Q)
 internal class WindowPair(
     private val activity: Activity,
-    privateMode: Boolean,
+    private val privateMode: Boolean,
     private val own: LinkedWindow,
 ) : AutoCloseable, WindowLinkClient.Listener, Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
@@ -116,10 +117,20 @@ internal class WindowPair(
         others.linked()
     }
 
-    override fun unlinked() = others.gone()
+    override fun unlinked() {
+        privateLocked(false)
+        others.gone()
+    }
 
     override fun received(tabs: SharedTabs) {
-        if (!closed) others.received(tabs)
+        if (closed) return
+        privateLocked(tabs.locked)
+        others.received(tabs)
+    }
+
+    /** For Drive's names in this process. While nothing links the windows, a Private one may lock unheard. */
+    private fun privateLocked(locked: Boolean) {
+        if (!privateMode) PrivateNames.report(locked)
     }
 
     private fun ownsFocus(): Boolean = WindowInspector.getGlobalWindowViews().any { it.hasWindowFocus() }
@@ -128,6 +139,7 @@ internal class WindowPair(
         resumed = true
         endSwitch()
         onceHidden = null
+        if (!client.mayBeOpen) privateLocked(true)
         client.start()
         report(true)
     }
@@ -141,6 +153,7 @@ internal class WindowPair(
         val switched = switching
         endSwitch()
         others.hidden(switched)
+        if (client.mayBeOpen) privateLocked(true)
         client.stop()
         onceHidden?.takeIf { switched }?.invoke()
         onceHidden = null

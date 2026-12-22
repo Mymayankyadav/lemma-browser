@@ -334,6 +334,7 @@ class ClassifiedGeckoDriveSeat internal constructor(
     }
     fun configureTaskGroup(files: () -> List<org.lemma.browser.approvals.DriveEndFile>, openTaskChat: () -> Unit) {
         check(taskTabsEnabled)
+        view.setTaskTabTitles(browser.ownerTitles)
         view.setTaskGroup(browser::tabs, browser::selectOwnerTab, browser::openOwnerPrivateTab,
             browser::closeOwnerTab, files, openTaskChat,
             switchMode = browser::switchOwnerProfile, canSwitch = { personalHandoff != null },

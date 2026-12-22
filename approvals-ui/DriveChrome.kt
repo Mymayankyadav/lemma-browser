@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.approvals
 
+import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -42,6 +43,7 @@ import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabProfile
+import org.lemma.browser.agent.tabs.DriveTabTitles
 import org.lemma.browser.agent.approval.B48StepSummary
 import org.lemma.browser.agent.approval.b48PressedButton
 import org.lemma.browser.agent.approval.isB48Point
@@ -49,6 +51,9 @@ import org.lemma.browser.agent.approval.PasskeyChoice
 import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.lemma.browser.agent.payment.PaymentPrompt
 import org.lemma.browser.agent.visual.DriveScreenshot
+import org.lemma.browser.core.ActivityShieldedWindow
+import org.lemma.browser.core.NameShield
+import org.lemma.browser.core.PrivateNames
 import org.lemma.browser.core.R
 import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
@@ -103,6 +108,19 @@ class DriveChrome(
     private var taskEndFiles: List<DriveEndFile> = emptyList()
     private var taskEndPersonal: List<DriveGroupRow> = emptyList()
     private var personalSheetShowing = false
+    private var taskTitles: DriveTabTitles? = null
+    private var privateNames: AutoCloseable? = null
+    private val groupNames = DriveGroupNames(
+        if (Build.VERSION.SDK_INT >= 29 && context is Activity) NameShield(ActivityShieldedWindow(context)) else null,
+    ) { taskTitles?.read().orEmpty() }
+
+    /** B60: page names for the open group and its activity list. No other part of Drive's screen reads them. */
+    fun setTaskTabTitles(titles: DriveTabTitles?) {
+        taskTitles?.watch(null)
+        taskTitles = titles
+        if (isAttachedToWindow) titles?.watch(groupNames::changed)
+        groupNames.changed()
+    }
 
     fun setTaskGroup(tabs: () -> List<DriveTab>, select: (String) -> Boolean, open: () -> Boolean,
                      close: (String) -> Boolean, files: () -> List<DriveEndFile> = { emptyList() },
@@ -157,7 +175,7 @@ class DriveChrome(
                 setTabTray(null)
             }
         }
-        setTabTray(DriveGroupView(context, model, ::inspect, {
+        val group = DriveGroupView(context, model, ::inspect, {
             takeOver()
             if (host.open()) { taskGroupShowing = false; setTabTray(null) }
         }, { ref ->
@@ -168,7 +186,11 @@ class DriveChrome(
             if (host.select(ref)) { taskGroupShowing = false; setTabTray(null); giveBack() }
         }, { taskGroupShowing = false; setTabTray(null); takeOver() }, ::showTaskEnd,
             if (host.canSwitch()) ::showTaskProfileSwitch else null,
-            if (host.canSwitch() && host.openPersonal != null) ::openPersonal else null))
+            if (host.canSwitch() && host.openPersonal != null) ::openPersonal else null)
+        if (Build.VERSION.SDK_INT >= 26) group.importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        if (Build.VERSION.SDK_INT >= 30) group.importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        setTabTray(group)
+        groupNames.opened(model.rows.associate { it.ref to it.profile }, group::titles)
     }
 
     private fun showTaskEnd() {
@@ -464,6 +486,7 @@ class DriveChrome(
 
     /** Mount the host's tab tray below its native session indicator. */
     fun setTabTray(view: View?) {
+        groupNames.closed()
         if (view != null) clearB48Dispatch()
         if (view != null && tabTray.visibility != VISIBLE) ownerInput(PauseReason.TOUCH)
         trayContent.removeAllViews()
@@ -778,9 +801,18 @@ class DriveChrome(
         toastTimer = scheduler.after(3_000) { toastLayer.removeView(notice) }
     }
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        groupNames.front(hasWindowFocus)
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         observeActivity()
+        groupNames.locked(PrivateNames.locked)
+        privateNames = PrivateNames.watch { groupNames.locked(PrivateNames.locked) }
+        groupNames.front(hasWindowFocus())
+        taskTitles?.watch(groupNames::changed)
         render()
     }
 
@@ -800,6 +832,11 @@ class DriveChrome(
         toastLayer.removeAllViews()
         activityObservation?.close()
         activityObservation = null
+        groupNames.closed()
+        groupNames.front(false)
+        privateNames?.close()
+        privateNames = null
+        taskTitles?.watch(null)
         clearSessionPill()
         clearSheet()
         dismissV12DriveDetail()
