@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.classify
 
+import org.lemma.browser.agent.ApprovalRequest
+import org.lemma.browser.agent.DriveApprovalMetadata
 import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.DriveMode
@@ -14,7 +16,9 @@ import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.FrameReceiver
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.PreviewValueType
 import org.lemma.browser.agent.RequestApprovalLease
+import org.lemma.browser.agent.RequestField
 import org.lemma.browser.agent.ScreenPoint
 import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.StepChanges
@@ -28,6 +32,8 @@ import org.lemma.browser.agent.StepSettlement
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.agent.UnprovedNames
+import org.lemma.browser.agent.approval.ApprovalDetails
+import org.lemma.browser.agent.approval.ApprovalRequestCommitment
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleEngine
@@ -174,6 +180,9 @@ object B48PolicyCheck {
             when (t.name) {
                 "Log in" -> ActionClass.SIGN_IN
                 "Create account" -> ActionClass.ACCOUNT_CREATE
+                "Send" -> ActionClass.SEND
+                "Delete" -> ActionClass.DELETE
+                "Edit profile" -> ActionClass.ACCOUNT_CHANGE
                 else -> if (t.type == "range") ActionClass.FIELD_EDIT else ActionClass.READ
             }
         }
@@ -182,6 +191,18 @@ object B48PolicyCheck {
             keysFollowTheirControl(seat, rules)
             slidersFollowTheirName(seat, rules)
             everyNameCounts(seat, rules)
+            everyRuleReadsEveryName(seat, rules)
+        }
+        everyNameNeedsTheApprovalKey(defaults)
+        // A purchase is found behind another name, also where the host's classifier knows neither.
+        val open = DriveRulePolicy(engine, inputs) { ActionClass.READ }.withOwnerActions()
+        for ((name, others) in listOf("" to listOf("Log in", "Pay now"), "Log in" to listOf("Pay now"), "Pay now" to listOf("Log in"))) {
+            val button = target("button", name, "button").copy(unproved = UnprovedNames(others))
+            val field = target("textbox", "Pay now", "text", form = "post").copy(reached = StepControl("button", "Log in"))
+            for ((step, control) in listOf(DriveStep.Click(ref) to button, DriveStep.Key(DriveKey.ENTER) to field)) {
+                val decision = open.evaluate(StepContext(step, "t1", page, control.destination, control))
+                check(decision is StepPermission.YourTurn && decision.prompt == "Complete the payment yourself") { "$name $others: $decision" }
+            }
         }
         runnerChecks()
         println("B48 point, key, wait and typed-text policy and runner checks passed")
@@ -346,6 +367,64 @@ object B48PolicyCheck {
         for (names in listOf(kept, UnprovedNames(listOf("Pay now")))) {
             val scroll = evaluate(DriveStep.PointScroll(shot, at, 0, 100), controls.last().copy(unproved = names))
             check(scroll == StepPermission.Allow) { "$seat: a scroll that starts on a button moves the page" }
+        }
+    }
+
+    /** A step is decided as the same step on a control with that name proved, for every rule that reads a name. */
+    private fun everyRuleReadsEveryName(seat: String, rules: DrivePolicy) {
+        fun evaluate(step: DriveStep, target: StepTarget) = rules.evaluate(StepContext(step, "t1", page, target.destination, target))
+        val drag = DriveStep.PointDrag(shot, at, ScreenPoint(90, 60))
+        val steps = listOf(DriveStep.Click(ref), DriveStep.PointTap(shot, at), DriveStep.Key(DriveKey.ENTER),
+            DriveStep.Key(DriveKey.SPACE), drag)
+        val script = target("button", "", "button")
+        val field = target("textbox", "Coupon code", "text", form = "post")
+        val area = target("region", "")
+        val names = listOf("Delete", "Send", "Create account", "Edit profile", "Add to cart", "Volume")
+        val differs = names.flatMap { name ->
+            val other = UnprovedNames(listOf("Now", name))
+            val pairs = steps.flatMap { step ->
+                listOf(script, target("button", "", "submit", form = "post"), target("checkbox", "", "checkbox")).map { control ->
+                    Triple(step, control.copy(unproved = other), control.copy(name = name))
+                }
+            } + listOf(
+                Triple(steps[2], field.copy(reached = StepControl("button", "", other)), field.copy(reached = StepControl("button", name))),
+                Triple(drag, area.copy(reached = StepControl("button", "", other)), area.copy(reached = StepControl("button", name))),
+            )
+            pairs.filter { (step, unproved, proved) -> evaluate(step, unproved) != evaluate(step, proved) }
+                .map { (step, unproved, proved) -> "$name ${step.kind} ${unproved.type}: ${evaluate(step, unproved)}, not ${evaluate(step, proved)}" }
+        }
+        check(differs.isEmpty()) { seat + differs.joinToString("\n  ", "\n  ") }
+        // Only a rule of the host knows a cart on the plain seat.
+        for (name in names - "Volume" - (if (seat == "plain") setOf("Add to cart") else emptySet())) {
+            val decision = evaluate(steps[0], script.copy(unproved = UnprovedNames(listOf(name))))
+            check(decision == StepPermission.Block || name == "Add to cart" && decision is StepPermission.Ask) { "$seat $name: $decision" }
+        }
+        check(evaluate(steps[0], script.copy(unproved = UnprovedNames(listOf("Volume")))) == StepPermission.Allow) { seat }
+    }
+
+    /** Where the Owner's approval key is enrolled, any name of the control asks for it, on either seat. */
+    private fun everyNameNeedsTheApprovalKey(defaults: RuleDefaults) {
+        val request = ApprovalRequest("DELETE", URI("https://shop.test/list/item"),
+            listOf(RequestField("item", "\"fixture-item\"", PreviewValueType.JSON_STRING)))
+        val metadata = DriveApprovalMetadata(ApprovalDetails.Delete(listOf("Fixture item")), request)
+        val engine = RuleEngine(defaults, passkeyEnabled = true)
+        val inputs = { origin: org.lemma.browser.rules.Origin, action: ActionClass ->
+            DriveRuleInputs(RuleRequest("owner", "phone", "drive", defaults.revision, origin, action, Preset.STANDARD), approvedInSetup = true)
+        }
+        val seats = mapOf(
+            "plain" to DriveRulePolicy(engine, inputs, approvalMetadata = { metadata }, passkeyEnabled = true) {
+                if (it.name == "Delete") ActionClass.DELETE else ActionClass.READ
+            }.withOwnerActions(),
+            "classified" to ClassifiedDrivePolicy(DriveClassifier(), engine, inputs, approvalMetadata = { metadata }, passkeyEnabled = true)
+                .withOwnerActions { true },
+        )
+        val button = target("button", "", "button").copy(displaySourceOrigin = "https://shop.test")
+        for ((seat, rules) in seats) for (step in listOf(DriveStep.Click(ref), DriveStep.PointTap(shot, at))) {
+            fun evaluate(target: StepTarget) = rules.evaluate(StepContext(step, "t1", page, target = target,
+                approvalStepId = "fixture-step", approvalRequestBinder = ApprovalRequestCommitment.Binder()))
+            check(evaluate(button.copy(name = "Delete")) is StepPermission.Passkey) { "$seat ${step.kind}" }
+            check(evaluate(button.copy(unproved = UnprovedNames(listOf("Delete")))) is StepPermission.Passkey) { "$seat ${step.kind} other name" }
+            check(evaluate(button.copy(unproved = UnprovedNames(listOf("Volume")))) == StepPermission.Allow) { "$seat ${step.kind} Volume" }
         }
     }
 

@@ -1408,6 +1408,11 @@ test('B58 a step reads every name of its control', { timeout: 60_000 }, async t 
     ['<button id="c" type="button"><svg width="16" height="16"><rect width="16" height="16"/></svg><span style="display:none">Place order</span></button>', '', ['Place order']],
     ['<button id="c" type="button"><span style="display:none">Pay now</span>Continue</button>', 'Continue'],
     ['<style>#c::before { content:"Place order" }</style><button id="c" type="button"></button>', '', ['Place order']],
+    ['<button id="c" type="button"><i>&#xE145;</i><span style="display:none">Place order</span></button>', '\uE145', ['\uE145 Place order']],
+    ['<a id="c" href="/go">Shoes <img alt="Remove a stain" width="40" height="20"></a>', '', ['Shoes', 'Shoes Remove a stain']],
+    ['<button id="c" type="button"><svg width="16" height="16"></svg><iframe srcdoc="Place order" hidden></iframe></button>', ''],
+    ...['Delete', 'Send', 'Add to cart', 'Create account', 'Edit profile'].map(name =>
+      [`<button id="c" type="button" ${shadow}>${name}</button>`, '', [name]]),
   ];
   const at = (id = 'c') => `(() => { const box = document.getElementById('${id}').getBoundingClientRect();
     return [(box.left + box.width / 2) / visualViewport.width, (box.top + box.height / 2) / visualViewport.height]; })()`;
@@ -1447,6 +1452,7 @@ test('B58 a name that cannot be screened stays in the page', { timeout: 30_000 }
     parts: `<button id="c" type="button" ${shadow}><b>Zx7V</b><b>ault91</b></button>`,
     'parts of a line': `<p><span id="c" role="button" tabindex="0" ${shadow}>Zx7Va</span><span ${shadow}>ult91</span></p>`,
     'not shown': '<button id="c" type="button"><svg width="16" height="16"></svg><span hidden>Zx7Vau</span></button>',
+    'not shown among words': '<button id="c" type="button"><svg width="16" height="16"></svg><span hidden>Use <b>Zx7Vau</b></span></button>',
     ordinary: `<button id="c" type="button" ${shadow}>Card •••• 4242</button>`,
   };
   const browser = await fixtureBrowser(t, Object.fromEntries(Object.entries(cases).map(([, body], index) => ['/' + index,

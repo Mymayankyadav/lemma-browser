@@ -2316,16 +2316,18 @@ const lemmaPageMap = (() => {
       return renderedRuns(nodes, secrets, true, limited);
     };
     const page = secrets.length ? painted(document.documentElement) : null;
+    const worded = text => text === pagePrivacy.MASK || /[\p{L}\p{N}]/u.test(text);
     const words = element => {
-      const shown = visibleLabel(element, page ?? painted(element), true);
-      if (pagePrivacy.plain(shown)) return shown;
-      const written = writtenLabel(element), tight = written.replace(/\s/gu, '');
-      return tight && secrets.some(secret => secret.replace(/\s/gu, '').includes(tight)) ? pagePrivacy.MASK : written;
+      const runs = page ?? painted(element);
+      const shown = [visibleLabel(element, runs, true), spelledLabel(element, runs, secrets)];
+      if (shown.some(worded)) return shown;
+      const written = spelledLabel(element, runs, secrets, true);
+      return [partOfSecret(written, secrets) ? pagePrivacy.MASK : written];
     };
     const texts = [
       ...['aria-label', 'alt', 'placeholder', 'title'].map(key => node.getAttribute(key)), inputButtonLabel(node, true),
-      ...[...pagePrivacy.referencedLabels(node), ...node.labels ?? []].map(words),
-      ...captionRoles.has(role) && !pagePrivacy.editable(node) ? [words(node), ...innerNames(node)] : [],
+      ...[...pagePrivacy.referencedLabels(node), ...node.labels ?? []].flatMap(words),
+      ...captionRoles.has(role) && !pagePrivacy.editable(node) ? words(node) : [],
     ];
     const names = new Set();
     for (const text of texts) {
@@ -2334,36 +2336,53 @@ const lemmaPageMap = (() => {
       if (text === pagePrivacy.MASK || redacts(text, secrets)) {
         // The proved name is masked already, and the step is judged by that.
         if (!name.includes(pagePrivacy.MASK)) names.add(null);
-      } else if (/[\p{L}\p{N}]/u.test(cleared)) names.add(cleared);
+      } else if (worded(cleared)) names.add(cleared);
     }
     return [...names];
   }
 
-  // The text of an element that paints none, as a button does whose caption waits for a wider screen.
-  function writtenLabel(element) {
-    const stack = [...children(element, true)].reverse();
-    const parts = [];
-    for (let inspected = 0; stack.length && inspected < 128; inspected++) {
-      const node = stack.pop();
-      if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
-      else if (node.nodeType === Node.ELEMENT_NODE && !pagePrivacy.editable(node) &&
-          !node.matches('script,style,template,noscript,iframe,frame')) stack.push(...[...children(node, true)].reverse());
-    }
-    return parts.join('');
+  function partOfSecret(text, secrets) {
+    const tight = text.replace(/\s/gu, '');
+    return Boolean(tight) && secrets.some(secret => secret.replace(/\s/gu, '').includes(tight));
   }
 
-  // Images, icons and text that CSS adds. A control inside keeps its own names.
-  function innerNames(element) {
+  // The words of an element in the order of the page, with the names of its images and icons and the text that CSS adds. A
+  // control inside answers for itself. [all] keeps the text that is not shown, as on a button whose caption waits for a
+  // wider screen. Words that repeat a secret, or a part of one that paint does not screen, hide the whole label.
+  function spelledLabel(element, runs, secrets, all = false) {
     const win = pagePrivacy.ownerDocument(element).defaultView;
-    const names = ['::before', '::after'].map(kind => win.getComputedStyle(element, kind).content)
-      .filter(content => content?.startsWith('"')).map(content => content.replace(/"/g, ''));
-    for (const child of [...element.querySelectorAll('[aria-label],[alt],[title],title')].slice(0, 128)) {
-      const control = child.closest(NESTED_CONTROL);
-      if (control !== element && element.contains(control) || isHidden(child, true)) continue;
-      names.push(child.getAttribute('aria-label') || child.getAttribute('alt') || child.getAttribute('title') ||
-        (child.localName === 'title' ? child.textContent : ''));
-    }
-    return names;
+    const added = (node, kind) => {
+      const content = win.getComputedStyle(node, kind).content;
+      return content?.startsWith('"') ? content.replace(/"/g, '') : '';
+    };
+    const parts = [];
+    let inspected = 0, kept = false;
+    const spell = parent => {
+      parts.push(added(parent, '::before'));
+      for (const node of children(parent, true)) {
+        if (++inspected > 128) return;
+        if (node.nodeType === Node.TEXT_NODE) {
+          kept ||= runs.byNode.get(node)?.masked ?? partOfSecret(node.data, secrets);
+          parts.push(node.data);
+          continue;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE || node.matches('script,style,template,noscript,iframe,frame') ||
+            pagePrivacy.editable(node) || !all && node.matches(NESTED_CONTROL)) continue;
+        // The title of an icon is a name, and no engine paints it.
+        const icon = node.localName === 'title';
+        if (!all && !icon && isHidden(node, true)) continue;
+        const name = node.getAttribute('aria-label') || node.getAttribute('alt') ||
+          (icon ? node.textContent : !node.firstChild && node.getAttribute('title'));
+        const apart = name || !win.getComputedStyle(node).display.startsWith('inline');
+        if (apart) parts.push(' ');
+        if (name) parts.push(name);
+        else spell(node);
+        if (apart) parts.push(' ');
+      }
+      parts.push(added(parent, '::after'));
+    };
+    spell(element);
+    return kept ? pagePrivacy.MASK : parts.join('');
   }
 
   function labelRedacts(node, role, secrets, runs) {

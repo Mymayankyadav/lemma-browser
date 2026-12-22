@@ -72,25 +72,27 @@ class DriveClassifier(
         }
     }
 
-    /** A name that is not proved counts where it makes the step the Owner's. It permits nothing, and nothing shows it. */
+    /** The strictest answer for any name of the control. A name that is not proved permits nothing, and nothing shows it. */
     private fun classifyControl(context: StepContext): ClassifiedAction {
         val proved = classifyTarget(context)
         val target = context.target
-        val other = target?.unproved
-        if (other == null || proved.handoff() != null) return proved
+        val other = target?.unproved ?: return proved
         // A name that repeats a secret stayed in the page, so nobody can say what the control does.
-        if (!other.cleared && (context.step.kind !in readSteps || target.role.equals("slider", ignoreCase = true))) {
-            return ClassifiedAction.CREDENTIALS
+        val kept = ClassifiedAction.CREDENTIALS.takeIf {
+            !other.cleared && (context.step.kind !in readSteps || target.role.equals("slider", ignoreCase = true))
         }
-        return other.names.map { classifyTarget(context.copy(target = target.copy(name = it))) }
-            .firstOrNull { it.handoff() != null } ?: proved
+        return (listOfNotNull(proved, kept) + other.names.map { classifyTarget(context.copy(target = target.copy(name = it))) })
+            .maxBy { it.strictness() }
     }
 
-    private fun ClassifiedAction.strictness() = when (restriction()) {
-        is StepPermission.YourTurn -> 3
-        StepPermission.Block -> 2
-        else -> if (this in setOf(ClassifiedAction.SEND, ClassifiedAction.ACCOUNT_CREATE, ClassifiedAction.DELETE,
-                ClassifiedAction.CART)) 1 else 0
+    // A purchase comes first: it is the Owner's on every seat.
+    private fun ClassifiedAction.strictness() = when {
+        this in ownerPurchases -> 5
+        handoff() != null -> 4
+        restriction() != null -> 3
+        this in setOf(ClassifiedAction.SEND, ClassifiedAction.ACCOUNT_CREATE, ClassifiedAction.DELETE) -> 2
+        this == ClassifiedAction.CART -> 1
+        else -> 0
     }
 
     private fun classifyTarget(context: StepContext): ClassifiedAction {
