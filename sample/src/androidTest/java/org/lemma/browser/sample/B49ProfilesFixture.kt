@@ -12,6 +12,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.view.View
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -27,6 +30,7 @@ import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.Locale
 import kotlin.concurrent.thread
 import junit.framework.Assert.assertTrue
 import junit.framework.Assert.assertFalse
@@ -77,7 +81,7 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
                     assertTrue("The old Private process still exists", pid() == before)
                     val killedAt = System.currentTimeMillis()
                     Process.killProcess(before)
-                    await("Old Private process exited") {
+                    await("Old Private process exited", { exitSeen(manager, context.packageName, before, killedAt) }) {
                         // Android 15 can drop the PID from runningAppProcesses while the old
                         // process record can still cancel a pending same-name activity start.
                         pid() != before && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
@@ -647,10 +651,40 @@ class B49ProfilesFixture : GuardedBrowserFixtureTest() {
     private fun click(test: Instrumentation, label: String) =
         assertTrue("Could not click " + label, PersonalTabsFixture.findControl(test, label, true, 15_000, null))
 
-    private fun await(message: String, condition: () -> Boolean) {
+    /** [seen] is read only after [condition] has failed for good, and adds to the message. */
+    private fun await(message: String, seen: (() -> String)? = null, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 15_000
         while (!condition() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50)
-        assertTrue(message, condition())
+        val met = condition()
+        assertTrue(if (met || seen == null) message else message + ". " + seen(), met)
+    }
+
+    /** What Android says about the killed process, for a failure's text only. docs/current/B64.md explains each answer. */
+    private fun exitSeen(manager: ActivityManager, packageName: String, old: Int, killedAt: Long): String {
+        // Each part is read on its own, so that one that cannot be read hides neither the others nor the failure.
+        fun read(part: () -> String) = runCatching(part).getOrElse { "unreadable (" + it + ")" }
+        val records = read {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) "not kept before Android 11"
+            else manager.getHistoricalProcessExitReasons(packageName, old, 0).joinToString("; ") { exit ->
+                "reason=" + exit.reason + " status=" + exit.status + " time=kill" +
+                    String.format(Locale.ROOT, "%+d", exit.timestamp - killedAt) + "ms process=" + exit.processName +
+                    " uid matches=" + (exit.realUid == Process.myUid())
+            }.ifEmpty { "none" }
+        }
+        val named = read {
+            manager.runningAppProcesses.orEmpty().filter { it.processName == packageName + ":lemma_private" }
+                .joinToString { it.pid.toString() }.ifEmpty { "none" }
+        }
+        val kernel = read {
+            try {
+                Os.kill(old, 0)
+                "yes"
+            } catch (error: ErrnoException) {
+                if (error.errno == OsConstants.ESRCH) "no" else throw error
+            }
+        }
+        return "Exit records of pid " + old + ": " + records + ". Private pid in runningAppProcesses now: " + named +
+            ". Kernel still has pid " + old + ": " + kernel
     }
 
     internal class RootPage : AutoCloseable {
