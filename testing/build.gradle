@@ -242,11 +242,21 @@ def provenanceJvmTest = tasks.register('provenanceJvmTest', JavaExec) {
     timeout.set(Duration.ofSeconds(20))
 }
 
+// Packaging the APKs leaves the disk of a CI machine busy, and Chromium is not in memory yet. Both once took most of the
+// 30 seconds that the first fixture gives Chromium to start. Finish that work before its clock runs.
+def chromiumReady = tasks.register('chromiumReady', Exec) {
+    group = 'verification'
+    description = 'Writes pending files to the disk and loads Chromium into memory. It checks nothing.'
+    // When the AAR and APKs are built in the same invocation, let their workers finish before starting Chromium.
+    mustRunAfter ':browser-core:assembleDebug', ':sample:assembleDebug', ':sample:assembleDebugAndroidTest'
+    commandLine 'node', 'chromium-ready.mjs'
+    timeout.set(Duration.ofMinutes(4))
+}
+
 def provenanceFixtureTest = tasks.register('provenanceFixtureTest', Exec) {
     group = 'verification'
     description = 'Checks the shipped provenance reader and the owner image bridge.'
-    dependsOn sourceSets.recipeTest.runtimeClasspath
-    // When the AAR and APKs are built in the same invocation, let their workers finish before starting Chromium.
+    dependsOn sourceSets.recipeTest.runtimeClasspath, chromiumReady
     mustRunAfter ':browser-core:assembleDebug', ':sample:assembleDebug', ':sample:assembleDebugAndroidTest'
     doFirst {
         environment 'PROVENANCE_REPORT_CLASSPATH', sourceSets.recipeTest.runtimeClasspath.asPath

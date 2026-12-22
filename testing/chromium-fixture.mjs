@@ -17,8 +17,16 @@ function locateChromium() {
   }
 }
 
-const chrome = locateChromium();
+export const chrome = locateChromium();
 export const browserAvailable = Boolean(chrome);
+
+/** The switches of every fixture browser: no network, no background work, a profile of its own. */
+export const isolatedFlags = profile => [
+  '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking',
+  '--disable-component-update', '--disable-default-apps', '--disable-sync',
+  '--disable-breakpad', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
+  '--no-first-run', '--no-default-browser-check', '--user-data-dir=' + profile,
+];
 
 async function* readDevToolsMessages(pipe, stats) {
   pipe.setEncoding('utf8');
@@ -47,13 +55,7 @@ export async function evaluateWithChromium(expression, launch, report, clock = g
   const config = join(dir, 'config');
   const cache = join(dir, 'cache');
   await Promise.all([mkdir(config), mkdir(cache)]);
-  const chromeProcess = launch(chrome, [
-    '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking',
-    '--disable-component-update', '--disable-default-apps', '--disable-sync',
-    '--disable-breakpad', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
-    '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe',
-    '--user-data-dir=' + join(dir, 'profile'), BLANK_PAGE,
-  ], {
+  const chromeProcess = launch(chrome, [...isolatedFlags(join(dir, 'profile')), '--remote-debugging-pipe', BLANK_PAGE], {
     env: { ...process.env, XDG_CONFIG_HOME: config, XDG_CACHE_HOME: cache },
     // Chromium reads DevTools commands on fd 3 and writes replies on fd 4.
     stdio: ['ignore', 'ignore', report ? 'pipe' : 'ignore', 'pipe', 'pipe'],
