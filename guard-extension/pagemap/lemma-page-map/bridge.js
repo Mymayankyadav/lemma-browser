@@ -227,6 +227,7 @@ const frameInput = typeof lemmaFrameInput === 'undefined' ? null : lemmaFrameInp
   frameMaps: typeof lemmaFrameMaps === 'undefined' ? null : lemmaFrameMaps,
   boundary: () => document.lemmaInputBoundary,
   pointFrame: (x, y) => lemmaPageInput.pointFrame(x, y),
+  repeatsNothing,
   paint: () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   retireLocal: () => lemmaPageInput.retire(),
   bindWidget: async () => {
@@ -298,7 +299,7 @@ let lemmaFrameDocument;
 const FRAME_INPUT_OPERATIONS = new Set(['input-prepare', 'input-validate', 'input-hit', 'input-clear', 'input-screen',
   'input-confirm-choice', 'input-editor', 'input-prove', 'input-commit', 'input-effect', 'input-key-prepare',
   'input-key-verify', 'input-key-arm', 'input-point-prepare', 'input-embedding', 'input-hold-arm', 'input-hold-crop',
-  'input-hold-parent-screen']);
+  'input-hold-parent-screen', 'input-parent-screen']);
 
 function makeRequestHold(token, target) {
   forgetRequestHold();
@@ -334,11 +335,19 @@ function proveChildCrop(options) {
   return true;
 }
 
+// This document's own screening of a step in a frame inside it.
+function repeatsNothing({ labels, address }) {
+  const secrets = requestSecrets();
+  return Boolean(secrets) && Array.isArray(labels) && !labels.some(label => pagePrivacy.containsCredential(label, secrets)) &&
+    (address === null || Boolean(pagePrivacy.safeUrl(address, null, secrets)));
+}
+
 async function answerFrameInput(operation, options, port, documentId) {
   if (typeof operation !== 'string' || !FRAME_INPUT_OPERATIONS.has(operation) || !options || typeof options !== 'object') return null;
   if (operation === 'input-hold-arm') return armChildRequest(options, documentId);
   if (operation === 'input-hold-crop') return proveChildCrop(options);
   if (operation === 'input-hold-parent-screen') return requestSecrets()?.length === 0;
+  if (operation === 'input-parent-screen') return repeatsNothing(options);
   if (operation === 'input-embedding') {
     const { x, y, focused, frameId, box } = options;
     if (focused !== true && (!Number.isFinite(x) || !Number.isFinite(y)) || !Number.isInteger(frameId) || frameId <= 0 ||
@@ -443,6 +452,10 @@ function connectFrame() {
           contentOnly: op === 'content', frameIdOf: browserFrameId });
         if (personalProof && !personalProof()) throw new Error('personal-read-expired');
         if (op === 'content') data = { ...data, digest: contentDigest(data.elements), elements: data.elements.slice(0, 150) };
+      }
+      else if (op === 'screen') {
+        if (options?.personalUntil !== undefined && !(Date.now() < options.personalUntil)) throw new Error('personal-read-expired');
+        data = lemmaPageMap.nestedRepeats(options?.frames);
       }
       else if (op === 'describe') data = lemmaPageInput.handle('input-frame-describe', options);
       else if (op === 'settle') {
@@ -625,10 +638,10 @@ browser.runtime.onMessage.addListener((message, sender) => {
     if (phase === 'redisplay') {
       const item = lemmaPageMap.currentTarget(hold.target.ref, hold.target.snapshot);
       if (!item || pagePrivacy.sensitive(item.node) || !lemmaPageMap.redactionSecrets('map')) return undefined;
-      const role = lemmaPageMap.roleOf(item.node);
-      if (lemmaPageMap.liveNames(secrets)(item.node, role, false) !== hold.target.name || !ownsRequestHold(hold)) {
-        return undefined;
-      }
+      const names = lemmaPageMap.liveNames(secrets);
+      let role = lemmaPageMap.roleOf(item.node);
+      if (role === 'clickable') role = lemmaPageMap.clickableRole(item, names);
+      if (names(item.node, role, false) !== hold.target.name || !ownsRequestHold(hold)) return undefined;
     }
     const masks = fields.map(([name, value, type]) => [
       matchesSecret(name), matchesSecret(value) || type === 'string' && matchesSecret(JSON.parse(value)) ||
@@ -711,7 +724,7 @@ function connectLemmaPage() {
         if (!currentPersonalRead(grant)) throw new Error('personal-read-expired');
         endRead = beginMapRead();
       }
-      let data, frameRefusal;
+      let data, frameRefusal, frameDetail;
       if (operation === 'read') {
         // B48 Part D: the privileged listener query is bound once per document, as the native editor is.
         if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeListeners !== 'function') {
@@ -755,7 +768,10 @@ function connectLemmaPage() {
         data = frameInput ? await frameInput.prepare(options) : null;
       }
       else if (operation.startsWith('input-') && frameInput?.owns(operation, options)) {
-        data = await frameInput.operate(operation, options, stage => { frameRefusal = stage; });
+        data = await frameInput.operate(operation, options, (stage, detail) => {
+          frameRefusal = stage;
+          frameDetail = detail;
+        });
       }
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
@@ -854,7 +870,8 @@ function connectLemmaPage() {
       if (operation === 'capture-end' && data === false) console.warn('B48: capture end proof rejected:', captureReason);
       if (['input-prepare', 'input-validate', 'input-hit', 'input-prove', 'input-commit', 'input-effect'].includes(operation) &&
           (data == null || data === false || data === 'sensitive')) console.warn('B48: input proof refused:', operation);
-      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, frameRefusal, document: location.href });
+      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, frameRefusal, frameDetail,
+        document: location.href });
       else console.warn('B48: native reply dropped: document hidden or port replaced');
     } catch {
       console.warn('B48: native request handler failed before reply');

@@ -230,6 +230,61 @@ class B50PeopleFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    fun testParticipantsAndSecuritySheetsCloseBeforeTheirActionStarts() {
+        val test = instrumentation
+        val end = Instant.now().plusSeconds(120)
+        val worker = DriveParticipant(ParticipantRef("worker"), "Ari", ParticipantRole.WORKER, listOf("File"), end)
+        val security = DriveParticipant(ParticipantRef("security"), "Sam", ParticipantRole.SECURITY, listOf("Redacted cases"), end)
+        val actions = mutableListOf<Pair<String, Boolean>>()
+        val page = activity.window
+        fun sheet(control: String) = WindowInspector.getGlobalWindowViews().singleOrNull { root ->
+            root !== page.decorView && b50Views(root).any { it is Button && it.isShown && it.text.toString() == control }
+        }
+        val host = object : B50FixtureHost() {
+            override fun revokeParticipant(participant: ParticipantRef) {
+                actions += participant.value to (sheet("Revoke") == null)
+            }
+            override fun confirmAppointment(nomination: NominationRef, allow: Boolean, done: (DecisionOutcome) -> Unit) {
+                actions += nomination.value to (sheet("Decline") == null)
+                super.confirmAppointment(nomination, allow, done)
+            }
+        }
+        val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 1, "https://fixture.invalid")
+        val scope = DriveEventScope(host.task, 1, true, tab.ref, tab.profile, "session", end, 7, tab.version)
+        val appointment = SecurityAppointment(NominationRef("appointment"), "Security", security.name, "Review",
+            listOf("This task"), listOf("Redacted"), end, true)
+        val status = DriveTaskEvent.SecurityStatus(scope, security, appointment = appointment)
+        val live = DriveTaskSnapshot(host.task, "Application", DriveTaskHeaderState.PausedTabs(1, 1), sessionRef = "session",
+            participants = listOf(worker, security), liveTabs = listOf(tab), events = listOf(status), generation = 7)
+        b50WithTask(test, activity, host, { live }) { wrapper ->
+            b50Await(test, "the task composer") { "Participants" in b50Labels(wrapper) }
+            B34CompanionFixture.onUi(test) { check(b50Button(wrapper, "Participants").performClick()) }
+            b50Await(test, "the Participants sheet in front") { sheet("Revoke")?.hasWindowFocus() == true }
+            B34CompanionFixture.onUi(test) {
+                val revoke = b50Views(checkNotNull(sheet("Revoke"))).filterIsInstance<Button>().first { it.text.toString() == "Revoke" }
+                repeat(2) { revoke.performClick() }
+                check(actions == listOf(worker.ref.value to true))
+                check(b50Button(wrapper, "@").performClick())
+            }
+            fun picker() = WindowInspector.getGlobalWindowViews().asSequence().flatMap(::b50Views)
+                .filterIsInstance<ListView>().singleOrNull { it.isShown && "Security · Review status" in b50Labels(it) }
+            b50Await(test, "the role picker") { picker() != null }
+            B34CompanionFixture.onUi(test) {
+                val list = checkNotNull(picker())
+                val row = (0 until list.childCount).single { "Security · Review status" in b50Labels(list.getChildAt(it)) }
+                val position = list.firstVisiblePosition + row
+                check(list.performItemClick(list.getChildAt(row), position, list.getItemIdAtPosition(position)))
+            }
+            b50Await(test, "the Security sheet in front") { sheet("Decline")?.hasWindowFocus() == true }
+            B34CompanionFixture.onUi(test) {
+                val decline = b50Button(checkNotNull(sheet("Decline")), "Decline")
+                actions.clear()
+                repeat(2) { decline.performClick() }
+                check(actions == listOf(appointment.ref.value to true))
+            }
+        }
+    }
+
     fun testMentionRoutesOnlyToTheSelectedWorkerWithoutChangingScope() {
         val test = instrumentation
         val ari = ParticipantRef("worker-ari")

@@ -191,6 +191,53 @@ class B50PeopleTest {
         assertFalse(second in skipped.events)
     }
 
+    @Test fun aNewPrivateLifeShowsItsOwnEventsWithoutAScopeVersion() {
+        val end = now.plusSeconds(45)
+        fun scope(sequence: Long) = DriveEventScope(task, sequence, true, "t1", TabProfileKind.PRIVATE, "session")
+        fun decision(sequence: Long, version: Int) = DriveTaskEvent.Decision(scope(sequence), DecisionRequest(task,
+            DecisionRef("d$sequence"), 1, "a".repeat(64), DecisionTier.TAP_ONCE, "Send file?", "t1", TabProfileKind.PRIVATE,
+            version, "https://fixture.invalid", null, null, null, null, end, "Sends the file to this site", true, sessionRef = "session"))
+        fun receipt(sequence: Long, of: DriveTaskEvent.Decision) = DriveTaskEvent.Receipt(scope(sequence), of.request.ref, 1,
+            of.request.digest, ReceiptState.CONFIRMED, null, null, of.request.site, "receipt")
+        fun life(from: Long, version: Int): List<DriveTaskEvent> {
+            val decision = decision(from + 4, version)
+            return listOf(DriveTaskEvent.Message(scope(from), ari.ref, "Private"),
+                DriveTaskEvent.HandOver(scope(from + 1), listOf("Sign in"), "Your turn"),
+                DriveTaskEvent.Report(scope(from + 2), ResearchReport("Main", "Claim", 1, 1)),
+                DriveTaskEvent.Assessment(scope(from + 3), AssessmentKind.CONCERN, false, end), decision, receipt(from + 5, decision),
+                // The host keeps one sequence for the Security status of every document.
+                DriveTaskEvent.SecurityStatus(scope(50).copy(generation = 7, tabVersion = version)))
+        }
+        fun live(profile: TabProfileKind?, version: Int, events: List<DriveTaskEvent>) = DriveTaskSnapshot(task, "Application",
+            DriveTaskHeaderState.Planning, sessionRef = "session", participants = listOf(ari), generation = 7, events = events,
+            liveTabs = listOfNotNull(profile?.let { DriveLiveTab("t1", it, version, "https://fixture.invalid") }))
+        val first = life(1, 1)
+        val between = DriveTaskEvent.Message(scope(10), ari.ref, "Arrives after the tab left Private")
+        val third = life(20, 3)
+        val waiting = decision(26, 3)
+        // The host may send these late, but they name the version or the decision of an earlier life.
+        val late = decision(31, 1)
+        val stale = listOf(decision(30, 2), late, receipt(32, late), receipt(33, first[4] as DriveTaskEvent.Decision))
+        for (gap in listOf(TabProfileKind.PERSONAL, null)) {
+            val state = DriveTaskState()
+            assertEquals(first, state.update(live(TabProfileKind.PRIVATE, 1, first), now))
+            assertTrue(state.update(live(gap, 2, first + between), now).isEmpty())
+            val again = live(TabProfileKind.PRIVATE, 3, first.dropLast(1) + between + third + waiting + stale)
+            val shown = (third + waiting).sortedBy { it.scope.sequence }
+            assertEquals("After $gap", shown, state.update(again, now))
+            assertTrue(shown.all { state.currentEvent(it, again, now) })
+            assertTrue((first + between + stale).none { state.currentEvent(it, again, now) })
+            assertTrue(DecisionPresses().claim(waiting.request, state.decisionSnapshot(waiting, again, now), now))
+            assertNull(state.decisionSnapshot(late, again, now))
+            // Navigation stays in the same life. A second close retires this life as well.
+            val moved = again.copy(liveTabs = again.liveTabs.map { it.copy(version = 4) })
+            assertEquals(shown, state.update(moved, now))
+            state.update(live(gap, 5, moved.events), now)
+            val fresh = DriveTaskEvent.Message(scope(40), ari.ref, "Fifth")
+            assertEquals(listOf(fresh), state.update(live(TabProfileKind.PRIVATE, 6, moved.events + fresh), now))
+        }
+    }
+
     @Test fun malformedPrivateScopeAndAmbiguousTabAreRefused() {
         val state = DriveTaskState()
         val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 1, "https://fixture.invalid")

@@ -350,6 +350,18 @@ test('saved filters also apply to results beyond the Watch snapshot limit', { ti
 
 // B48 Part D spends the map budget on in-view entries first, so the visible result now
 // also stays in the truncated full map; Watch refs must still apply.
+test('B58 a result that answers a tap keeps the name of its title', { timeout: 15_000 }, async t => {
+  const result = (attributes, title) => `<div data-component-type="s-search-result" role="listitem" ${attributes}>${title}<p>₹320</p></div>`;
+  const tap = 'onclick="void 0" style="cursor:pointer"';
+  const html = '<!doctype html><style>' + css + '</style><div class="s-main-slot">' + result('', '<h2>Plain mug</h2>') +
+    result(tap, '<h2>Blue mug</h2>') + result(tap + ' aria-label="Labelled mug"', '') + '</div>';
+  const browser = await fixtureBrowser(t, { '/amazon': html }, watchScripts);
+  await browser.load('/amazon');
+  await browser.evaluate('provide([]); watch({ type: "start" })', true);
+  const read = await browser.evaluate("watch({ type: 'read', request: 1 })", true);
+  assert.deepEqual(read.items.map(item => item.name), ['Plain mug', 'Blue mug', 'Labelled mug']);
+});
+
 test('visible results beyond a truncated full map have Watch refs', { timeout: 15_000 }, async t => {
   const padding = '<p>Public catalogue information in a long fixture page.</p>'.repeat(500);
   const html = fixtures['/google'].replace('<div id="search">', padding + '<div id="search">');

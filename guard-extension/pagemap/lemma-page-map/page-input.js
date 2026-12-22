@@ -563,8 +563,13 @@ const lemmaPageInput = (() => {
     const rect = map.viewportRect(node, frames, view);
     if (!rect || rect[2] - rect[0] < 2 || rect[3] - rect[1] < 2 || !validHit(item, rect, view)) return null;
     const point = options.point === true;
+    const secrets = currentSecrets ?? (screenTypeText ? typingSecrets() : map.redactionSecrets());
+    if (!secrets && !screenTypeText) return null;
+    let screened = null;
+    const names = (...entry) => secrets && (screened ??= map.liveNames(secrets, options.key && options.snapshot))(...entry);
     // B48: a point target may have no role at all (a canvas, a video, a plain container). It is a region.
-    const liveRole = map.roleOf(node) ?? (point ? 'region' : null);
+    let liveRole = map.roleOf(node) ?? (point ? 'region' : null);
+    if (liveRole === 'clickable') liveRole = map.clickableRole(item, names);
     if ((item.role === 'clickable') !== (liveRole === 'clickable')) return null;
     const custom = liveRole === 'clickable';
     const initial = pagePrivacy.sensitive(node) ||
@@ -573,10 +578,8 @@ const lemmaPageInput = (() => {
     // Both live preparation and semantic review feed the existing classifier
     // button metadata, not an unknown role that could skip a hand-off.
     const role = custom ? 'button' : liveRole;
-    const secrets = currentSecrets ?? (screenTypeText ? typingSecrets() : map.redactionSecrets());
-    if (!secrets && !screenTypeText) return null;
     let name = confirmChoice ? map.confirmedChoiceName(node, liveRole, initial, secrets) :
-      secrets ? map.liveNames(secrets, options.key && options.snapshot)(node, liveRole, initial) : 'Sensitive field';
+      secrets ? names(node, liveRole, initial) : 'Sensitive field';
     if (confirmEditor && name === '' && !initial && secrets) name = map.confirmedEditorName(node, liveRole, secrets);
     if (item.label && secrets) {
       const labelName = map.liveNames(secrets)(item.label, 'clickable', false);
@@ -592,6 +595,9 @@ const lemmaPageInput = (() => {
     const submit = secrets ? submission(node, secrets) ??
       (options.key === 'Enter' ? implicitSubmission(node, secrets) : null) : null;
     const form = submit?.preview ?? null;
+    const reached = !secrets ? null : options.drop ? dropControl(options.drop, names, secrets) :
+      ['Enter', 'Space'].includes(options.key) && submit?.submitter ? named(submit.submitter, 'button', false, names, secrets) : null;
+    const unproved = secrets && !initial && options.action === 'click' ? map.unprovedNames(node, liveRole, name, secrets) : [];
     let eligible = false;
     let choice = null;
     let selectedId = null;
@@ -636,7 +642,8 @@ const lemmaPageInput = (() => {
         return null;
     }
     const destination = node.matches('a[href]') ? endpoint(node.href, node.baseURI) : null;
-    if (node.matches('a[href]') && !destination || form && (!form.complete || !form.uri)) eligible = false;
+    if (node.matches('a[href]') && !destination || form && (!form.complete || !form.uri) ||
+        reached && (reached.name === null || reached.name.includes(pagePrivacy.MASK))) eligible = false;
     const sensitive = initial || Boolean(form?.sensitive) ||
       options.action === 'type' && Array.from(formControls(node)).some(pagePrivacy.sensitive) ||
       screenTypeText && privateTypeText(options.text, secrets);
@@ -644,7 +651,8 @@ const lemmaPageInput = (() => {
     const description = {
       role, name, type, sensitive, eligible: eligible && !sensitive,
       destination, displayAddress, displaySource: secrets && pagePrivacy.safeUrl(location.origin, null, secrets),
-      form, rect, view, choice, choiceId: selectedId, already, downloadTarget,
+      form, rect, view, choice, choiceId: selectedId, already, downloadTarget, ...(reached && { reached }),
+      ...(unproved.length && { unproved }),
     };
     // These values are compared in the isolated world. The text typed by the owner is never sent.
     const proof = JSON.stringify([
@@ -998,11 +1006,24 @@ const lemmaPageInput = (() => {
     const registered = map.registerPointTarget(hit.node, hit.frames);
     if (!registered) return null;
     const result = handle('input-prepare', { action: 'click', snapshot: registered.snapshot, ref: registered.ref,
-      point: true, scrollGesture: options.kind === 'scroll' });
+      point: true, scrollGesture: options.kind === 'scroll', drop: drop && drop.node !== hit.node ? drop.node : null });
     if (!result || !preparation) return null;
     preparation.dropNode = drop?.node ?? null;
     return { ...result, snapshot: registered.snapshot, ref: registered.ref, editable: pagePrivacy.editable(hit.node),
       frameOrigin: null };
+  }
+
+  // The control a drag ends on, by the role and the name a tap on it would have.
+  function dropControl(node, names, secrets) {
+    const role = map.roleOf(node);
+    return POINT_ANCESTOR_ROLES.includes(role) ? named(node, role, pagePrivacy.sensitive(node), names, secrets) : null;
+  }
+
+  // Another control that the step acts on. A button that is not shown is pressed all the same.
+  function named(node, role, sensitive, names, secrets) {
+    const name = names(node, role, sensitive);
+    const unproved = name === null ? [] : map.unprovedNames(node, role, name, secrets);
+    return { role, name, ...(unproved.length && { unproved }) };
   }
 
   // The focused element, through shadow roots and same-origin frames. [code] refuses; a cross-origin frame has no
@@ -1043,17 +1064,30 @@ const lemmaPageInput = (() => {
   // the submit itself (specs/B48.md Safety 4). A form that Enter would not submit has no preview here.
   const TEXTUAL = ['text', 'search', 'url', 'tel', 'email', 'password', 'number', 'date', 'month', 'week', 'time',
     'datetime-local'];
+  // Gecko leaves these out when it counts the fields of a form that has no submit button.
+  const UNCOUNTED = ['number', 'date', 'time', 'datetime-local'];
+
+  // The first submit button in tree order, wherever it is. A form does not list its image buttons.
+  function defaultSubmitter(node) {
+    const images = node.getRootNode().querySelectorAll('input[type="image" i]');
+    return [...formControls(node), ...images].filter(control => control.form === node.form &&
+      control.matches('button,input') && ['submit', 'image'].includes(control.type) && !control.matches(':disabled'))
+      .sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)[0];
+  }
 
   function implicitSubmission(node, secrets) {
     const form = node.form;
     if (!form || !node.matches('input,select,textarea,button')) return null;
     const controls = Array.from(formControls(node));
-    const submitter = controls.find(control => control.matches('button,input') &&
-      ['submit', 'image'].includes(control.type) && !control.matches(':disabled'));
-    if (submitter) return submission(submitter, secrets);
+    const found = defaultSubmitter(node);
+    // A focused button that submits nothing itself is pressed itself.
+    const submitter = node.matches('button,input[type="button" i],input[type="reset" i]') ? null : found;
+    if (found?.type === 'submit') return { ...submission(found, secrets), submitter };
     const textual = controls.filter(control => control.localName === 'input' && TEXTUAL.includes(control.type));
-    if (node.localName !== 'input' || textual.length !== 1 || textual[0] !== node) return null;
-    const { action, method, encoding } = pagePrivacy.formDetails(form, undefined);
+    const counted = textual.filter(control => !UNCOUNTED.includes(control.type));
+    if (!found && (node.localName !== 'input' || ![...TEXTUAL, 'checkbox', 'radio'].includes(node.type) ||
+        textual.length !== 1 && counted.length !== 1)) return null;
+    const { action, method, encoding } = pagePrivacy.formDetails(form, found);
     const uri = endpoint(action, node.baseURI);
     const fields = [];
     const exact = [];
@@ -1090,7 +1124,7 @@ const lemmaPageInput = (() => {
         exact.push([field.name, value]);
       }
     }
-    return { preview: { uri, method, fields, complete, sensitive }, proof: [exact, encoding] };
+    return { preview: { uri, method, fields, complete, sensitive }, proof: [exact, encoding], submitter };
   }
 
   // B48 Part C · prepare a key press or focused typing. The focused element joins a private one-target snapshot and
@@ -1170,7 +1204,7 @@ const lemmaPageInput = (() => {
     const secrets = map.redactionSecrets('map');
     if (!item || !secrets) return null;
     const result = inspect(item, { action: 'click', point: true }, { currentSecrets: secrets });
-    return result ? { ...result.description, eligible: false, snapshot: options.snapshot, ref: options.ref } : null;
+    return result ? { ...result.description, unproved: undefined, eligible: false, snapshot: options.snapshot, ref: options.ref } : null;
   }
 
   function handle(operation, options, notify) {
@@ -1211,11 +1245,13 @@ const lemmaPageInput = (() => {
       if (!options.describe) return rect ? { view, rect } : null;
       const secrets = map.redactionSecrets('map');
       if (!secrets) return null;
-      const role = map.roleOf(item.node) ?? 'region';
+      const names = map.liveNames(secrets);
+      let role = map.roleOf(item.node) ?? 'region';
+      if (role === 'clickable') role = map.clickableRole(item, names);
       if ((item.role === 'clickable') !== (role === 'clickable')) return null;
       const sensitive = pagePrivacy.sensitive(item.node) ||
         Boolean(role === 'clickable' && item.node.localName === 'label' && item.node.control && pagePrivacy.sensitive(item.node.control));
-      const name = map.liveNames(secrets)(item.node, role, sensitive);
+      const name = names(item.node, role, sensitive);
       return { view, rect, role: role === 'clickable' ? 'button' : role, name, snapshot: item.snapshotId };
     }
     if (operation === 'input-prepare') {

@@ -2,9 +2,11 @@
 package org.lemma.browser.sample
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.inspector.WindowInspector
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.companion.CompanionHost
@@ -150,19 +152,7 @@ class B50SetupFixture : GuardedBrowserFixtureTest() {
             CompanionBrowser.personal(activity, "about:blank", CompanionHost(driveTasks = binding))
                 .also { activity.setContentView(it); it.open() }
         }
-        fun await(condition: () -> Boolean) {
-            val deadline = SystemClock.elapsedRealtime() + 15_000
-            do {
-                if (B34CompanionFixture.onUi(test, condition)) return
-                SystemClock.sleep(35)
-            } while (SystemClock.elapsedRealtime() < deadline)
-            error("Expected native task surface did not appear")
-        }
-        fun described(root: View, label: String) =
-            descendants(root).firstOrNull { it.isShown && it.isClickable && it.contentDescription?.toString() == label }
-        fun setupRoot() = WindowInspector.getGlobalWindowViews().firstOrNull { root ->
-            descendants(root).filterIsInstance<Button>().any { it.isShown && it.text.toString() == "Create task" }
-        }
+        fun await(condition: () -> Boolean) = awaitTrue { B34CompanionFixture.onUi(test, condition) }
         try {
             await { described(wrapper, "Add context") != null }
             val add = B34CompanionFixture.onUi(test) {
@@ -179,13 +169,7 @@ class B50SetupFixture : GuardedBrowserFixtureTest() {
                 check(checkNotNull(described(wrapper, "Add context")).performClick())
                 check(created == 0)
             }
-            val route = "Prepare a task or work in a tab"
-            await { WindowInspector.getGlobalWindowViews().any { described(it, route) != null } }
-            B34CompanionFixture.onUi(test) {
-                val row = WindowInspector.getGlobalWindowViews().firstNotNullOf { described(it, route) }
-                check(row.performClick() && created == 0)
-            }
-            await { setupRoot() != null }
+            chooseRoute { check(created == 0) }
             B34CompanionFixture.onUi(test) {
                 val root = checkNotNull(setupRoot())
                 descendants(root).filterIsInstance<EditText>().first().setText("Prepare my application")
@@ -204,6 +188,84 @@ class B50SetupFixture : GuardedBrowserFixtureTest() {
         }
     }
 
+    /** The file picker is another activity. It covers the sheet, and every other way of leaving still closes it. */
+    fun testOnlyTheFilePickerKeepsTheNewTaskSheet() {
+        val test = instrumentation
+        val activity = getActivity()
+        val prefs = BrowserChromePreferences(activity)
+        val old = B34CompanionFixture.onUi(test) { prefs.v12Look.also { prefs.v12Look = true } }
+        fun leave() = activity.startActivity(Intent(Settings.ACTION_SETTINGS))
+        fun awaitAway() = awaitTrue { test.uiAutomation.rootInActiveWindow?.packageName?.toString() == "com.android.settings" }
+        fun back() = test.uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").use { }
+        var answer: ((DriveTaskFile?) -> Unit)? = null
+        val binding = DriveTaskCompanionHost(B50FixtureHost(), { null }, { error("Unexpected stop") },
+            { done -> answer = done; leave() }, {}, enabled = true)
+        val wrapper = B34CompanionFixture.onUi(test) {
+            activity.companion.close()
+            CompanionBrowser.personal(activity, "about:blank", CompanionHost(driveTasks = binding))
+                .also { activity.setContentView(it); it.open() }
+        }
+        fun openSheet(): View {
+            awaitTrue { B34CompanionFixture.onUi(test) { described(wrapper, "Add context")?.performClick() == true } }
+            chooseRoute {}
+            return B34CompanionFixture.onUi(test) { checkNotNull(setupRoot()) }
+        }
+        try {
+            val sheet = openSheet()
+            B34CompanionFixture.onUi(test) {
+                descendants(sheet).filterIsInstance<EditText>().first().setText("Prepare my application")
+                check(button(sheet, "Add file or photo").performClick())
+            }
+            awaitAway()
+            // The browser checks its visibility four times a second.
+            SystemClock.sleep(1_000)
+            B34CompanionFixture.onUi(test) {
+                check(sheet.isAttachedToWindow)
+                checkNotNull(answer)(DriveTaskFile(Uri.parse("content://fixture/transcript.pdf"), "transcript.pdf", 42))
+            }
+            back()
+            awaitTrue { B34CompanionFixture.onUi(test) { sheet.hasWindowFocus() && "transcript.pdf · 42 bytes" in labels(sheet) } }
+            SystemClock.sleep(1_000)
+            B34CompanionFixture.onUi(test) {
+                check(setupRoot() === sheet && button(sheet, "Create task").isEnabled)
+                check(descendants(sheet).filterIsInstance<EditText>().first().text.toString() == "Prepare my application")
+                leave()
+            }
+            awaitAway()
+            awaitTrue { B34CompanionFixture.onUi(test) { !sheet.isAttachedToWindow } }
+            back()
+            awaitTrue { B34CompanionFixture.onUi(test) { activity.hasWindowFocus() } }
+            check(B34CompanionFixture.onUi(test) { setupRoot() } == null)
+        } finally {
+            B34CompanionFixture.onUi(test) { wrapper.close(); prefs.v12Look = old }
+        }
+    }
+
+    private fun awaitTrue(condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        do {
+            if (condition()) return
+            SystemClock.sleep(35)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("Expected native task surface did not appear")
+    }
+
+    private fun chooseRoute(checked: () -> Unit) {
+        val route = "Prepare a task or work in a tab"
+        awaitTrue { B34CompanionFixture.onUi(instrumentation) { WindowInspector.getGlobalWindowViews().any { described(it, route) != null } } }
+        B34CompanionFixture.onUi(instrumentation) {
+            val row = WindowInspector.getGlobalWindowViews().firstNotNullOf { described(it, route) }
+            check(row.performClick())
+            checked()
+        }
+        awaitTrue { B34CompanionFixture.onUi(instrumentation) { setupRoot() != null } }
+    }
+
+    private fun described(root: View, label: String) =
+        descendants(root).firstOrNull { it.isShown && it.isClickable && it.contentDescription?.toString() == label }
+    private fun setupRoot() = WindowInspector.getGlobalWindowViews().firstOrNull { root ->
+        descendants(root).filterIsInstance<Button>().any { it.isShown && it.text.toString() == "Create task" }
+    }
     private fun descendants(view: View): Sequence<View> = sequence {
         yield(view)
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.agent.classify
 
+import org.lemma.browser.agent.ApprovalRequest
+import org.lemma.browser.agent.DriveApprovalMetadata
 import org.lemma.browser.agent.DriveBrowser
 import org.lemma.browser.agent.DriveKey
 import org.lemma.browser.agent.DriveMode
+import org.lemma.browser.agent.DrivePolicy
 import org.lemma.browser.agent.DriveRuleInputs
 import org.lemma.browser.agent.DriveRulePolicy
 import org.lemma.browser.agent.DriveScheduler
@@ -13,11 +16,14 @@ import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.FrameReceiver
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PreparedBrowserStep
+import org.lemma.browser.agent.PreviewValueType
 import org.lemma.browser.agent.RequestApprovalLease
+import org.lemma.browser.agent.RequestField
 import org.lemma.browser.agent.ScreenPoint
 import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.StepChanges
 import org.lemma.browser.agent.StepContext
+import org.lemma.browser.agent.StepControl
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepOutcome
 import org.lemma.browser.agent.StepPermission
@@ -25,6 +31,9 @@ import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.agent.StepSettlement
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
+import org.lemma.browser.agent.UnprovedNames
+import org.lemma.browser.agent.approval.ApprovalDetails
+import org.lemma.browser.agent.approval.ApprovalRequestCommitment
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Preset
 import org.lemma.browser.rules.RuleEngine
@@ -167,6 +176,34 @@ object B48PolicyCheck {
         cartFramesFollowSiteList(policy)
 
         humanChecks(classifier, policy)
+        val plain = DriveRulePolicy(engine, inputs) { t ->
+            when (t.name) {
+                "Log in" -> ActionClass.SIGN_IN
+                "Create account" -> ActionClass.ACCOUNT_CREATE
+                "Send" -> ActionClass.SEND
+                "Delete" -> ActionClass.DELETE
+                "Edit profile" -> ActionClass.ACCOUNT_CHANGE
+                else -> if (t.type == "range") ActionClass.FIELD_EDIT else ActionClass.READ
+            }
+        }
+        val seats = mapOf("plain" to plain.withOwnerActions(), "classified" to policy.withOwnerActions { true })
+        for ((seat, rules) in seats) {
+            keysFollowTheirControl(seat, rules)
+            slidersFollowTheirName(seat, rules)
+            everyNameCounts(seat, rules)
+            everyRuleReadsEveryName(seat, rules)
+        }
+        everyNameNeedsTheApprovalKey(defaults)
+        // A purchase is found behind another name, also where the host's classifier knows neither.
+        val open = DriveRulePolicy(engine, inputs) { ActionClass.READ }.withOwnerActions()
+        for ((name, others) in listOf("" to listOf("Log in", "Pay now"), "Log in" to listOf("Pay now"), "Pay now" to listOf("Log in"))) {
+            val button = target("button", name, "button").copy(unproved = UnprovedNames(others))
+            val field = target("textbox", "Pay now", "text", form = "post").copy(reached = StepControl("button", "Log in"))
+            for ((step, control) in listOf(DriveStep.Click(ref) to button, DriveStep.Key(DriveKey.ENTER) to field)) {
+                val decision = open.evaluate(StepContext(step, "t1", page, control.destination, control))
+                check(decision is StepPermission.YourTurn && decision.prompt == "Complete the payment yourself") { "$name $others: $decision" }
+            }
+        }
         runnerChecks()
         println("B48 point, key, wait and typed-text policy and runner checks passed")
     }
@@ -220,6 +257,208 @@ object B48PolicyCheck {
         check(handoff is StepPermission.YourTurn && handoff.prompt == "Complete the payment yourself") {
             "A provider ancestor must hand off before its ordinary-looking child can act"
         }
+    }
+
+    /** What the seat does with one step on [target]: its result, and whether any input was sent. */
+    private fun drive(rules: DrivePolicy, step: DriveStep, target: StepTarget): Pair<StepOutcome, StepRunner> {
+        val browser = object : DriveBrowser by Browser() {
+            var sent = false
+            override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> = CompletableFuture.completedFuture(
+                object : PreparedBrowserStep { override val context = StepContext(step, "t1", page, target.destination, target) })
+            override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+                sent = true
+                return CompletableFuture.completedFuture(stillAuthorized())
+            }
+        }
+        val runner = StepRunner(browser, rules, {
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(true)
+                override fun cancel() = Unit
+            })
+        }, {}, scheduler)
+        check(runner.giveBack()) { "the runner must start" }
+        val outcome = runner.run(listOf(step)).get().single().outcome
+        check(browser.sent == (outcome == StepOutcome.APPLIED)) { "${step.kind} on ${target.name}: $outcome, sent ${browser.sent}" }
+        return outcome to runner
+    }
+
+    /** Enter follows the control it presses: it is decided as a tap on that button, on either seat. */
+    private fun keysFollowTheirControl(seat: String, rules: DrivePolicy) {
+        val enter = DriveStep.Key(DriveKey.ENTER)
+        fun evaluate(step: DriveStep, target: StepTarget) = rules.evaluate(StepContext(step, "t1", page, target.destination, target))
+        val button = target("button", "", "submit", form = "post")
+        for ((role, type) in listOf("textbox" to "text", "searchbox" to "search", "textbox" to "email", "spinbutton" to "number",
+            "textbox" to "date", "checkbox" to "checkbox", "radio" to "radio")) {
+            val field = target(role, "Coupon code", type, form = "post")
+            for ((name, prompt) in mapOf("Place order" to "Place the order yourself", "Pay now" to "Complete the payment yourself",
+                "Log in" to "Sign in yourself")) {
+                val pressed = field.copy(reached = StepControl("button", name))
+                val decision = evaluate(enter, pressed)
+                check(decision == evaluate(DriveStep.PointTap(shot, at), button.copy(name = name)) &&
+                    decision is StepPermission.YourTurn && decision.prompt == prompt) { "$seat $type $name: $decision" }
+                check(drive(rules, enter, pressed).second.state.handOff?.prompt == prompt) { "$seat $type $name must pause first" }
+            }
+            check(evaluate(enter, field.copy(reached = StepControl("button", "Create account"))) == StepPermission.Block) {
+                "$seat $type: an account is not created by a key"
+            }
+            for (name in listOf("Subscribe", "")) {
+                val decision = evaluate(enter, field.copy(reached = StepControl("button", name)))
+                check(decision is StepPermission.Ask && decision.awaitRequest && decision == evaluate(enter, field)) {
+                    "$seat $type $name: $decision"
+                }
+            }
+        }
+        val search = target("searchbox", "Search", "search", form = "get").copy(reached = StepControl("button", "Search"))
+        val found = evaluate(enter, search)
+        check(found is StepPermission.Ask && found.awaitRequest || found is StepPermission.AllowRequest) { "$seat search: $found" }
+        // A focused button whose caption is not proved is known by its own text.
+        for (key in listOf(DriveKey.ENTER, DriveKey.SPACE)) for (own in listOf(button, button.copy(type = "button", formMethod = null, destination = null))) {
+            for (pressed in listOf(own.copy(reached = StepControl("button", "Place order")), own.copy(unproved = UnprovedNames(listOf("Place order"))))) {
+                val decision = evaluate(DriveStep.Key(key), pressed)
+                check(decision is StepPermission.YourTurn && decision.prompt == "Place the order yourself") { "$seat ${key.wireName}: $decision" }
+            }
+        }
+        // The field's own name still counts, and another key presses nothing.
+        check(evaluate(enter, search.copy(name = "Pay now")) is StepPermission.YourTurn) { "$seat: the field's own name" }
+        check(rules.evaluate(StepContext(enter, "t1", page, null, target("textbox", "Note", "text"))) == StepPermission.Allow)
+    }
+
+    /** An order, a payment and a sign-in are the Owner's by any name of the control, on either seat. */
+    private fun everyNameCounts(seat: String, rules: DrivePolicy) {
+        fun evaluate(step: DriveStep, target: StepTarget) = rules.evaluate(StepContext(step, "t1", page, target.destination, target))
+        val drag = DriveStep.PointDrag(shot, at, ScreenPoint(90, 60))
+        val enter = DriveStep.Key(DriveKey.ENTER)
+        val steps = listOf(DriveStep.Click(ref), DriveStep.PointTap(shot, at), enter, DriveStep.Key(DriveKey.SPACE), drag)
+        val controls = listOf(target("button", "", "submit", form = "post"), target("button", "", "button"))
+        val field = target("textbox", "Coupon code", "text", form = "post")
+        val area = target("region", "")
+        val kept = UnprovedNames(emptyList(), cleared = false)
+        val prompts = mapOf("Place order" to "Place the order yourself", "Pay now" to "Complete the payment yourself",
+            "Log in" to "Sign in yourself")
+        fun handsOff(step: DriveStep, target: StepTarget, prompt: String) {
+            val (outcome, runner) = drive(rules, step, target)
+            check(outcome == StepOutcome.YOUR_TURN && runner.state.handOff?.prompt == prompt) {
+                "$seat ${step.kind} ${target.type} ${target.unproved ?: target.reached}: $outcome"
+            }
+        }
+        for ((name, prompt) in prompts) {
+            val names = UnprovedNames(listOf("Volume", name))
+            for (control in controls) for (step in steps) {
+                handsOff(step, control.copy(unproved = names), prompt)
+                handsOff(step, control.copy(name = "Continue", unproved = names), prompt)
+                check(evaluate(step, control.copy(unproved = names)) == evaluate(step, control.copy(name = name))) { "$seat ${step.kind} $name" }
+            }
+            handsOff(enter, field.copy(reached = StepControl("button", "", names)), prompt)
+            if (name != "Log in") handsOff(drag, area.copy(reached = StepControl("button", "", names)), prompt)
+        }
+        val private = "Enter sensitive information yourself"
+        for (control in controls) for (step in steps) handsOff(step, control.copy(unproved = kept), private)
+        handsOff(enter, field.copy(reached = StepControl("button", "", kept)), private)
+        handsOff(drag, area.copy(reached = StepControl("button", "", kept)), private)
+        // Any other name changes nothing.
+        val volume = UnprovedNames(listOf("Volume"))
+        for (control in controls) for (step in steps) {
+            val decision = evaluate(step, control.copy(unproved = volume))
+            check(decision == evaluate(step, control)) { "$seat ${step.kind}: $decision" }
+            check(if (control.formMethod == null) decision == StepPermission.Allow else decision !is StepPermission.YourTurn &&
+                decision != StepPermission.Block) { "$seat ${step.kind} ${control.type}: $decision" }
+        }
+        check(evaluate(enter, field.copy(reached = StepControl("button", "", volume))) == evaluate(enter, field.copy(reached = StepControl("button", ""))))
+        for (names in listOf(kept, UnprovedNames(listOf("Pay now")))) {
+            val scroll = evaluate(DriveStep.PointScroll(shot, at, 0, 100), controls.last().copy(unproved = names))
+            check(scroll == StepPermission.Allow) { "$seat: a scroll that starts on a button moves the page" }
+        }
+    }
+
+    /** A step is decided as the same step on a control with that name proved, for every rule that reads a name. */
+    private fun everyRuleReadsEveryName(seat: String, rules: DrivePolicy) {
+        fun evaluate(step: DriveStep, target: StepTarget) = rules.evaluate(StepContext(step, "t1", page, target.destination, target))
+        val drag = DriveStep.PointDrag(shot, at, ScreenPoint(90, 60))
+        val steps = listOf(DriveStep.Click(ref), DriveStep.PointTap(shot, at), DriveStep.Key(DriveKey.ENTER),
+            DriveStep.Key(DriveKey.SPACE), drag)
+        val script = target("button", "", "button")
+        val field = target("textbox", "Coupon code", "text", form = "post")
+        val area = target("region", "")
+        val names = listOf("Delete", "Send", "Create account", "Edit profile", "Add to cart", "Volume")
+        val differs = names.flatMap { name ->
+            val other = UnprovedNames(listOf("Now", name))
+            val pairs = steps.flatMap { step ->
+                listOf(script, target("button", "", "submit", form = "post"), target("checkbox", "", "checkbox")).map { control ->
+                    Triple(step, control.copy(unproved = other), control.copy(name = name))
+                }
+            } + listOf(
+                Triple(steps[2], field.copy(reached = StepControl("button", "", other)), field.copy(reached = StepControl("button", name))),
+                Triple(drag, area.copy(reached = StepControl("button", "", other)), area.copy(reached = StepControl("button", name))),
+            )
+            pairs.filter { (step, unproved, proved) -> evaluate(step, unproved) != evaluate(step, proved) }
+                .map { (step, unproved, proved) -> "$name ${step.kind} ${unproved.type}: ${evaluate(step, unproved)}, not ${evaluate(step, proved)}" }
+        }
+        check(differs.isEmpty()) { seat + differs.joinToString("\n  ", "\n  ") }
+        // Only a rule of the host knows a cart on the plain seat.
+        for (name in names - "Volume" - (if (seat == "plain") setOf("Add to cart") else emptySet())) {
+            val decision = evaluate(steps[0], script.copy(unproved = UnprovedNames(listOf(name))))
+            check(decision == StepPermission.Block || name == "Add to cart" && decision is StepPermission.Ask) { "$seat $name: $decision" }
+        }
+        check(evaluate(steps[0], script.copy(unproved = UnprovedNames(listOf("Volume")))) == StepPermission.Allow) { seat }
+    }
+
+    /** Where the Owner's approval key is enrolled, any name of the control asks for it, on either seat. */
+    private fun everyNameNeedsTheApprovalKey(defaults: RuleDefaults) {
+        val request = ApprovalRequest("DELETE", URI("https://shop.test/list/item"),
+            listOf(RequestField("item", "\"fixture-item\"", PreviewValueType.JSON_STRING)))
+        val metadata = DriveApprovalMetadata(ApprovalDetails.Delete(listOf("Fixture item")), request)
+        val engine = RuleEngine(defaults, passkeyEnabled = true)
+        val inputs = { origin: org.lemma.browser.rules.Origin, action: ActionClass ->
+            DriveRuleInputs(RuleRequest("owner", "phone", "drive", defaults.revision, origin, action, Preset.STANDARD), approvedInSetup = true)
+        }
+        val seats = mapOf(
+            "plain" to DriveRulePolicy(engine, inputs, approvalMetadata = { metadata }, passkeyEnabled = true) {
+                if (it.name == "Delete") ActionClass.DELETE else ActionClass.READ
+            }.withOwnerActions(),
+            "classified" to ClassifiedDrivePolicy(DriveClassifier(), engine, inputs, approvalMetadata = { metadata }, passkeyEnabled = true)
+                .withOwnerActions { true },
+        )
+        val button = target("button", "", "button").copy(displaySourceOrigin = "https://shop.test")
+        for ((seat, rules) in seats) for (step in listOf(DriveStep.Click(ref), DriveStep.PointTap(shot, at))) {
+            fun evaluate(target: StepTarget) = rules.evaluate(StepContext(step, "t1", page, target = target,
+                approvalStepId = "fixture-step", approvalRequestBinder = ApprovalRequestCommitment.Binder()))
+            check(evaluate(button.copy(name = "Delete")) is StepPermission.Passkey) { "$seat ${step.kind}" }
+            check(evaluate(button.copy(unproved = UnprovedNames(listOf("Delete")))) is StepPermission.Passkey) { "$seat ${step.kind} other name" }
+            check(evaluate(button.copy(unproved = UnprovedNames(listOf("Volume")))) == StepPermission.Allow) { "$seat ${step.kind} Volume" }
+        }
+    }
+
+    /** A slider follows its name, whatever step reaches it, and so does the control a drag ends on. */
+    private fun slidersFollowTheirName(seat: String, rules: DrivePolicy) {
+        val away = ScreenPoint(90, 60)
+        val steps = listOf(DriveStep.PointTap(shot, at), DriveStep.PointDrag(shot, at, away), DriveStep.Key(DriveKey.END),
+            DriveStep.Key(DriveKey.ARROW_RIGHT), DriveStep.PointScroll(shot, at, 0, 100), DriveStep.Click(ref), DriveStep.Type(ref, "100"))
+        val names = mapOf("Slide to pay" to "Complete the payment yourself", "Swipe to place order" to "Place the order yourself")
+        for ((name, prompt) in names) {
+            for (type in listOf("div", "range")) for (step in steps) {
+                val (outcome, runner) = drive(rules, step, target("slider", name, type))
+                check(outcome == StepOutcome.YOUR_TURN && runner.state.handOff?.prompt == prompt) { "$seat $type ${step.kind} $name: $outcome" }
+            }
+            val (outcome, runner) = drive(rules, DriveStep.PointDrag(shot, at, away), target("button", name))
+            check(outcome == StepOutcome.YOUR_TURN && runner.state.handOff?.prompt == prompt) { "$seat drag of a button $name: $outcome" }
+            for (role in listOf("button", "link", "slider", "clickable")) for (from in listOf(target("region", ""), target("slider", "Volume", "range"))) {
+                val end = drive(rules, DriveStep.PointDrag(shot, at, away), from.copy(reached = StepControl(role, name)))
+                check(end.first == StepOutcome.YOUR_TURN && end.second.state.handOff?.prompt == prompt) { "$seat drag onto a $role $name: ${end.first}" }
+            }
+        }
+        for (step in steps - DriveStep.Type(ref, "100")) {
+            val permission = rules.evaluate(StepContext(step, "t1", page, null, target("slider", "Volume", "div")))
+            check(permission == StepPermission.Allow) { "$seat ${step.kind} on an ordinary slider: $permission" }
+        }
+        for (name in listOf("Volume", "Trash", "Log in", "Delete")) {
+            val drag = DriveStep.PointDrag(shot, at, away)
+            val volume = target("slider", "Volume", "range")
+            val onto = rules.evaluate(StepContext(drag, "t1", page, null, volume.copy(reached = StepControl("button", name))))
+            check(onto == rules.evaluate(StepContext(drag, "t1", page, null, volume)) && onto !is StepPermission.YourTurn &&
+                onto != StepPermission.Block) { "$seat drag onto $name: $onto" }
+        }
+        val scroll = rules.evaluate(StepContext(DriveStep.PointScroll(shot, at, 0, 100), "t1", page, null, target("button", "Pay now")))
+        check(scroll == StepPermission.Allow) { "$seat: a scroll that starts on a button moves the page" }
     }
 
     private fun humanChecks(classifier: DriveClassifier, policy: ClassifiedDrivePolicy) {
@@ -398,6 +637,7 @@ object B48PolicyCheck {
         val quiet = runner(Browser()).run(listOf(DriveStep.Wait(100))).get().single()
         check(quiet.outcome == StepOutcome.APPLIED && !quiet.settled) { "no evidence of quiet is not settled: $quiet" }
         staleScreenshotBetweenPreparationAndDispatch()
+        unsentStepIsPreparedOnceMore()
         heldFormSettlement("GET")
         heldWriteUsesBoundedSettlement()
     }
@@ -446,6 +686,136 @@ object B48PolicyCheck {
         val followUp = runner.run(listOf(DriveStep.Wait(100))).get().single()
         check(followUp.outcome == StepOutcome.APPLIED && followUp.code == null) {
             "The stale refusal must be consumed before a subsequent action: $followUp"
+        }
+    }
+
+    /** A browser whose first [lost] tries send nothing to the page. Every later try is one press. */
+    private class LosingBrowser(private val lost: Int, private val now: (Int) -> StepTarget) : DriveBrowser {
+        var prepared = 0
+        var tries = 0
+        var presses = 0
+        var leases = 0
+        var checked = 0
+        var unsent = true
+        private var pending = false
+        val asked = mutableListOf<StepContext>()
+        val audits = mutableListOf<StepOutcome>()
+        override fun isAvailable() = true
+        override fun tabs() = listOf(DriveTab("t1", "", false, true))
+        override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> {
+            val target = now(++prepared)
+            return CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                override val context = StepContext(step, "t1", page, target.destination, target)
+                override fun screenPresentation() = CompletableFuture.completedFuture(true)
+            })
+        }
+        override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+            tries++
+            pending = tries <= lost && unsent
+            if (tries <= lost) return CompletableFuture.completedFuture(false)
+            if (stillAuthorized()) presses++
+            return CompletableFuture.completedFuture(stillAuthorized())
+        }
+        override fun takeUnsent() = pending.also { pending = false }
+        override fun cancelInput() = Unit
+    }
+
+    private fun unsentStepIsPreparedOnceMore() {
+        val button = target("button", "Apply frame form", frameOrigin = "https://widget.test")
+        val click = DriveStep.Click(ref)
+        val moved = button.copy(rect = TargetRect(0f, 40f, 10f, 50f))
+        val queued = ArrayDeque<() -> Unit>()
+        val quiet = StepRunner.SECOND_TRY_DELAY_MS
+        val waiting = object : DriveScheduler by scheduler {
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                if (delayMillis <= quiet) queued += action
+                return AutoCloseable { }
+            }
+        }
+        val quietly = object : DriveScheduler by scheduler {
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                if (delayMillis <= quiet) action()
+                return AutoCloseable { }
+            }
+        }
+        fun runner(
+            browser: LosingBrowser, policy: DrivePolicy = DrivePolicy { StepPermission.Allow }, time: DriveScheduler = quietly,
+            safe: Boolean = true,
+        ) = StepRunner(browser, { context -> browser.asked += context; policy.evaluate(context) }, {
+            browser.leases++
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(safe).also { browser.checked++ }
+                override fun cancel() = Unit
+            })
+        }, { browser.audits += it.outcome }, time).also { check(it.giveBack()) { "the runner must start" } }
+
+        // The first answer is lost: every check runs again, and the page gets one press and the log one row.
+        val once = LosingBrowser(1) { if (it == 1) button else moved }
+        val applied = runner(once).run(listOf(click)).get().single()
+        check(applied.outcome == StepOutcome.APPLIED && once.presses == 1 && once.prepared == 2 && once.tries == 2) {
+            "a lost answer, then one press: $applied, ${once.presses} of ${once.tries}"
+        }
+        check(once.leases == 2 && once.checked == 2 && once.asked.count { it.target == moved } >= 2) { "the second try skips a check" }
+        check(once.audits == listOf(StepOutcome.APPLIED)) { "one step is one row: ${once.audits}" }
+
+        val twice = LosingBrowser(2) { button }
+        val refused = runner(twice).run(listOf(click, DriveStep.Reload)).get().single()
+        check(refused.outcome == StepOutcome.FAILED && twice.presses == 0 && twice.tries == 2 && twice.audits == listOf(StepOutcome.FAILED)) {
+            "two lost answers are the refusal: $refused after ${twice.tries}"
+        }
+        val next = LosingBrowser(3) { button }
+        val again = runner(next)
+        check(again.run(listOf(click)).get().single().outcome == StepOutcome.FAILED)
+        check(again.run(listOf(click)).get().single().outcome == StepOutcome.APPLIED && next.tries == 4) { "each step has its own second try" }
+
+        val batched = LosingBrowser(1) { if (it < 3) button else button.copy(ref = ElementRef("123-456-789:1", "e2"), name = "Next") }
+        val both = runner(batched).run(listOf(click, DriveStep.Click(ElementRef("123-456-789:1", "e2")))).get()
+        check(both.map { it.outcome } == listOf(StepOutcome.APPLIED, StepOutcome.APPLIED) && batched.presses == 2) { "the next step: $both" }
+
+        // Input that may have reached the page is never repeated, nor is a step whose guard check failed.
+        val sent = LosingBrowser(1) { button }.apply { unsent = false }
+        check(runner(sent).run(listOf(click)).get().single().outcome == StepOutcome.FAILED && sent.tries == 1) { "a sent step is not repeated" }
+        val unsafe = LosingBrowser(1) { button }
+        check(runner(unsafe, safe = false).run(listOf(click)).get().single().outcome == StepOutcome.BLOCKED && unsafe.tries == 1) { "guard" }
+
+        // A target or a permission that is no longer the first one ends the step without a press.
+        for (other in listOf(button.copy(name = "Place order"), button.copy(frameOrigin = "https://other.test"),
+            button.copy(ref = ElementRef("123-456-789:1", "e2")), button.copy(unproved = UnprovedNames(listOf("Place order"))),
+            button.copy(destination = URI("https://shop.test/other")))) {
+            val changed = LosingBrowser(1) { if (it == 1) button else other }
+            val result = runner(changed).run(listOf(click)).get().single()
+            check(result.outcome == StepOutcome.FAILED && changed.tries == 1 && changed.presses == 0 && changed.audits.size == 1) { "$other: $result" }
+        }
+        for ((later, outcome) in listOf(StepPermission.Block to StepOutcome.BLOCKED, StepPermission.Ask() to StepOutcome.FAILED,
+            StepPermission.YourTurn("Continue", "Fixture") to StepOutcome.YOUR_TURN)) {
+            val stricter = LosingBrowser(1) { button }
+            val result = runner(stricter, { if (stricter.prepared < 2) StepPermission.Allow else later }).run(listOf(click))
+            check(result.isDone && result.get().single().outcome == outcome && stricter.tries == 1) { "$later" }
+        }
+
+        // The Owner's answer covers one press on what was shown. It is not used for a second try.
+        val answered = LosingBrowser(1) { button }
+        val asking = runner(answered, { StepPermission.Ask("Fixture") }, object : DriveScheduler by quietly {
+            private var now = 0L
+            override fun nowMillis() = now.also { now += 1_000 }
+        })
+        val approval = asking.run(listOf(click))
+        check(asking.decide(checkNotNull(asking.state.approval).id, org.lemma.browser.agent.ApprovalChoice.ALLOW_ONCE)) { "the answer" }
+        check(approval.get().single().outcome == StepOutcome.FAILED && answered.tries == 1 && answered.prepared == 1) {
+            "an answered step is not repeated"
+        }
+
+        // Stop or a pause between the two tries ends the step.
+        for (stop in listOf<(StepRunner) -> Unit>({ it.stop() }, { it.pause(org.lemma.browser.agent.PauseReason.TOUCH) })) {
+            queued.clear()
+            val stopped = LosingBrowser(1) { button }
+            val held = runner(stopped, time = waiting)
+            val result = held.run(listOf(click))
+            check(!result.isDone && stopped.tries == 1 && queued.size == 1) { "the second try waits for queued Owner input" }
+            stop(held)
+            queued.toList().forEach { it() }
+            check(result.get().single().outcome == StepOutcome.PAUSED && stopped.tries == 1 && stopped.prepared == 1 &&
+                stopped.audits == listOf(StepOutcome.PAUSED)) { "Stop between the tries: ${result.get()}" }
         }
     }
 

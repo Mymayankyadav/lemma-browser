@@ -78,9 +78,8 @@ private fun collectionSelection(data: JSONObject): CollectionSelection {
     })
 }
 
-/** A result that answers a tap by itself is a `clickable` in the map. `container` still says which kind of result it is. */
-private fun itemElement(entry: JSONObject) = ItemElement(entry.getString("ref"),
-    entry.optString("container").ifEmpty { entry.getString("role") }, entry.getString("name"), entry.opt("href") as? String)
+private fun itemElement(entry: JSONObject) = ItemElement.mapped(entry.getString("ref"), entry.getString("role"),
+    entry.getString("name"), entry.opt("href") as? String, entry.optString("container"), entry.optBoolean("labelled"))
 
 private fun MappedPage.snapshotContaining(ref: ElementRef, scope: PageScope): String? {
     check(data.opt("untrusted") == true && data.optString("scope") == scope.wireName && data.opt("sinceLast") == JSONObject.NULL)

@@ -100,11 +100,6 @@ class ClassifiedDrivePolicy(
         return if (action == ClassifiedAction.CART) askForCart(context, captureLiveWrite = discoverCart) else base.evaluate(context)
     }
 
-    private fun ClassifiedAction.restriction(): StepPermission? = handoff() ?: when (this) {
-        ClassifiedAction.EXTERNAL, ClassifiedAction.UPLOAD, ClassifiedAction.ACCOUNT_CHANGE -> StepPermission.Block
-        else -> null
-    }
-
     private fun askForCart(
         context: StepContext, plannedEndpoint: RequestEndpoint? = null, captureLiveWrite: Boolean = false,
     ): StepPermission {
@@ -151,8 +146,11 @@ class ClassifiedDrivePolicy(
     }
 }
 
-/** The steps that can activate the control they name. Typing and selecting only change a field. */
-private val activatingSteps = setOf(StepKind.CLICK, StepKind.POINT_TAP, StepKind.KEY)
+/** The steps that can activate the control they name. Typing and selecting only change a field, but a slider acts on any. */
+private val activatingSteps = setOf(StepKind.CLICK, StepKind.POINT_TAP, StepKind.POINT_DRAG, StepKind.KEY)
+
+private fun StepContext.activates() = target != null &&
+    (step.kind in activatingSteps || target.role.equals("slider", ignoreCase = true))
 
 /**
  * Orders and payments are the Owner's own on every entry of a Drive seat: the step ends in the hand-off, whatever the
@@ -165,7 +163,7 @@ internal fun DrivePolicy.withOwnerActions(
     val host = this
     return DrivePolicy { context ->
         val permission = host.evaluate(context)
-        if (permission.approvable() && context.target != null && context.step.kind in activatingSteps) {
+        if (permission.approvable() && context.activates()) {
             classifier.ownerAction(context, permission, reviewed())?.handoff() ?: permission
         } else permission
     }
@@ -178,5 +176,6 @@ private fun DriveClassifier.ownerAction(
     context: StepContext, permission: StepPermission, reviewed: Boolean,
 ): ClassifiedAction? {
     if (permission is StepPermission.Passkey && permission.requirement.action == ActionClass.ORDER) return ClassifiedAction.ORDER
-    return classify(context).takeIf { reviewed || it == ClassifiedAction.ORDER || it == ClassifiedAction.PAYMENT }
+    val kept = context.target?.unproved?.cleared == false || context.target?.reached?.unproved?.cleared == false
+    return classify(context).takeIf { reviewed || kept || it == ClassifiedAction.ORDER || it == ClassifiedAction.PAYMENT }
 }

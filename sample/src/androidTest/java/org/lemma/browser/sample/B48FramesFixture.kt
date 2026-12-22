@@ -28,6 +28,8 @@ import org.lemma.browser.agent.StepRunner
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.core.DriveRuntimeFixture
+import org.mozilla.geckoview.PanZoomController
+import org.mozilla.geckoview.ScreenLength
 import org.mozilla.geckoview.WebExtension
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -48,9 +50,11 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
     fun testPointTapInUnlistedFrameIsRefused() = crossOriginForm(publish = false, admitPoint = false)
     fun testNestedCrossOriginForm() = crossOriginForm(publish = true, nested = true)
     fun testGatedChildFormRequiresApproval() = crossOriginForm(publish = true, gated = true)
+    fun testStepAfterThePageMovedPressesOnce() = crossOriginForm(publish = false, moves = true)
 
     private fun crossOriginForm(
         publish: Boolean, secureFocus: Boolean = false, admitPoint: Boolean? = null, nested: Boolean = false, gated: Boolean = false,
+        moves: Boolean = false,
     ) {
         val childOrigin = "http://127.0.0.1:8766"
         val secureControls = if (secureFocus) """
@@ -66,12 +70,16 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
               <button type="submit">Submit child form</button>
             </form>
         """ else ""
+        val countedControl = if (moves) """
+            <button type="button" onclick="window.presses = (window.presses || 0) + 1; document.getElementById('result')
+                .textContent = 'Frame presses ' + window.presses">Count press</button>
+        """ else ""
         val childHtml = """
             <!doctype html><title>Child form</title>
             <form><label for="city">Frame city</label><input id="city" type="text">
             <button type="button" onclick="document.getElementById('result').textContent =
                 document.getElementById('city').value === 'Pune' ? 'Frame form applied' : 'Wrong input'">
-                Apply frame form</button></form>$pointControls<p id="result">Frame form pending</p>$secureControls$gatedControl
+                Apply frame form</button></form>$pointControls$countedControl<p id="result">Frame form pending</p>$secureControls$gatedControl
         """.trimIndent()
         FixturePage(8766, childHtml).use { child ->
             // In the two point cases the frame's right and bottom edges coincide with the viewport's.
@@ -89,9 +97,10 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                     $pointLayout
                     <button>Top control</button>
                     <iframe title="Fixture child" src="$outerOrigin/" width="300" height="250"></iframe>
+                    ${if (moves) "<div style=\"height:3000px\"></div>" else ""}
                 """.trimIndent()).use { top ->
                     exercise(URI("http://127.0.0.1:${top.port}/"), childOrigin, publish, secureFocus, admitPoint, ancestor,
-                        child.takeIf { gated })
+                        child.takeIf { gated }, moves)
                 }
             }
             if (nested) {
@@ -110,7 +119,7 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
 
     private fun exercise(
         top: URI, childOrigin: String, publish: Boolean, secureFocus: Boolean, admitPoint: Boolean?, ancestor: URI?,
-        gated: FixturePage?,
+        gated: FixturePage?, moves: Boolean,
     ) {
         val activity = b52DriveActivity()
         val instrumentation = instrumentation
@@ -124,6 +133,7 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
         val scheduler = AndroidDriveScheduler()
         val approvalOffered = CompletableFuture<DriveApproval>()
         val proofs = gated?.let { DriveRuntimeFixture.ProofTrace() }
+        val armed = AtomicInteger()
         lateinit var view: DriveGeckoView
         lateinit var browser: GeckoDriveBrowser
         lateinit var runner: StepRunner
@@ -152,10 +162,17 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                 // This synthetic fixture must never approve a child step under the top site's identity.
                 check(allowed(context.page))
                 check(context.target == null || context.target?.frameOrigin == childOrigin)
-                CompletableFuture.completedFuture(object : GuardLease {
+                val lease = object : GuardLease {
                     override fun finish() = CompletableFuture.completedFuture(true)
                     override fun cancel() = Unit
-                })
+                }
+                if (armed.incrementAndGet() > 1 || !moves) CompletableFuture.completedFuture(lease)
+                else CompletableFuture<GuardLease>().also { ready ->
+                    // The step is prepared. Move the page under it before the browser may act.
+                    checkNotNull(view.session).panZoomController.scrollBy(ScreenLength.zero(), ScreenLength.fromPixels(20.0),
+                        PanZoomController.SCROLL_BEHAVIOR_AUTO)
+                    scheduler.after(1_000) { ready.complete(lease) }
+                }
             }, {}, scheduler, onState = {
                 chrome.update(it, "Claude", "Cross-origin fixture", SystemClock.elapsedRealtime() + 60_000)
                 it.approval?.let(approvalOffered::complete)
@@ -322,6 +339,12 @@ class B48FramesFixture : GuardedBrowserFixtureTest() {
                         "Part C Done 3: focused secret refusals must survive the child and runner: $result"
                     }
                 }
+                return
+            }
+            if (moves) {
+                applied(DriveStep.Click(ref(mapped, "Count press")))
+                check(armed.get() == 2) { "A page that moved after the preparation needs one second preparation: ${armed.get()}" }
+                awaitMap { map -> entries(map).any { it.optString("name") == "Frame presses 1" } }
                 return
             }
             if (publish) repeat(9) { read() }

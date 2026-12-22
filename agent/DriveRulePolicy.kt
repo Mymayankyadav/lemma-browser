@@ -114,12 +114,23 @@ class DriveRulePolicy private constructor(
         return if (context.step == DriveStep.ReadMap && secureFill != null) SecureFillPermission(this, decision) else decision
     }
 
+    /** The host's classifier reads every name of a control, and the strictest answer holds. */
     private fun evaluateOrdinary(context: StepContext): StepPermission {
+        fun classes(target: StepTarget?): List<ActionClass?> = if (target == null) listOf(null) else
+            (listOf(target) + target.unproved?.names.orEmpty().map { target.copy(name = it) }).map(classifyTarget).distinct()
+        val reached = classes(context.onReachedControl()?.target)
+        return classes(context.target).flatMap { own -> reached.map { evaluateAs(context, own, it) } }.strictest()
+    }
+
+    private fun evaluateAs(context: StepContext, classified: ActionClass?, reached: ActionClass?): StepPermission {
         val target = context.target
-        val classified = target?.let(classifyTarget)
-        val veto = classified?.takeIf {
-            it.permanentlyBlocked || it.requiresPasskey || it == ActionClass.SIGN_IN || it == ActionClass.UPLOAD
-        }
+        val dragged = context.step.kind == StepKind.POINT_DRAG
+        // Enter needs what a tap on the button it presses needs. A drag may end on any control but an order or a payment.
+        if (target?.reached != null && reached == null && !dragged) return StepPermission.Block
+        fun vetoes(action: ActionClass) = action.permanentlyBlocked || action.requiresPasskey ||
+            action == ActionClass.SIGN_IN || action == ActionClass.UPLOAD
+        val veto = reached?.takeIf { if (dragged) it == ActionClass.ORDER || it == ActionClass.PAYMENT else vetoes(it) }
+            ?: classified?.takeIf(::vetoes)
         // B48: every step kind is named here. A point step on an element is classified, site-listed, approved
         // and request-gated as the ref step on that element would be (CLICK); it never falls to NAVIGATE.
         val action = veto ?: when (context.step.kind) {
@@ -306,4 +317,22 @@ class DriveRulePolicy private constructor(
 
     private fun rulesFor(origin: Origin, action: ActionClass): DriveRuleInputs? =
         inputs(origin, action)?.takeIf { it.request.origin == origin && it.request.action == action }
+}
+
+/** The strictest of several answers for one step. An approval is remembered only where every answer remembers the same. */
+private fun List<StepPermission>.strictest(): StepPermission {
+    val strictest = maxBy {
+        when (it) {
+            StepPermission.Allow -> 0
+            is StepPermission.AllowRequest -> 1
+            is StepPermission.Ask -> if (it.awaitRequest) 3 else 2
+            is StepPermission.Passkey -> 4
+            is StepPermission.YourTurn -> 6
+            else -> 5
+        }
+    }
+    val asks = filterIsInstance<StepPermission.Ask>()
+    return if (strictest is StepPermission.Ask && asks.distinctBy { it.sessionKey }.size > 1) {
+        strictest.copy(sessionKey = null, sessionOrigins = emptyList())
+    } else strictest
 }

@@ -17,6 +17,7 @@ import org.json.JSONObject
 import org.lemma.browser.agent.media.MediaSource
 import org.lemma.browser.agent.media.screenMediaDownload
 import org.lemma.browser.agent.classify.ProviderOrigins
+import org.lemma.browser.agent.frames.FrameMaps
 import org.lemma.browser.agent.keys.KeyInput
 import org.lemma.browser.agent.settle.PageSettle
 import org.lemma.browser.agent.tabs.DriveTabBinding
@@ -499,6 +500,7 @@ class GeckoDriveBrowser(
     private val screenshotStore = SeatScreenshots()
     internal val screenshots: DriveScreenshots get() = screenshotStore
     private var refusal: String? = null
+    private var unsent = false
     private var waiting: CompletableFuture<Boolean>? = null
 
     /**
@@ -518,6 +520,8 @@ class GeckoDriveBrowser(
     }
 
     override fun takeRefusal(): String? = refusal.also { refusal = null }
+
+    override fun takeUnsent(): Boolean = unsent.also { unsent = false }
 
     private fun refused(code: String?): CompletableFuture<PreparedBrowserStep?> {
         refusal = code
@@ -1375,6 +1379,7 @@ class GeckoDriveBrowser(
     }
 
     override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletableFuture<Boolean> {
+        unsent = false
         val prepared = step as? Prepared ?: return done(false)
         val context = prepared.context
         val tab = prepared.source
@@ -1542,6 +1547,11 @@ class GeckoDriveBrowser(
             tab.mapper.onProofResult?.invoke("input-dispatch", "$reason/${elapsed()}ms")
             return false
         }
+        // Only for a place before the first input. A step on a ref of its own can then be prepared again.
+        fun lost(reason: String): Boolean {
+            unsent = request == null && plan == null && step !is DriveStep.TypeFocused
+            return refuse(if (unsent) "$reason, not sent" else reason)
+        }
         fun gestureCurrent(traceRefusal: Boolean = false): Boolean {
             val reason = when {
                 !pointStillBound(prepared) -> "stale_screenshot"
@@ -1564,9 +1574,11 @@ class GeckoDriveBrowser(
         }
         fun running() = elementOperation === operation && authorized()
         // The JS viewport can update before Gecko publishes the compositor transform.
+        // A page that moves after prepare, as when Gecko zooms to a field it focused, never matches that viewport again.
+        var surface = "none"
         fun aligned() = if (toSurface(tab, data) != null) done(true) else poll({ gestureCurrent() }, 2_000L) {
-            done(toSurface(tab, data) != null)
-        }
+            done(toSurface(tab, data) { surface = it } != null)
+        }.thenApply { ready -> ready || gestureCurrent() && lost("surface-moved ($surface)") }
         // B48 Part B: the second staleness check, just before dispatch (the first ran in prepare). It comes before
         // validation, which arms the page's release fence for a few seconds.
         val fresh = if (plan == null) done(true) else freshRegionMatches(tab, plan.image, plan.aim, ::current).thenApply { matched ->
@@ -1581,14 +1593,20 @@ class GeckoDriveBrowser(
             val evidence = prepared.context.mediaDownload
             val uri = prepared.context.destination
             if (ready && gestureCurrent() && evidence != null && uri != null) {
-                tab.mapper.mediaDownloadProof(uri).thenApply { it == evidence }
+                tab.mapper.mediaDownloadProof(uri).thenApply { it == evidence || refuse("media-proof") }
             } else done(ready)
         }.thenCompose { ready ->
-            if (ready && gestureCurrent(traceRefusal = true)) preflight("validate") else done(JSONObject())
+            if (!ready || !gestureCurrent(traceRefusal = true)) done<JSONObject?>(null)
+            else preflight("validate").exceptionally { failure ->
+                if (current()) lost("no-answer")
+                throw failure
+            }
         }.thenCompose { response ->
-            if (!gestureCurrent(traceRefusal = true)) return@thenCompose done(false)
-            val proof = response.optJSONObject("data") ?: return@thenCompose done(refuse("no-validation-proof"))
-            val bounds = toSurface(tab, proof) ?: return@thenCompose done(refuse("surface-unavailable"))
+            if (!gestureCurrent(traceRefusal = true) || response == null) return@thenCompose done(false)
+            val proof = response.optJSONObject("data") ?: return@thenCompose done(
+                if (FrameMaps.proofLost(response.optString("frameRefusal"), response.optString("frameDetail"))) lost("no-validation-proof")
+                else refuse("no-validation-proof"))
+            val bounds = toSurface(tab, proof) { surface = it } ?: return@thenCompose done(lost("surface-unavailable ($surface)"))
             // A point step taps where it was aimed, which must be inside the element the page resolved there.
             val point = plan?.from ?: PointF(bounds.centerX(), bounds.centerY())
             if (plan != null && !bounds.contains(point.x, point.y)) return@thenCompose done(refuse("point-outside-target"))
@@ -2376,8 +2394,9 @@ class GeckoDriveBrowser(
         activeId = null
     }
 
-    private fun toSurface(tab: Tab, proof: JSONObject): RectF? {
+    private fun toSurface(tab: Tab, proof: JSONObject, refused: (String) -> Unit = {}): RectF? {
         fun refuse(reason: String): RectF? {
+            refused(reason)
             tab.mapper.onProofResult?.invoke("input-surface", reason)
             return null
         }
@@ -2487,7 +2506,18 @@ class GeckoDriveBrowser(
             frameOrigin = frameOrigin,
             frameAncestors = frameAncestors,
             frameReceiver = frameReceiver,
+            reached = data.optJSONObject("reached")?.let {
+                StepControl(it.optString("role"), it.optString("name"), parseUnproved(it))
+            },
+            unproved = parseUnproved(data),
         )
+    }
+
+    private fun parseUnproved(control: JSONObject): UnprovedNames? {
+        if (!control.has("unproved")) return null
+        val names = control.optJSONArray("unproved") ?: return UnprovedNames(emptyList(), cleared = false)
+        val screened = List(names.length()) { names.opt(it) as? String }
+        return UnprovedNames(screened.filterNotNull(), cleared = null !in screened)
     }
 
     private fun parseUri(value: String?): URI? =

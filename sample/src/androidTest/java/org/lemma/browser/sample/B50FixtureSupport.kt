@@ -50,7 +50,7 @@ internal open class B50FixtureHost : DriveTaskHost {
     override fun confirmParticipant(join: JoinRef, allow: Boolean, done: (DecisionOutcome) -> Unit) {
         joins += join to allow; done(DecisionOutcome.ACCEPTED)
     }
-    override fun revokeParticipant(participant: ParticipantRef) = error("Unexpected revoke")
+    override fun revokeParticipant(participant: ParticipantRef): Unit = error("Unexpected revoke")
     override fun confirmAppointment(nomination: NominationRef, allow: Boolean, done: (DecisionOutcome) -> Unit) {
         appointments += nomination to allow; done(DecisionOutcome.ACCEPTED)
     }

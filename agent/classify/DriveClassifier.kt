@@ -5,6 +5,7 @@ import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepKind
 import org.lemma.browser.agent.StepPermission
 import org.lemma.browser.agent.StepTarget
+import org.lemma.browser.agent.onReachedControl
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.SiteGroup
 import java.net.URI
@@ -24,6 +25,11 @@ enum class ClassifiedAction(val wireName: String) {
         SIGN_IN -> StepPermission.YourTurn("Sign in yourself", "Drive is paused at sign-in.")
         HUMAN_CHECK -> StepPermission.YourTurn("Complete the check yourself", "Drive is paused at a human check.")
         CREDENTIALS -> StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
+        else -> null
+    }
+
+    internal fun restriction(): StepPermission? = handoff() ?: when (this) {
+        EXTERNAL, UPLOAD, ACCOUNT_CHANGE -> StepPermission.Block
         else -> null
     }
 }
@@ -54,6 +60,42 @@ class DriveClassifier(
     internal fun isCartEndpoint(uri: URI?): Boolean = cartRoute.containsMatchIn(path(uri))
 
     fun classify(context: StepContext): ClassifiedAction {
+        val own = classifyControl(context)
+        val other = context.onReachedControl() ?: return own
+        val reached = classifyControl(other)
+        return when {
+            // Things are dragged onto controls all the time. Only an order or a payment is the Owner's there.
+            context.step.kind == StepKind.POINT_DRAG ->
+                if (reached in ownerPurchases || other.target?.unproved?.cleared == false) reached else own
+            own.strictness() > reached.strictness() -> own
+            else -> reached
+        }
+    }
+
+    /** The strictest answer for any name of the control. A name that is not proved permits nothing, and nothing shows it. */
+    private fun classifyControl(context: StepContext): ClassifiedAction {
+        val proved = classifyTarget(context)
+        val target = context.target
+        val other = target?.unproved ?: return proved
+        // A name that repeats a secret stayed in the page, so nobody can say what the control does.
+        val kept = ClassifiedAction.CREDENTIALS.takeIf {
+            !other.cleared && (context.step.kind !in readSteps || target.role.equals("slider", ignoreCase = true))
+        }
+        return (listOfNotNull(proved, kept) + other.names.map { classifyTarget(context.copy(target = target.copy(name = it))) })
+            .maxBy { it.strictness() }
+    }
+
+    // A purchase comes first: it is the Owner's on every seat.
+    private fun ClassifiedAction.strictness() = when {
+        this in ownerPurchases -> 5
+        handoff() != null -> 4
+        restriction() != null -> 3
+        this in setOf(ClassifiedAction.SEND, ClassifiedAction.ACCOUNT_CREATE, ClassifiedAction.DELETE) -> 2
+        this == ClassifiedAction.CART -> 1
+        else -> 0
+    }
+
+    private fun classifyTarget(context: StepContext): ClassifiedAction {
         val target = context.target
         // B48 Safety 5: every step on a payment, sign-in or human-check frame pauses with that frame's
         // hand-off, whatever the step is. The origin is the browser-identified one, never iframe.src.
@@ -71,9 +113,16 @@ class DriveClassifier(
         val role = target?.role.orEmpty().lowercase(Locale.ROOT)
         // The same named widget can be reached by ref, focus or a point, including a point scroll.
         val challenge = role in challengeRoles && challengeName.matches(name)
+        val slider = role == "slider"
         if (context.step.kind in readSteps) {
-            return if (challenge && context.step.kind == StepKind.POINT_SCROLL) ClassifiedAction.HUMAN_CHECK
-            else ClassifiedAction.READ
+            return when {
+                context.step.kind != StepKind.POINT_SCROLL -> ClassifiedAction.READ
+                challenge -> ClassifiedAction.HUMAN_CHECK
+                // A scroll over a slider can move it. Over any other control it moves the page.
+                slider && payment.containsMatchIn(name) -> ClassifiedAction.PAYMENT
+                slider && order.containsMatchIn(name) -> ClassifiedAction.ORDER
+                else -> ClassifiedAction.READ
+            }
         }
         // B12 deliberately withholds non-web and redacted destinations. A link with
         // no admitted destination cannot be treated as an ordinary local UI button.
@@ -90,9 +139,9 @@ class DriveClassifier(
         if (target?.sensitive == true || target?.type.equals("password", ignoreCase = true) ||
             fields.any(credential::containsMatchIn)) return ClassifiedAction.CREDENTIALS
         if (isPayment(destination) || isPayment(context.page) || fields.any(card::containsMatchIn) ||
-            control && payment.containsMatchIn(name)) return ClassifiedAction.PAYMENT
+            (control || slider) && payment.containsMatchIn(name)) return ClassifiedAction.PAYMENT
         if (checkout.containsMatchIn(destinationPath) || destination == null && checkout.containsMatchIn(pagePath) ||
-            control && (order.containsMatchIn(name) || checkout.containsMatchIn(pagePath) ||
+            slider && order.containsMatchIn(name) || control && (order.containsMatchIn(name) || checkout.containsMatchIn(pagePath) ||
                 commerce && confirmation.matches(name) && fields.any(shipping::containsMatchIn))) return ClassifiedAction.ORDER
         if (signInRoute.containsMatchIn(destinationPath) || signInRoute.containsMatchIn(pagePath) ||
             control && signIn.containsMatchIn(name)) return ClassifiedAction.SIGN_IN
@@ -177,6 +226,7 @@ class DriveClassifier(
     }
 
     private companion object {
+        val ownerPurchases = setOf(ClassifiedAction.ORDER, ClassifiedAction.PAYMENT)
         /** A page map calls a control without a role of its own `clickable`. */
         val actionableRoles = setOf("button", "link", "menuitem", "img", "tab", "switch", "checkbox", "clickable")
         val editableRoles = setOf("textbox", "searchbox", "spinbutton", "combobox")

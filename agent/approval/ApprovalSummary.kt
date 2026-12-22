@@ -7,6 +7,7 @@ import org.lemma.browser.agent.ElementRef
 import org.lemma.browser.agent.ScreenPoint
 import org.lemma.browser.agent.ScreenshotRef
 import org.lemma.browser.agent.StepKind
+import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.containsCardNumber
 import org.lemma.browser.rules.ActionClass
 import org.lemma.browser.rules.Origin
@@ -132,6 +133,16 @@ internal fun b48ActionLabel(kind: StepKind, key: DriveKey? = null): String? = wh
     StepKind.WAIT -> "Wait"
     else -> null
 }
+
+/** The button that this step presses, for the Owner's sheet: in the target's form for a key, else where it has no name. */
+internal fun b48PressedButton(kind: StepKind, target: StepTarget?): String? {
+    val reached = target?.reached?.takeIf { kind == StepKind.KEY }
+    if (reached != null) return reached.name.ifBlank { if (reached.unproved == null) "No name" else UNCONFIRMED_NAME }
+    return UNCONFIRMED_NAME.takeIf { target?.unproved != null && target.name.isBlank() && target.role in pressedRoles }
+}
+
+private val pressedRoles = setOf("button", "link", "tab", "menuitem")
+private const val UNCONFIRMED_NAME = "The name could not be confirmed"
 
 /** The host binds trusted metadata and the live target before offering an approval. */
 class ApprovalSummary(

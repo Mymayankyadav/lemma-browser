@@ -51,6 +51,25 @@ internal object FrameMaps {
         }
     }
 
+    /** The log line of a refused step. Only the page script's fixed words and a distance pass, never a page's text. */
+    fun refusalLine(operation: String, stage: String, detail: String): String {
+        val reason = when {
+            stage !in refusalStages -> ""
+            stage == "geometry" && refusalDetail.matches(detail) -> " (frame $stage: $detail)"
+            else -> " (frame $stage)"
+        }
+        return "Input proof refused at $operation$reason"
+    }
+
+    /** Whether a proof was refused only because the frame or its target moved, or because the frame did not answer. */
+    fun proofLost(stage: String, detail: String): Boolean =
+        stage == "no-answer" || stage == "geometry" && refusalDetail.matches(detail) && movedDetail.containsMatchIn(detail)
+
+    private val refusalStages = setOf("child-proof", "boundary", "lease", "hit", "geometry", "no-answer")
+    private val movedDetail = Regex(", moved (?!0\\.0 )")
+    private val refusalDetail =
+        Regex("(?:frame box|frame identity|hit test|visible target|outer frame)(?:, moved [0-9]{1,6}\\.[0-9] px)?")
+
     /**
      * Provider frames always hand off, regardless of the step kind. Null
      * means only that this additional restriction did not decide the step;

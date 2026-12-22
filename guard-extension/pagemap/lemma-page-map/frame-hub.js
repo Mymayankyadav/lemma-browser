@@ -65,6 +65,24 @@ function installFrameHub(api) {
     frame.pending.clear();
   }
 
+  // Each frame screens the reports of the frames inside it, and names the entries to cover. Without its answer nothing of
+  // an inner report goes further.
+  const inner = child => ({ ref: child.ref, elements: child.reply?.elements ?? null, children: (child.children ?? []).map(inner) });
+
+  function screened(child, answer) {
+    if (!child.reply) return child;
+    if (!Array.isArray(answer?.repeats) || !Array.isArray(answer.children) || answer.children.length !== child.children.length) {
+      return { ...child, reply: null, children: [] };
+    }
+    const elements = child.reply.elements.map(entry => {
+      if (!answer.repeats.includes(entry?.ref)) return entry;
+      const { href, options, autocomplete, ...kept } = entry;
+      return { ...kept, name: '', masked: true };
+    });
+    return { ...child, reply: { ...child.reply, elements },
+      children: child.children.map((next, index) => screened(next, answer.children[index])) };
+  }
+
   async function readFrame(tab, id, op, options, deadline, visited, depth, permitted) {
     const frame = tabs.get(tab)?.get(id);
     const hidden = { frameId: id, origin: null, reply: null };
@@ -77,12 +95,19 @@ function installFrameHub(api) {
     if (!permitted(frame)) return hidden;
     if (reply?.ok !== true || typeof reply.documentId !== 'string' || tabs.get(tab)?.get(id) !== frame) return unreadable;
     const edges = Array.isArray(reply.data?.embeddings) ? reply.data.embeddings.slice(0, MAX_FRAMES) : [];
-    const children = await Promise.all(edges.flatMap(edge => {
+    let children = await Promise.all(edges.flatMap(edge => {
       if (!/^e[1-9][0-9]{0,10}$/.test(edge?.ref) || !Number.isInteger(edge.frameId) || edge.frameId <= 0 ||
           edges.some(other => other !== edge && (other?.ref === edge.ref || other?.frameId === edge.frameId))) return [];
       return [readFrame(tab, edge.frameId, op, options, deadline, visited, depth + 1, permitted).then(child =>
         ({ ...child, ref: edge.ref, box: edge.box, clip: edge.clip }))];
     }));
+    // A settlement sample publishes no text, only one digest of the whole page.
+    if (op === 'read' && children.some(child => child.reply)) {
+      const left = deadline - Date.now();
+      const answer = left > 0 && permitted(frame) ? await ask(frame, 'screen', { ...options, frames: children.map(inner) }, left) : null;
+      const answers = answer?.ok === true && answer.documentId === reply.documentId && Array.isArray(answer.data) ? answer.data : [];
+      children = children.map((child, index) => screened(child, answers[index]));
+    }
     if (!permitted(frame) || tabs.get(tab)?.get(id) !== frame) return hidden;
     return { frameId: id, origin: frame.origin, documentId: reply.documentId, reply: reply.data, children };
   }

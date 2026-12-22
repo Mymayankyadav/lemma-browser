@@ -9,6 +9,7 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import org.lemma.browser.agent.frames.FrameMaps
 import org.lemma.browser.agent.tabs.PersonalDriveTabs
 import org.lemma.browser.securefill.SecureCodeReceipt
 import org.lemma.browser.securefill.SecureReconnectProof
@@ -482,11 +483,7 @@ class PageMapper(
                 "prepare", "point-prepare", "validate", "hit", "prove" -> {
                     val data = reply.optJSONObject("data")
                     if (data == null || data.opt("eligible") == false) {
-                        val stage = when (val reason = reply.optString("frameRefusal")) {
-                            "child-proof", "boundary", "lease", "hit", "geometry" -> " (frame $reason)"
-                            else -> ""
-                        }
-                        Log.w("B48", "Input proof refused at $operation$stage")
+                        Log.w("B48", FrameMaps.refusalLine(operation, reply.optString("frameRefusal"), reply.optString("frameDetail")))
                     }
                 }
                 "commit" -> if (reply.opt("data") != true) Log.w("B48", "Editor transaction refused")
