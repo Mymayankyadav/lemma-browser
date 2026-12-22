@@ -6,19 +6,24 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.core.R
 
-/** All callbacks are native owner controls. The host must pause and rebind before changing selection. */
+/**
+ * All callbacks are native owner controls. The host must pause and rebind before changing selection. With [stop] the
+ * group stands in for the paused band: its heading keeps Stop on the screen while the tabs scroll under it.
+ */
 class DriveGroupView(context: Context, model: DriveGroupPresentation,
                      select: (String) -> Unit, openPrivate: () -> Unit, close: (String) -> Unit,
                      resume: (String) -> Unit, takeOver: () -> Unit, end: () -> Unit,
                      switchMode: ((String) -> Unit)? = null,
                      openPersonal: ((String) -> Unit)? = null,
-                     taskChat: (() -> Unit)? = null) : ScrollView(context) {
+                     taskChat: (() -> Unit)? = null,
+                     stop: (() -> Unit)? = null, stopDescription: String? = null) : LinearLayout(context) {
     private val named = mutableMapOf<String, MutableList<(String?) -> Unit>>()
     private var titles = emptyMap<String, String?>()
     private val tones = DriveTones.of(context)
@@ -27,6 +32,9 @@ class DriveGroupView(context: Context, model: DriveGroupPresentation,
         setPadding(dp(20), dp(22), dp(20), dp(16))
     }
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    /** Stop in the heading, or null while the band above the group has it. */
+    internal var stopControl: Button? = null
+        private set
 
     /**
      * The page titles by tab reference. A missing or null one shows no name, and any of them can go at any time: the texts
@@ -39,27 +47,60 @@ class DriveGroupView(context: Context, model: DriveGroupPresentation,
     }
 
     init {
+        orientation = VERTICAL
         isSaveFromParentEnabled = false
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         if (android.os.Build.VERSION.SDK_INT >= 30) importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         setBackgroundColor(tones.card)
-        addView(body)
-        body.addView(LinearLayout(context).apply {
-            addView(DriveSentenceView(context, DriveSentenceLook(tones.text, tones.muted, firstSp = 21.5f, restSp = 15f, gap = 5f)).apply {
-                text = model.heading
-                driveHeading()
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val heading = DriveSentenceView(context, DriveSentenceLook(tones.text, tones.muted, firstSp = 21.5f, restSp = 15f, gap = 5f)).apply {
+            text = model.heading
+            driveHeading()
+        }
+        val controls = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
             addView(DriveIconButton(context, DriveIcon.PLUS, tones.accent, 24).apply {
                 text = context.getString(R.string.b59_new_private_short)
                 setOnClickListener { openPrivate() }
-            }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = -dp(8); marginEnd = -dp(12) })
-        })
-        body.addView(TextView(context).apply {
-            text = context.getString(R.string.b50_paused_inspect).driveDots()
-            driveText(tones.violet.ink, 15f)
-        }, context.driveBelow(4))
+            }, LayoutParams(dp(48), dp(48)).apply { marginEnd = if (stop == null) -dp(12) else dp(4) })
+            if (stop != null) addView(DriveButton(context).apply {
+                text = context.getString(R.string.b59_stop)
+                contentDescription = stopDescription
+                look(tones.button(DriveButtonKind.SOFT), tones, height = 48)
+                setPadding(dp(18), dp(8), dp(18), dp(8))
+                setOnClickListener { stop() }
+                stopControl = this
+            }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+        // Large text would fill the screen with a heading that stays, so there only its controls stay.
+        val beside = stop == null || resources.configuration.fontScale < 1.5f
+        val head = LinearLayout(context).apply {
+            orientation = VERTICAL
+            if (beside) addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(heading, LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(controls)
+            }) else addView(heading)
+            addView(TextView(context).apply {
+                text = context.getString(R.string.b50_paused_inspect).driveDots()
+                driveText(tones.violet.ink, 15f)
+            }, context.driveBelow(4))
+        }
+        if (stop == null) body.addView(head) else {
+            addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                gravity = Gravity.END
+                setPadding(dp(20), dp(12), dp(20), dp(12))
+                addView(if (beside) head else controls, LayoutParams(if (beside) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT))
+            })
+            addView(context.driveRule(tones.hairline))
+            if (!beside) body.addView(head)
+        }
+        addView(ScrollView(context).apply {
+            isSaveFromParentEnabled = false
+            addView(body)
+        }, LayoutParams(MATCH_PARENT, 0, 1f))
         val grid = DriveTileGrid(context)
-        body.addView(grid, context.driveBelow(18))
+        body.addView(grid, context.driveBelow(if (stop != null && beside) 0 else 18))
         model.rows.forEach { row ->
             val cell = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             grid.addView(cell)

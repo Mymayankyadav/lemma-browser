@@ -244,15 +244,23 @@ fun String.driveDots(): CharSequence {
     }
 }
 
+/** A view that draws its one sentence in parts. Together the parts say all of it; the checks compare them with the text. */
+interface DriveDrawnParts {
+    val drawnParts: List<Layout>
+}
+
 /**
  * One fact, "File · transcript.pdf · version 1", drawn as the frames draw it: the label at the start and the value bold
  * at the end. The view's text stays the whole sentence, so TalkBack reads one item and an updated text is redrawn. When
  * the two do not fit on a line the value wraps in its column, or goes under the label; it is never cut.
  */
-class DriveFactView(context: Context, private val tones: DriveTones, private val valueOnly: Boolean = false) : TextView(context) {
+class DriveFactView(context: Context, private val tones: DriveTones, private val valueOnly: Boolean = false) : TextView(context),
+    DriveDrawnParts {
     private var label: StaticLayout? = null
     private var value: StaticLayout? = null
     private var stacked = false
+    /** The label is missing where the frames show the value alone, as in "14 minutes left". */
+    override val drawnParts: List<Layout> get() = listOfNotNull(label, value)
     /** The label when the sentence has no separator: "Drive tabs opened 0". */
     var lead: String? = null
     var valueColor: Int = tones.text

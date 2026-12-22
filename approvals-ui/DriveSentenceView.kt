@@ -43,6 +43,7 @@ internal class DriveSentence(private val context: Context, private val look: Dri
     var given: Pair<String, String>? = null
     private var name: StaticLayout? = null
     private var beside = false
+    val parts: List<Layout> get() = listOfNotNull(first, name, rest)
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private fun px(value: Float) = value * context.resources.displayMetrics.density
     private fun sp(value: Float) = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, value,
@@ -149,8 +150,9 @@ internal class DriveSentence(private val context: Context, private val look: Dri
 }
 
 /** A sentence shown as a heading, a list row or a labelled line. */
-class DriveSentenceView(context: Context, look: DriveSentenceLook) : TextView(context) {
+class DriveSentenceView(context: Context, look: DriveSentenceLook) : TextView(context), DriveDrawnParts {
     private val sentence = DriveSentence(context, look)
+    override val drawnParts get() = sentence.parts
 
     init { includeFontPadding = false }
 
@@ -184,8 +186,9 @@ class DriveSentenceView(context: Context, look: DriveSentenceLook) : TextView(co
 }
 
 /** The same block as a control, centred on a pill: "New Private tab" over "Signed out · No browser memory". */
-class DriveSentenceButton(context: Context, look: DriveSentenceLook, tone: DriveTone, side: Int = 22) : Button(context) {
+class DriveSentenceButton(context: Context, look: DriveSentenceLook, tone: DriveTone, side: Int = 22) : Button(context), DriveDrawnParts {
     private val sentence = DriveSentence(context, look)
+    override val drawnParts get() = sentence.parts
     private var used = 0
 
     init {

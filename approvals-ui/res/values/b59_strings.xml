@@ -3,6 +3,7 @@
     <string name="b59_new_private_short">New Private tab</string>
     <!-- %1$s is the tab's badge, such as "Private 2". -->
     <string name="b59_close_tab">Close %1$s</string>
+    <string name="b59_stop">Stop</string>
     <string name="b59_task_chat">Task chat</string>
     <string name="b59_task_files">Task files</string>
     <string name="b59_drive_ended">Drive ended</string>

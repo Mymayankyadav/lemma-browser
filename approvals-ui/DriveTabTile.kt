@@ -23,7 +23,7 @@ import org.lemma.browser.core.R
  * The owner's own tab list may give it a page title.
  */
 internal class DriveTabTile(context: Context, private val row: DriveGroupRow, private val tones: DriveTones,
-                            private val closes: Boolean = false) : Button(context) {
+                            private val closes: Boolean = false) : Button(context), DriveDrawnParts {
     private val private = row.profile == DriveTabProfile.PRIVATE
     val ink: Int get() = look.ink
     private val look = if (private) DriveProfileTones.private else DriveProfileTones.personal(tones.night)
@@ -46,6 +46,7 @@ internal class DriveTabTile(context: Context, private val row: DriveGroupRow, pr
     var hint: String? = null
         set(value) { field = value; say() }
     private var hidden: StaticLayout? = null
+    override val drawnParts: List<Layout> get() = listOfNotNull(badge, name, hidden, state)
     /** The height of the tallest tile in its row of the grid, so that a longer state does not leave its neighbour short. */
     var rowHeight = 0
         set(value) { if (field != value) { field = value; forceLayout() } }

@@ -3,11 +3,15 @@ package org.lemma.browser.sample
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Rect
 import android.net.Uri
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveMode
@@ -23,6 +27,7 @@ import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.approvals.BrowserSurfaceTheme
 import org.lemma.browser.approvals.DriveActivityLog
 import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.DriveDrawnParts
 import org.lemma.browser.approvals.DriveEndFile
 import org.lemma.browser.approvals.DriveGroupPresentation
 import org.lemma.browser.approvals.DriveGroupView
@@ -51,6 +56,7 @@ internal object B59CardChecks {
             personalNotices(context, width)
             setup(context, width)
             tabGroup(context, width)
+            stopInTheTabGroup(context, width)
         }
         titlesStayInTheTabGroup(base)
     }
@@ -93,8 +99,19 @@ internal object B59CardChecks {
         check(controls.map { it.text.toString() } == buttons) { "$name offers ${controls.map { it.text }} instead of $buttons" }
         for (text in texts) {
             check(text.width > 0 && text.height > 0) { "$name: \"${text.text}\" has no size" }
+            val spoken = text.contentDescription?.toString()
+            check(spoken == null || text is EditText || text.text.toString() in spoken) { "$name: \"${text.text}\" is spoken as \"$spoken\"" }
             val layout = text.layout
             if (layout != null) check((0 until layout.lineCount).all { layout.getEllipsisCount(it) == 0 }) { "$name: \"${text.text}\" is cut" }
+            (text as? DriveDrawnParts)?.drawnParts?.takeIf { it.isNotEmpty() }?.let { parts ->
+                // What is drawn says the same words. Only a card's time left stands without its "Ends".
+                fun words(value: String) = value.split(' ', '·', '\n').filter(String::isNotEmpty)
+                val drawn = parts.flatMap { words(it.text.toString()) }
+                check(drawn == words(text.text.toString()) || drawn == words(text.text.toString().removePrefix("Ends · "))) {
+                    "$name: \"${text.text}\" is drawn as $drawn" }
+                check(parts.all { part -> (0 until part.lineCount).all { part.getEllipsisCount(it) == 0 } }) { "$name: \"${text.text}\" is drawn cut" }
+                check(parts.all { it.width <= text.width && it.height <= text.height }) { "$name: \"${text.text}\" is drawn outside itself" }
+            }
             var parent = text.parent
             var left = text.left
             while (parent is ViewGroup && parent !== view) { left += parent.left; parent = parent.parent }
@@ -313,30 +330,33 @@ internal object B59CardChecks {
     private fun tabGroup(context: Context, width: Int) {
         val calls = mutableListOf<String>()
         val model = DriveGroupPresentation.from("Application", tabs, mapOf("t1" to "Waiting for the transcript", "t2" to "File located"))
-        fun view(of: DriveGroupPresentation = model) = DriveGroupView(context, of, { calls += "select $it" }, { calls += "new" }, { calls += "close $it" },
-            { calls += "resume $it" }, { calls += "take" }, { calls += "end" }, { calls += "switch $it" }, null, { calls += "chat" })
+        fun view(of: DriveGroupPresentation = model, stop: (() -> Unit)? = null) = DriveGroupView(context, of, { calls += "select $it" }, { calls += "new" }, { calls += "close $it" },
+            { calls += "resume $it" }, { calls += "take" }, { calls += "end" }, { calls += "switch $it" }, null, { calls += "chat" },
+            stop, "Stop Claude's drive session")
         val fixed = listOf("Application · 4 tabs · 3 Private · 1 Personal", "Paused · Select a tab to inspect it", "Private 2", "Private 4",
             "Opened by tab 3 · Same temporary session", "Drive paused", "Drive activity", "Switching tabs cancels pending input on the old page.")
-        val root = view()
-        fun shows(names: Map<Int, String?>) {
+        fun shows(names: Map<Int, String?>, root: DriveGroupView, first: List<String> = listOf("New Private tab")) {
             fun words(n: Int, badge: String, preview: String?, state: String) = listOfNotNull(badge, names[n], preview, state).joinToString(" · ")
             exactly("tab group", root, width, fixed + listOf(words(1, "Personal 1", null, "Waiting for the transcript"),
                 words(2, "Private 2", null, "Selected · File located"), words(3, "Private 3", null, "Loading"), words(4, "Private 4", null, "Ready")),
-                listOf("New Private tab", words(1, "Personal 1", null, "Waiting for the transcript"), "Close Personal 1",
+                first + listOf(words(1, "Personal 1", null, "Waiting for the transcript"), "Close Personal 1",
                     words(2, "Private 2", "Preview hidden", "Selected · File located"), "Close Private 2",
                     words(3, "Private 3", "Preview hidden", "Loading"), "Close Private 3", words(4, "Private 4", "Preview hidden", "Ready"), "Close Private 4",
                     "Switch to Personal", "Close and return to tab 3", "Task chat", "New Private tab · Signed out · No browser memory",
                     "Take over", "Resume tab 2", "End Drive"))
         }
-        shows(emptyMap())
+        val root = view()
+        shows(emptyMap(), root)
+        // With Stop in its heading the group keeps every other fact and control.
+        shows(emptyMap(), view(stop = { calls += "stop" }), listOf("New Private tab", "Stop"))
         root.titles(mapOf("t1" to "Graduate application", "t2" to "Admissions · guide\nfor 2027", "t3" to null))
-        shows(mapOf(1 to "Graduate application", 2 to "Admissions · guide for 2027"))
+        shows(mapOf(1 to "Graduate application", 2 to "Admissions · guide for 2027"), root)
         // Taking a name away changes every text within the call, before anything is drawn again.
         root.titles(mapOf("t1" to "Graduate application"))
         check(spoken(root).none { "Admissions" in it })
-        shows(mapOf(1 to "Graduate application"))
+        shows(mapOf(1 to "Graduate application"), root)
         root.titles(emptyMap())
-        shows(emptyMap())
+        shows(emptyMap(), root)
         check(spoken(root).none { hidden in it })
         val presses = listOf("New Private tab" to "new", "Close Personal 1" to "close t1", "Close Private 2" to "close t2",
             "Private 3 · Preview hidden · Loading" to "select t3", "Switch to Personal" to "switch t2", "Close and return to tab 3" to "close t4",
@@ -352,20 +372,92 @@ internal object B59CardChecks {
         check(b50Labels(alone).none { it.startsWith("Close") })
     }
 
-    /** The names are given to the open tab group alone. The rest of the task's surface, its audit and its callbacks never get them. */
-    private fun titlesStayInTheTabGroup(context: Context) {
-        val name = "Admissions guide"
-        val audit = mutableListOf<DriveAuditEvent>()
-        val calls = mutableListOf<String>()
+    private fun chrome(context: Context, calls: MutableList<String>): DriveChrome {
         val options = BrowserSurfaceOptions(enabled = true, theme = BrowserSurfaceTheme.DAY, v12 = true)
         val clock = object : DriveScheduler {
             override fun nowMillis() = 1_000L
             override fun after(delayMillis: Long, action: () -> Unit) = AutoCloseable { }
             override fun dispatch(action: () -> Unit) = action()
         }
-        val chrome = DriveChrome(context, options.palette(context), clock, { calls += "take" }, { calls += "give" }, { calls += "stop" },
-            { _, _ -> false }, { CompletableFuture.completedFuture(null) }, { CompletableFuture.completedFuture(null) })
-        chrome.setBrowserSurfaceOptions(options)
+        return DriveChrome(context, options.palette(context), clock, { calls += "take" }, { calls += "give" }, { calls += "stop" },
+            { _, _ -> false }, { CompletableFuture.completedFuture(null) }, { CompletableFuture.completedFuture(null) }, { calls += "pause $it" })
+            .apply { setBrowserSurfaceOptions(options) }
+    }
+
+    /** The open tab group has its own Stop, which never scrolls away, in place of the paused band. Every other screen keeps the band. */
+    private fun stopInTheTabGroup(context: Context, width: Int) {
+        val density = context.resources.displayMetrics.density
+        val calls = mutableListOf<String>()
+        val chrome = chrome(context, calls)
+        val many = (1..9).map { tabs[2].copy(id = "t$it", selected = it == 2) }
+        chrome.setTaskGroup({ many }, { true }, { true }, { true }, { emptyList() }, { }, canSwitch = { true })
+        fun update(mode: DriveMode) {
+            chrome.update(DriveState(mode), "Claude", "Application", 1_000L + 600_000L)
+            chrome.measure(View.MeasureSpec.makeMeasureSpec((density * width).toInt(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec((density * 640).toInt(), View.MeasureSpec.EXACTLY))
+            chrome.layout(0, 0, chrome.measuredWidth, chrome.measuredHeight)
+        }
+        fun group() = shown(chrome).filterIsInstance<DriveGroupView>().singleOrNull()
+        fun bands() = shown(chrome).count { (it as? TextView)?.text?.toString() == "Claude is paused" }
+        /** Every Stop the owner can reach: what lies under the open group is covered by it. */
+        fun stops() = shown(group()?.parent?.parent as? View ?: chrome).filterIsInstance<Button>().filter { it.text.toString() == "Stop" }
+        fun seen(view: View) = Rect().let { view.getGlobalVisibleRect(it) && it.width() == view.width && it.height() == view.height }
+
+        update(DriveMode.YOU_ARE_DRIVING)
+        check(bands() == 1 && stops().size == 1) { "A paused page keeps its band and its Stop" }
+        chrome.showTaskGroup()
+        update(DriveMode.YOU_ARE_DRIVING)
+        val open = checkNotNull(group())
+        check(shown(open.parent.parent as View).none { (it as? TextView)?.text?.toString() == "Claude is paused" }) { "The band stands above the open tab group" }
+        val stop = stops().single()
+        check(stop.contentDescription == "Stop Claude's drive session")
+        check(stop.width >= (48 * density).toInt() && stop.height >= (48 * density).toInt()) { "Stop is ${stop.width} by ${stop.height}" }
+        check(seen(stop))
+        val scroll = shown(open).filterIsInstance<ScrollView>().single()
+        check(scroll.height >= chrome.height / 2) { "The heading leaves ${scroll.height} of ${chrome.height} for the tabs" }
+        scroll.scrollTo(0, Int.MAX_VALUE)
+        check(scroll.scrollY > 0 && seen(stop) && stops().single() === stop) { "Stop leaves with the tabs" }
+
+        // A touch, a key and a TalkBack press each stop once, and none of them counts as taking over.
+        fun touch(action: Int) {
+            val frame = IntArray(2).also(chrome::getLocationOnScreen)
+            val at = IntArray(2).also(stop::getLocationOnScreen)
+            val event = MotionEvent.obtain(0, 0, action, (at[0] - frame[0] + stop.width / 2).toFloat(), (at[1] - frame[1] + stop.height / 2).toFloat(), 0)
+            chrome.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        calls.clear()
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP)
+        check(calls == listOf("stop")) { "A touch on Stop did $calls" }
+        calls.clear()
+        stop.performClick()
+        check(calls == listOf("stop")) { "A press of Stop did $calls" }
+        calls.clear()
+        stop.isFocusableInTouchMode = true
+        check(stop.requestFocus())
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) chrome.dispatchKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_ENTER))
+        check(calls == listOf("stop")) { "Enter on Stop did $calls" }
+
+        // While the task waits for the owner the band says so, and its Stop is the only one.
+        update(DriveMode.YOUR_TURN)
+        check(checkNotNull(group()).let { group -> shown(group).none { (it as? Button)?.text?.toString() == "Stop" } } && stops().size == 1)
+        update(DriveMode.YOU_ARE_DRIVING)
+        check(stops().size == 1 && shown(checkNotNull(group())).any { it === stops().single() })
+        check(chrome.dismissSheet() && group() == null)
+        update(DriveMode.YOU_ARE_DRIVING)
+        check(bands() == 1 && stops().size == 1) { "The band does not come back when the tab group closes" }
+        chrome.showTaskGroup()
+        chrome.update(DriveState(DriveMode.STOPPED), "Claude", "Application", 0L)
+        check(group() == null && stops().isEmpty()) { "One Stop ends the group and every other Stop" }
+    }
+
+    /** The names are given to the open tab group alone. The rest of the task's surface, its audit and its callbacks never get them. */
+    private fun titlesStayInTheTabGroup(context: Context) {
+        val name = "Admissions guide"
+        val audit = mutableListOf<DriveAuditEvent>()
+        val calls = mutableListOf<String>()
+        val chrome = chrome(context, calls)
         val log = DriveActivityLog { audit += it }
         chrome.setDriveActivityLog(log)
         log.record(DriveAuditEvent(StepKind.READ_MAP, "t2", "https://fixture.invalid", StepOutcome.APPLIED))
