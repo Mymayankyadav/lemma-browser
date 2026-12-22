@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import java.util.concurrent.atomic.AtomicReference
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertTrue
@@ -28,6 +29,7 @@ abstract class B60Fixture : GuardedBrowserFixtureTest() {
         val test = instrumentation
         val preferences = BrowserChromePreferences(test.targetContext)
         val before = preferences.oneWindow
+        removeEmptyTasks(test.targetContext)
         try {
             test.runOnMainSync { preferences.oneWindow = true }
             PersonalTabsFixture.withFreshProfileRouting(test, this::getActivity, newTabsPrivate) { activity, context, _ ->
@@ -47,6 +49,44 @@ abstract class B60Fixture : GuardedBrowserFixtureTest() {
         if (!onMain(test, activity::isDestroyed)) {
             PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "finish the Private fixture")
         }
+    }
+
+    /**
+     * Android can keep the entry of a task that an earlier case finished. Such an entry has no window and is not this
+     * case's. A task with a window stays, and no case removes anything after its browser has opened, so [onlyTask] still
+     * fails on every second task of the case itself.
+     */
+    protected fun removeEmptyTasks(context: Context) {
+        val manager = context.getSystemService(ActivityManager::class.java)
+        fun empty() = manager.appTasks.filter { task -> runCatching { task.taskInfo.numActivities == 0 }.getOrDefault(false) }
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        var left = empty()
+        while (left.isNotEmpty() && SystemClock.elapsedRealtime() < deadline) {
+            for (task in left) {
+                Log.w("B60Fixture", "removes an entry without windows: ${describe(task)}")
+                // Android can drop the entry by itself between the two calls.
+                try { task.finishAndRemoveTask() } catch (_: IllegalArgumentException) { }
+            }
+            SystemClock.sleep(50)
+            left = empty()
+        }
+        assertTrue("Android kept entries without windows: ${left.map(::describe)}", left.isEmpty())
+    }
+
+    /** The browser's one task. appTasks also lists tasks that Recents hides, so a second one cannot escape this check. */
+    protected fun onlyTask(context: Context): ActivityManager.AppTask {
+        val tasks = context.getSystemService(ActivityManager::class.java).appTasks
+        if (tasks.size != 1) throw AssertionError("expected one task, found ${tasks.size}: ${tasks.map(::describe)}")
+        return tasks.single()
+    }
+
+    private fun describe(task: ActivityManager.AppTask): String = try {
+        task.taskInfo.let {
+            "#${it.taskId} opened as ${it.baseIntent.component?.className}, windows ${it.numActivities}, " +
+                "first ${it.baseActivity?.className}, top ${it.topActivity?.className}"
+        }
+    } catch (gone: IllegalArgumentException) {
+        "gone (${gone.message})"
     }
 
     protected fun withPin(test: Instrumentation, context: Context, run: () -> Unit) {

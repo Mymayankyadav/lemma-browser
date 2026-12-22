@@ -50,13 +50,11 @@ class B60OneWindowFixture : B60Fixture() {
     // One task, one window of each kind
 
     fun testBothWindowsStayInOneTaskAndOneRecentsEntry() = oneWindow { test, activity, context, page ->
-        val manager = context.getSystemService(ActivityManager::class.java)
         open(test, activity, page.address + "/read")
         val pid = checkNotNull(privatePid(context))
         assertTrue("Private still has its own process", pid != Process.myPid())
         repeat(3) { round ->
-            // appTasks also lists tasks that Recents hides, so a second one cannot escape this check.
-            val task = manager.appTasks.single().taskInfo
+            val task = onlyTask(context).taskInfo
             assertEquals("round $round: the browser's own task", activity.taskId, task.taskId)
             assertEquals(MainActivity::class.java.name, task.baseActivity?.className)
             assertEquals("round $round: one window of each kind", 2, task.numActivities)
@@ -65,9 +63,9 @@ class B60OneWindowFixture : B60Fixture() {
                 task.baseIntent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
             toPersonal(test, activity)
             assertEquals("round $round: Personal came forward in the same task", activity.taskId,
-                manager.appTasks.single().taskInfo.taskId)
+                onlyTask(context).taskInfo.taskId)
             // The one-use receiver between the windows closes itself.
-            await("round $round: still one window of each kind") { manager.appTasks.single().taskInfo.numActivities == 2 }
+            await("round $round: still one window of each kind") { onlyTask(context).taskInfo.numActivities == 2 }
             toPrivate(test, activity)
             assertEquals("round $round: the same Private process and tabs", pid, privatePid(context))
         }
@@ -75,7 +73,6 @@ class B60OneWindowFixture : B60Fixture() {
 
     /** The owner turns the setting for new tabs off while a Private window is open. */
     fun testAnOpenPrivateWindowOutlivesItsSetting() = oneWindow { test, activity, context, page ->
-        val manager = context.getSystemService(ActivityManager::class.java)
         open(test, activity, page.address + "/read")
         val pid = checkNotNull(privatePid(context))
         toPersonal(test, activity)
@@ -83,7 +80,7 @@ class B60OneWindowFixture : B60Fixture() {
         toPrivate(test, activity)
         visible(test, "B49 cookie=no storage=no")
         assertEquals("the same Private window", pid, privatePid(context))
-        assertEquals("in the same task", 2, manager.appTasks.single().taskInfo.numActivities)
+        assertEquals("in the same task", 2, onlyTask(context).taskInfo.numActivities)
         // The control beside the star, not the list: Personal has to take the switch although its setting is off.
         B49DeviceControls.click(test, "Private, switch to Personal")
         PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "switch to Personal with the setting off")
@@ -91,13 +88,44 @@ class B60OneWindowFixture : B60Fixture() {
 
     /** The browser opened with the setting off. Turning it on needs no restart. */
     fun testTheSettingJoinsTheWindowsOfAnOpenBrowser() = oneWindow(newTabsPrivate = false) { test, activity, context, page ->
-        val manager = context.getSystemService(ActivityManager::class.java)
         test.runOnMainSync { BrowserChromePreferences(context).privateByDefault = true }
         open(test, activity, page.address + "/read")
-        assertEquals("one task for both", activity.taskId, manager.appTasks.single().taskInfo.taskId)
+        assertEquals("one task for both", activity.taskId, onlyTask(context).taskInfo.taskId)
         toPersonal(test, activity)
         toPrivate(test, activity)
-        assertEquals(2, manager.appTasks.single().taskInfo.numActivities)
+        assertEquals(2, onlyTask(context).taskInfo.numActivities)
+    }
+
+    // The checks above are worth nothing if they accept a second task.
+
+    /** Without the one window, Private opens a task of its own, as on a host that did not opt in. */
+    fun testASeparatePrivateTaskFailsTheTaskCheck() = oneWindow { test, activity, context, page ->
+        test.runOnMainSync { BrowserChromePreferences(context).oneWindow = false }
+        open(test, activity, page.address + "/read")
+        assertRefused(context, PrivateTabsActivity::class.java.name)
+    }
+
+    fun testOnlyEntriesWithoutWindowsAreRemovedBeforeACase() = oneWindow { test, activity, context, _ ->
+        val other = B31PageToolsHostActivity::class.java
+        val second = test.startActivitySync(Intent(context, other)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+        try {
+            assertTrue("a task of its own", second.taskId != activity.taskId)
+            removeEmptyTasks(context)
+            assertRefused(context, other.name)
+        } finally {
+            PersonalTabsFixture.finishAndAwaitDestruction(second)
+        }
+        // Its entry stays without a window. A case that leaves one during its own run has to fail.
+        assertRefused(context, other.name)
+        removeEmptyTasks(context)
+        assertEquals("the browser's task stays", activity.taskId, onlyTask(context).taskInfo.taskId)
+    }
+
+    private fun assertRefused(context: Context, second: String) {
+        val failure = runCatching { onlyTask(context) }.exceptionOrNull()
+        assertTrue("two tasks passed as one, or the failure does not name $second: $failure",
+            failure is AssertionError && second in failure.message.orEmpty())
     }
 
     fun testManifestKeepsThePairReorderable() = oneWindow { _, activity, context, _ ->
@@ -224,7 +252,7 @@ class B60OneWindowFixture : B60Fixture() {
         val closes = relay.closed.get()
         val manager = context.getSystemService(ActivityManager::class.java)
         // What swiping the one Recents entry away does.
-        manager.appTasks.single().finishAndRemoveTask()
+        onlyTask(context).finishAndRemoveTask()
         await("Android removed both windows and retired the live thread") {
             manager.appTasks.isEmpty() && relay.closed.get() > closes && relay.active.get() == 0 && relay.sent.get() == null
         }
@@ -245,8 +273,7 @@ class B60OneWindowFixture : B60Fixture() {
         open(test, activity, page.address + "/read")
         visible(test, "B49 cookie=no storage=no")
         assertFalse("start-up removed what the old process left", leftover.exists())
-        assertEquals("no window of the dead process stays behind", 2, context.getSystemService(ActivityManager::class.java)
-            .appTasks.single().taskInfo.numActivities)
+        assertEquals("no window of the dead process stays behind", 2, onlyTask(context).taskInfo.numActivities)
     }
 
     fun testStopEndsTheTrayBehindPersonal() = oneWindow { test, activity, context, page ->
@@ -256,8 +283,7 @@ class B60OneWindowFixture : B60Fixture() {
         visible(test, "B49 cookie=no storage=no")
         test.runOnMainSync { PrivateTabsActivity.stop(context) }
         PersonalTabsFixture.awaitWindow(activity, activity::hasWindowFocus, "close every Private tab through Stop")
-        assertEquals("only Personal is left", 1,
-            context.getSystemService(ActivityManager::class.java).appTasks.single().taskInfo.numActivities)
+        assertEquals("only Personal is left", 1, onlyTask(context).taskInfo.numActivities)
         open(test, activity, page.address + "/read")
         visible(test, "B49 cookie=no storage=no")
     }
