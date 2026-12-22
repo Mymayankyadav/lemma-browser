@@ -21,7 +21,10 @@ private const val CALLBACK = "org.lemma.browser.shell.window.Callback"
 private const val HELLO = IBinder.FIRST_CALL_TRANSACTION
 private const val EVENT = IBinder.FIRST_CALL_TRANSACTION
 private const val SHOW = IBinder.FIRST_CALL_TRANSACTION + 1
+private const val CLOSE = IBinder.FIRST_CALL_TRANSACTION + 2
+private const val TITLES = IBinder.FIRST_CALL_TRANSACTION + 3
 private const val GONE = IBinder.FIRST_CALL_TRANSACTION
+private const val TABS = IBinder.FIRST_CALL_TRANSACTION + 1
 
 /** What the window in front tells the hidden one about itself. */
 internal enum class WindowEvent { IN_FRONT, SWITCHING, SWITCH_FAILED, LEFT }
@@ -33,6 +36,12 @@ internal interface LinkedWindow {
 
     /** On the UI thread. */
     fun show(request: ShowRequest)
+
+    /** On the UI thread. Works while the tabs are locked: a tile can always be closed. */
+    fun close(tab: SharedTabKey)
+
+    /** On the UI thread. [titles] is what the other window asked for; a locked window refuses it here. */
+    fun sharedTabs(titles: Boolean): SharedTabs
 }
 
 /**
@@ -59,6 +68,12 @@ internal object WindowLinkHub {
         session = null
     }
 
+    /** The tabs, their titles or the lock changed. UI thread; the other window hears it in this same turn. */
+    fun changed() {
+        val current = synchronized(this) { session } ?: return
+        current.publish()
+    }
+
     @Synchronized
     private fun open(callback: IBinder): Session? {
         val owner = window ?: return null
@@ -67,6 +82,7 @@ internal object WindowLinkHub {
         // A newer session of the same process replaces the old one. It has not left.
         session?.unwatch()
         session = next
+        main.post { inUse(next) { next.publish() } }
         return next
     }
 
@@ -83,6 +99,7 @@ internal object WindowLinkHub {
         if (session !== old) return
         session = null
         old.unwatch()
+        old.titles = false
         old.owner.otherWindow(WindowEvent.LEFT)
     }
 
@@ -124,6 +141,17 @@ internal object WindowLinkHub {
 
     /** A capability: only the process that said hello holds it. */
     private class Session(val owner: LinkedWindow, private val callback: IBinder) : Binder(), IBinder.DeathRecipient {
+        /** The other window holds a protected list open. Withdrawn at once, before any queued work of this window. */
+        @Volatile var titles = false
+        private var last: SharedTabs? = null
+
+        fun publish() {
+            val next = owner.sharedTabs(titles).let { if (titles) it else it.withoutTitles() }
+            if (next.sameAs(last)) return
+            last = next
+            send(callback, next)
+        }
+
         fun watch(): Boolean = try {
             callback.linkToDeath(this, 0)
             true
@@ -142,18 +170,33 @@ internal object WindowLinkHub {
         override fun binderDied() = lost(this)
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code != EVENT && code != SHOW) return super.onTransact(code, data, reply, flags)
+            if (code !in EVENT..TITLES) return super.onTransact(code, data, reply, flags)
             if (Binder.getCallingUid() != Process.myUid()) return false
             return try {
                 data.enforceInterface(SESSION)
-                if (code == EVENT) {
-                    val event = WindowEvent.entries.getOrNull(data.readInt()) ?: return false
-                    if (data.dataAvail() != 0) return false
-                    inUse(this) { owner.otherWindow(event) }
-                } else {
-                    val request = data.readShowRequest() ?: return false
-                    if (data.dataAvail() != 0) return false
-                    main.post { inUse(this) { owner.show(request) } }
+                when (code) {
+                    EVENT -> {
+                        val event = WindowEvent.entries.getOrNull(data.readInt()) ?: return false
+                        if (data.dataAvail() != 0) return false
+                        if (event == WindowEvent.LEFT) titles = false
+                        inUse(this) { owner.otherWindow(event) }
+                    }
+                    SHOW -> {
+                        val request = data.readShowRequest() ?: return false
+                        if (data.dataAvail() != 0) return false
+                        main.post { inUse(this) { owner.show(request) } }
+                    }
+                    CLOSE -> {
+                        val tab = data.readTabKey() ?: return false
+                        if (data.dataAvail() != 0) return false
+                        main.post { inUse(this) { owner.close(tab) } }
+                    }
+                    TITLES -> {
+                        val wanted = data.readInt().takeIf { it in 0..1 } ?: return false
+                        if (data.dataAvail() != 0) return false
+                        titles = wanted == 1
+                        main.post { inUse(this) { publish() } }
+                    }
                 }
                 true
             } catch (_: RuntimeException) {
@@ -185,6 +228,14 @@ internal object WindowLinkHub {
     internal fun send(session: IBinder, event: WindowEvent) = post(session, SESSION, EVENT) { writeInt(event.ordinal) }
 
     internal fun send(session: IBinder, request: ShowRequest) = post(session, SESSION, SHOW) { writeShowRequest(request) }
+
+    internal fun close(session: IBinder, tab: SharedTabKey) = post(session, SESSION, CLOSE) { writeTabKey(tab) }
+
+    internal fun titles(session: IBinder, wanted: Boolean) =
+        post(session, SESSION, TITLES) { writeInt(if (wanted) 1 else 0) }
+
+    /** The only Parcel that can hold a Private title: one live message between Lemma's own two windows. */
+    private fun send(callback: IBinder, tabs: SharedTabs) = post(callback, CALLBACK, TABS) { writeSharedTabs(tabs) }
 
     private fun post(target: IBinder, descriptor: String, code: Int, write: Parcel.() -> Unit): Boolean {
         val data = Parcel.obtain()
@@ -227,6 +278,7 @@ internal class WindowLinkClient(
         fun linked()
         /** Also when there is no other window, so nothing was linked. */
         fun unlinked()
+        fun received(tabs: SharedTabs)
     }
 
     private var link: Link? = null
@@ -260,16 +312,25 @@ internal class WindowLinkClient(
 
     fun send(request: ShowRequest): Boolean = link?.session?.let { WindowLinkHub.send(it, request) } == true
 
+    fun close(tab: SharedTabKey): Boolean = link?.session?.let { WindowLinkHub.close(it, tab) } == true
+
+    fun titles(wanted: Boolean): Boolean = link?.session?.let { WindowLinkHub.titles(it, wanted) } == true
+
     private inner class Link : ServiceConnection, IBinder.DeathRecipient {
         private val main = Handler(Looper.getMainLooper())
         private val callback = object : Binder() {
             override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-                if (code != GONE) return super.onTransact(code, data, reply, flags)
+                if (code != GONE && code != TABS) return super.onTransact(code, data, reply, flags)
                 if (Binder.getCallingUid() != Process.myUid()) return false
                 return try {
                     data.enforceInterface(CALLBACK)
+                    val tabs = if (code == TABS) data.readSharedTabs() ?: return false else null
                     if (data.dataAvail() != 0) return false
-                    main.post(::end)
+                    if (tabs == null) main.postAtFrontOfQueue(::end) else {
+                        newest = tabs
+                        // Titles wait their turn. Their end does not, and nothing older can follow it.
+                        if (tabs.named) main.post(::deliver) else main.postAtFrontOfQueue(::deliver)
+                    }
                     true
                 } catch (_: RuntimeException) {
                     false
@@ -278,6 +339,13 @@ internal class WindowLinkClient(
         }
         var session: IBinder? = null
             private set
+        @Volatile private var newest: SharedTabs? = null
+
+        private fun deliver() {
+            val tabs = newest ?: return
+            newest = null
+            if (link === this && session != null) listener.received(tabs)
+        }
 
         override fun onServiceConnected(name: ComponentName?, endpoint: IBinder) {
             if (link !== this) return
@@ -296,7 +364,7 @@ internal class WindowLinkClient(
             listener.linked()
         }
 
-        override fun binderDied() { main.post(::end) }
+        override fun binderDied() { main.postAtFrontOfQueue(::end) }
 
         // Android would start the service again. The window it belonged to is gone.
         override fun onServiceDisconnected(name: ComponentName?) = end()
@@ -306,6 +374,7 @@ internal class WindowLinkClient(
         fun close() {
             session?.let { runCatching { it.unlinkToDeath(this, 0) } }
             session = null
+            newest = null
             runCatching { context.unbindService(this) }
         }
 

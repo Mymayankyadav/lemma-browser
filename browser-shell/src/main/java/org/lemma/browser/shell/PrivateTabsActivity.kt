@@ -34,6 +34,8 @@ import org.lemma.browser.shell.profiles.PrivateProfileRefs
 import org.lemma.browser.shell.profiles.TabTransferOrigin
 import org.lemma.browser.shell.window.OneWindow
 import org.lemma.browser.shell.window.PrivateWindow
+import org.lemma.browser.shell.window.SharedTabKey
+import org.lemma.browser.shell.window.SharedTabs
 import org.lemma.browser.shell.window.ShowRequest
 import org.lemma.browser.shell.window.WindowPair
 import java.lang.ref.WeakReference
@@ -196,7 +198,15 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
         }
 
         override fun showNow(request: ShowRequest): Boolean = unlocked && tray?.showShared(request) == true
+
+        override fun closeTab(tab: SharedTabKey) { tray?.closeShared(tab) }
+
+        override fun sharedTabs(titles: Boolean): SharedTabs =
+            tray?.sharedTabs(locked = !unlocked, titles) ?: SharedTabs(!unlocked, emptyList(), emptyList())
     }
+
+    /** B60: the tray's link to the Personal window. */
+    internal val windowPair: WindowPair? get() = together?.pair
 
     override fun onStop() {
         together?.stopped()
@@ -341,6 +351,8 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
         if (closed) return
         val surface = privateTabSurface(Build.VERSION.SDK_INT, lock.isLocked)
         if (surface == PrivateTabSurface.LOCKED) {
+            // First of all: the Personal window may still show names.
+            together?.pair?.ownLocked()
             tray?.setPrivateCompanionVisible(false)
             tray?.let {
                 it.visibility = View.INVISIBLE

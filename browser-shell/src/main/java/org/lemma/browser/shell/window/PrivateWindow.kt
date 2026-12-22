@@ -24,6 +24,8 @@ internal class PrivateWindow(
         fun lock()
         /** False while the tabs cannot be shown yet; the request then waits for the unlock. */
         fun showNow(request: ShowRequest): Boolean
+        fun closeTab(tab: SharedTabKey)
+        fun sharedTabs(titles: Boolean): SharedTabs
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -115,6 +117,11 @@ internal class PrivateWindow(
         pending = request
         pendingUntil = now() + PENDING_MILLIS
     }
+
+    override fun close(tab: SharedTabKey) { if (!closed) host.closeTab(tab) }
+
+    override fun sharedTabs(titles: Boolean): SharedTabs =
+        if (closed) SharedTabs(locked = true, emptyList(), emptyList()) else host.sharedTabs(titles && host.unlocked)
 
     /** What the owner chose in the Personal window, once this window may show it. */
     fun takeRequest(): ShowRequest? = pending.takeIf { now() < pendingUntil }.also { pending = null }

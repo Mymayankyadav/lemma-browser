@@ -11,6 +11,8 @@ import android.os.Looper
 import android.view.ViewTreeObserver
 import android.view.inspector.WindowInspector
 import java.util.WeakHashMap
+import org.lemma.browser.core.ActivityShieldedWindow
+import org.lemma.browser.core.NameShield
 
 /**
  * B60: one browser window and its link to the other one. It watches this window's place on the screen by itself, so a
@@ -27,12 +29,18 @@ internal class WindowPair(
         if (privateMode) WindowLinkClient(activity, PersonalWindowLinkService::class.java, application, this)
         else WindowLinkClient(activity, PrivateWindowLinkService::class.java, "$application:lemma_private", this)
     }
+    val others = OtherTabs(privateMode, if (privateMode) null else NameShield(ActivityShieldedWindow(activity))) {
+        client.titles(it)
+    }
+    /** Runs once this window is off the screen after a switch to the other one. */
+    var onceHidden: (() -> Unit)? = null
     private var resumed = false
     private var topResumed = true
     private var switching = false
     private var reported = false
     private var closed = false
     private val switchLimit = Runnable { if (switching && resumed) switchFailed() }
+    private val publish = Runnable { WindowLinkHub.changed() }
     private val focusCheck = Runnable { if (!ownsFocus()) report(false) }
     private val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
         main.removeCallbacks(focusCheck)
@@ -50,6 +58,20 @@ internal class WindowPair(
     /** True unless the other window is known not to exist. */
     val otherMayBeOpen: Boolean get() = !closed && client.mayBeOpen
 
+    /** This window's tabs changed. Several changes of one page load go out together. */
+    fun ownTabsChanged() {
+        main.removeCallbacks(publish)
+        if (!closed) main.postDelayed(publish, PUBLISH_MILLIS)
+    }
+
+    /** This window locked: the other one hears it now, with no title in the message. */
+    fun ownLocked() {
+        main.removeCallbacks(publish)
+        if (!closed) publish.run()
+    }
+
+    fun closeOther(tab: SharedTabKey): Boolean = !closed && client.close(tab)
+
     /** Lemma is about to bring the other window forward. Call before startActivity. */
     fun startSwitch() {
         if (closed || !resumed || switching) return
@@ -62,7 +84,9 @@ internal class WindowPair(
     fun switchFailed() {
         if (!switching) return
         endSwitch()
+        onceHidden = null
         if (reported) client.send(WindowEvent.SWITCH_FAILED)
+        others.place(reported, switching = false)
     }
 
     private fun endSwitch() {
@@ -84,19 +108,26 @@ internal class WindowPair(
         if (reported == now) return
         reported = now
         if (now) client.send(WindowEvent.IN_FRONT) else if (!switching) client.send(WindowEvent.LEFT)
+        others.place(now, switching)
+    }
+
+    override fun linked() {
+        if (reported) client.send(WindowEvent.IN_FRONT)
+        others.linked()
+    }
+
+    override fun unlinked() = others.gone()
+
+    override fun received(tabs: SharedTabs) {
+        if (!closed) others.received(tabs)
     }
 
     private fun ownsFocus(): Boolean = WindowInspector.getGlobalWindowViews().any { it.hasWindowFocus() }
 
-    override fun linked() {
-        if (reported) client.send(WindowEvent.IN_FRONT)
-    }
-
-    override fun unlinked() = Unit
-
     override fun onActivityResumed(resumedActivity: Activity) {
         resumed = true
         endSwitch()
+        onceHidden = null
         client.start()
         report(true)
     }
@@ -107,8 +138,12 @@ internal class WindowPair(
     }
 
     override fun onActivityStopped(stoppedActivity: Activity) {
+        val switched = switching
         endSwitch()
+        others.hidden(switched)
         client.stop()
+        onceHidden?.takeIf { switched }?.invoke()
+        onceHidden = null
     }
 
     override fun onActivityDestroyed(destroyedActivity: Activity) = close()
@@ -121,7 +156,12 @@ internal class WindowPair(
         report(false)
         closed = true
         endSwitch()
+        onceHidden = null
+        others.hidden(switched = false)
+        others.gone()
+        others.viewer = null
         main.removeCallbacks(focusCheck)
+        main.removeCallbacks(publish)
         client.stop()
         WindowLinkHub.detach(own)
         activity.unregisterActivityLifecycleCallbacks(this)
@@ -131,6 +171,7 @@ internal class WindowPair(
 
     companion object {
         private const val FOCUS_MILLIS = 250L
+        private const val PUBLISH_MILLIS = 100L
         private val pairs = WeakHashMap<Activity, WindowPair>()
 
         fun of(activity: Activity): WindowPair? = pairs[activity]
