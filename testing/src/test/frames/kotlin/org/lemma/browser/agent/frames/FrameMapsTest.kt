@@ -10,6 +10,7 @@ object FrameMapsTest {
     @JvmStatic
     fun main(args: Array<String>) {
         childFrameIds()
+        refusalLines()
         val top = "10000:1"
         val local = "20000:1"
         val a = FrameMaps.Document(1, "document-a", "https://widget.example")
@@ -75,5 +76,24 @@ object FrameMapsTest {
         check(snapshot.resolve(target.top, "10000:1", child, "20000:1") == target)
         check(snapshot.resolve(target.top, "10000:1", child.copy(frameId = other), "20000:1") == null)
         check(runCatching { child.copy(frameId = max + 1) }.isFailure)
+    }
+
+    /** The log names the check that refused a step in a frame, in fixed words and a distance only. */
+    private fun refusalLines() {
+        fun line(stage: String, detail: String = "") = FrameMaps.refusalLine("validate", stage, detail)
+        check(line("") == "Input proof refused at validate")
+        for (stage in listOf("child-proof", "boundary", "lease", "hit", "geometry")) {
+            check(line(stage) == "Input proof refused at validate (frame $stage)")
+        }
+        for (detail in listOf("frame box, moved 3.0 px", "frame box", "frame identity", "hit test, moved 0.0 px", "visible target, moved 120.5 px",
+            "outer frame")) {
+            check(line("geometry", detail) == "Input proof refused at validate (frame geometry: $detail)") { line("geometry", detail) }
+        }
+        for (detail in listOf("Place order", "frame box, moved 3.0 px Place order", "frame box\nPlace order", "https://shop.test",
+            "frame box, moved NaN px", "frame box, moved 12345678.0 px")) {
+            check(line("geometry", detail) == "Input proof refused at validate (frame geometry)") { detail }
+        }
+        check(line("hit", "frame box") == "Input proof refused at validate (frame hit)")
+        check(line("Place order", "frame box") == "Input proof refused at validate")
     }
 }

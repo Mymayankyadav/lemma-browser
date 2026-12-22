@@ -196,6 +196,25 @@ test('Part E Done 1–3: a frame of another site and the frame it holds of itsel
   await click('input-prepare', { action: 'click', snapshot: map.id, ref: outer.ref }, 'Outer action');
 });
 
+test('B58 a step refused because the page moved says what moved and how far', { timeout: 60_000 }, async t => {
+  const { browser, call, read } = await open(t, {
+    own: { '/': `${style}<iframe src="OTHER/" style="left:20px;top:60px;width:300px;height:200px"></iframe><div style="height:3000px"></div>` },
+    other: { '/': `${style}${button('Pick a seat', 12, 20)}` },
+  });
+  for (const [move, detail] of [['scrollBy(0, 3)', 'frame box, moved 3.0 px'], ['0', undefined]]) {
+    const map = await read('Pick a seat');
+    const target = map.elements.find(entry => entry.name === 'Pick a seat');
+    const prepared = await call('input-prepare', { action: 'click', snapshot: map.id, ref: target.ref });
+    assert.equal(prepared.eligible, true);
+    await browser.evaluate(move);
+    const proof = await call('input-validate', { ticket: prepared.ticket });
+    assert.equal(Boolean(proof?.rect), !detail);
+    assert.deepEqual(await browser.evaluate('[response.frameRefusal, response.frameDetail]', true).then(([stage, words]) => [stage ?? null, words ?? null]),
+      detail ? ['geometry', detail] : [null, null]);
+    await call('input-clear', { ticket: prepared.ticket });
+  }
+});
+
 const secrets = { password: ['<input id="field" type="password">', 'FixtureFrameSecret'],
   'one-time code': ['<input id="field" autocomplete="one-time-code">', '482915'] };
 const run = '<script>addEventListener("message", ({ data }) => { if (data?.run) eval(data.run); });</script>';

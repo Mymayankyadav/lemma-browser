@@ -119,6 +119,14 @@
       return { data: answer.data };
     }
 
+    // The check that refused the geometry last, for the log: fixed words, and how many CSS pixels the frame's box or else
+    // the target in its frame has moved since the step was prepared.
+    function refuse(current, check, from = current.description?.rect, to = current.seen) {
+      const moved = Math.max(...[0, 1, 2, 3].map(index => Math.abs(from?.[index] - to?.[index])));
+      current.refused = check + (Number.isFinite(moved) ? `, moved ${moved.toFixed(1)} px` : '');
+      return false;
+    }
+
     // The iframe element must still be this frame, with the content box it had when the target was proved, and the
     // centre of the stitched rectangle must hit that iframe element and nothing above it.
     function stillThere(current, rect) {
@@ -126,31 +134,34 @@
       const first = route.path?.[0];
       if (!node.isConnected || frameIdOf(node) !== (first?.frameId ?? route.frameId)) {
         console.warn('B48: frame input embedding identity changed');
-        return false;
+        return refuse(current, 'frame identity', null);
       }
       const view = map.viewport();
       const box = map.frameContentBox(node, view);
       if (!box || box.some((value, index) => Math.abs(value - (first?.box ?? current.box)[index]) > 0.5)) {
         console.warn('B48: frame input content box unavailable or changed');
-        return false;
+        return refuse(current, 'frame box', first?.box ?? current.box, box);
       }
       if (current.points) {
         const [[x, y]] = current.points;
-        return x >= rect[0] && y >= rect[1] && x < rect[2] && y < rect[3] &&
-          current.points.every(([px, py]) => pointFrame(px, py) === node);
+        if (!(x >= rect[0] && y >= rect[1] && x < rect[2] && y < rect[3])) return refuse(current, 'visible target');
+        return current.points.every(([px, py]) => pointFrame(px, py) === node) || refuse(current, 'hit test');
       }
-      if (first || wrappers(node).length) return pointFrame?.((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2) === node;
+      if (first || wrappers(node).length) {
+        return pointFrame?.((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2) === node || refuse(current, 'hit test');
+      }
       const x = (rect[0] + rect[2]) / 2 + view.left;
       const y = (rect[1] + rect[3]) / 2 + view.top;
       const scope = node.getRootNode();
       const hit = typeof scope.elementFromPoint === 'function' && scope.elementFromPoint(x, y) === node;
       if (!hit) console.warn('B48: frame input embedding hit test failed');
-      return hit;
+      return hit || refuse(current, 'hit test');
     }
 
     // A description from the frame, in the frame's own viewport, as the description of the stitched target.
     function stitched(current, data) {
       if (!data || typeof data !== 'object') return null;
+      current.seen = data.rect;
       const view = map.viewport();
       const placed = Array.isArray(data.rect) ? frameMaps.offsetRect(data.rect, current.box) : null;
       const inChain = placed && current.route.path?.length ? frameMaps.intersect(placed, current.route.clip) : placed;
@@ -158,7 +169,8 @@
       const clipped = shown && frameMaps.intersect(inChain, shown);
       const rect = clipped && [Math.max(0, clipped[0]), Math.max(0, clipped[1]),
         Math.min(view.width, clipped[2]), Math.min(view.height, clipped[3])];
-      if (!rect || !(rect[0] < rect[2] && rect[1] < rect[3]) || !stillThere(current, rect)) {
+      const visible = rect && rect[0] < rect[2] && rect[1] < rect[3] || refuse(current, 'visible target');
+      if (!visible || !stillThere(current, rect)) {
         console.warn('B48: frame input stitched target has no proved visible rectangle');
         return null;
       }
@@ -175,7 +187,9 @@
       if (!result || !current.route.path?.length) return result;
       const [left, top, right, bottom] = result.rect;
       const points = current.points ?? [[(left + right) / 2, (top + bottom) / 2]];
-      return await proveEmbeddings(current, points) && stillThere(current, result.rect) ? result : null;
+      if (!await proveEmbeddings(current, points)) refuse(current, 'outer frame', null);
+      else if (stillThere(current, result.rect)) return result;
+      return null;
     }
 
     async function proveEmbeddings(current, points) {
@@ -404,11 +418,11 @@
         return null;
       }
       if (operation === 'input-validate') {
-        const reject = stage => { report(stage); return null; };
+        const reject = (stage, detail) => { report(stage, detail); return null; };
         const first = await relay(current, 'input-validate', options);
         if (!first?.data) return reject('child-proof');
         if (current.revoked || gesture !== current) return reject('boundary');
-        if (first.data.already) return await provedDescription(current, checked(first.data)) ?? reject('geometry');
+        if (first.data.already) return await provedDescription(current, checked(first.data)) ?? reject('geometry', current.refused);
         await paint();
         const gate = boundary();
         if (current.revoked || gesture !== current || !gate) return reject('boundary');
@@ -432,7 +446,7 @@
         if (current.revoked || gesture !== current) return reject('boundary');
         const proved = await provedDescription(current, checked(hit.data));
         if (current.revoked || gesture !== current) return reject('boundary');
-        return proved ?? reject('geometry');
+        return proved ?? reject('geometry', current.refused);
       }
       if (current.focus && (operation === 'input-key-verify' || operation === 'input-key-arm') &&
           (!focusedFrame(current.node) || !await proveEmbeddings(current, [[0, 0]]) || !focusedFrame(current.node))) {

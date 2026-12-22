@@ -336,6 +336,28 @@ test('a refused validation reports only its fixed stage and never the input or f
   }
 });
 
+test('B58 a refused geometry names the check and how far it moved, in fixed words', async () => {
+  const cases = {
+    'frame box, moved 3.0 px': state => { state.box = [10, 97, 310, 347]; },
+    'frame box': state => { state.box = null; },
+    'frame identity': state => { state.frameId = 8; },
+    'hit test, moved 0.0 px': state => { state.hit = false; },
+    'visible target, moved 700.0 px': state => { state.answer = ({ operation }) =>
+      operation === 'input-hit' ? { ticket: 4, eligible: true, rect: [20, 730, 120, 760] } : null; },
+    'visible target': state => { state.answer = ({ operation }) =>
+      operation === 'input-hit' ? { ticket: 4, eligible: true, rect: ['Pune', 30, 120, 60] } : null; },
+  };
+  for (const [expected, change] of Object.entries(cases)) {
+    const { api, state } = harness();
+    const prepared = await api.prepare({ action: 'click', ref: 'e9', snapshot: 'top:1' });
+    change(state);
+    const reports = [];
+    assert.equal(await api.operate('input-validate', { ticket: prepared.ticket }, (...report) => reports.push(report)), null);
+    assert.deepEqual(reports, [['geometry', expected]]);
+    api.release();
+  }
+});
+
 test('the iframe moving between proof and hit refuses the hit', async () => {
   const { api, state } = harness();
   const prepared = await api.prepare({ action: 'click', ref: 'e9', snapshot: 'top:1' });

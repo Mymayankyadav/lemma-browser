@@ -724,7 +724,7 @@ function connectLemmaPage() {
         if (!currentPersonalRead(grant)) throw new Error('personal-read-expired');
         endRead = beginMapRead();
       }
-      let data, frameRefusal;
+      let data, frameRefusal, frameDetail;
       if (operation === 'read') {
         // B48 Part D: the privileged listener query is bound once per document, as the native editor is.
         if (typeof exportFunction === 'function' && typeof globalThis.lemmaNativeListeners !== 'function') {
@@ -768,7 +768,10 @@ function connectLemmaPage() {
         data = frameInput ? await frameInput.prepare(options) : null;
       }
       else if (operation.startsWith('input-') && frameInput?.owns(operation, options)) {
-        data = await frameInput.operate(operation, options, stage => { frameRefusal = stage; });
+        data = await frameInput.operate(operation, options, (stage, detail) => {
+          frameRefusal = stage;
+          frameDetail = detail;
+        });
       }
       else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
@@ -867,7 +870,8 @@ function connectLemmaPage() {
       if (operation === 'capture-end' && data === false) console.warn('B48: capture end proof rejected:', captureReason);
       if (['input-prepare', 'input-validate', 'input-hit', 'input-prove', 'input-commit', 'input-effect'].includes(operation) &&
           (data == null || data === false || data === 'sensitive')) console.warn('B48: input proof refused:', operation);
-      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, frameRefusal, document: location.href });
+      if (shown && lemmaNativePort === port) postPageMessage(port, { request, ok: true, data, captureReason, frameRefusal, frameDetail,
+        document: location.href });
       else console.warn('B48: native reply dropped: document hidden or port replaced');
     } catch {
       console.warn('B48: native request handler failed before reply');
