@@ -126,3 +126,53 @@ test('B48 keeps a visible control within the unchanged token budget on a long pa
     .reduce((count, [run]) => count + (/^[A-Za-z0-9 ]/.test(run) ? Math.ceil(run.length / 3) : encoder.encode(run).length), 0);
   assert.ok(tokens <= 6000);
 });
+
+test('B48 maps structural elements with their own action as clickable and keeps what they are', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>li,article,section,h2,h3{width:220px;margin:4px}</style>
+      <ul>
+        <li id="seat" onclick="void 0" aria-label="Choose seat">Choose seat</li>
+        <li id="row" onclick="void 0"><span>Night train</span> <b>450</b></li>
+        <li id="plain">Plain result</li>
+        <li id="holds" onclick="void 0">Row with a control <button>Remove</button></li>
+      </ul>
+      <article id="card" onclick="void 0"><h3>Card heading</h3><p>Card text</p></article>
+      <article id="outer" onclick="void 0"><ul><li id="inner" onclick="void 0">Inner result</li></ul></article>
+      <h2 id="title" style="cursor:pointer">Review your order</h2>
+      <section id="area" role="region" tabindex="0" aria-label="Open area">Area text</section>
+      <div id="wide" onclick="void 0" aria-label="Wide action"><h3 id="within" style="cursor:pointer">Heading within</h3></div>`,
+  }, scripts);
+  await browser.load('/');
+  const read = operation => browser.evaluate(`(() => {
+    const map = ${operation};
+    const byId = {};
+    for (const entry of map.elements) {
+      const node = lemmaPageMap.currentTarget(entry.ref, map.id)?.node;
+      if (node?.id) byId[node.id] = [entry.role, entry.name, entry.container ?? null, entry.type ?? null];
+    }
+    return { byId, texts: map.elements.filter(entry => entry.role === 'text').map(entry => entry.name),
+      headings: map.elements.filter(entry => entry.role === 'heading').map(entry => entry.name) };
+  })()`, true);
+  const page = await read("lemmaPageMap.read({scope:'page'})");
+  assert.deepEqual(page.byId, {
+    seat: ['clickable', 'Choose seat', 'listitem', null],
+    row: ['clickable', 'Night train 450', 'listitem', null],
+    plain: ['listitem', '', null, null],
+    holds: ['listitem', '', null, null],
+    card: ['clickable', 'Card heading Card text', 'article', null],
+    outer: ['article', '', null, null],
+    inner: ['clickable', 'Inner result', 'listitem', null],
+    title: ['clickable', 'Review your order', 'heading', null],
+    area: ['clickable', 'Open area', 'region', null],
+    wide: ['clickable', 'Wide action', null, null],
+    within: ['heading', 'Heading within', null, null],
+  });
+  // A result still publishes what it holds, for a collection of the results.
+  for (const text of ['Choose seat', 'Night train', 'Plain result', 'Card text', 'Area text']) {
+    assert.ok(page.texts.some(name => name.includes(text)), text);
+  }
+  assert.ok(page.headings.includes('Card heading'));
+  const review = await read('lemmaPageMap.review()');
+  assert.deepEqual(review.byId.title, ['button', 'Review your order', 'heading', 'button']);
+  assert.deepEqual(review.byId.within, ['heading', 'Heading within', null, null]);
+});

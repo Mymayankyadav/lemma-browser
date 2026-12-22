@@ -447,6 +447,35 @@ test('Part E Done 1–2: a live parent report is composed only with its authenti
   assert.equal((await stale).frames[0].reply, null);
 });
 
+test('one silent frame does not hold back the answers of its siblings', async () => {
+  const { port, message } = await background('frame-hub.js');
+  const answers = port('lemma-frame', 1, 7, `${ORIGIN}/`);
+  port('lemma-frame', 1, 8, 'https://silent.example/');
+  answers.onPost = ({ request }) => answers.deliver({ request, ok: true, documentId: DOC,
+    data: { id: 'outer:1', elements: [{ ref: 'e1', role: 'button', name: 'Search' }] } });
+  const { withinDeadline } = frameMaps;
+  // The top document waits this long for the whole read, and a message also takes time in each direction.
+  const transit = value => new Promise(resolve => setTimeout(() => resolve(value), 15));
+  const read = await withinDeadline(() => transit().then(() =>
+    message({ type: 'lemma-frame-read', frames: [7, 8], op: 'read' }, { tab: { id: 1 }, frameId: 0 })).then(transit));
+  assert.ok(read, 'the read must finish before the top document gives up');
+  assert.deepEqual(plain(read.frames.map(({ frameId, origin, reply }) => [frameId, origin, reply?.elements[0].name ?? null])),
+    [[7, ORIGIN, 'Search'], [8, 'https://silent.example', null]]);
+});
+
+test('a page with more frames than the hub asks is never reported as quiet', async () => {
+  const { port, message } = await background('frame-hub.js');
+  const ids = Array.from({ length: 17 }, (_, index) => index + 1);
+  for (const id of ids) {
+    const frame = port('lemma-frame', 1, id, `https://f${id}.example/`);
+    frame.onPost = ({ request }) => frame.deliver({ request, ok: true, documentId: 'doc-' + id, data: { mutationRevision: 1, frames: [] } });
+  }
+  const sample = frames => message({ type: 'lemma-settle-sample', frames }, { tab: { id: 1 }, frameId: 0 });
+  assert.equal((await sample(ids.slice(0, 16))).frames.length, 16);
+  assert.equal((await sample(ids)).frames, null);
+  assert.equal((await sample([1, 0])).frames, null);
+});
+
 test('a disconnected frame releases its pending reply immediately', async () => {
   const { port, message } = await background('frame-hub.js');
   const frame = port('lemma-frame', 1, 7, ORIGIN);

@@ -211,7 +211,7 @@ class ManualTabView private constructor(
     private val personalProfileRecords = if (privateMode) null else PersonalProfileRecords(activity)
 
     private fun profileForTab(id: String): TabProfile = tabProfiles.getOrPut(id) {
-        personalProfileRecords?.read(id) ?: newProfile().also { personalProfileRecords?.write(id, it) }
+        personalProfileRecords?.read(id) ?: newProfile().also { personalProfileRecords?.remember(id, it) }
     }
 
     private fun newProfile(opener: TabProfile? = null, incoming: TabTransferOrigin? = null): TabProfile {
@@ -744,7 +744,7 @@ class ManualTabView private constructor(
         navigationDialog?.dismiss()
         dismissMenuSurfaces()
         omnibox.dismiss()
-        popups.firstOrNull()?.let(::dismissPopup)
+        val behindPopup = !retirePopups()
         val before = tabs.snapshot.selected
         val accepted = change {
             tabs.openAddresses(listOf(target))
@@ -756,7 +756,10 @@ class ManualTabView private constructor(
                 pages.getOrPut(tab.id) { Page(tab.id, tabStartAddress(tab), tab.title) }.ownerOpenIdentity = siteActivity?.identity
             }
         }
-        if (accepted) closeSwitcher()
+        if (accepted) {
+            closeSwitcher()
+            if (behindPopup) showNotice(R.string.popup_kept)
+        }
         return accepted
     }
 
@@ -1773,9 +1776,10 @@ class ManualTabView private constructor(
         }
         if (!canOpenTab()) return
         val opener = attached?.profile?.takeIf { address != null }
-        popups.firstOrNull()?.let(::dismissPopup)
+        val behindPopup = !retirePopups()
         // A newly created Private tray already has one selected tab. Claim it for this first launch.
-        val seed = if (reusePrivateSeed) vacantPrivateId else null
+        val seed = if (reusePrivateSeed && !behindPopup) vacantPrivateId else null
+        val waiting = address?.takeIf { behindPopup }?.let(::webAddress)?.toASCIIString()
         val current = tabs.snapshot.selected
         val homepage = if (address != null || privateMode) null else {
             when (val choice = browserPreferences[BrowserPreferences.Homepage]) {
@@ -1787,6 +1791,7 @@ class ManualTabView private constructor(
         val opened = change {
             when {
                 seed != null -> tabs.remember(seed, NATIVE_NEW_TAB_ADDRESS)
+                waiting != null -> tabs.openAddresses(listOf(waiting))
                 homepage != null -> tabs.openAddresses(listOf(homepage))
                 else -> tabs.open(nativeHome = true)
             }
@@ -1795,11 +1800,17 @@ class ManualTabView private constructor(
                 pages[id] = Page(id, homepage).apply { ownerOpenIdentity = siteActivity?.identity }
             }
             if (opener != null && id != null && id != current && seed == null) {
-                pages[id] = Page(id, profile = newProfile(opener))
+                pages[id] = Page(id, waiting, profile = newProfile(opener))
             }
         }
         if (!opened || (seed == null && current == tabs.snapshot.selected)) return
         vacantPrivateId = null
+        if (behindPopup) {
+            // The pop-up stays the visible page. The new tab loads when the Owner closes the pop-up.
+            closeSwitcher()
+            showNotice(R.string.popup_kept)
+            return
+        }
         closeSwitcher()
         if (address != null) navigate(address, checkInitialAttachment) else if (homepage == null) openOmnibox()
     }
@@ -2944,6 +2955,13 @@ class ManualTabView private constructor(
         return child
     }
 
+    /** A new tab replaces the pop-ups, except when one of them holds work that closing it would lose. */
+    private fun retirePopups(): Boolean {
+        if (popups.any(Page::hasPendingWork)) return false
+        popups.firstOrNull()?.let(::dismissPopup)
+        return true
+    }
+
     private fun dismissPopup(popup: Page) {
         val index = popups.indexOf(popup)
         if (index < 0) return
@@ -3192,7 +3210,7 @@ class ManualTabView private constructor(
         private var formEdited = false
         init {
             if (tabId != null) {
-                if (!identitySaved) personalProfileRecords?.write(tabId, profile)
+                if (!identitySaved) personalProfileRecords?.remember(tabId, profile)
                 tabProfiles[tabId] = profile
             }
             privateContexts?.retain(profile.context)
@@ -3639,9 +3657,10 @@ class ManualTabView private constructor(
                 engine.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
                     override fun onConnect(port: WebExtension.Port) {
                         val sender = port.sender
+                        val editsOnly = inheritedDocument(sender.url)
                         if (sender.session !== engine || sender.webExtension.id != MENU_EXTENSION_ID ||
                             sender.environmentType != WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT ||
-                            safeMenuUrl(sender.url) == null || closed || released || session !== engine ||
+                            safeMenuUrl(sender.url) == null && !editsOnly || closed || released || session !== engine ||
                             !engine.isOpen || menuExtension !== extension) {
                             port.setDelegate(object : WebExtension.PortDelegate {})
                             closeMenuPort(port)
@@ -3656,7 +3675,7 @@ class ManualTabView private constructor(
                                 if (text.length > 360_000) return
                                 val data = runCatching { JSONObject(text) }.getOrNull() ?: return
                                 when (data.optString("type")) {
-                                    "context" -> updateMenuTarget(port, data, contextEvent = true)
+                                    "context" -> if (!editsOnly) updateMenuTarget(port, data, contextEvent = true)
                                     "dirty" -> if (data.length() == 1) formEdited = true
                                     "reply" -> {
                                         val request = data.optLong("request", -1)

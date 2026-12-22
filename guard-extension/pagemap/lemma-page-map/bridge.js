@@ -40,7 +40,10 @@ function iframeElements() {
       if (++visited > 12_000) return found;
       const shadow = pagePrivacy.shadowTree(node);
       if (shadow) roots.push(shadow);
-      if (node.matches('iframe,frame')) found.push(node);
+      if (!node.matches('iframe,frame')) continue;
+      found.push(node);
+      // A readable frame can hold one that is not.
+      try { if (node.contentDocument) roots.push(node.contentDocument); } catch { /* Cross-origin. */ }
     }
   }
   return found;
@@ -251,9 +254,11 @@ browser.runtime.onMessage.addListener((message, sender) => {
   return undefined;
 });
 
-function contentDigest(elements) {
+function contentDigest(elements, reports = []) {
   // Hash only screened labels and text. Field values, geometry, refs and raw DOM text are excluded.
-  const text = JSON.stringify(elements.map(({ role, name }) => [role, name]));
+  // A frame's report is cut to the size of a map, so the frame sends the digest of everything it holds.
+  const inFrame = report => [report.reply?.digest ?? null, (report.children ?? []).map(inFrame)];
+  const text = JSON.stringify([elements.map(({ role, name }) => [role, name]), reports.map(inFrame)]);
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
   return `${hash.toString(16)}/${text.length}`;
@@ -266,16 +271,18 @@ async function settleSample(grant) {
     try { frameId = browser.runtime.getFrameId(node); } catch { frameId = -1; }
     return frameId;
   }) ?? [];
-  const [map, traffic] = await Promise.all([
-    collectFrameReports(grant, false, 'content').then(frameReports =>
-      lemmaPageMap.read({ scope: 'page', frameReports, contentOnly: true,
-        personalProof: grant && (() => currentPersonalRead(grant)) })).catch(() => null),
+  const [content, traffic] = await Promise.all([
+    collectFrameReports(grant, false, 'content').then(async frameReports => {
+      const map = await lemmaPageMap.read({ scope: 'page', frameReports, contentOnly: true,
+        personalProof: grant && (() => currentPersonalRead(grant)) });
+      return { digest: contentDigest(map.elements, frameReports), url: map.url, title: map.title };
+    }).catch(() => null),
     before && frames.every(id => id > 0)
       ? browser.runtime.sendMessage({ type: 'lemma-settle-sample', frames,
           ...(grant && { personalRead: grant.scope }) }).catch(() => null) : null,
   ]);
   const dom = lemmaPageSettle.sample();
-  const evidence = map ? { digest: contentDigest(map.elements), url: map.url, title: map.title } : {};
+  const evidence = content ?? {};
   if (!dom || !traffic || !Number.isSafeInteger(traffic.inFlight) || !Number.isSafeInteger(traffic.revision) ||
       frames.length && !Array.isArray(traffic.frames)) return evidence;
   const framesRevision = (traffic.frames ?? []).reduce((sum, value) => sum + value, 0);
@@ -435,6 +442,7 @@ function connectFrame() {
         data = await lemmaPageMap.read({ scope: 'viewport', screenshotMarks: true, personalProof,
           contentOnly: op === 'content', frameIdOf: browserFrameId });
         if (personalProof && !personalProof()) throw new Error('personal-read-expired');
+        if (op === 'content') data = { ...data, digest: contentDigest(data.elements), elements: data.elements.slice(0, 150) };
       }
       else if (op === 'describe') data = lemmaPageInput.handle('input-frame-describe', options);
       else if (op === 'settle') {
@@ -507,10 +515,11 @@ async function beginRequestCrop(crop) {
   let cropTarget = crop;
   if (hold.frame) {
     const node = frameInput?.requestCropNode(hold.target, crop.rect);
-    const rect = node && lemmaPageMap.viewportRect(node, [], lemmaPageMap.viewport());
+    const around = node && lemmaPageMap.embeddingFrames(node);
+    const rect = around && lemmaPageMap.viewportRect(node, around, lemmaPageMap.viewport());
     if (!node || !rect || !crop.rect.every((edge, index) =>
       index < 2 ? edge >= rect[index] : edge <= rect[index])) return null;
-    const privateRef = lemmaPageMap.registerPointTarget(node, []);
+    const privateRef = lemmaPageMap.registerPointTarget(node, around);
     if (!privateRef) return null;
     // The existing top compositor witness covers the entire opaque frame.
     // The Android host extracts only the target area from that covered region.
@@ -811,7 +820,7 @@ function connectLemmaPage() {
             if (routed) data = routed;
           }
         }
-        if (operation === 'input-point-prepare' && data?.frameNode?.ownerDocument === document && frameInput) {
+        if (operation === 'input-point-prepare' && data?.frameNode && frameInput) {
           data = await frameInput.preparePoint(data.frameNode, options) ?? data;
         }
         if ((operation === 'input-point-prepare' || operation === 'input-key-prepare') && data?.frameNode) {

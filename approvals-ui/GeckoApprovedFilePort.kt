@@ -12,6 +12,7 @@ import org.lemma.browser.agent.GeckoDriveBrowser
 import org.lemma.browser.agent.GuardLease
 import org.lemma.browser.agent.PageRead
 import org.lemma.browser.agent.PageScope
+import org.lemma.browser.agent.StepContext
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.TargetRect
 import org.lemma.browser.agent.classify.ClassifiedAction
@@ -33,6 +34,7 @@ internal class GeckoApprovedFilePort(
     private val guard: DriveGuard,
     private val scheduler: DriveScheduler,
     private val payment: DrivePaymentBoundary?,
+    private val uploadRule: (List<String>) -> Boolean,
     private val current: () -> Boolean,
 ) : ApprovedFilePort {
     private val ui = Executor { scheduler.dispatch(it::run) }
@@ -43,6 +45,9 @@ internal class GeckoApprovedFilePort(
     private var pending: CompletableFuture<*>? = null
     private var retired = false
     private var requested = false
+    private var field: StepTarget? = null
+
+    override fun allowsUpload(origins: List<String>) = uploadRule(origins)
 
     private fun authorized(live: () -> Boolean) = !retired && live() && current() && browser.readBinding() == binding && !retired
 
@@ -61,9 +66,11 @@ internal class GeckoApprovedFilePort(
         }, ui)
     }
 
-    private fun <T> guarded(live: () -> Boolean, work: () -> CompletableFuture<T>): CompletableFuture<T> {
+    private fun <T> guarded(
+        live: () -> Boolean, context: StepContext = binding.context, work: () -> CompletableFuture<T>,
+    ): CompletableFuture<T> {
         check(authorized(live))
-        return guard.arm(binding.context).thenComposeAsync({ armed ->
+        return guard.arm(context).thenComposeAsync({ armed ->
             if (armed == null || !authorized(live)) {
                 armed?.cancel()
                 error("Assignment guard unavailable")
@@ -126,6 +133,7 @@ internal class GeckoApprovedFilePort(
                         listOf(bounds.left, bounds.top, bounds.right, bounds.bottom).all(Float::isFinite))
                     val target = StepTarget(ref, "textbox", "", "file", true, action, null,
                         emptyList(), true, bounds, frameOrigin = frame)
+                    field = target
                     // Classify this exact control without ever submitting the synthetic click to a runner.
                     val kind = classifier.classify(binding.context.copy(step = DriveStep.Click(ref), target = target))
                     val protected = listOfNotNull(proposal.origin, frame, destination).firstNotNullOfOrNull(ProviderOrigins::kind)
@@ -155,9 +163,10 @@ internal class GeckoApprovedFilePort(
         else -> "unverifiable_effect"
     }
 
+    /** The guard is armed for the file field that the upload rule allowed, not for a read of its page. */
     override fun assign(
         target: FileTarget, bytes: ByteArray, live: () -> Boolean, dispatch: (() -> Boolean) -> Boolean,
-    ): CompletableFuture<Boolean> = guarded(live) {
+    ): CompletableFuture<Boolean> = guarded(live, binding.context.copy(target = checkNotNull(field))) {
         check(target.ticket == ticket)
         // Keep each native message small. Chunks are inert until the one separately authorized commit.
         val chunkSize = 192 * 1024

@@ -117,3 +117,26 @@ for (const change of ['revision', 'revocation']) {
     assert.equal(f.stops(), 1);
   });
 }
+
+test('a frame answers a settlement read with the digest of all its content', async () => {
+  const elements = Array.from({ length: 200 }, (_, index) => ({ ref: 'e' + (index + 1), role: 'text', name: 'Row ' + index }));
+  let deliver, answer;
+  const window = { addEventListener() {}, top: {} };
+  vm.runInNewContext(bridge, { window, location: new URL(child + '/page'), console, crypto: { randomUUID: () => 'child' },
+    document: { readyState: 'loading', addEventListener() {}, querySelectorAll: () => [] },
+    pagePrivacy: { shadowTree: () => null }, setTimeout, clearTimeout,
+    lemmaPageSettle: { start: () => true, stop() {} },
+    lemmaPageMap: { read: () => ({ id: 'child:1', elements }) },
+    browser: { runtime: { id: 'fixture', getFrameId: () => -1, onMessage: { addListener() {} },
+      connect: () => ({ onMessage: { addListener(fn) { deliver = fn; } }, onDisconnect: { addListener() {} },
+        postMessage: message => answer(message) }) } } });
+  const read = () => new Promise(resolve => { answer = resolve; deliver({ request: 1, op: 'content', options: {} }); });
+  const before = await read();
+  assert.equal(before.ok, true);
+  assert.equal(before.data.elements.length, 150);
+  elements[199].name = 'Changed';
+  const after = await read();
+  assert.notEqual(after.data.digest, before.data.digest);
+  elements[199].name = 'Row 199';
+  assert.equal((await read()).data.digest, before.data.digest);
+});

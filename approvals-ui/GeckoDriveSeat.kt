@@ -39,6 +39,7 @@ import org.lemma.browser.agent.classify.ReviewPage
 import org.lemma.browser.agent.classify.ReviewPageCheck
 import org.lemma.browser.agent.classify.ReviewReadUnavailable
 import org.lemma.browser.agent.classify.ReviewReferences
+import org.lemma.browser.agent.classify.withOwnerActions
 import org.lemma.browser.agent.StepTarget
 import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.rules.Origin
@@ -96,7 +97,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
     extension: WebExtension,
     initialPage: URI,
     theme: LemmaColors,
-    policy: DriveRulePolicy,
+    private val policy: DriveRulePolicy,
     private val guard: DriveGuard,
     private val audit: DriveAudit,
     allowsUri: (URI) -> Boolean,
@@ -217,8 +218,9 @@ class GeckoDriveSeat @JvmOverloads constructor(
         val personalPolicy = if (taskTabsEnabled) policy.withPersonalReadGate(
             browser::taskTabBinding, browser::personalReadAllowed, ::personalReadNeeded,
         ) else policy
+        val ownerPolicy = personalPolicy.withOwnerActions()
         val stepPolicy = if (paymentHandover == null) personalPolicy else DrivePolicy { context ->
-            val decision = personalPolicy.evaluate(context)
+            val decision = ownerPolicy.evaluate(context)
             // The host's existing DriveRulePolicy may have a merchant-specific payment classifier.
             if (decision is StepPermission.YourTurn && decision.prompt == "Complete the payment yourself") {
                 payment?.refusePaymentRequest()
@@ -660,7 +662,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
                 runner.canRead(context) && browser.readBinding() == binding
         }
         if (!current()) return null
-        return GeckoApprovedFilePort(browser, binding, guard, scheduler, payment, ::current)
+        return GeckoApprovedFilePort(browser, binding, guard, scheduler, payment, policy::allowsApprovedUpload, ::current)
     }
 
     fun listTabs(): CompletableFuture<List<DriveTab>> {

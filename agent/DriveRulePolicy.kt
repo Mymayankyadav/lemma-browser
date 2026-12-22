@@ -12,6 +12,7 @@ import org.lemma.browser.rules.Origin
 import org.lemma.browser.rules.PasskeyRequirement
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.rules.RuleRequest
+import org.lemma.browser.rules.RuleScope
 import org.lemma.browser.rules.ScopedRule
 import org.lemma.browser.rules.SignedRelaxation
 import org.lemma.browser.rules.SignedSiteGrant
@@ -277,6 +278,30 @@ class DriveRulePolicy private constructor(
                 else StepPermission.Ask("${rules.request.sessionId}|${rules.request.policyRevision}|${origin.value}|${action.wireName}")
             Decision.ALLOW -> StepPermission.Allow
         }
+    }
+
+    /**
+     * B50: the live upload rule for one approved file, for every origin that would receive it. An origin without a
+     * rule is a block.
+     */
+    internal fun allowsApprovedUpload(origins: List<String>): Boolean =
+        origins.isNotEmpty() && origins.distinct().all { Origin.parse(it)?.let(::allowsOwnerUpload) == true }
+
+    /**
+     * The defaults block every upload that nobody approved. The Owner's exact claim answers that default and nothing
+     * else: the task's preset, the site's group and the Owner's own site and session rules still decide. Putting a
+     * file in a field is an edit of that site, so a site or a task that may not be edited refuses the file too.
+     */
+    private fun allowsOwnerUpload(origin: Origin): Boolean {
+        if (evaluateOrigin(origin, ActionClass.UPLOAD) != StepPermission.Block) return true
+        val rules = rulesFor(origin, ActionClass.UPLOAD) ?: return false
+        val request = rules.request
+        fun permits(rule: ScopedRule?, scope: RuleScope): Boolean = rule == null || rule.ownerId == request.ownerId &&
+            rule.origin == origin && rule.action == ActionClass.UPLOAD && rule.scope == scope &&
+            rule.sessionId == request.sessionId.takeIf { scope == RuleScope.SESSION } &&
+            rule.decision != Decision.BLOCKED && rule.decision != Decision.PASSKEY
+        return rules.relaxation == null && permits(rules.site, RuleScope.SITE) && permits(rules.session, RuleScope.SESSION) &&
+            evaluateOrigin(origin, ActionClass.FIELD_EDIT) != StepPermission.Block
     }
 
     private fun rulesFor(origin: Origin, action: ActionClass): DriveRuleInputs? =

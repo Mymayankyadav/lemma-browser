@@ -1175,6 +1175,52 @@ test('B48 a mapped inline custom click uses the ordinary button classifier and i
   assert.equal(await call('input-validate', { ticket: stale.ticket }), null);
 });
 
+test('B48 a list item, article, heading or region with its own action takes an ordinary click', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, {
+    '/': `<!doctype html><style>.act{display:block;width:200px;height:36px;margin:4px}</style>
+      <button type="button">Reference</button>
+      <ul><li class="act" onclick="taps.push('item')" aria-label="Choose seat">Choose seat</li></ul>
+      <article class="act" onclick="taps.push('article')"><b>Open article</b></article>
+      <h2 class="act" onclick="taps.push('heading')">Open heading</h2>
+      <div class="act" role="region" onclick="taps.push('region')" aria-label="Open region">Region</div>
+      <div class="act" onclick="taps.push('outer')" aria-label="Open outer"><h3 style="cursor:pointer;margin:0">Outer heading</h3></div>
+      <ul><li id="holds" class="act" onclick="taps.push('holds')">Row <button type="button">Remove</button></li></ul>
+      <script>window.taps = []</script>`,
+  }, scripts);
+  await browser.load('/');
+  const page = await browser.evaluate("lemmaPageMap.read({scope:'viewport'})", true);
+  const call = (operation, options) => browser.evaluate(
+    `lemmaPageInput.handle(${JSON.stringify(operation)}, ${JSON.stringify(options)})`, true,
+  );
+  const prepare = entry => call('input-prepare', { action: 'click', snapshot: page.id, ref: entry.ref });
+  const ordinary = await prepare(page.elements.find(entry => entry.role === 'button' && entry.name === 'Reference'));
+  for (const name of ['Choose seat', 'Open article', 'Open heading', 'Open region', 'Open outer']) {
+    const entry = page.elements.find(entry => entry.role === 'clickable' && entry.name === name);
+    assert.ok(entry, name);
+    const prepared = await prepare(entry);
+    assert.equal(prepared?.eligible, true, name);
+    for (const key of ['role', 'type', 'sensitive', 'destination', 'form', 'downloadTarget']) {
+      assert.deepEqual(prepared[key], ordinary[key], `${name} ${key}`);
+    }
+    const ticket = { ticket: prepared.ticket };
+    const proof = await call('input-validate', ticket);
+    assert.ok(proof, name);
+    assert.ok(await call('input-hit', ticket), name);
+    const [left, top, right, bottom] = proof.rect;
+    const point = { button: 'left', x: (left + right) / 2, y: (top + bottom) / 2, clickCount: 1 };
+    await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+    assert.deepEqual(await call('input-effect', ticket), { effective: true }, name);
+  }
+  assert.deepEqual(await browser.evaluate('taps'), ['item', 'article', 'heading', 'region', 'outer']);
+  const holds = await browser.evaluate(`(() => {
+    const map = lemmaPageMap.read({scope:'viewport'});
+    return map.elements.filter(entry => lemmaPageMap.currentTarget(entry.ref, map.id)?.node.id === 'holds')
+      .map(entry => entry.role);
+  })()`, true);
+  assert.deepEqual(holds, ['listitem'], 'A result that holds a control is not a control itself');
+});
+
 test('B48 custom targets with ambiguous activation or redacted names remain ineligible', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, {
     '/': `<!doctype html><style>.custom{display:block;width:180px;height:36px}</style>

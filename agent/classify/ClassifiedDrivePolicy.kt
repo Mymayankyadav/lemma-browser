@@ -150,3 +150,33 @@ class ClassifiedDrivePolicy(
             expectedWrite = expected.takeUnless { captureLiveWrite }, captureLiveWrite = captureLiveWrite)
     }
 }
+
+/** The steps that can activate the control they name. Typing and selecting only change a field. */
+private val activatingSteps = setOf(StepKind.CLICK, StepKind.POINT_TAP, StepKind.KEY)
+
+/**
+ * Orders and payments are the Owner's own on every entry of a Drive seat: the step ends in the hand-off, whatever the
+ * host's rules, target classifier or enrolled approval key would permit. Where [reviewed] is true the page review's
+ * other hand-offs hold for the step's target too.
+ */
+internal fun DrivePolicy.withOwnerActions(
+    classifier: DriveClassifier = DriveClassifier(), reviewed: () -> Boolean = { false },
+): DrivePolicy {
+    val host = this
+    return DrivePolicy { context ->
+        val permission = host.evaluate(context)
+        if (permission.approvable() && context.target != null && context.step.kind in activatingSteps) {
+            classifier.ownerAction(context, permission, reviewed())?.handoff() ?: permission
+        } else permission
+    }
+}
+
+private fun StepPermission.approvable() = this == StepPermission.Allow || this is StepPermission.AllowRequest ||
+    this is StepPermission.Ask || this is StepPermission.Passkey
+
+private fun DriveClassifier.ownerAction(
+    context: StepContext, permission: StepPermission, reviewed: Boolean,
+): ClassifiedAction? {
+    if (permission is StepPermission.Passkey && permission.requirement.action == ActionClass.ORDER) return ClassifiedAction.ORDER
+    return classify(context).takeIf { reviewed || it == ClassifiedAction.ORDER || it == ClassifiedAction.PAYMENT }
+}

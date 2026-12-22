@@ -37,6 +37,13 @@ data class ReviewElement(
     val formAction: URI? = null,
 )
 
+/**
+ * What a mapped entry says about its page. A heading, an image or a region that answers a tap is mapped as a control,
+ * and [container] is the role it had. It is still the heading, the image or the region of its page.
+ */
+internal fun ReviewElement.evidence(container: String): List<ReviewElement> =
+    if (container.isEmpty()) listOf(this) else listOf(this, copy(role = container, type = ""))
+
 /** Uses live prepared-target metadata. Site content can only supply evidence for stricter handling. */
 class DriveClassifier(
     private val siteGroup: (Origin) -> SiteGroup? = { null },
@@ -170,10 +177,11 @@ class DriveClassifier(
     }
 
     private companion object {
-        val actionableRoles = setOf("button", "link", "menuitem", "img", "tab", "switch", "checkbox")
+        /** A page map calls a control without a role of its own `clickable`. */
+        val actionableRoles = setOf("button", "link", "menuitem", "img", "tab", "switch", "checkbox", "clickable")
         val editableRoles = setOf("textbox", "searchbox", "spinbutton", "combobox")
         // Match explicit widget labels only. A paragraph about verification or an ordinary code field is not a challenge.
-        val challengeRoles = actionableRoles + editableRoles + setOf("clickable", "radio", "slider", "frame", "region")
+        val challengeRoles = actionableRoles + editableRoles + setOf("radio", "slider", "frame", "region")
         val challengeName = Regex(
             "(?:(?:complete|solve|enter) (?:the )?)?(?:(?:re|h|fun) ?)?captcha(?: code| challenge| verification| image)?|" +
                 "(?:(?:i am|i m|im) )?not a robot|human (?:verification|check)|" +

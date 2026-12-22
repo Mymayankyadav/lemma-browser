@@ -129,6 +129,21 @@ test('a point step resolves the element under the point into the ordinary prepar
   assert.equal(await call(browser, 'input-point-prepare', { kind: 'fling', fx: 0.1, fy: 0.1 }), null);
 });
 
+test('a point names the same element again and a replaced element differently', { timeout: 30_000 }, async t => {
+  const browser = await fixtureBrowser(t, { '/': page, '/frame': '<p>Frame</p>' }, scripts);
+  await browser.load('/');
+  const point = { kind: 'tap', ...await fraction(browser, '#plain') };
+  const first = await call(browser, 'input-point-prepare', point);
+  const again = await call(browser, 'input-point-prepare', point);
+  assert.equal(first.name, 'Details');
+  assert.equal(again.ref, first.ref);
+  assert.notEqual(again.snapshot, first.snapshot);
+  await browser.evaluate("const old = document.querySelector('#plain'); old.replaceWith(old.cloneNode(true))");
+  const replaced = await call(browser, 'input-point-prepare', point);
+  assert.equal(replaced.name, 'Details');
+  assert.notEqual(replaced.ref, first.ref);
+});
+
 test('a drag names where it ends and refuses a private or foreign drop', { timeout: 30_000 }, async t => {
   const browser = await fixtureBrowser(t, { '/': page, '/frame': '<!doctype html><button>Inside</button>' }, scripts);
   await browser.load('/');

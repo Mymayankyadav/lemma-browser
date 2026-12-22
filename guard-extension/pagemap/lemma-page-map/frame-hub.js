@@ -10,6 +10,9 @@
 // It also counts requests in flight per tab with a non-blocking webRequest listener, for page settlement.
 function installFrameHub(api) {
   const FRAME_DEADLINE_MS = 300;
+  // The top document gives a whole read FRAME_DEADLINE_MS, the way here and back included. Stop waiting for a silent
+  // frame before that, so the frames that did answer still arrive in time.
+  const READ_DEADLINE_MS = 240;
   // A routed input operation waits for the frame's own proof work (a paint, a native fence). The step has its own
   // 2.5 s gesture budget in the host; this bound only stops a lost reply from outliving it.
   const INPUT_DEADLINE_MS = 3000;
@@ -207,7 +210,7 @@ function installFrameHub(api) {
       if (op !== 'read' && op !== 'content' && op !== 'none') return Promise.resolve({ frames: [] });
       const options = message.personalRead === undefined ? message.options ?? {} :
         { scope: 'viewport', personalUntil: message.personalRead?.until };
-      const deadline = Date.now() + FRAME_DEADLINE_MS;
+      const deadline = Date.now() + READ_DEADLINE_MS;
       const visited = new Set();
       return Promise.all(ids.map(id => readFrame(tab, id, op, options, deadline, visited, 1, permitted)))
         .then(list => ({ frames: list }));
@@ -264,7 +267,11 @@ function installFrameHub(api) {
     }
     if (message.type === 'lemma-settle-sample') {
       const state = counters(tab);
-      const ids = Array.isArray(message.frames) ? message.frames.filter(id => Number.isInteger(id) && id > 0).slice(0, 16) : [];
+      const ids = Array.isArray(message.frames) ? message.frames : [];
+      // Frames past the limit are not asked, so the page cannot be called quiet.
+      if (ids.length > MAX_FRAMES || !ids.every(id => Number.isInteger(id) && id > 0)) {
+        return Promise.resolve({ inFlight: state.open.size, revision: state.revision, frames: null });
+      }
       const deadline = Date.now() + FRAME_DEADLINE_MS;
       const visited = new Set();
       return Promise.all(ids.map(id => settleFrame(tab, id, deadline, visited, 1, permitted))).then(revisions => ({

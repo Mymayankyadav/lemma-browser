@@ -74,6 +74,8 @@ internal class FileTarget(val ref: ElementRef, val ticket: String, val anchor: S
 internal class FileObservation(val count: Int, val name: String, val size: Long, val acknowledgement: String?)
 
 internal interface ApprovedFilePort {
+    /** The upload rule as it stands now, for the page, the frame and the form action. A claim never lifts a block. */
+    fun allowsUpload(origins: List<String>): Boolean
     fun inspect(proposal: ApprovedFileProposal, live: () -> Boolean, witness: String?): CompletableFuture<FileTarget?>
     /** False means an authenticated refusal before the setter. Loss of proof is exceptional. */
     fun assign(target: FileTarget, bytes: ByteArray, live: () -> Boolean, dispatch: (() -> Boolean) -> Boolean): CompletableFuture<Boolean>
@@ -177,9 +179,12 @@ internal class ApprovedFiles(
         var sent = false
         var policy: ApprovedFilePolicy? = null
         var deadline: AutoCloseable? = null
+        var recipients = listOfNotNull(proposal.origin, proposal.frame.takeUnless { it == "top" })
+        // Once the bytes are in the field, and in a reconcile, the only work left is a read.
+        fun permitted() = sent || reconcile || runCatching { port.allowsUpload(recipients) }.getOrDefault(false)
         fun live() = !finished && !result.isDone && now() < proposal.expiresAtMillis && runCatching {
             if (claim == null) device.pending(proposal.requestRef) == proposal else device.current(claim.claimRef) == claim
-        }.getOrDefault(false) && now() < proposal.expiresAtMillis && !finished && !result.isDone
+        }.getOrDefault(false) && permitted() && now() < proposal.expiresAtMillis && !finished && !result.isDone
         fun finish(
             status: ApprovedFileStatus = if (sent) ApprovedFileStatus.UNCERTAIN else refused,
             acknowledgement: String? = null,
@@ -223,6 +228,11 @@ internal class ApprovedFiles(
                 evidence.digest != proposal.digest || evidence.origin != proposal.origin || evidence.frame != proposal.frame ||
                 evidence.fieldKind != "file") return@inspect finish()
             if (target.anchor.isBlank() || prior != null && prior.anchor != target.anchor) return@inspect finish()
+            // A classification still reports its facts. Only an operation without any can go on to a form action.
+            if (evidence.policyFacts.isEmpty()) {
+                recipients = recipients + listOfNotNull(evidence.formActionOrigin)
+                if (!live()) return@inspect finish()
+            }
             policy = evidence
             if (claim == null && evidence.policyFacts.isEmpty() && prior == null) {
                 remember(revision, Reviewed(proposal.seal(), proposal.tab.tabRef, target.anchor, proposal.expiresAtMillis))

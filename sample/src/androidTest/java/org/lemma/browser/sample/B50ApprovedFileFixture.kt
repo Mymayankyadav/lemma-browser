@@ -34,6 +34,8 @@ internal object B50ApprovedFileFixture {
     class Authority : ApprovedFileAuthority {
         var request: ApprovedFileProposal? = null
         var claim: ApprovedFileClaim? = null
+        /** Whether the Owner's live rules for this site allow an approved file. */
+        var mayUpload = true
         override fun pending(requestRef: String) = request?.takeIf { it.requestRef == requestRef }
         override fun current(claimRef: String) = claim?.takeIf { it.claimRef == claimRef }
     }
@@ -64,11 +66,14 @@ internal object B50ApprovedFileFixture {
                 .bufferedReader().use { RuleDefaults.parse(it.readText() + "  ${origin.value}: general\n") }
             val request = RuleRequest("fixture-owner", "fixture-phone", "fixture-drive", defaults.revision, origin,
                 ActionClass.READ, Preset.STANDARD)
+            val authority = Authority()
             val policy = DriveRulePolicy(RuleEngine(defaults), inputs = { source, action ->
-                DriveRuleInputs(request, approvedInSetup = true).takeIf { source == origin && action == ActionClass.READ }
+                DriveRuleInputs(request.copy(action = action), approvedInSetup = true).takeIf {
+                    source == origin && (action == ActionClass.READ ||
+                        authority.mayUpload && (action == ActionClass.UPLOAD || action == ActionClass.FIELD_EDIT))
+                }
             }) { null }
             val ready = CompletableFuture<Unit>()
-            val authority = Authority()
             val seat = test.onUi {
                 GeckoDriveSeat(activity, runtime, extension, initial, LemmaTokens.warmPaper, policy, guard,
                     audit = {}, allowsUri = { it == initial }, receiveDownload = { false },
@@ -141,6 +146,11 @@ internal object B50ApprovedFileFixture {
         val claim = classify(transcript)
         check(assign(claim, claim.copy(proposal = transcript.copy(recipient = "another-office"))) == ApprovedFileStatus.FAILED)
         events("Application documents")
+        // The site's rules are asked at the time of the effect.
+        test.onUi { device.mayUpload = false }
+        check(assign(claim) == ApprovedFileStatus.FAILED)
+        events("Application documents")
+        test.onUi { device.mayUpload = true }
         check(assign(claim) == ApprovedFileStatus.CONFIRMED)
         val confirmed = test.onUi { seat.reconcileApprovedFile(claim) }.get(35, TimeUnit.SECONDS)
         check(confirmed.status == ApprovedFileStatus.CONFIRMED && confirmed.acknowledgement == "Transcript attached")

@@ -112,6 +112,10 @@ internal fun safeMenuUrl(address: String?): String? =
     address?.takeIf { it.length <= MAX_MENU_URL_LENGTH }?.let(::geckoWebAddress)?.toASCIIString()
         ?.takeIf { it.length <= MAX_MENU_URL_LENGTH }
 
+/** A document without an address of its own, such as a srcdoc frame or a scripted pop-up. It can report only an edit. */
+internal fun inheritedDocument(address: String?): Boolean =
+    address?.substringBefore('#')?.substringBefore('?') in setOf("about:blank", "about:srcdoc")
+
 internal fun menuDisplayText(value: String): String = BidiFormatter.getInstance().unicodeWrap(
     value.take(512).filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() },
 )

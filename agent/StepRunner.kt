@@ -700,6 +700,15 @@ class StepRunner(
     private fun canRun(batch: Batch): Boolean =
         active === batch && !batch.awaitingReceipt && state.mode == DriveMode.DRIVING && browser.isAvailable()
 
+    /** [prepared] lost its permission before delivery. An opener that changed meanwhile is a refusal with its own code. */
+    private fun finishUnauthorized(batch: Batch, prepared: PreparedBrowserStep, outcome: StepOutcome) {
+        if (active !== batch || batch.prepared !== prepared) return
+        val step = prepared.context.step
+        val refusal = if (step is DriveStep.OpenTab && canRun(batch) && bindingCurrent(batch.binding)) browser.openRefusal(step) else null
+        if (refusal != null) batch.code = refusal
+        finish(batch, if (refusal == null) outcome else StepOutcome.BLOCKED)
+    }
+
     private fun execute(batch: Batch, approved: StepPermission, remember: Boolean = false) {
         val prepared = batch.prepared ?: return
         val passkey = batch.passkey.takeIf { approved is StepPermission.Passkey }
@@ -724,7 +733,7 @@ class StepRunner(
                 permission(prepared.context, batch) == approved
         }
         if (!authorized()) {
-            finish(batch, StepOutcome.BLOCKED)
+            finishUnauthorized(batch, prepared, StepOutcome.BLOCKED)
             return
         }
         timeout(batch)
@@ -739,9 +748,7 @@ class StepRunner(
             guard.arm(prepared.context).deliver arm@{ lease, error ->
                 if (!authorized()) {
                     lease?.cancel()
-                    if (active === batch && batch.prepared === prepared) {
-                        finish(batch, if (passkey == null) StepOutcome.PAUSED else StepOutcome.BLOCKED)
-                    }
+                    finishUnauthorized(batch, prepared, if (passkey == null) StepOutcome.PAUSED else StepOutcome.BLOCKED)
                     return@arm
                 }
                 if (error != null || lease == null) {
@@ -820,7 +827,7 @@ class StepRunner(
     ) {
         fun proceed(target: StepTarget?) {
             if (!authorized() || target == null && approved.requestEndpoint()?.method == "GET") {
-                if (batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
+                finishUnauthorized(batch, prepared, StepOutcome.BLOCKED)
                 return
             }
             try {
@@ -833,7 +840,7 @@ class StepRunner(
                     passkey.prompt.cancel()
                 } else if (target != null) publish(state.copy(activeTarget = target.forDisplay()))
                 if (!authorized()) {
-                    if (batch.prepared === prepared) finish(batch, StepOutcome.BLOCKED)
+                    finishUnauthorized(batch, prepared, StepOutcome.BLOCKED)
                     return
                 }
                 batch.auditApproval = passkey?.signed?.let(::VerifiedApprovalProof)
@@ -896,6 +903,10 @@ class StepRunner(
                 return
             }
             batch.dispatchStarted = true
+            // One screen-lock approval covers one activation. Any other permission is asked again for the new target.
+            prepared.authorizeRepeat { context ->
+                approved !is StepPermission.Passkey && authorized() && permission(context, batch) == approved
+            }
             browser.perform(prepared, authorized).deliver effect@{ applied, failure ->
                 if (active !== batch || batch.prepared !== prepared) return@effect
                 val succeeded = applied == true && failure == null

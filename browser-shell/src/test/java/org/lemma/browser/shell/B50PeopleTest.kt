@@ -158,6 +158,39 @@ class B50PeopleTest {
         assertTrue(state.events.isEmpty())
     }
 
+    @Test fun aSlotThatReturnsToPrivateAcceptsOnlyItsNewLife() {
+        val end = now.plusSeconds(45)
+        fun question(version: Int?) = DriveTaskEvent.Question(DriveEventScope(task, version?.toLong() ?: 9, true, "t1",
+            TabProfileKind.PRIVATE, "session", end, generation = 7, tabVersion = version), "q$version", ari.ref, "Which one?",
+            listOf("First"), true, false, end)
+        val questions = listOf(1, 2, 3, null).map(::question)
+        val (first, second, third) = questions
+        fun live(profile: TabProfileKind, version: Int) = DriveTaskSnapshot(task, "Application",
+            DriveTaskHeaderState.Planning, sessionRef = "session", participants = listOf(ari), generation = 7,
+            liveTabs = listOf(DriveLiveTab("t1", profile, version, "https://fixture.invalid")), events = questions)
+        fun routed(state: DriveTaskState, snapshot: DriveTaskSnapshot) = questions.filter {
+            RolePicker.questionRoute(it, snapshot, state, now) != null
+        }
+        val state = DriveTaskState()
+        val before = live(TabProfileKind.PRIVATE, 1)
+        state.update(before, now)
+        assertEquals(listOf(first), routed(state, before))
+        val personal = live(TabProfileKind.PERSONAL, 2)
+        assertTrue(state.update(personal, now).isEmpty())
+        val again = live(TabProfileKind.PRIVATE, 3)
+        assertEquals("Only the new life keeps its question", listOf(third), state.update(again, now))
+        assertEquals(listOf(third), routed(state, again))
+        // The Personal life between two Private ones may never reach the pane as its own snapshot.
+        val skipped = DriveTaskState()
+        skipped.update(before, now)
+        skipped.update(before.copy(liveTabs = emptyList()), now)
+        assertEquals(listOf(third), skipped.update(again, now))
+        // A stale snapshot after a close cannot bring the old life back.
+        assertTrue(skipped.update(before, now).isEmpty())
+        assertTrue(routed(skipped, before).isEmpty())
+        assertFalse(second in skipped.events)
+    }
+
     @Test fun malformedPrivateScopeAndAmbiguousTabAreRefused() {
         val state = DriveTaskState()
         val tab = DriveLiveTab("t1", TabProfileKind.PRIVATE, 1, "https://fixture.invalid")

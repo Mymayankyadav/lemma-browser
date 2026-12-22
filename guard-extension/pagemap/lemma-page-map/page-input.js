@@ -310,7 +310,7 @@ const lemmaPageInput = (() => {
         // B48: a drag may end on the node its release was proved against (the drop target), never on another.
         if (active.dropNode && member === active.dropNode && ['pointerup', 'touchend', 'mouseup', 'pointermove', 'touchmove'].includes(eventType)) return true;
         if (member.nodeType === Node.ELEMENT_NODE && item.role === 'clickable' &&
-            (map.roleOf(member) === 'clickable' || pagePrivacy.sensitive(member) ||
+            (map.roleOf(member, true, false) === 'clickable' || pagePrivacy.sensitive(member) ||
               member.matches('label,form,[role="slider"],[role="option"]'))) return false;
         if (member.nodeType === Node.ELEMENT_NODE && member.matches(
           'a[href],button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"],' +
@@ -520,7 +520,7 @@ const lemmaPageInput = (() => {
     const interactive = candidate => candidate.matches('form,label,a[href],button,input,select,textarea,summary,[contenteditable]') ||
       pagePrivacy.editable(candidate) || pagePrivacy.sensitive(candidate) ||
       ['button', 'link', 'checkbox', 'radio', 'summary', 'switch', 'tab', 'menuitem', 'slider', 'option', 'clickable']
-        .includes(map.roleOf(candidate));
+        .includes(map.roleOf(candidate, true, false));
     for (let ancestor = map.parentOf(node); ancestor; ancestor = map.parentOf(ancestor)) {
       if (interactive(ancestor)) return false;
     }
@@ -947,7 +947,7 @@ const lemmaPageInput = (() => {
         if (!node.matches('iframe,frame')) return { unresolved: true };
         let child = null;
         try { child = node.contentDocument; } catch { /* Cross-origin. */ }
-        if (!child) return { unresolved: true, frameNode: node };
+        if (!child || map.routedFrame(node)) return { unresolved: true, frameNode: node };
         const bounds = node.getBoundingClientRect();
         if (bounds.width <= 0 || bounds.height <= 0) return { unresolved: true };
         px = (px - bounds.left) * node.offsetWidth / bounds.width - node.clientLeft;
@@ -957,15 +957,17 @@ const lemmaPageInput = (() => {
         continue;
       }
       // A span or icon inside a control is that control's tap. A canvas or video is itself the target.
-      let target = node;
+      let target = null, result = null;
       for (let ancestor = node; ancestor; ancestor = map.parentOf(ancestor)) {
-        if (POINT_ANCESTOR_ROLES.includes(map.roleOf(ancestor)) || pagePrivacy.editable(ancestor) ||
+        if (POINT_ANCESTOR_ROLES.includes(map.roleOf(ancestor, true, false)) || pagePrivacy.editable(ancestor) ||
             ancestor.matches('label,input,select,textarea,button,a[href],canvas,video')) {
           target = ancestor;
           break;
         }
+        // A heading or a result with its own action is the target only when no control holds it.
+        if (map.roleOf(ancestor) === 'clickable') result ??= ancestor;
       }
-      return { node: target, frames };
+      return { node: target ?? result ?? node, frames };
     }
     return { unresolved: true };
   }
@@ -1023,7 +1025,7 @@ const lemmaPageInput = (() => {
       if (node.matches('iframe,frame')) {
         let child = null;
         try { child = node.contentDocument; } catch { /* Cross-origin. */ }
-        if (!child) return { code: 'unreadable_frame', frameNode: node };
+        if (!child || map.routedFrame(node)) return { code: 'unreadable_frame', frameNode: node };
         frames.push(node);
         root = child;
         continue;
