@@ -90,7 +90,12 @@ internal object B39MiniMediaFixture {
                 }
             }
         } finally {
-            instrumentation.onUi(fixture::close)
+            try {
+                instrumentation.onUi(fixture::close)
+            } finally {
+                // The caller only finishes the window, and Android keeps the entry of a task that ends while it is pinned.
+                instrumentation.onUi { if (activity.isInPictureInPictureMode) activity.finishAndRemoveTask() }
+            }
         }
     }
 

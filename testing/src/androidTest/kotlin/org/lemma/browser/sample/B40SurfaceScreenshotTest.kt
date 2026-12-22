@@ -197,7 +197,8 @@ class B40SurfaceScreenshotTest : InstrumentationTestCase() {
             }
             run(activity)
         } finally {
-            runner.runOnMainSync { activity.finish() }
+            // Android keeps a finished task in its list until a similar one replaces it, and never replaces a pinned one.
+            runner.runOnMainSync { activity.finishAndRemoveTask() }
             runner.waitForIdleSync()
         }
     }
