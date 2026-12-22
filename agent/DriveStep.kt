@@ -276,6 +276,13 @@ internal fun StepTarget.isSameTapTarget(next: StepTarget): Boolean {
     return ref.ref == next.ref.ref && document(this) == document(next) && next == copy(ref = next.ref, rect = next.rect)
 }
 
+/** Whether [next], prepared again for this step, has everything this one was authorized with, apart from its place. */
+internal fun StepContext.isSameStep(next: StepContext): Boolean {
+    val first = target ?: return this == next
+    val again = next.target ?: return false
+    return first.isSameTapTarget(again) && next.copy(target = first) == this
+}
+
 internal fun RequestEndpoint.matchesGetLink(context: StepContext): Boolean {
     val clickRef = context.step.clickTargetRef(context.target) ?: return false
     val target = context.target ?: return false
@@ -322,6 +329,11 @@ interface DriveBrowser {
     fun knowsScreenshot(step: DriveStep): Boolean = false
     /** B48 · why the browser refused the last [prepare] or [perform] (`stale_screenshot`, `not_focused`, …), once. */
     fun takeRefusal(): String? = null
+    /**
+     * True, once, when the last [perform] sent nothing to the page and lost only the target's place or the page's
+     * answer after [prepare]. The runner may then prepare the same step once more.
+     */
+    fun takeUnsent(): Boolean = false
     /** B50 · why [step] can no longer open from its opener (`missing_opener`, `stale_opener`), or null when it can. */
     fun openRefusal(step: DriveStep.OpenTab): String? = null
     /**

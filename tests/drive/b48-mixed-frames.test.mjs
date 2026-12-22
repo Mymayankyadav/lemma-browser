@@ -215,6 +215,32 @@ test('B58 a step refused because the page moved says what moved and how far', { 
   }
 });
 
+test('B58 a step refused because the page moved can be prepared again, and a changed target shows', { timeout: 60_000 }, async t => {
+  const { browser, call, read } = await open(t, {
+    own: { '/': `${style}<iframe src="OTHER/" style="left:20px;top:60px;width:300px;height:200px"></iframe><div style="height:3000px"></div>` },
+    other: { '/': `${style}${button('Pick a seat', 12, 20)}<script>addEventListener('message', () => {
+      document.querySelector('button').textContent = 'Place order'; });</script>` },
+  });
+  const map = await read('Pick a seat');
+  const target = map.elements.find(entry => entry.name === 'Pick a seat');
+  const prepare = () => call('input-prepare', { action: 'click', snapshot: map.id, ref: target.ref });
+  const place = ({ ticket, rect, view, widget, ...reviewed }) => reviewed;
+  const first = await prepare();
+  await browser.evaluate('scrollBy(0, 3)');
+  assert.equal((await call('input-validate', { ticket: first.ticket }))?.rect, undefined);
+  await call('input-clear', { ticket: first.ticket });
+  const second = await prepare();
+  assert.deepEqual(place(second), place(first));
+  assert.notEqual(second.ticket, first.ticket);
+  assert.equal(second.rect[1], first.rect[1] - 3);
+  assert.equal(await call('input-validate', { ticket: first.ticket }), null);
+  assert.deepEqual((await call('input-validate', { ticket: second.ticket })).rect, second.rect);
+  await call('input-clear', { ticket: second.ticket });
+  await browser.evaluate("frames[0].postMessage('', '*')");
+  await browser.evaluate('new Promise(done => setTimeout(done, 100))');
+  assert.notEqual((await prepare())?.name, first.name);
+});
+
 const secrets = { password: ['<input id="field" type="password">', 'FixtureFrameSecret'],
   'one-time code': ['<input id="field" autocomplete="one-time-code">', '482915'] };
 const run = '<script>addEventListener("message", ({ data }) => { if (data?.run) eval(data.run); });</script>';

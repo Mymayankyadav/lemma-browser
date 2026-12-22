@@ -54,6 +54,7 @@ function harness(overrides = {}) {
       if (message.type === 'lemma-input-fence') return state.locked;
       if (message.type === 'lemma-input-release') return true;
       if (message.type !== 'lemma-frame-input') return false;
+      if (state.silent === message.operation) return null;
       const learning = message.origin === null && message.documentId === null;
       const data = state.answer?.(message) ?? replies[message.operation] ?? true;
       return { ok: true, origin: state.answerOrigin ?? ORIGIN, documentId: state.answerDocument ?? DOC, data, learning };
@@ -355,6 +356,21 @@ test('B58 a refused geometry names the check and how far it moved, in fixed word
     assert.equal(await api.operate('input-validate', { ticket: prepared.ticket }, (...report) => reports.push(report)), null);
     assert.deepEqual(reports, [['geometry', expected]]);
     api.release();
+  }
+});
+
+test('B58 a frame that does not answer is named apart from a frame that refuses', async () => {
+  for (const silent of ['input-validate', 'input-hit']) {
+    for (const [reply, expected] of [[null, 'no-answer'], [{ data: false }, silent === 'input-hit' ? 'hit' : 'child-proof']]) {
+      const { api, state } = harness();
+      const prepared = await api.prepare({ action: 'click', ref: 'e9', snapshot: 'top:1' });
+      state.answer = ({ operation }) => operation === silent ? reply?.data ?? null : null;
+      state.silent = reply ? null : silent;
+      const reports = [];
+      assert.equal(await api.operate('input-validate', { ticket: prepared.ticket }, (...report) => reports.push(report)), null);
+      assert.deepEqual(reports, [[expected, undefined]]);
+      api.release();
+    }
   }
 });
 

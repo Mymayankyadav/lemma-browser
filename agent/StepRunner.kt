@@ -43,6 +43,7 @@ class StepRunner(
         const val MAX_TABS = 8
         const val MAX_BATCH = 5
         const val APPROVAL_TAP_GUARD_MS = 400L
+        const val SECOND_TRY_DELAY_MS = 500L
         const val APPROVAL_TIMEOUT_MS = 120_000L
         internal const val APPROVAL_PREVIEW_TIMEOUT_MS = 4_000L
         private const val STEP_TIMEOUT_MS = 15_000L
@@ -103,7 +104,11 @@ class StepRunner(
         var appliedAndChecked = false
         var settlement = StepSettlement()
         var code: String? = null
+        /** The try that sent nothing to the page, while the same step is prepared once more. */
+        var unsent: UnsentTry? = null
     }
+
+    private class UnsentTry(val context: StepContext, val approved: StepPermission)
 
     private val sessionApprovals = mutableSetOf<String>()
     private val securePolicy = (policy as? DriveRulePolicy)?.takeIf { it.secureFill != null }
@@ -371,7 +376,8 @@ class StepRunner(
             return
         }
         val step = batch.step
-        timeout(batch)
+        // A second try keeps the first one's time limit.
+        if (batch.unsent == null) timeout(batch)
         try {
             browser.prepare(step).deliver { prepared, error ->
                 if (active !== batch || batch.step !== step) return@deliver
@@ -392,7 +398,12 @@ class StepRunner(
                 } else {
                     batch.prepared = prepared
                     batch.approvalBinding = approvalAuthority?.let { ApprovalBinding() }
-                    when (val permission = permission(prepared.context, batch)) {
+                    val permission = permission(prepared.context, batch)
+                    val first = batch.unsent
+                    if (first != null && permission != StepPermission.Block && permission !is StepPermission.YourTurn &&
+                        (permission != first.approved || !needsNoAnswer(permission) || !first.context.isSameStep(prepared.context))
+                    ) finish(batch, StepOutcome.FAILED)
+                    else when (permission) {
                         StepPermission.Allow, is StepPermission.AllowRequest -> execute(batch, permission)
                         StepPermission.Block, is SecureFillPermission -> {
                             if (step.kind in POINT_KINDS && prepared.context.target?.frameOrigin != null) {
@@ -736,7 +747,7 @@ class StepRunner(
             finishUnauthorized(batch, prepared, StepOutcome.BLOCKED)
             return
         }
-        timeout(batch)
+        if (batch.unsent == null) timeout(batch)
         if (requiresRequest && !form && expected == null && liveCapture == null ||
             liveCapture != null && (!requiresRequest || form || expected != null || liveCapture.sessionKey != null ||
                 prepared.context.step.kind != StepKind.CLICK && prepared.context.step.kind != StepKind.POINT_TAP)
@@ -911,10 +922,11 @@ class StepRunner(
                 if (active !== batch || batch.prepared !== prepared) return@effect
                 val succeeded = applied == true && failure == null
                 if (!succeeded) batch.code = browser.takeRefusal()
+                val unsent = !succeeded && browser.takeUnsent()
                 val refusal = (failure as? CompletionException)?.cause ?: failure
                 val step = prepared.context.step
                 if (request == null) completeGuarded(batch, prepared, lease, succeeded, approved, remember,
-                    (step is DriveStep.Type || step is DriveStep.TypeFocused) && refusal is SensitiveEditorRefusal)
+                    (step is DriveStep.Type || step is DriveStep.TypeFocused) && refusal is SensitiveEditorRefusal, unsent = unsent)
                 else if (succeeded) awaitRequest(batch, prepared, request, approved)
                 else finish(batch, StepOutcome.FAILED)
             }
@@ -1043,6 +1055,7 @@ class StepRunner(
         remember: Boolean,
         refusedEditor: Boolean = false,
         observeDuringCheck: Boolean = false,
+        unsent: Boolean = false,
     ) {
         try {
             val checked = lease.finish()
@@ -1088,6 +1101,8 @@ class StepRunner(
                             if (active === batch && batch.prepared === prepared) finish(batch, StepOutcome.APPLIED)
                         }
                     }
+                } else if (unsent && mayPrepareAgain(batch, approved)) {
+                    prepareAgain(batch, prepared, lease, approved)
                 } else {
                     finish(batch, StepOutcome.FAILED)
                 }
@@ -1095,6 +1110,28 @@ class StepRunner(
         } catch (_: RuntimeException) {
             finish(batch, StepOutcome.FAILED)
         }
+    }
+
+    private fun needsNoAnswer(permission: StepPermission) =
+        permission == StepPermission.Allow || permission is StepPermission.Ask && permission.sessionKey in sessionApprovals
+
+    /** Once for a step, and never on an answer the Owner gave for one press. */
+    private fun mayPrepareAgain(batch: Batch, approved: StepPermission) =
+        batch.unsent == null && canRun(batch) && needsNoAnswer(approved)
+
+    /** Nothing reached the page. Start the same step over, with every check, as the one step the audit records. */
+    private fun prepareAgain(batch: Batch, prepared: PreparedBrowserStep, lease: GuardLease, approved: StepPermission) {
+        val first = UnsentTry(prepared.context, approved)
+        batch.unsent = first
+        batch.prepared = null
+        batch.approvalBinding = null
+        batch.guard = null
+        batch.postCheckPassed = false
+        batch.code = null
+        runCatching { lease.cancel() }
+        runCatching { browser.cancelInput() }
+        // Let the page finish a zoom or a scroll, and queued Android input reach the state machine.
+        scheduler.after(SECOND_TRY_DELAY_MS) { if (active === batch && batch.unsent === first) next(batch) }
     }
 
     private fun observeSettlement(batch: Batch, prepared: PreparedBrowserStep): CompletionStage<StepSettlement> =
@@ -1168,6 +1205,7 @@ class StepRunner(
         batch.guard = null
         batch.postCheckPassed = false
         batch.appliedAndChecked = false
+        batch.unsent = null
         val deadline = batch.deadline
         batch.deadline = null
         active = null

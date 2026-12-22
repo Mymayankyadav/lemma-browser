@@ -420,7 +420,7 @@
       if (operation === 'input-validate') {
         const reject = (stage, detail) => { report(stage, detail); return null; };
         const first = await relay(current, 'input-validate', options);
-        if (!first?.data) return reject('child-proof');
+        if (!first?.data) return reject(first ? 'child-proof' : 'no-answer');
         if (current.revoked || gesture !== current) return reject('boundary');
         if (first.data.already) return await provedDescription(current, checked(first.data)) ?? reject('geometry', current.refused);
         await paint();
@@ -442,7 +442,7 @@
         clearTimeout(current.timer);
         current.timer = setTimeout(() => { if (gesture === current) release(); }, ARMED_LIFETIME_MS);
         const hit = await relay(current, 'input-hit', { ...options, leased: true });
-        if (!hit?.data) return reject('hit');
+        if (!hit?.data) return reject(hit ? 'hit' : 'no-answer');
         if (current.revoked || gesture !== current) return reject('boundary');
         const proved = await provedDescription(current, checked(hit.data));
         if (current.revoked || gesture !== current) return reject('boundary');

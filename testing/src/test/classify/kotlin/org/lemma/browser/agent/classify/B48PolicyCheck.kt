@@ -637,6 +637,7 @@ object B48PolicyCheck {
         val quiet = runner(Browser()).run(listOf(DriveStep.Wait(100))).get().single()
         check(quiet.outcome == StepOutcome.APPLIED && !quiet.settled) { "no evidence of quiet is not settled: $quiet" }
         staleScreenshotBetweenPreparationAndDispatch()
+        unsentStepIsPreparedOnceMore()
         heldFormSettlement("GET")
         heldWriteUsesBoundedSettlement()
     }
@@ -685,6 +686,136 @@ object B48PolicyCheck {
         val followUp = runner.run(listOf(DriveStep.Wait(100))).get().single()
         check(followUp.outcome == StepOutcome.APPLIED && followUp.code == null) {
             "The stale refusal must be consumed before a subsequent action: $followUp"
+        }
+    }
+
+    /** A browser whose first [lost] tries send nothing to the page. Every later try is one press. */
+    private class LosingBrowser(private val lost: Int, private val now: (Int) -> StepTarget) : DriveBrowser {
+        var prepared = 0
+        var tries = 0
+        var presses = 0
+        var leases = 0
+        var checked = 0
+        var unsent = true
+        private var pending = false
+        val asked = mutableListOf<StepContext>()
+        val audits = mutableListOf<StepOutcome>()
+        override fun isAvailable() = true
+        override fun tabs() = listOf(DriveTab("t1", "", false, true))
+        override fun prepare(step: DriveStep): CompletionStage<PreparedBrowserStep?> {
+            val target = now(++prepared)
+            return CompletableFuture.completedFuture(object : PreparedBrowserStep {
+                override val context = StepContext(step, "t1", page, target.destination, target)
+                override fun screenPresentation() = CompletableFuture.completedFuture(true)
+            })
+        }
+        override fun perform(step: PreparedBrowserStep, stillAuthorized: () -> Boolean): CompletionStage<Boolean> {
+            tries++
+            pending = tries <= lost && unsent
+            if (tries <= lost) return CompletableFuture.completedFuture(false)
+            if (stillAuthorized()) presses++
+            return CompletableFuture.completedFuture(stillAuthorized())
+        }
+        override fun takeUnsent() = pending.also { pending = false }
+        override fun cancelInput() = Unit
+    }
+
+    private fun unsentStepIsPreparedOnceMore() {
+        val button = target("button", "Apply frame form", frameOrigin = "https://widget.test")
+        val click = DriveStep.Click(ref)
+        val moved = button.copy(rect = TargetRect(0f, 40f, 10f, 50f))
+        val queued = ArrayDeque<() -> Unit>()
+        val quiet = StepRunner.SECOND_TRY_DELAY_MS
+        val waiting = object : DriveScheduler by scheduler {
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                if (delayMillis <= quiet) queued += action
+                return AutoCloseable { }
+            }
+        }
+        val quietly = object : DriveScheduler by scheduler {
+            override fun after(delayMillis: Long, action: () -> Unit): AutoCloseable {
+                if (delayMillis <= quiet) action()
+                return AutoCloseable { }
+            }
+        }
+        fun runner(
+            browser: LosingBrowser, policy: DrivePolicy = DrivePolicy { StepPermission.Allow }, time: DriveScheduler = quietly,
+            safe: Boolean = true,
+        ) = StepRunner(browser, { context -> browser.asked += context; policy.evaluate(context) }, {
+            browser.leases++
+            CompletableFuture.completedFuture(object : GuardLease {
+                override fun finish() = CompletableFuture.completedFuture(safe).also { browser.checked++ }
+                override fun cancel() = Unit
+            })
+        }, { browser.audits += it.outcome }, time).also { check(it.giveBack()) { "the runner must start" } }
+
+        // The first answer is lost: every check runs again, and the page gets one press and the log one row.
+        val once = LosingBrowser(1) { if (it == 1) button else moved }
+        val applied = runner(once).run(listOf(click)).get().single()
+        check(applied.outcome == StepOutcome.APPLIED && once.presses == 1 && once.prepared == 2 && once.tries == 2) {
+            "a lost answer, then one press: $applied, ${once.presses} of ${once.tries}"
+        }
+        check(once.leases == 2 && once.checked == 2 && once.asked.count { it.target == moved } >= 2) { "the second try skips a check" }
+        check(once.audits == listOf(StepOutcome.APPLIED)) { "one step is one row: ${once.audits}" }
+
+        val twice = LosingBrowser(2) { button }
+        val refused = runner(twice).run(listOf(click, DriveStep.Reload)).get().single()
+        check(refused.outcome == StepOutcome.FAILED && twice.presses == 0 && twice.tries == 2 && twice.audits == listOf(StepOutcome.FAILED)) {
+            "two lost answers are the refusal: $refused after ${twice.tries}"
+        }
+        val next = LosingBrowser(3) { button }
+        val again = runner(next)
+        check(again.run(listOf(click)).get().single().outcome == StepOutcome.FAILED)
+        check(again.run(listOf(click)).get().single().outcome == StepOutcome.APPLIED && next.tries == 4) { "each step has its own second try" }
+
+        val batched = LosingBrowser(1) { if (it < 3) button else button.copy(ref = ElementRef("123-456-789:1", "e2"), name = "Next") }
+        val both = runner(batched).run(listOf(click, DriveStep.Click(ElementRef("123-456-789:1", "e2")))).get()
+        check(both.map { it.outcome } == listOf(StepOutcome.APPLIED, StepOutcome.APPLIED) && batched.presses == 2) { "the next step: $both" }
+
+        // Input that may have reached the page is never repeated, nor is a step whose guard check failed.
+        val sent = LosingBrowser(1) { button }.apply { unsent = false }
+        check(runner(sent).run(listOf(click)).get().single().outcome == StepOutcome.FAILED && sent.tries == 1) { "a sent step is not repeated" }
+        val unsafe = LosingBrowser(1) { button }
+        check(runner(unsafe, safe = false).run(listOf(click)).get().single().outcome == StepOutcome.BLOCKED && unsafe.tries == 1) { "guard" }
+
+        // A target or a permission that is no longer the first one ends the step without a press.
+        for (other in listOf(button.copy(name = "Place order"), button.copy(frameOrigin = "https://other.test"),
+            button.copy(ref = ElementRef("123-456-789:1", "e2")), button.copy(unproved = UnprovedNames(listOf("Place order"))),
+            button.copy(destination = URI("https://shop.test/other")))) {
+            val changed = LosingBrowser(1) { if (it == 1) button else other }
+            val result = runner(changed).run(listOf(click)).get().single()
+            check(result.outcome == StepOutcome.FAILED && changed.tries == 1 && changed.presses == 0 && changed.audits.size == 1) { "$other: $result" }
+        }
+        for ((later, outcome) in listOf(StepPermission.Block to StepOutcome.BLOCKED, StepPermission.Ask() to StepOutcome.FAILED,
+            StepPermission.YourTurn("Continue", "Fixture") to StepOutcome.YOUR_TURN)) {
+            val stricter = LosingBrowser(1) { button }
+            val result = runner(stricter, { if (stricter.prepared < 2) StepPermission.Allow else later }).run(listOf(click))
+            check(result.isDone && result.get().single().outcome == outcome && stricter.tries == 1) { "$later" }
+        }
+
+        // The Owner's answer covers one press on what was shown. It is not used for a second try.
+        val answered = LosingBrowser(1) { button }
+        val asking = runner(answered, { StepPermission.Ask("Fixture") }, object : DriveScheduler by quietly {
+            private var now = 0L
+            override fun nowMillis() = now.also { now += 1_000 }
+        })
+        val approval = asking.run(listOf(click))
+        check(asking.decide(checkNotNull(asking.state.approval).id, org.lemma.browser.agent.ApprovalChoice.ALLOW_ONCE)) { "the answer" }
+        check(approval.get().single().outcome == StepOutcome.FAILED && answered.tries == 1 && answered.prepared == 1) {
+            "an answered step is not repeated"
+        }
+
+        // Stop or a pause between the two tries ends the step.
+        for (stop in listOf<(StepRunner) -> Unit>({ it.stop() }, { it.pause(org.lemma.browser.agent.PauseReason.TOUCH) })) {
+            queued.clear()
+            val stopped = LosingBrowser(1) { button }
+            val held = runner(stopped, time = waiting)
+            val result = held.run(listOf(click))
+            check(!result.isDone && stopped.tries == 1 && queued.size == 1) { "the second try waits for queued Owner input" }
+            stop(held)
+            queued.toList().forEach { it() }
+            check(result.get().single().outcome == StepOutcome.PAUSED && stopped.tries == 1 && stopped.prepared == 1 &&
+                stopped.audits == listOf(StepOutcome.PAUSED)) { "Stop between the tries: ${result.get()}" }
         }
     }
 

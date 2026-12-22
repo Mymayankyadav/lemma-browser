@@ -11,6 +11,7 @@ object FrameMapsTest {
     fun main(args: Array<String>) {
         childFrameIds()
         refusalLines()
+        lostProofs()
         val top = "10000:1"
         val local = "20000:1"
         val a = FrameMaps.Document(1, "document-a", "https://widget.example")
@@ -95,5 +96,19 @@ object FrameMapsTest {
         }
         check(line("hit", "frame box") == "Input proof refused at validate (frame hit)")
         check(line("Place order", "frame box") == "Input proof refused at validate")
+        check(line("no-answer") == "Input proof refused at validate (frame no-answer)")
+    }
+
+    /** Only a frame or a target that moved, or an answer that did not come, may be tried again. */
+    private fun lostProofs() {
+        for (detail in listOf("frame box, moved 3.0 px", "visible target, moved 120.5 px", "hit test, moved 0.4 px")) {
+            check(FrameMaps.proofLost("geometry", detail)) { detail }
+        }
+        check(FrameMaps.proofLost("no-answer", ""))
+        for (detail in listOf("", "frame box", "frame identity", "hit test, moved 0.0 px", "outer frame", "moved 3.0 px",
+            "frame box, moved 3.0 px Place order")) check(!FrameMaps.proofLost("geometry", detail)) { detail }
+        for (stage in listOf("", "child-proof", "boundary", "lease", "hit")) {
+            check(!FrameMaps.proofLost(stage, "frame box, moved 3.0 px")) { stage }
+        }
     }
 }
