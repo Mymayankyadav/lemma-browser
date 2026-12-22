@@ -151,7 +151,7 @@ class DriveChrome(
     private fun refreshTaskGroup() {
         val host = taskGroupHost ?: return
         if (taskGroupEnded) {
-            setTabTray(DriveEndSheet.finished(context, taskEndFiles, System.currentTimeMillis(), host.taskChat, taskEndPersonal))
+            setTabTray(DriveEndSheet.finished(context, taskEndFiles, System.currentTimeMillis(), host.taskChat, taskEndPersonal, task))
             return
         }
         if (!taskGroupShowing || state.mode == DriveMode.STOPPED) return
@@ -186,7 +186,9 @@ class DriveChrome(
             if (host.select(ref)) { taskGroupShowing = false; setTabTray(null); giveBack() }
         }, { taskGroupShowing = false; setTabTray(null); takeOver() }, ::showTaskEnd,
             if (host.canSwitch()) ::showTaskProfileSwitch else null,
-            if (host.canSwitch() && host.openPersonal != null) ::openPersonal else null)
+            if (host.canSwitch() && host.openPersonal != null) ::openPersonal else null,
+            { taskGroupShowing = false; setTabTray(null); host.taskChat() },
+            stop.takeIf { state.mode == DriveMode.YOU_ARE_DRIVING && paymentPrompt == null }, "Stop $client's drive session")
         if (Build.VERSION.SDK_INT >= 26) group.importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         if (Build.VERSION.SDK_INT >= 30) group.importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         setTabTray(group)
@@ -501,7 +503,8 @@ class DriveChrome(
         tabTray.setBackgroundColor(palette.surfacePage.toInt())
         trayStatus.removeAllViews()
         v8TrayBand = null
-        trayStatus.visibility = if (sessionEnd > 0 && state.mode != DriveMode.STOPPED) VISIBLE else GONE
+        // The open tab group says "Paused" and has Stop in its own heading. Every other state and screen keeps the band.
+        trayStatus.visibility = if (sessionEnd > 0 && state.mode != DriveMode.STOPPED && groupStop() == null) VISIBLE else GONE
         if (trayStatus.visibility != VISIBLE) return
         if (usesV8Surfaces) {
             trayStatus.setPadding(0, 0, 0, 0)
@@ -1141,11 +1144,15 @@ class DriveChrome(
     private fun taskModeButton(): Button? {
         val host = taskGroupHost ?: return null
         val binding = host.tabs().singleOrNull { it.selected }?.identity?.binding ?: return null
-        val text = context.getString(if (binding.profile == DriveTabProfile.PRIVATE)
-            R.string.b50_mode_private else R.string.b50_mode_personal)
-        return button(text, text) {
-            if (taskGroupHost === host && host.canSwitch()) showTaskProfileSwitch(binding.tabRef)
-        }.apply { isEnabled = host.canSwitch() }
+        val private = binding.profile == DriveTabProfile.PRIVATE
+        val tones = DriveTones.of(context)
+        return DriveButton(context).apply {
+            text = context.getString(if (private) R.string.b50_mode_private else R.string.b50_mode_personal)
+            contentDescription = text
+            look(if (private) tones.violet else tones.mint, tones, if (private) DriveIcon.PRIVATE else DriveIcon.PERSONAL, 48)
+            setOnClickListener { if (isEnabled && taskGroupHost === host && host.canSwitch()) showTaskProfileSwitch(binding.tabRef) }
+            isEnabled = host.canSwitch()
+        }
     }
 
     private fun renderActivity() {
@@ -1160,9 +1167,15 @@ class DriveChrome(
         val (card, toggle) = createActivityCard(activity?.summary ?: "No activity yet", steps, activityExpanded, ::toggleActivity)
         taskModeButton()?.let { mode ->
             activityModeButton = mode
-            card.addView(mode)
-            val groupText = context.getString(R.string.b50_drive_group)
-            card.addView(button(groupText, groupText, press = ::showTaskGroup))
+            card.addView(DriveRow(context, DriveRow.Kind.EQUAL).apply {
+                addView(mode)
+                addView(DriveButton(context).apply {
+                    text = context.getString(R.string.b50_drive_group)
+                    contentDescription = text
+                    look(DriveTones.of(context).button(DriveButtonKind.OUTLINED), DriveTones.of(context), height = 48)
+                    setOnClickListener { showTaskGroup() }
+                })
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(12), dp(4), dp(12), dp(12)) })
         }
         card.id = R.id.b40_activity_card
         activityToggle = toggle
@@ -1289,8 +1302,10 @@ class DriveChrome(
         return true
     }
 
+    private fun groupStop(): Button? = (trayContent.getChildAt(0) as? DriveGroupView)?.stopControl
+
     private fun stopOnTrayTouch(event: MotionEvent): Boolean {
-        val button = v8TrayBand?.stop ?: return false
+        val button = v8TrayBand?.stop ?: groupStop() ?: return false
         if (!hit(tabTray, button, event)) return false
         stop()
         return true
@@ -1311,7 +1326,7 @@ class DriveChrome(
     }
 
     private fun stopOnTrayKey(event: KeyEvent): Boolean {
-        if (v8TrayBand?.stop?.hasFocus() != true || !isActivationKey(event)) return false
+        if ((v8TrayBand?.stop ?: groupStop())?.hasFocus() != true || !isActivationKey(event)) return false
         stop()
         return true
     }

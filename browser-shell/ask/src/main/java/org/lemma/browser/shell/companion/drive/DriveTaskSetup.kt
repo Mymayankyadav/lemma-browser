@@ -11,8 +11,18 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import org.lemma.browser.shell.chrome.V12Tokens
-import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.approvals.DriveButton
+import org.lemma.browser.approvals.DriveButtonKind
+import org.lemma.browser.approvals.DriveFace
+import org.lemma.browser.approvals.DriveIcon
+import org.lemma.browser.approvals.DriveRow
+import org.lemma.browser.approvals.DriveSentenceLook
+import org.lemma.browser.approvals.DriveSentenceView
+import org.lemma.browser.approvals.DriveTone
+import org.lemma.browser.approvals.driveBelow
+import org.lemma.browser.approvals.driveHeading
+import org.lemma.browser.approvals.driveNote
+import org.lemma.browser.approvals.driveText
 import org.lemma.browser.shell.companion.dp
 
 const val DRIVE_GOAL_LIMIT = 500
@@ -86,7 +96,7 @@ object DriveTaskSetup {
         abandon: (DriveTaskRef) -> Unit = {},
         created: (DriveTaskRef, List<StagedFile>, Int) -> Unit,
     ): ScrollView {
-        val palette = V12Tokens.palette(context)
+        val tones = cardTones(context)
         val main = Handler(Looper.getMainLooper())
         val files = mutableListOf<DriveTaskFile>()
         var busy = false
@@ -94,44 +104,49 @@ object DriveTaskSetup {
         var finished = false
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(context.dp(16), context.dp(12), context.dp(16), context.dp(16))
+            setPadding(context.dp(20), context.dp(4), context.dp(20), context.dp(20))
             isSaveEnabled = false
             isSaveFromParentEnabled = false
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
         fun label(value: String, heading: Boolean = false) = TextView(context).apply {
             text = value
-            v12Text(if (heading) palette.text else palette.muted, if (heading) 14f else 15f, if (heading) 600 else 400)
-            setPadding(0, context.dp(8), 0, context.dp(4))
+            driveText(tones.muted, if (heading) 13.5f else 14.5f, if (heading) DriveFace.BOLD else DriveFace.BODY)
+            if (heading) driveHeading()
+            setPadding(0, context.dp(if (heading) 18 else 6), 0, context.dp(if (heading) 9 else 0))
         }
-        fun button(value: String, action: () -> Unit) = Button(context).apply {
+        fun button(value: String, kind: DriveButtonKind, icon: DriveIcon? = null, action: () -> Unit) = DriveButton(context).apply {
             text = value
-            isAllCaps = false
-            minimumHeight = context.dp(48)
+            look(tones, kind, icon)
             isSaveEnabled = false
             setOnClickListener { action() }
         }
+        fun row(value: String, icon: DriveIcon, tone: DriveTone) = DriveSentenceView(context, DriveSentenceLook(tones.text, tones.muted,
+            box = tone, boxIcon = icon, boxSize = 40f)).apply { text = value }
         fun field(hintText: String) = EditText(context).apply {
             hint = hintText
             contentDescription = hintText
             minLines = 2
             maxLines = 6
             isSaveEnabled = false
-            setTextColor(palette.text)
-            setHintTextColor(palette.muted)
+            gravity = android.view.Gravity.TOP
+            taskField(tones, 16)
         }
-        body.addView(label("New task", true))
+        body.addView(label("New task").apply { setPadding(0, 0, 0, 0) })
         body.addView(label("TASK", true))
         val goal = field("What do you want to do?")
         body.addView(goal)
-        val count = label("0 / 500")
+        val count = label("0 / 500").apply { gravity = android.view.Gravity.END }
         body.addView(count)
         body.addView(label("SHOW CLAUDE", true))
-        body.addView(label("Research in chat · Public brief only"))
-        val settings = button("View settings") { if (!busy && !finished) viewSettings() }
-        body.addView(settings)
+        val settings = button("View settings", DriveButtonKind.QUIET) { if (!busy && !finished) viewSettings() }.apply { compact() }
+        body.addView(DriveRow(context, DriveRow.Kind.SPREAD).apply {
+            isSaveFromParentEnabled = false
+            addView(row("Research in chat · Public brief only", DriveIcon.SPARK, DriveTone(tones.sunken, tones.muted)))
+            addView(settings)
+        })
         val brief = field("Public brief (optional)")
-        body.addView(brief)
+        body.addView(brief, context.driveBelow(10))
         body.addView(label("TEMPORARY FILES", true))
         val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         body.addView(rows)
@@ -149,23 +164,27 @@ object DriveTaskSetup {
             brief.isEnabled = editable
             rows.removeAllViews()
             files.forEachIndexed { index, file ->
-                rows.addView(label("${file.name} · ${file.size} bytes"))
-                rows.addView(button(file.access.label) {
+                val upload = file.access == FileAccess.UPLOAD_ONLY
+                rows.addView(row("${file.name} · ${file.size} bytes", if (upload) DriveIcon.LOCK else DriveIcon.FILE,
+                    if (upload) DriveTone(tones.berry.fill, tones.berry.ink) else tones.info), context.driveBelow(if (index == 0) 2 else 16))
+                val actions = DriveRow(context, DriveRow.Kind.EQUAL).apply { isSaveFromParentEnabled = false }
+                rows.addView(actions, context.driveBelow(8))
+                actions.addView(button(file.access.label, DriveButtonKind.OUTLINED) {
                     if (!busy && !finished) {
                         files[index] = file.copy(access = if (file.access == FileAccess.UPLOAD_ONLY)
                             FileAccess.MAIN_CAN_READ else FileAccess.UPLOAD_ONLY)
                         refresh()
                     }
-                }.apply { isEnabled = editable })
-                rows.addView(button("Remove ${file.name}") {
+                }.apply { narrow(); isEnabled = editable })
+                actions.addView(button("Remove ${file.name}", DriveButtonKind.DANGER) {
                     if (!busy && !finished) {
                         files.removeAt(index)
                         refresh()
                     }
-                }.apply { isEnabled = editable })
+                }.apply { narrow(); isEnabled = editable })
             }
         }
-        add = button("Add file or photo") {
+        add = button("Add file or photo", DriveButtonKind.SOFT, DriveIcon.PLUS) {
             if (!busy && !picking && !finished) {
                 picking = true
                 refresh()
@@ -180,10 +199,11 @@ object DriveTaskSetup {
                 }
             }
         }
-        body.addView(add)
-        body.addView(label("Files expire in 24 hours. You decide what goes to each site."))
+        body.addView(add, context.driveBelow(12))
+        body.addView(label("Files expire in 24 hours. You decide what goes to each site.")
+            .apply { driveNote(DriveTone(tones.sunken, tones.muted), DriveIcon.CLOCK) }, context.driveBelow(16))
         body.addView(status)
-        create = button("Create task") {
+        create = button("Create task", DriveButtonKind.PRIMARY) {
             val value = draft()
             if (!busy && !picking && !finished && value != null && stillOpen()) {
                 busy = true
@@ -237,7 +257,7 @@ object DriveTaskSetup {
                 }
             }
         }
-        body.addView(create)
+        body.addView(create, context.driveBelow(6))
         val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = refresh()

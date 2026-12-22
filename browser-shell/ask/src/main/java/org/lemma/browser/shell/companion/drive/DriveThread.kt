@@ -6,8 +6,10 @@ import android.app.Dialog
 import android.content.Context
 import android.text.Editable
 import android.text.TextWatcher
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 import org.lemma.browser.shell.companion.validQuestion
 import org.lemma.browser.shell.profiles.TabProfileKind
 import java.time.Instant
@@ -35,18 +37,14 @@ internal class DriveThread(
     private var picking = false
     private var sheet: Dialog? = null
     val cards = driveCard(context)
-    val composer = driveCard(context)
-    private val destinations = composer.line("")
-    private val input = EditText(context).apply {
-        hint = "Message task"
-        isSaveEnabled = false
-        composer.addView(this)
-    }
-    private val mention = composer.control("@") { pickRole() }
-    private val send = composer.control("Send") { send() }
+    private val look: TaskComposer = TaskComposer(context, { pickRole() }, { send() }, { participants() })
+    val composer: LinearLayout = look.view
+    private val destinations: TextView = look.destinations
+    private val input: EditText = look.input
+    private val mention: Button = look.mention
+    private val send: Button = look.send
 
     init {
-        composer.control("Participants") { participants() }
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -199,9 +197,8 @@ internal class DriveThread(
             visible.forEach { event ->
                 when (event) {
                     is DriveTaskEvent.Message -> {
-                        val author = if (event.from == null) "You" else speakers[event.from]?.name ?: return@forEach
-                        cards.line(author, true)
-                        cards.line(event.text)
+                        val speaker = if (event.from == null) null else speakers[event.from] ?: return@forEach
+                        cards.message(speaker?.name ?: "You", speaker?.role, event.text)
                     }
                     is DriveTaskEvent.Report -> cards.addView(ResearchReportCard.view(context, event.report))
                     is DriveTaskEvent.Question -> {

@@ -8,6 +8,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.Gravity
@@ -27,10 +28,16 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import org.lemma.browser.approvals.DriveIcon
+import org.lemma.browser.approvals.DriveTone
+import org.lemma.browser.approvals.DriveTones
+import org.lemma.browser.approvals.driveBadge
+import org.lemma.browser.approvals.driveShape
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.chrome.V12Palette
 import org.lemma.browser.shell.chrome.V12Row
+import org.lemma.browser.shell.chrome.ripple
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12SheetHead
 import org.lemma.browser.shell.chrome.V12Size
@@ -220,7 +227,7 @@ internal class BrowserMenuSheet(
             fun addAction(action: MenuAction) {
                 val checked = switchStates[action.id]
                 if (checked != null) addSwitch(action, checked, clicked)
-                else addV12Row(action.label, v12MenuIcon(action.id, action.destination), claude = false, destination = action.destination) { clicked(action) }
+                else addV12Row(action.label, v12MenuIcon(action.id, action.destination), claude = false, destination = action.destination, lead = action.id in leadMenuIds) { clicked(action) }
             }
             renderOverflow = { secondPage ->
                 morePage = secondPage
@@ -330,14 +337,14 @@ internal class BrowserMenuSheet(
                     else if (contextOptions && action.id == MenuIds.SearchImage && imageSearch != null) {
                         addImageProviders(imageSearch!!)
                     } else addV12Row(action.label, v12MenuIcon(action.id, action.destination), claude = group == MenuGroup.WITH_CLAUDE ||
-                        action.id in v12ClaudeMenuIds, destination = action.destination) { clicked(action) }
+                        action.id in v12ClaudeMenuIds, destination = action.destination, lead = action.id in leadMenuIds) { clicked(action) }
                 }
             } else {
                 groupTitle(group)?.let { addHeading(activity.getString(it), size = 14) }
                 rows.forEach { action ->
                     val checked = switchStates[action.id]
                     if (checked != null) addSwitch(action, checked, clicked)
-                    else if (action.destination != null) addV12Row(action.label, v12MenuIcon(action.id, action.destination), claude = false, destination = action.destination) { clicked(action) }
+                    else if (action.destination != null) addV12Row(action.label, v12MenuIcon(action.id, action.destination), claude = false, destination = action.destination, lead = action.id in leadMenuIds) { clicked(action) }
                     else addButton(action.label) { clicked(action) }
                 }
             }
@@ -579,32 +586,35 @@ internal class BrowserMenuSheet(
     }
 
     /** B43: a v12 row (22 icon, 15 text); the Claude rows draw their icon in the info ink as in the frames. */
-    private fun addV12Row(label: String, icon: V12Icon?, claude: Boolean, destination: TabProfileKind? = null, click: () -> Unit) {
-        controls.addView(V12Row(activity, palette, icon, label, iconColor = if (claude) palette.info else palette.text).apply {
+    private fun addV12Row(label: String, icon: V12Icon?, claude: Boolean, destination: TabProfileKind? = null, lead: Boolean = false,
+                          click: () -> Unit) {
+        // B59: a row that opens a tab wears the profile it opens in; the first of a link's rows is the filled one.
+        val tone = destination?.let { DriveTones.of(V12Sheet.night(activity)).run { if (it == TabProfileKind.PRIVATE) violet else mint } }
+        val ink = tone?.ink ?: palette.text
+        controls.addView(V12Row(activity, palette, icon, label, iconColor = if (claude) palette.info else ink, titleColor = ink).apply {
             contentDescription = label
-            if (destination != null) {
-                val badgePalette = if (destination == TabProfileKind.PRIVATE) V12Tokens.privatePalette(activity)
-                    else V12Tokens.palette(activity)
-                val ink = if (destination == TabProfileKind.PRIVATE) badgePalette.accentInk else badgePalette.success
+            if (tone != null) {
+                if (lead) {
+                    val inset = activity.v12Px(8)
+                    fun band(fill: Int) = InsetDrawable(activity.driveShape(fill, 14), inset, 0, inset, 0)
+                    background = RippleDrawable(ColorStateList.valueOf(palette.ripple), band(tone.fill), band(Color.WHITE))
+                    titleView.v12Text(ink, V12Sheet.ROW_TITLE_SP, 600)
+                }
                 val badge = TextView(activity).apply {
                     text = if (destination == TabProfileKind.PRIVATE) "Private" else "Personal"
-                    v12Text(ink, 12f, 600)
-                    val dot = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(ink)
-                        setBounds(0, 0, activity.v12Px(8), activity.v12Px(8))
-                    }
-                    compoundDrawablePadding = activity.v12Px(5)
-                    setCompoundDrawablesRelative(dot, null, null, null)
+                    driveBadge(DriveTone(if (lead) palette.surface else tone.fill, ink),
+                        if (destination == TabProfileKind.PRIVATE) DriveIcon.PRIVATE else DriveIcon.PERSONAL)
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }
                 addTrailing(badge)
+                // Beside its badge a long name needs more lines at large text; "Open in new tab in group" must not end early.
+                titleView.maxLines = 4
                 contentDescription = "$label, ${badge.text}"
             }
             titleView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable = true
             setOnClickListener { click() }
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { if (tone != null && lead) topMargin = activity.v12Px(6) })
     }
 
     /**
@@ -822,6 +832,9 @@ internal fun v12MenuSubject(header: MenuHeader, display: (String) -> String = ::
 internal val v12ClaudeMenuIds = setOf(MenuIds.AskAboutPage, MenuIds.AskAboutLink, MenuIds.AskAboutImage, MenuIds.AskAboutMoment,
     MenuIds.DrawToAsk, MenuIds.ResearchThis, MenuIds.WatchWithClaude, MenuIds.LetClaudeDrive, MenuIds.WhatClaudeSaw, MenuIds.SelectionAsk,
     MenuIds.FindImageSource)
+
+/** B59: the row the frames fill: a link or an image opened in the profile it was found in. */
+private val leadMenuIds = setOf(MenuIds.OpenLinkNewTab, MenuIds.OpenImageNewTab)
 
 /** B43: each menu row's 22 icon, as the frames draw it (v12 set plus the sheet content icons). */
 internal fun v12MenuIcon(id: String): V12Icon? = v12MenuIcon(id, null)

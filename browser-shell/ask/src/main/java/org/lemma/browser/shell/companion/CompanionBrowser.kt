@@ -778,7 +778,7 @@ class CompanionBrowser private constructor(
             if (failed > 0) Toast.makeText(activity, "$failed file(s) not staged.", Toast.LENGTH_LONG).show()
             if (!closed) refreshHeader()
         }
-        dialog = v12SheetDialog(activity, V12Tokens.palette(activity), "New task",
+        dialog = v12SheetDialog(activity, V12Tokens.palette(activity), "Start Drive",
             activity.getString(R.string.b45_close), setup, secure = true)
         dialog.setOnDismissListener { if (driveSetup === dialog) driveSetup = null }
         driveSetup = dialog

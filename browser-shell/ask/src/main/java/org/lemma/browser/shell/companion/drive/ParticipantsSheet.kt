@@ -20,7 +20,7 @@ object ParticipantsSheet {
             action(participant.ref)
         }
         RolePicker.eligible(participants, now()).forEach { participant ->
-            body.line(RolePicker.label(participant), true)
+            body.person(participant)
             body.line(participant.scope.joinToString().ifBlank { "No access" })
             body.line(participant.endsAt?.let { timeLeft(now(), it) } ?: "Until Stop")
             body.control("Revoke") { act(participant, revoke) }

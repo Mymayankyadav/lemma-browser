@@ -85,7 +85,7 @@ androidComponents.finalizeDsl { sample ->
         ',org.lemma.browser.sample.B49ProfilesFixture,org.lemma.browser.sample.B49SwitchFixture,org.lemma.browser.sample.B49LinkFixture,org.lemma.browser.sample.B49SaveFixture,org.lemma.browser.sample.B51PrivateCleanupFixture' +
         ',org.lemma.browser.sample.B50SetupFixture,org.lemma.browser.sample.B50PeopleFixture,org.lemma.browser.sample.B50DecisionFixture' +
         ',org.lemma.browser.sample.B50SecurityFixture,org.lemma.browser.sample.B50SwitchDuringActionFixture,org.lemma.browser.sample.B50GroupFixture' +
-        ',org.lemma.browser.sample.B52PersonalDriveFixture,org.lemma.browser.sample.B52SwitchFixture' +
+        ',org.lemma.browser.sample.B52PersonalDriveFixture,org.lemma.browser.sample.B52SwitchFixture,org.lemma.browser.sample.B59CardsFixture' +
         ',org.lemma.browser.sample.B60OneWindowFixture,org.lemma.browser.sample.B60SharedListFixture' +
         ',org.lemma.browser.sample.B60DriveNamesFixture')
 }

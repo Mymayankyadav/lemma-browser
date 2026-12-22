@@ -4,6 +4,7 @@ package org.lemma.browser.approvals
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -48,12 +49,15 @@ internal class V12SessionPill(context: Context, open: (V12SessionPill) -> Unit) 
         setTextColor(palette.textOnAction.toInt())
         background = RippleDrawable(
             ColorStateList.valueOf(palette.statePressed.toInt()),
-            GradientDrawable().apply {
+            // The frames' pill is 42 high; the touch target around it stays 48.
+            InsetDrawable(GradientDrawable().apply {
                 setColor(palette.actionBg.toInt())
                 cornerRadius = dp(24).toFloat()
-            },
+            }, 0, dp(3), 0, dp(3)),
             null,
         )
+        // Never wider than before: beside it the address needs the room.
+        setPadding(dp(9), 0, dp(10), 0)
     }
 
     fun update(client: String, watching: Boolean, remainingMillis: Long) {

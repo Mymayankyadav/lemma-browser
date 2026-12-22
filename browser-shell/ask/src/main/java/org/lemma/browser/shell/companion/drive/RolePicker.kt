@@ -3,6 +3,18 @@ package org.lemma.browser.shell.companion.drive
 
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.drawable.InsetDrawable
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.TextView
+import org.lemma.browser.approvals.DriveFace
+import org.lemma.browser.approvals.DriveSentenceLook
+import org.lemma.browser.approvals.DriveSentenceView
+import org.lemma.browser.approvals.driveHeading
+import org.lemma.browser.approvals.drivePx
+import org.lemma.browser.approvals.driveShape
+import org.lemma.browser.approvals.driveText
 import java.time.Instant
 
 internal object RolePicker {
@@ -93,11 +105,32 @@ internal object RolePicker {
     fun show(context: Context, participants: List<DriveParticipant>, now: Instant, chosen: (DriveParticipant) -> Unit): AlertDialog? {
         val live = eligible(participants, now)
         if (live.isEmpty()) return null
-        return AlertDialog.Builder(context).setTitle("Who should receive this?")
-            .setItems(live.map(::label).toTypedArray()) { _, index -> chosen(live[index]) }
+        val tones = cardTones(context)
+        val rows = object : ArrayAdapter<String>(context, 0, live.map(::label)) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = live[position].let { person ->
+                DriveSentenceView(context, DriveSentenceLook(tones.text, tones.muted, box = tones.role(person.role),
+                    boxIcon = roleIcon(person.role))).apply {
+                    text = getItem(position)
+                    minimumHeight = context.drivePx(56)
+                    setPadding(context.drivePx(22), context.drivePx(9), context.drivePx(22), context.drivePx(9))
+                }
+            }
+        }
+        return AlertDialog.Builder(context).setCustomTitle(TextView(context).apply {
+            text = "Who should receive this?"
+            driveText(tones.text, 20f, DriveFace.BOLD)
+            driveHeading()
+            setPadding(context.drivePx(22), context.drivePx(20), context.drivePx(22), context.drivePx(8))
+        }).setAdapter(rows) { _, index -> chosen(live[index]) }
             .setNegativeButton("Cancel", null).create().apply {
                 window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                window?.setBackgroundDrawable(InsetDrawable(context.driveShape(tones.card, 24, tones.hairline), context.drivePx(20)))
+                listView?.divider = null
                 show()
+                getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
+                    isAllCaps = false
+                    driveText(tones.berry.ink, 16f, DriveFace.BOLD)
+                }
             }
     }
 }

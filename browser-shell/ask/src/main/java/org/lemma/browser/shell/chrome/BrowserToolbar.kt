@@ -11,8 +11,11 @@ import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.SpannableString
@@ -32,6 +35,9 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.lemma.browser.approvals.DriveIcon
+import org.lemma.browser.approvals.driveGlyph
+import org.lemma.browser.core.R as CoreR
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.companionEntry
 import org.lemma.browser.shell.companion.CompanionBrowser
@@ -205,13 +211,14 @@ internal class BrowserToolbar(
         pageChrome = host
         placeClearChip()
     }.apply { id = R.id.b35_marks_rail }
+    private val pillShape = GradientDrawable().apply {
+        cornerRadius = dp(24).toFloat()
+        setColor(this@BrowserToolbar.colors.pill)
+    }
     private val pill = ToolbarGestureRow(context, sideways = actions.swipeTab, upwards = actions.openTray).apply {
         id = R.id.browser_omnibox_pill
         gravity = Gravity.CENTER_VERTICAL
-        background = GradientDrawable().apply {
-            cornerRadius = dp(24).toFloat()
-            setColor(this@BrowserToolbar.colors.pill)
-        }
+        background = pillShape
         addView(site, LinearLayout.LayoutParams(dp(48), dp(48)))
         addView(address, LinearLayout.LayoutParams(0, dp(48), 1f))
         marksRail?.let(::addView)
@@ -308,7 +315,9 @@ internal class BrowserToolbar(
     fun place(position: AddressBarPosition, shortcut: ToolbarShortcut, wide: Boolean, tabStrip: View, v12: Boolean = false) {
         val layout = Triple(position, wide, v12)
         this.shortcut = shortcut
-        val nextPalette = if (privateMode) V12Tokens.privatePalette(context) else V12Tokens.palette(context)
+        // B59: the profile colours belong to the switch, so a row without it keeps the look it had.
+        val nextPalette = if (profileLook(v12)) V12Tokens.profilePalette(context, privateMode)
+            else if (privateMode) V12Tokens.privatePalette(context) else V12Tokens.palette(context)
         if (layout != layoutKey || (v12 && palette != nextPalette)) {
             if (this.v12 || v12) resetV12Collapse()
             layoutKey = layout
@@ -358,6 +367,8 @@ internal class BrowserToolbar(
         }
         state?.let(::render)
     }
+
+    private fun profileLook(v12: Boolean = this.v12) = v12 && profileSwitch != null
 
     /** B46D: the same single row on either edge, independent of screen width. */
     private fun placeV12(layout: V12ChromeLayout) {
@@ -441,12 +452,22 @@ internal class BrowserToolbar(
         wideRow.setBackgroundColor(if (v12) palette.page else Color.TRANSPARENT)
         wideRow.setPadding(0, 0, 0, 0)
         placeAsk()
-        (pill.background as GradientDrawable).setColor(if (v12) palette.sunken else colors.pill)
+        pillShape.setColor(if (v12) palette.sunken else colors.pill)
+        val profile = profileLook()
+        // The frames' pill is 42 high; its controls keep their 48 dp targets.
+        pill.background = if (profile) InsetDrawable(pillShape, 0, dp(3), 0, dp(3)) else pillShape
+        pill.setPadding(0, 0, 0, 0)
+        if (profile) (if (layoutKey?.first == AddressBarPosition.TOP) top else bottom).background =
+            LayerDrawable(arrayOf(ColorDrawable(palette.hairline), ColorDrawable(palette.page))).apply {
+                val line = maxOf(1, dp(1))
+                if (layoutKey?.first == AddressBarPosition.TOP) setLayerInset(1, 0, 0, 0, line) else setLayerInset(1, 0, line, 0, 0)
+            }
         // B46C: the pill owns the fill; a focused inner ripple otherwise paints a rectangle.
         address.background = if (v12) null else ripple(colors.secondary)
         address.setTextColor(if (v12) palette.text else colors.ink)
-        address.textSize = if (v12) V12Size.ADDRESS_SP else 16f
-        address.typeface = if (v12) android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL) else null
+        address.textSize = if (profile) 14f else if (v12) V12Size.ADDRESS_SP else 16f
+        address.typeface = if (profile) context.resources.getFont(CoreR.font.lemma_drive_body_regular)
+            else if (v12) android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL) else null
         progressPaint.color = if (v12) palette.accent else colors.accent
         title.textSize = if (v12Wide) V12Size.TITLE_WIDE_SP else V12Size.TITLE_SP
         site.background = ripple(if (v12) palette.muted else colors.secondary)
@@ -531,12 +552,13 @@ internal class BrowserToolbar(
             R.string.browser_site_info_status, context.getString(R.string.browser_site_info), context.getString(siteLabel),
         )
         site.tooltipText = site.contentDescription
-        val statusKey = siteLabel to (state.address == null)
+        val statusKey = Triple(siteLabel, state.address == null, profileLook())
         if (site.tag != statusKey) {
             site.tag = statusKey
             val pixels = dp(V12Size.OMNIBOX_ICON)
             val icon = when {
-                state.address == null -> V12IconDrawable(context, if (privateMode) V12Icon.EYE_OFF else V12Icon.SEARCH, palette.muted, pixels)
+                state.address == null -> V12IconDrawable(context,
+                    if (privateMode && !profileLook()) V12Icon.EYE_OFF else V12Icon.SEARCH, palette.muted, pixels)
                 siteLabel == R.string.browser_connection_secure -> V12IconDrawable(context, V12Icon.LOCK, palette.muted, pixels)
                 siteLabel == R.string.browser_site_private -> V12IconDrawable(context, V12Icon.EYE_OFF, palette.muted, pixels)
                 siteLabel == R.string.browser_connection_insecure -> ToolbarIcon(Glyph.WARNING, palette.muted, pixels, 0)
@@ -563,6 +585,7 @@ internal class BrowserToolbar(
             if (privateMode && !privateCompanionAvailable) R.string.browser_new_private_tab else R.string.browser_ask,
             !privateMode || privateCompanionAvailable || state.capacity,
             nav = (if (privateMode && !privateCompanionAvailable) R.string.b42_nav_new_tab else R.string.b42_nav_ask).takeIf { label },
+            star = profileLook() && !(privateMode && !privateCompanionAvailable),
         )
         menu.showV12(V12Icon.MENU_V, R.string.page_menu, nav = R.string.b42_nav_menu.takeIf { label })
         if (state.popup) {
@@ -587,12 +610,14 @@ internal class BrowserToolbar(
         progress.invalidate()
     }
 
-    private fun ImageButton.showV12(icon: V12Icon, label: Int, enabled: Boolean = true, count: Int = 0, nav: Int? = null, pixels: Int = V12Size.ICON) {
+    private fun ImageButton.showV12(icon: V12Icon, label: Int, enabled: Boolean = true, count: Int = 0, nav: Int? = null,
+                                    pixels: Int = V12Size.ICON, star: Boolean = false) {
         val navLabel = nav?.let(context::getString)
-        val appearance = listOf(icon, count, enabled, navLabel, pixels)
+        val appearance = listOf(icon, count, enabled, navLabel, pixels, star)
         if (tag != appearance) {
             tag = appearance
-            setImageDrawable(V12IconDrawable(context, icon, if (enabled) palette.text else palette.tertiary, dp(pixels), count, navLabel,
+            setImageDrawable(if (star) context.driveGlyph(DriveIcon.SPARK, if (enabled) palette.accent else palette.tertiary, 26)
+                else V12IconDrawable(context, icon, if (enabled) palette.text else palette.tertiary, dp(pixels), count, navLabel,
                 labelColor = if (enabled) palette.muted else palette.tertiary))
             alpha = 1f
         }
@@ -615,7 +640,7 @@ internal class BrowserToolbar(
                     ForegroundColorSpan(colors.secondary), host.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                 )
             }
-        } ?: context.getString(if (v12) R.string.b42_search_or_address else R.string.browser_search_or_address)
+        } ?: context.getString(if (profileLook()) R.string.b59_toolbar_hint else if (v12) R.string.b42_search_or_address else R.string.browser_search_or_address)
         address.text = fullText
         address.contentDescription = if (display == null) context.getString(R.string.browser_edit_address)
             else context.getString(R.string.browser_edit_current_address, fullText)

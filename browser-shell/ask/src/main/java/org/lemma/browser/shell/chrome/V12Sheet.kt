@@ -203,6 +203,8 @@ internal fun v12SheetDialog(
     panel: Int = V12Sheet.PANEL_WIDTH,
     centerWide: Boolean = false,
     closeTarget: Int = V12Sheet.SLOT,
+    /** Restyles the title for a sheet whose content is set in the Drive faces; its words stay [title]. */
+    titleLook: TextView.() -> Unit = {},
 ): Dialog {
     val wide = V12Sheet.wide(activity)
     val dialog = Dialog(activity)
@@ -212,7 +214,7 @@ internal fun v12SheetDialog(
         orientation = LinearLayout.VERTICAL
         v12SheetBody(palette, wide)
         addView(V12SheetHead(activity, palette, title, closeLabel, grabber = !wide, onClose = dialog::dismiss,
-            closeTarget = closeTarget))
+            closeTarget = closeTarget).apply { titleView.titleLook() })
         addView(object : ScrollView(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maximum

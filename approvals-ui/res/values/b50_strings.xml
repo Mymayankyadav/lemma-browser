@@ -11,7 +11,10 @@
     <string name="b50_same_regular">Same regular profile</string>
     <string name="b50_close_return">Close and return to tab %1$s</string>
     <string name="b50_end_drive">End Drive</string>
-    <string name="b50_end_disclosure">When you close these tabs: Private pages disappear from Lemma. Pending Private requests are cancelled. Your Personal application stays open.</string>
+    <string name="b50_end_disclosure">When you close these tabs</string>
+    <string name="b50_end_pages">Private pages disappear from Lemma.</string>
+    <string name="b50_end_requests">Pending Private requests are cancelled.</string>
+    <string name="b50_end_personal">Your Personal application stays open.</string>
     <string name="b50_close_private">Close %1$d Private tabs</string>
     <string name="b50_open_task_chat">Open task chat</string>
     <string name="b50_no_browser_access">No browser access is active.</string>

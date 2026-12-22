@@ -56,6 +56,11 @@ import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.core.shownTitle
 import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.DriveFace
+import org.lemma.browser.approvals.DriveIcon
+import org.lemma.browser.approvals.DriveProfileTones
+import org.lemma.browser.approvals.driveIcon
+import org.lemma.browser.approvals.driveText
 import org.lemma.browser.shell.profiles.OpenSource
 import org.lemma.browser.shell.profiles.PendingAdmission
 import org.lemma.browser.shell.profiles.PersonalProfileRecords
@@ -347,7 +352,7 @@ class ManualTabView private constructor(
         visibility = GONE
         gravity = Gravity.CENTER_VERTICAL
         minHeight = dp(48)
-        setPadding(dp(12), 0, dp(12), 0)
+        setPadding(dp(18), dp(4), dp(18), dp(4))
         isFocusable = true
     }
     private val notices = TextView(activity).apply {
@@ -3148,9 +3153,13 @@ class ManualTabView private constructor(
         popupOrigin.visibility = if (opener != null && fullscreenPage == null && !pictureInPicture) VISIBLE else GONE
         if (opener != null && page != null) {
             val number = opener.removePrefix("tab-")
-            val palette = if (privateMode) org.lemma.browser.shell.chrome.V12Tokens.privatePalette(activity)
-                else org.lemma.browser.shell.chrome.V12Tokens.palette(activity)
-            popupOrigin.setTextColor(if (privateMode) palette.accentInk else palette.success)
+            // B59: the strip of Drive v7, page 7, in the colours of the profile the pop-up inherited.
+            val tones = if (privateMode) DriveProfileTones.private else DriveProfileTones.personal(V12Sheet.night(activity))
+            popupOrigin.setBackgroundColor(if (privateMode) tones.ground else tones.note)
+            popupOrigin.driveText(tones.ink, 14.5f, DriveFace.BOLD)
+            popupOrigin.compoundDrawablePadding = dp(12)
+            popupOrigin.setCompoundDrawablesRelative(activity.driveIcon(if (privateMode) DriveIcon.PRIVATE else DriveIcon.PERSONAL,
+                tones.ink, 20), null, null, null)
             popupOrigin.text = resources.getString(R.string.b49_popup_origin, number, number)
             popupOrigin.setOnClickListener {
                 if (attached === page && page.showPopupOrigin) {

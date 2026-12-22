@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b59_new_private_short">New Private tab</string>
+    <!-- %1$s is the tab's badge, such as "Private 2". -->
+    <string name="b59_close_tab">Close %1$s</string>
+    <string name="b59_stop">Stop</string>
+    <string name="b59_task_chat">Task chat</string>
+    <string name="b59_task_files">Task files</string>
+    <string name="b59_drive_ended">Drive ended</string>
+    <plurals name="b59_personal_tabs">
+        <item quantity="one">%1$d Personal tab</item>
+        <item quantity="other">%1$d Personal tabs</item>
+    </plurals>
+</resources>

@@ -34,6 +34,10 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import org.lemma.browser.approvals.DriveFace
+import org.lemma.browser.approvals.DriveProfileTones
+import org.lemma.browser.approvals.driveShape
+import org.lemma.browser.approvals.driveText
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
@@ -63,7 +67,11 @@ internal class NewTabPage(
     /** B43 VP03: frames v9-b15 and native-private-home while the v12 look is on (read when the page is made). */
     private val v12 = BrowserChromePreferences(activity).v12Look
     private val wideV12 = v12 && resources.configuration.screenWidthDp >= 600
-    private val palette = if (privateMode) V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
+    /** B59: Drive v7, page 2: the blank tab names its profile. Only where the profile switch is offered. */
+    private val profileHome = v12 && BrowserChromePreferences(activity).profileRoutingEnabled()
+    private val profileTones = if (privateMode) DriveProfileTones.private else DriveProfileTones.personal(V12Sheet.night(activity))
+    private val palette = if (privateMode && profileHome) V12Tokens.profilePrivate
+        else if (privateMode) V12Tokens.privatePalette(activity) else V12Tokens.palette(activity)
     private val settings = if (privateMode) null else activity.getSharedPreferences(
         NewTabPreferences.FILE_NAME, Context.MODE_PRIVATE,
     )
@@ -95,7 +103,7 @@ internal class NewTabPage(
     private val voice = ImageButton(activity).apply {
         setBackgroundResource(selectableBackground())
         if (v12) {
-            setImageDrawable(V12IconDrawable(activity, V12Icon.MIC, palette.muted, dp(20)))
+            setImageDrawable(V12IconDrawable(activity, V12Icon.MIC, if (profileHome) profileTones.ink else palette.muted, dp(20)))
             background = RippleDrawable(ColorStateList.valueOf(palette.ripple), null, null)
         } else {
             setImageResource(R.drawable.new_tab_microphone)
@@ -109,7 +117,8 @@ internal class NewTabPage(
     init {
         id = R.id.new_tab_layout
         isFillViewport = true
-        setBackgroundColor(color(if (privateMode) R.color.new_tab_private_page else R.color.new_tab_page))
+        setBackgroundColor(if (profileHome) profileTones.ground
+            else color(if (privateMode) R.color.new_tab_private_page else R.color.new_tab_page))
         val content = object : LinearLayout(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val width = minOf(MeasureSpec.getSize(widthMeasureSpec), dp(if (v12 && privateMode) 656 else if (wideV12) 864 else 560))
@@ -118,7 +127,20 @@ internal class NewTabPage(
         }.apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(if (v12 && !privateMode) 68 else 40), dp(16), dp(20))
-            if (privateMode && v12) {
+            if (profileHome) {
+                setPadding(dp(26), 0, dp(26), dp(20))
+                addView(ProfileHomeView(activity, privateMode, profileTones, searchField()))
+                if (privateMode) {
+                    privateTabButtons()?.let { addView(it, sectionSpace(14)) }
+                    addView(privateDisclosures(), sectionSpace(10))
+                    addView(lockSlot, sectionSpace(6))
+                } else {
+                    addView(shortcutSection, sectionSpace(22))
+                    addView(continueSection, sectionSpace(16))
+                    shortcutModeButton?.let { addView(it, sectionSpace(4)) }
+                    recentSection?.let { addView(it, sectionSpace(24)) }
+                }
+            } else if (privateMode && v12) {
                 // Frame native-private-home: the card with the search launch, the session note and a hairline.
                 setPadding(dp(16), dp(if (wideV12) 32 else 16), dp(16), dp(20))
                 addView(v12PrivateHome())
@@ -204,7 +226,7 @@ internal class NewTabPage(
     private fun searchField() = object : LinearLayout(activity) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val cap = when {
-                !v12 || privateMode || resources.configuration.fontScale > 1.3f -> null
+                !v12 || privateMode || profileHome || resources.configuration.fontScale > 1.3f -> null
                 wideV12 -> 536
                 else -> 300
             }
@@ -215,11 +237,25 @@ internal class NewTabPage(
         }
     }.apply {
         gravity = Gravity.CENTER_VERTICAL
-        background = if (wideV12 && !privateMode) surface(R.color.new_tab_card, 8, bordered = true)
+        background = if (profileHome) activity.driveShape(if (privateMode) profileTones.box else profileTones.pill, 28, profileTones.line)
+        else if (wideV12 && !privateMode) surface(R.color.new_tab_card, 8, bordered = true)
         else surface(if (privateMode) R.color.new_tab_private_surface else R.color.new_tab_sunk, 24)
-        addView(actionButton(R.string.new_tab_search_hint, onSearch).apply {
+        addView(actionButton(if (profileHome) R.string.b59_search_or_enter else R.string.new_tab_search_hint,
+            if (privateMode && profileHome) onPrivateSearch ?: onSearch else onSearch).apply {
             id = R.id.new_tab_search
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            if (profileHome) {
+                val glass = V12IconDrawable(activity, V12Icon.SEARCH, profileTones.ink, dp(22))
+                glass.setBounds(0, 0, glass.intrinsicWidth, glass.intrinsicHeight)
+                setCompoundDrawablesRelative(glass, null, null, null)
+                driveText(profileTones.muted, 16.5f)
+                background = RippleDrawable(ColorStateList.valueOf(palette.ripple), null, null)
+                compoundDrawablePadding = dp(14)
+                minHeight = dp(56)
+                minimumHeight = dp(56)
+                setPaddingRelative(dp(19), dp(6), dp(12), dp(6))
+                return@apply
+            }
             if (wideV12 && !privateMode) {
                 setText(R.string.b47f_wide_search)
                 contentDescription = resources.getString(R.string.new_tab_search_hint)
@@ -307,37 +343,47 @@ internal class NewTabPage(
         addView(v12Hairline(activity, palette), LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1))).apply {
             topMargin = dp(14)
         })
-        if (onPrivateTabs != null && onPersonalTabs != null) {
-            addView(LinearLayout(activity).apply {
-                orientation = if (resources.configuration.fontScale > 1.3f) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-                listOf(Triple(R.string.private_tabs, V12Icon.TABS, onPrivateTabs),
-                    Triple(R.string.personal_tabs, V12Icon.GLOBE, onPersonalTabs)).forEach { (label, icon, open) ->
-                    addView(actionButton(label, open).apply {
-                        id = if (label == R.string.private_tabs) R.id.b46_home_private_tabs else R.id.b46_home_personal_tabs
-                        v12Text(palette.text, 14f, 600)
-                        gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                        background = v12RowBackground(palette)
-                        val glyph = V12IconDrawable(activity, icon, palette.accent, dp(18))
-                        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, null, null, null)
-                        compoundDrawablePadding = dp(10)
-                        setPaddingRelative(dp(6), 0, dp(6), 0)
-                        stateListAnimator = null
-                    }, if (orientation == LinearLayout.HORIZONTAL) LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
-                    else LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-                }
-            }, sectionSpace(6))
+        privateTabButtons()?.let { addView(it, sectionSpace(6)) }
+        addView(privateDisclosures(), sectionSpace(10))
+    }
+
+    /** Keep the existing lifecycle/download disclosures without crowding the search card. */
+    private fun privateDisclosures() = TextView(activity).apply {
+        // The profile page has no card for the session note, and websites can still see what is asked of them.
+        text = (listOf(R.string.b43_private_session_note).takeIf { profileHome }.orEmpty() +
+            listOf(R.string.new_tab_private_cookies, R.string.new_tab_private_downloads))
+            .joinToString(" ") { resources.getString(it) }
+        v12Text(palette.muted, 13f)
+        if (profileHome) driveText(palette.muted, 13.5f)
+        setLineSpacing(0f, 1.15f)
+    }
+
+    private fun privateTabButtons(): View? {
+        if (onPrivateTabs == null || onPersonalTabs == null) return null
+        return LinearLayout(activity).apply {
+            orientation = if (resources.configuration.fontScale > 1.3f) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            listOf(Triple(R.string.private_tabs, V12Icon.TABS, onPrivateTabs),
+                Triple(R.string.personal_tabs, V12Icon.GLOBE, onPersonalTabs)).forEach { (label, icon, open) ->
+                addView(actionButton(label, open).apply {
+                    id = if (label == R.string.private_tabs) R.id.b46_home_private_tabs else R.id.b46_home_personal_tabs
+                    v12Text(palette.text, 14f, 600)
+                    if (profileHome) driveText(palette.text, 14.5f, DriveFace.BOLD)
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    background = v12RowBackground(palette)
+                    val glyph = V12IconDrawable(activity, icon, palette.accent, dp(18))
+                    setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, null, null, null)
+                    compoundDrawablePadding = dp(10)
+                    setPaddingRelative(dp(6), 0, dp(6), 0)
+                    stateListAnimator = null
+                }, if (orientation == LinearLayout.HORIZONTAL) LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+                else LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
         }
-        // Keep the existing lifecycle/download disclosures without crowding the search card.
-        addView(TextView(activity).apply {
-            text = listOf(R.string.new_tab_private_cookies, R.string.new_tab_private_downloads)
-                .joinToString(" ") { resources.getString(it) }
-            v12Text(palette.muted, 13f)
-            setLineSpacing(0f, 1.15f)
-        }, sectionSpace(10))
     }
 
     private fun showHostControls() {
-        voice.visibility = if (hooks.voiceSearch == null) GONE else VISIBLE
+        // The v12 Private page has never offered voice search; page 2 draws it, see docs/current/B59.md.
+        voice.visibility = if (hooks.voiceSearch == null || (v12 && privateMode)) GONE else VISIBLE
         if (privateMode) {
             lockSlot.removeAllViews()
             hooks.privateTabLock?.let { preference ->

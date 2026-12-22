@@ -8,6 +8,11 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.TextView
+import org.lemma.browser.approvals.DriveButtonKind
+import org.lemma.browser.approvals.DriveFace
+import org.lemma.browser.approvals.DriveIcon
+import org.lemma.browser.approvals.DriveRow
 import java.time.Instant
 
 object SecurityCards {
@@ -34,52 +39,52 @@ object SecurityCards {
              now: () -> Instant = Instant::now, current: () -> Boolean = { false },
              claim: () -> Boolean = { false }, takeOver: (() -> Unit)? = null,
              cancel: (() -> Unit)? = null, keepLocal: (() -> Unit)? = null): LinearLayout {
-        val body = driveCard(context)
+        val tones = cardTones(context)
+        val body = taskCard(context, tones)
         when (event) {
             is DriveTaskEvent.SecurityStatus -> {
-                body.line("Security · Review status", true)
+                body.words("Security · Review status", tones.info.ink, top = 0).caption(DriveIcon.SHIELD, tones.info.ink)
                 event.participant?.let { participant ->
-                    body.timedLine(now, participant.endsAt?.takeIf { participant.active }) { instant ->
+                    body.timedLine(now, participant.endsAt?.takeIf { participant.active }, { words(it, tones.text, 16f, DriveFace.BOLD) }) { instant ->
                         when {
                             !participant.live(instant) -> "Not active"
                             participant.endsAt == null -> "Active · Until Stop"
                             else -> "Active · ${remaining(instant, participant.endsAt)}"
                         }
                     }
-                    body.line("Manage in Participants")
+                    body.words("Manage in Participants", tones.muted, 14.5f, top = 2)
                 }
                 event.invitation?.let { invite ->
-                    body.line("Add Security", true)
-                    body.line("Optional · Assessment only")
-                    body.line("Receives · Redacted cases only")
-                    body.line("Browser access · None")
-                    body.line("File access · None")
-                    body.line("Can approve · No")
-                    body.line("Paste in a separate chat. You'll confirm the connected account and limits before sharing.")
-                    if (now() < invite.endsAt && current()) body.control("Copy invitation prompt") {
+                    body.heading("Add Security", tones)
+                    body.words("Optional · Assessment only", tones.muted, 14.5f, top = 2)
+                    body.fact("Receives · Redacted cases only", tones)
+                    body.fact("Browser access · None", tones)
+                    body.fact("File access · None", tones)
+                    body.fact("Can approve · No", tones).valueColor = tones.berry.ink
+                    if (now() < invite.endsAt && current()) body.press("Copy invitation prompt", tones, DriveButtonKind.SOFT, DriveIcon.COPY) {
                         if (current() && now() < invite.endsAt)
                             context.getSystemService(ClipboardManager::class.java)
                                 ?.setPrimaryClip(ClipData.newPlainText("Security invitation", invite.prompt))
                     }.retireWhen { now() >= invite.endsAt || !current() }
+                    body.words("Paste in a separate chat. You'll confirm the connected account and limits before sharing.", tones.muted, 14.5f, top = 12)
                 }
                 event.appointment?.let { appointment ->
-                    body.line("Confirm Security appointment", true)
-                    body.line("Provider · ${appointment.provider}")
-                    body.line("Connection · ${appointment.connection}")
-                    body.line("Reason · ${appointment.reason}")
-                    body.line("Scope · ${appointment.scope.joinToString()}")
-                    body.line("Evidence allowed · ${appointment.evidence.joinToString()}")
-                    body.timedLine(now, appointment.endsAt) { "Ends · ${remaining(it, appointment.endsAt)}" }
-                    body.line("At most 15 minutes; assessment only.")
+                    body.heading("Confirm Security appointment", tones)
+                    body.fact("Provider · ${appointment.provider}", tones)
+                    body.fact("Connection · ${appointment.connection}", tones)
+                    body.fact("Reason · ${appointment.reason}", tones)
+                    body.fact("Scope · ${appointment.scope.joinToString()}", tones)
+                    body.fact("Evidence allowed · ${appointment.evidence.joinToString()}", tones)
+                    body.timedLine(now, appointment.endsAt, { fact(it, tones) }) { "Ends · ${remaining(it, appointment.endsAt)}" }
+                    body.words("At most 15 minutes; assessment only.", tones.muted, 14.5f)
                     if (appointment.waiting && now() < appointment.endsAt && current()) {
-                        val actions = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-                        body.addView(actions)
+                        val actions = body.actionList()
                         var sent = false
                         fun press(allow: Boolean) {
                             if (sent || !current() || now() >= appointment.endsAt || !claim()) return
                             sent = true
                             actions.removeAllViews()
-                            val status = body.line("Waiting for host")
+                            val status = body.words("Waiting for host", tones.berry.ink, 16f, DriveFace.BOLD, 12)
                             host.confirmAppointment(appointment.ref, allow) { outcome ->
                                 Handler(Looper.getMainLooper()).post {
                                     if (body.isAttachedToWindow) status.text =
@@ -87,23 +92,26 @@ object SecurityCards {
                                 }
                             }
                         }
-                        actions.control("Decline") { press(false) }
-                        actions.control("Unlock to appoint") { press(true) }
+                        val row = actions.actionRow()
+                        row.press("Decline", tones, DriveButtonKind.OUTLINED) { press(false) }
+                        row.press("Unlock to appoint", tones, DriveButtonKind.PRIMARY, DriveIcon.LOCK) { press(true) }
                         retireControls(actions, now, appointment.endsAt, current)
                     }
                 }
             }
             is DriveTaskEvent.SecurityCase -> return SecurityPreview.view(context, event.preview, host, now, current, claim, keepLocal)
             is DriveTaskEvent.Assessment -> {
-                body.line("Security assessment", true)
-                body.line(assessmentText(event))
+                body.words("Security assessment", tones.info.ink, top = 0).caption(DriveIcon.SHIELD, tones.info.ink)
+                body.words(assessmentText(event), tones.text, 16f, DriveFace.BOLD, 8)
                 when (assessment(event)) {
                     AssessmentKind.CONCERN -> {
-                        event.narrowerProposal?.let { body.line("Narrower proposal · ${it.label}") }
-                        if (takeOver != null) body.control("Take over") { if (current()) takeOver() }
-                        if (cancel != null) body.control("Cancel") { if (current()) cancel() }
+                        event.narrowerProposal?.let { body.fact("Narrower proposal · ${it.label}", tones) }
+                        val row = if (takeOver != null || cancel != null) body.actionRow(DriveRow.Kind.EQUAL) else null
+                        if (takeOver != null) row?.press("Take over", tones, DriveButtonKind.SOFT) { if (current()) takeOver() }
+                        if (cancel != null) row?.press("Cancel", tones, DriveButtonKind.OUTLINED) { if (current()) cancel() }
                     }
-                    AssessmentKind.OWNER_ONLY -> if (takeOver != null) body.control("Take over") { if (current()) takeOver() }
+                    AssessmentKind.OWNER_ONLY -> if (takeOver != null)
+                        body.press("Take over", tones, DriveButtonKind.SOFT) { if (current()) takeOver() }
                     else -> Unit
                 }
             }
@@ -117,9 +125,10 @@ object SecurityCards {
 
     // The host can keep exactly the same snapshot for the entire appointment.
     // Update only the attached label, preserving the composer, sheets and controls.
-    private fun LinearLayout.timedLine(now: () -> Instant, endsAt: Instant?, label: (Instant) -> String) {
+    private fun LinearLayout.timedLine(now: () -> Instant, endsAt: Instant?, add: LinearLayout.(String) -> TextView,
+                                       label: (Instant) -> String) {
         val initial = now()
-        val status = line(label(initial))
+        val status = add(label(initial))
         if (endsAt == null || initial >= endsAt) return
         whileAttached(status) {
             val instant = now()
