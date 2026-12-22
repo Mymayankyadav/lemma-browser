@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fixtureBrowser } from '../../tests/browser-fixture.mjs';
+import {
+  containedPictures, darkPages, framePages, labels as pictureLabels, provedLabels, unprovedPictures,
+} from '../../tests/pagemap/picture-cases.mjs';
 
 const assetRoot = new URL('../../guard-extension/pagemap/lemma-page-map/', import.meta.url);
 const scripts = await Promise.all(['input-boundary.js', 'privacy.js', 'page-map.js']
@@ -257,4 +260,89 @@ test('a changed layout retires its native paint proof before any frame can be en
     return { verified, stage: failures.get(7), counters: counters.get(7) };
   })()`, true);
   assert.deepEqual(mismatch, { verified: false, stage: 'transaction', counters: [20, 3, 21, 4, 1, 22, 5, 22, 2, 1] });
+});
+
+// Gecko styles a picture that did not arrive with `::before { content: -moz-alt-content }`.
+// The fixture browser has no such rule, so the isolated world reports it the same way.
+const replacementText = `
+  const computedStyle = window.getComputedStyle.bind(window);
+  window.getComputedStyle = (node, pseudo) => {
+    const style = computedStyle(node, pseudo);
+    if (pseudo !== '::before' || node.localName !== 'img' || !['none', 'normal'].includes(style.content)) return style;
+    return new Proxy(style, { get(target, key) {
+      if (key === 'content') return '-moz-alt-content';
+      const value = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+  };
+`;
+const pageLabels = `(async () => {
+  const map = await lemmaPageMap.read({ scope: 'page' });
+  return map.elements.map(entry => entry.name).filter(Boolean);
+})()`;
+const pictureMask = `(() => {
+  const box = document.querySelector('#picture').getBoundingClientRect();
+  const plan = lemmaPageMap.companionPlan({});
+  return plan && { covered: box.width === 0 || box.height === 0 || plan.rectangles.some(([left, top, right, bottom]) =>
+    left <= box.left && top <= box.top && right >= box.right && bottom >= box.bottom) };
+})()`;
+
+test('B61: a picture that did not arrive hides only its own place', async t => {
+  const cases = Object.entries(containedPictures);
+  const browser = await fixtureBrowser(t, Object.fromEntries(cases.map(([, html], index) => ['/' + index, html])),
+    [isolatedAPI, replacementText, ...scripts, secureClassifier]);
+  for (const [index, [name]] of cases.entries()) {
+    await browser.load('/' + index);
+    const names = await browser.evaluate(pageLabels, true);
+    for (const label of pictureLabels) assert.ok(names.includes(label), `${name}: ${label}`);
+    const mask = await browser.evaluate(pictureMask, true);
+    assert.ok(mask, name + ': screenshot plan');
+    assert.ok(mask.covered, name + ': the picture stays covered');
+  }
+});
+
+test('B61: a picture whose replacement text is unproved still withholds the page', async t => {
+  const cases = Object.entries(unprovedPictures);
+  const browser = await fixtureBrowser(t, Object.fromEntries(cases.map(([, html], index) => ['/' + index, html])),
+    [isolatedAPI, replacementText, ...scripts, secureClassifier]);
+  for (const [index, [name]] of cases.entries()) {
+    await browser.load('/' + index);
+    const names = await browser.evaluate(pageLabels, true);
+    for (const label of provedLabels) assert.ok(!names.includes(label), `${name}: ${label}`);
+    assert.equal(await browser.evaluate(pictureMask, true), null, name + ': screenshot');
+  }
+});
+
+test('B61: a picture that is shown to the companion is never covered by the replacement text rule', async t => {
+  const browser = await fixtureBrowser(t, { '/': containedPictures['with a declared size'] },
+    [isolatedAPI, replacementText, ...scripts, secureClassifier]);
+  await browser.load('/');
+  const plans = await browser.evaluate(`(() => {
+    const image = lemmaPageMap.companionPicker('image').entries[0];
+    return { page: lemmaPageMap.companionPlan({}), image: image && lemmaPageMap.companionPlan({ id: image.id, media: 'image' }) };
+  })()`, true);
+  assert.ok(plans.page);
+  assert.ok(!plans.image);
+});
+
+test('B61: dark mode withholds text only where the page turns dark', async t => {
+  const cases = Object.entries(darkPages);
+  const browser = await fixtureBrowser(t, Object.fromEntries(cases.map(([, [html]], index) => ['/' + index, html])),
+    [isolatedAPI, ...scripts, secureClassifier]);
+  await browser.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  for (const [index, [name, [, readable]]] of cases.entries()) {
+    await browser.load('/' + index);
+    assert.equal(await browser.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"), true);
+    const names = await browser.evaluate(pageLabels, true);
+    assert.equal(names.includes('Harbour desk') && names.includes('Row above'), Boolean(readable), name);
+  }
+});
+
+test('B61: a frame with a color scheme of its own is not read against the page around it', async t => {
+  const browser = await fixtureBrowser(t, Object.fromEntries(Object.entries(framePages).map(([path, html]) => ['/' + path, html])),
+    [isolatedAPI, ...scripts, secureClassifier]);
+  await browser.load('/page');
+  const names = await browser.evaluate(pageLabels, true);
+  assert.equal(names.filter(name => name === 'Shared scheme').length, 1);
+  assert.ok(!names.includes('Own scheme'));
 });

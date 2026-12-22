@@ -63,6 +63,7 @@ const lemmaPageMap = (() => {
   const glyphInk = new Map();
   let inkContextSequence = 0;
   let backdropProbes;
+  let canvasProbes;
   let dialogScope;
   let visibleFaces;
   let screenshotFailure = 'not-called';
@@ -571,6 +572,17 @@ const lemmaPageMap = (() => {
     return !inked;
   }
 
+  function inkContext(doc) {
+    let ink = inkContexts.get(doc);
+    if (!ink) {
+      const context = doc.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      if (!context) return null;
+      ink = { context, id: ++inkContextSequence };
+      inkContexts.set(doc, ink);
+    }
+    return ink;
+  }
+
   function inkHidden(doc, style, text) {
     // Layout boxes come from advances, not from the glyphs a font draws. A
     // font can draw nothing, or draw its outlines far from the text's box.
@@ -583,13 +595,8 @@ const lemmaPageMap = (() => {
         style.fontVariationSettings && style.fontVariationSettings !== 'normal') return true;
     const characters = new Set(style.textTransform === 'none' ? shown
       : shown + shown.toUpperCase() + shown.toLowerCase());
-    let ink = inkContexts.get(doc);
-    if (!ink) {
-      const context = doc.createElement('canvas').getContext('2d', { willReadFrequently: true });
-      if (!context) return true;
-      ink = { context, id: ++inkContextSequence };
-      inkContexts.set(doc, ink);
-    }
+    const ink = inkContext(doc);
+    if (!ink) return true;
     const { context, id } = ink;
     if (!(parseFloat(style.fontSize) > 0)) return true;
     // Draw each glyph at a fixed size and require ink, all of it inside the
@@ -644,6 +651,9 @@ const lemmaPageMap = (() => {
       // A transparent frame shows the embedding page through its content box.
       const frame = win.frameElement;
       if (frame) {
+        // A frame whose color scheme differs from its element's gets an opaque
+        // canvas of its own instead of showing the embedding page.
+        if (usedScheme(doc.documentElement) !== usedScheme(frame)) return true;
         const projection = frameProjection(frame, false);
         const viewport = win.visualViewport;
         // Only a fragment already inside the child viewport has this precise
@@ -655,9 +665,7 @@ const lemmaPageMap = (() => {
         }
         return hiddenAgainstBackdrop(frame, frame.getBoundingClientRect(), color);
       }
-      const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-      return !['normal', 'light', 'only light'].includes(scheme) || win.matchMedia('(forced-colors: active)').matches ||
-        (scheme === 'normal' && win.matchMedia('(prefers-color-scheme: dark)').matches) || color.rgb === '255,255,255';
+      return !whiteCanvas(doc) || color.rgb === '255,255,255';
     }
     // A native caption needs both its own contrasting face and evidence that
     // no other paint covers it. A shadow or pseudo can extend outside its host.
@@ -666,6 +674,43 @@ const lemmaPageMap = (() => {
         layers?.every(layer => !parent.contains(layer.node)) &&
         (aboveFlow(parent, layers, win) || visibleFaces?.has(parent))) return false;
     return !contrastingBackdrop(parent, area, surface ?? doc.documentElement, color, win, layers);
+  }
+
+  function systemCanvasIsWhite(doc) {
+    const context = inkContext(doc)?.context;
+    if (!context) return false;
+    // A context created in the document resolves this color with the scheme
+    // that the document's default canvas uses.
+    context.fillStyle = '#000';
+    context.fillStyle = 'Canvas';
+    return context.fillStyle === '#ffffff';
+  }
+
+  function usedScheme(element) {
+    const doc = pagePrivacy.ownerDocument(element);
+    const win = doc.defaultView;
+    const names = win.getComputedStyle(element).colorScheme.split(' ');
+    const light = names.includes('light');
+    if (names.includes('dark')) return light && !win.matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark';
+    return light || systemCanvasIsWhite(doc) ? 'light' : 'dark';
+  }
+
+  // A page without a background of its own shows the default canvas. Dark mode
+  // alone leaves it white. A page can opt in with a style or a meta element,
+  // and the meta element does not change the root's computed value.
+  function whiteCanvas(doc) {
+    canvasProbes ??= new WeakMap();
+    if (!canvasProbes.has(doc)) {
+      const win = doc.defaultView;
+      const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
+      // Another origin's page can show through a frame, so dark mode stays unproved there.
+      const mayTurnDark = () => win.matchMedia('(prefers-color-scheme: dark)').matches &&
+        (win.top && win !== win.top || doc.querySelector('meta[name="color-scheme" i]'));
+      canvasProbes.set(doc, ['normal', 'light', 'only light'].includes(scheme) &&
+        !win.matchMedia('(forced-colors: active)').matches &&
+        (scheme !== 'normal' || systemCanvasIsWhite(doc) && !mayTurnDark()));
+    }
+    return canvasProbes.get(doc);
   }
 
   // Ignore a lower fixed sibling only when an opaque upper fixed stacking context
@@ -793,7 +838,7 @@ const lemmaPageMap = (() => {
     if (!backdropProbes) {
       // Reuse paint evidence within one synchronous map read, including its labels.
       backdropProbes = new WeakMap();
-      queueMicrotask(() => { backdropProbes = null; });
+      queueMicrotask(() => { backdropProbes = canvasProbes = null; });
     }
     if (!backdropProbes.has(doc)) backdropProbes.set(doc, groupPaintLayers(backdropBoxes(doc)));
     const groups = backdropProbes.get(doc);
@@ -968,6 +1013,14 @@ const lemmaPageMap = (() => {
         if (emptyGeneratedContent(pseudo) && !paintsEmptyBox(pseudo)) continue;
         const pseudoClip = kind === '::marker' || pseudo.position === 'fixed' ? fixed :
           pseudo.position === 'absolute' ? absolute : flow;
+        const altBoxes = altTextBoxes(node, style, kind, pseudo);
+        if (altBoxes) {
+          for (const box of altBoxes) {
+            if (++inspected > MAX_CREDENTIAL_NODES) return null;
+            boxes.push({ node, rect: restrictPaint(box, pseudoClip), unknown: true, generated: true });
+          }
+          continue;
+        }
         const layer = canvasBackdrop(node, style, kind, pseudo, doc);
         boxes.push(layer ?? { node, rect: pseudoClip, unknown: true, generated: true });
       }
@@ -2409,6 +2462,60 @@ const lemmaPageMap = (() => {
     return !fixedListMarkers.has(box.listStyleType) && (pixels || box.listStyleType !== 'decimal');
   }
 
+  // Gecko paints an image that did not arrive as its alternative text. Return
+  // the image's own boxes when nothing restyles that text and it stays inside
+  // them. Otherwise return null, because the paint is then unproved.
+  function altTextBoxes(node, box, kind, alt) {
+    if (kind !== '::before' || alt.content !== '-moz-alt-content' || node.namespaceURI !== HTML_NAMESPACE ||
+        node.localName !== 'img' || !node.complete) return null;
+    const doc = pagePrivacy.ownerDocument(node);
+    const win = doc.defaultView;
+    const plainDecoration = style => plainLineDecoration(style, alt, doc);
+    if (alt.display !== 'inline' || alt.position !== 'static' || !plainLineStyle(alt, box) || !plainDecoration(alt) ||
+        alt.textIndent !== '0px' || alt.textEmphasisStyle !== 'none' ||
+        hasBackgroundImage(alt) || paintColor(alt.backgroundColor)?.alpha !== 0 ||
+        hasBorderImage(alt) || alt.borderWidth !== '0px' || alt.outlineStyle !== 'none' ||
+        alt.lineHeight !== 'normal' && !(parseFloat(alt.lineHeight) >= parseFloat(alt.fontSize))) return null;
+    // Text can leave a box with a size of its own.
+    if (box.display !== 'inline' && !(['block', 'inline-block'].includes(box.display) && box.alignContent === 'normal' &&
+        node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)) return null;
+    // Stacked marks can leave the line even when each one stays inside it.
+    if (/\p{M}{3}/u.test(node.alt) || inkHidden(doc, alt, node.alt)) return null;
+    for (let element = node; element; element = parentOf(element)) {
+      const style = win.getComputedStyle(element);
+      const lines = formattingPseudos.map(line => win.getComputedStyle(element, line));
+      if (![style, ...lines].every(plainDecoration) || !lines.every(line => plainLineStyle(line, style))) return null;
+    }
+    return [...node.getClientRects()].map(({ left, top, right, bottom }) => [left, top, right, bottom]);
+  }
+
+  // Whether a pseudo leaves its text where the surrounding style puts it.
+  function plainLineStyle(style, parent) {
+    return style.cssFloat === 'none' && style.verticalAlign === 'baseline' && !uncertainPaint(style, false) &&
+      ['fontFamily', 'fontSize', 'lineHeight'].every(key => style[key] === parent[key]) &&
+      [style.letterSpacing, style.wordSpacing].every(value => ['normal', '0px'].includes(value)) &&
+      [style.marginLeft, style.marginTop, style.marginRight, style.marginBottom].every(value => value === '0px');
+  }
+
+  // A line decoration also runs along the text of descendants. The font and
+  // the size of its own element give its position and thickness.
+  function plainLineDecoration(style, alt, doc) {
+    return style.textDecorationLine === 'none' || style.fontSize === alt.fontSize && style.textDecorationStyle !== 'wavy' &&
+      [style.textDecorationThickness, style.textUnderlineOffset, style.textUnderlinePosition]
+        .every(value => ['auto', 'from-font'].includes(value)) &&
+      ![style, alt].some(({ fontFamily }) => namesPageFont(doc, fontFamily));
+  }
+
+  // A font that the page brings chooses its own line metrics, and no API
+  // reports them. A name that needs quotes or escapes counts as a match.
+  function namesPageFont(doc, fontFamily) {
+    const used = fontFamily.toLowerCase();
+    return [...doc.fonts].some(({ family }) => {
+      const name = family.replace(/^(["'])(.*)\1$/u, '$2').toLowerCase();
+      return !/^[\w -]+$/.test(name) || used.includes(name);
+    });
+  }
+
   function* generatedInkStyles(node, box, includingEmptyBoxes = false) {
     const owner = pagePrivacy.ownerDocument(node).defaultView;
     for (const kind of ['::before', '::after']) {
@@ -2576,8 +2683,11 @@ const lemmaPageMap = (() => {
       if (paint && usesSeparatePaintSource(paint)) return null;
       // The outer SVG client rectangle is its viewport, even when descendants escape it.
       if (paint && isSvgViewport(node) && !node.ownerSVGElement && !clipsSvgViewport(paint)) return null;
+      const disclosedMedia = companion?.media === node;
       if (paint && paint.contentVisibility !== 'hidden') {
-        const generated = [...generatedInkStyles(node, paint)];
+        // The mask over an undisclosed image covers its contained alternative text.
+        const generated = [...generatedInkStyles(node, paint)]
+          .filter(({ kind, style }) => disclosedMedia || !altTextBoxes(node, paint, kind, style));
         if (generated.some(({ style }) => usesSeparatePaintSource(style)) || generated.length &&
             (unboundedInk(node) || !paintContainedOutsideCrop(node, frames, clip, view))) return null;
       }
@@ -2587,7 +2697,6 @@ const lemmaPageMap = (() => {
         isNativeButtonInput(node) && textCanDifferFromDom(node);
       if (unprovedText) return null;
       const reason = companion && !text ? companionFieldReason(node) : null;
-      const disclosedMedia = companion?.media === node;
       const needsMask = privateInk || reason || (text
         ? runs.byNode.get(node)?.masked
         : sensitive || pagePrivacy.editable(node) ||
