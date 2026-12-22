@@ -7,10 +7,11 @@ import java.time.Instant
 
 object ReadAccessCard {
     internal fun details(card: LinearLayout, request: DecisionRequest) {
-        card.line("Site · ${request.site}")
-        card.line("Access · Read only")
-        card.line("Ends · After 15 minutes or Stop")
-        card.line("Uses your Personal profile. Editing, uploads and submission are excluded.")
+        val tones = cardTones(card.context)
+        card.fact("Site · ${request.site}", tones)
+        card.fact("Access · Read only", tones)
+        card.fact("Ends · After 15 minutes or Stop", tones)
+        card.words("Uses your Personal profile. Editing, uploads and submission are excluded.", tones.muted)
     }
 
     fun view(context: Context, request: DecisionRequest, host: DriveTaskHost, snapshot: () -> DriveTaskSnapshot?,

@@ -7,11 +7,12 @@ import java.time.Instant
 
 object ExportCard {
     internal fun details(card: LinearLayout, request: DecisionRequest) {
-        card.line("File · ${request.file.orEmpty()} · version ${request.fileVersion}")
-        card.line("Destination · Task workspace")
-        card.line("Expires · In 24 hours")
-        card.line("Chat access · None granted")
-        card.line("This copy survives closing tab ${request.tabRef.removePrefix("t")}. The page and private chat will not be saved.")
+        val tones = cardTones(card.context)
+        card.fact("File · ${request.file.orEmpty()} · version ${request.fileVersion}", tones)
+        card.fact("Destination · Task workspace", tones)
+        card.fact("Expires · In 24 hours", tones)
+        card.fact("Chat access · None granted", tones)
+        card.words("This copy survives closing tab ${request.tabRef.removePrefix("t")}. The page and private chat will not be saved.", tones.muted)
     }
 
     fun view(context: Context, request: DecisionRequest, host: DriveTaskHost, snapshot: () -> DriveTaskSnapshot?,

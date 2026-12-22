@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b59_search_or_enter">Search or enter address</string>
+    <string name="b59_toolbar_hint">Search or type</string>
+    <string name="b59_private">Private</string>
+    <string name="b59_personal">Personal</string>
+    <string name="b59_private_summary">"Signed out  /  No saved activity"</string>
+    <string name="b59_personal_summary">"Your profile  /  Normal saving"</string>
+    <string name="b59_tap_for_personal">Tap here for Personal</string>
+    <string name="b59_tap_for_private">Tap again for Private</string>
+    <string name="b59_private_fresh">Fresh tab</string>
+    <string name="b59_private_fresh_detail">Your usual logins stay separate.</string>
+    <string name="b59_private_memory">No browser memory</string>
+    <string name="b59_private_memory_detail">Close to clear this tab’s activity.</string>
+    <string name="b59_private_note">Choose Personal only when you want to use your usual browser profile.</string>
+    <string name="b59_personal_profile">Your regular profile</string>
+    <string name="b59_personal_profile_detail">Existing site sign-ins are available.</string>
+    <string name="b59_personal_history">Normal history settings</string>
+    <string name="b59_personal_history_detail">Saving starts with your next visit.</string>
+    <string name="b59_personal_note">Links and pop-ups follow this tab. Tap + to start fresh in Private.</string>
+</resources>

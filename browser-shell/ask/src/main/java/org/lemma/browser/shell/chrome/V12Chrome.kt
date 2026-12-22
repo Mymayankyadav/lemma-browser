@@ -10,6 +10,7 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.util.TypedValue
+import org.lemma.browser.approvals.DriveProfileTones
 import org.lemma.browser.shell.R
 
 /**
@@ -77,6 +78,26 @@ internal object V12Tokens {
         else day
 
     fun privatePalette(context: Context): V12Palette = if (palette(context) === night) privateNight else privateDay
+
+    /**
+     * B59: the toolbar of a tab whose profile the owner can switch (Drive v7, pages 2 to 4): deep purple for Private, the
+     * same by day and by night, and mint for Personal. Only the row with the switch uses these; see [BrowserToolbar.place].
+     */
+    val profilePrivate = night.profile(DriveProfileTones.private, tertiary = 0xFFB6A6D0.toInt())
+    val profilePersonalDay = day.profile(DriveProfileTones.personalDay, tertiary = 0xFF65645F.toInt())
+    val profilePersonalNight = night.profile(DriveProfileTones.personalNight, tertiary = 0xFFA3AAA2.toInt())
+
+    private fun V12Palette.profile(tones: DriveProfileTones, tertiary: Int) = copy(
+        page = tones.bar, surface = tones.note, sunken = tones.pill, border = tones.line, hairline = tones.line,
+        text = tones.text, muted = tones.muted, tertiary = tertiary, accent = tones.star,
+        accentSoft = tones.solid.fill, accentInk = tones.solid.ink,
+    )
+
+    fun profilePalette(context: Context, privateMode: Boolean): V12Palette = when {
+        privateMode -> profilePrivate
+        palette(context) === night -> profilePersonalNight
+        else -> profilePersonalDay
+    }
 }
 
 /** Spec section 4: the one icon set of the chrome, drawn at 22 (18 in the omnibox). */

@@ -2,13 +2,15 @@
 package org.lemma.browser.shell.companion.drive
 
 import android.content.Context
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import org.lemma.browser.shell.chrome.V12ButtonKind
-import org.lemma.browser.shell.chrome.V12Tokens
-import org.lemma.browser.shell.chrome.v12Button
-import org.lemma.browser.shell.chrome.v12Text
+import org.lemma.browser.approvals.DriveButton
+import org.lemma.browser.approvals.DriveButtonKind
+import org.lemma.browser.approvals.DriveFace
+import org.lemma.browser.approvals.driveBelow
+import org.lemma.browser.approvals.driveText
 import org.lemma.browser.shell.companion.dp
 import java.time.Duration
 import java.time.Instant
@@ -22,15 +24,18 @@ internal fun driveCard(context: Context): LinearLayout = LinearLayout(context).a
 internal fun LinearLayout.line(value: String, heading: Boolean = false): TextView = TextView(context).apply {
     text = value
     isSaveEnabled = false
-    v12Text(V12Tokens.palette(context).text, if (heading) 16f else 15f, if (heading) 600 else 400)
+    cardTones(context).let { driveText(if (heading) it.text else it.muted, if (heading) 16f else 15f, if (heading) DriveFace.BOLD else DriveFace.BODY) }
     setPadding(0, context.dp(4), 0, context.dp(4))
 }.also(::addView)
-internal fun LinearLayout.control(value: String, run: () -> Unit): Button = Button(context).apply {
+internal fun LinearLayout.control(value: String, run: () -> Unit): Button = DriveButton(context).apply {
     text = value
-    v12Button(V12Tokens.palette(context), V12ButtonKind.OUTLINED)
+    look(cardTones(context), DriveButtonKind.OUTLINED)
     isSaveEnabled = false
     setOnClickListener { run() }
-}.also(::addView)
+}.also {
+    if (orientation == LinearLayout.VERTICAL) addView(it, context.driveBelow(8))
+    else addView(it, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = context.dp(8) })
+}
 internal fun timeLeft(now: Instant, ends: Instant): String {
     val seconds = Duration.between(now, ends).seconds
     return if (seconds <= 0) "Expired" else if (seconds < 60) "$seconds seconds left"

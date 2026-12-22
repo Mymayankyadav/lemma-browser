@@ -9,7 +9,16 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.text.TextUtils
 import android.widget.TextView
+import org.lemma.browser.approvals.DriveButton
+import org.lemma.browser.approvals.DriveButtonKind
+import org.lemma.browser.approvals.DriveFace
+import org.lemma.browser.approvals.DriveTones
+import org.lemma.browser.approvals.driveDots
+import org.lemma.browser.approvals.driveHeading
+import org.lemma.browser.approvals.driveRule
+import org.lemma.browser.approvals.driveText
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Palette
 import org.lemma.browser.shell.chrome.V12Row
 import org.lemma.browser.shell.chrome.V12Tokens
@@ -96,29 +105,42 @@ fun DriveTaskHeaderState.description(): String = when (this) {
 
 /** Native header for a host-owned task, independent of any selected browser tab. */
 fun driveTaskHeader(context: Context, name: String, state: DriveTaskHeaderState, stop: () -> Unit): LinearLayout {
-    val palette = V12Tokens.palette(context)
+    val tones = DriveTones.of(V12Sheet.night(context))
     return LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         isSaveFromParentEnabled = false
-        addView(TextView(context).apply {
-            text = name
-            v12Text(palette.text, 16f, 600)
-        })
-        addView(TextView(context).apply {
-            text = state.description()
-            v12Text(palette.muted, 14f, 500)
-        })
-        addView(android.widget.Button(context).apply {
-            text = context.getString(R.string.companion_stop)
-            isAllCaps = false
-            minimumHeight = context.dp(48)
-            setOnClickListener {
-                if (isEnabled) {
-                    isEnabled = false
-                    stop()
+        // Large text leaves no room for a name beside the button.
+        val beside = resources.configuration.fontScale < 1.5f
+        addView(LinearLayout(context).apply {
+            orientation = if (beside) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = if (beside) Gravity.CENTER_VERTICAL else Gravity.NO_GRAVITY
+            setPadding(context.dp(4), context.dp(6), 0, context.dp(10))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(context).apply {
+                    text = name
+                    driveText(tones.text, 20f, DriveFace.BOLD)
+                    driveHeading()
+                })
+                addView(TextView(context).apply {
+                    text = state.description().driveDots()
+                    driveText(tones.muted, 14.5f)
+                })
+            }, if (beside) LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                else LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(DriveButton(context).apply {
+                text = context.getString(R.string.companion_stop)
+                look(tones, DriveButtonKind.SOFT)
+                setOnClickListener {
+                    if (isEnabled) {
+                        isEnabled = false
+                        stop()
+                    }
                 }
-            }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { if (beside) marginStart = context.dp(12) else topMargin = context.dp(8) })
         })
+        addView(context.driveRule(tones.hairline))
     }
 }
 
