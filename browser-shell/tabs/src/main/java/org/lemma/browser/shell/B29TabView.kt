@@ -54,6 +54,7 @@ import org.json.JSONObject
 import org.lemma.browser.core.BrowserPage
 import org.lemma.browser.core.ManualTabIcons
 import org.lemma.browser.core.ProfileManager
+import org.lemma.browser.core.shownTitle
 import org.lemma.browser.approvals.DriveChrome
 import org.lemma.browser.shell.profiles.OpenSource
 import org.lemma.browser.shell.profiles.PendingAdmission
@@ -161,6 +162,13 @@ import org.lemma.browser.shell.siteinfo.GeckoSiteInformation
 import org.lemma.browser.shell.pagetools.PageReaderHost
 import org.lemma.browser.shell.pagetools.PageTools
 import org.lemma.browser.shell.pagetools.pageToolRuntime
+import org.lemma.browser.shell.window.LinkedWindow
+import org.lemma.browser.shell.window.OneWindow
+import org.lemma.browser.shell.window.OtherTabs
+import org.lemma.browser.shell.window.SharedTabKey
+import org.lemma.browser.shell.window.SharedTabs
+import org.lemma.browser.shell.window.ShowRequest
+import org.lemma.browser.shell.window.WindowPair
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.GeckoResult
@@ -384,7 +392,7 @@ class ManualTabView private constructor(
         destination = { route -> workspaceDestination?.invoke(route) ?: leaveBrowser() },
         privateMode = privateMode,
         privateAvailable = openPrivate != null,
-        switchSpace = { if (!privateLocked && !closed) { if (privateMode) leavePrivate() else openPrivate?.invoke() } },
+        switchSpace = { if (!privateLocked && !closed) switchWindow(list = false) },
         capture = { captureRequested?.invoke() },
         perform = { id ->
             val context = attached?.menuContext(MenuTarget.PAGE)
@@ -398,6 +406,22 @@ class ManualTabView private constructor(
     private var boundProfileFlag: Boolean? = null
     private var lastForegroundTabId: String? = null
     private var closed = false
+    /** B60: this tray's window and the Private one share a task. The Private window owns its own half. */
+    private val windowPair: WindowPair? = if (privateMode) (activity as? PrivateTabsActivity)?.windowPair
+    else if (OneWindow.possible(activity, activity.componentName)) WindowPair(activity, privateMode = false, own = object : LinkedWindow {
+        override fun show(request: ShowRequest) { showShared(request) }
+        override fun close(tab: SharedTabKey) = closeShared(tab)
+        override fun sharedTabs(titles: Boolean) = sharedTabs(locked = false, titles)
+    }) else null
+    private val otherTabs = object : OtherTabs.Viewer {
+        override fun otherTabsChanged() {
+            if (closed || privateLocked) return
+            if (switcherOpen) switcher.refresh()
+            updateToolbar()
+        }
+
+        override fun showOtherTitles(titles: Map<SharedTabKey, String>) = switcher.showOtherTitles(titles)
+    }
     private var privateCompanionVisible = false
     private val privateCompanionBinding = PrivateCompanionBinding<PrivateCompanionBridge>()
     private var privateCompanionPanel: PrivateCompanionPanel? = null
@@ -821,6 +845,7 @@ class ManualTabView private constructor(
     }
 
     init {
+        windowPair?.others?.viewer = otherTabs
         menuHost.backToWorkspace = { leaveBrowser() }
         registerMenuActions()
         answers?.statusChanged = omnibox::showAskStatus
@@ -1260,6 +1285,8 @@ class ManualTabView private constructor(
         }
         updateUndo()
         updateToolbar()
+        windowPair?.others?.listShown(switcherOpen)
+        windowPair?.ownTabsChanged()
     }
 
     private fun prunePages() {
@@ -1549,7 +1576,10 @@ class ManualTabView private constructor(
     internal fun setPrivateLocked(locked: Boolean, retainOwner: ManualPageFeatures? = null) {
         if (!privateMode || closed || privateLocked == locked) return
         privateLocked = locked
-        if (locked) setPrivateCompanionVisible(false)
+        if (locked) {
+            setPrivateCompanionVisible(false)
+            windowPair?.others?.listShown(false)
+        }
         if (!locked) {
             change { tabs.initialize() }
             pages.values.forEach { it.loadFavicon() }
@@ -1601,11 +1631,15 @@ class ManualTabView private constructor(
         return accepted
     }
 
+    /** The Private window that is still open can switch back here after the owner turned the setting for new tabs off. */
+    private fun takesProfileSwitch(): Boolean =
+        chromePreferences.profileRoutingEnabled() || (!privateMode && OneWindow.on(activity))
+
     /** Only a source held off-tray can transfer its ref. Both receiving trays use this path. */
     internal fun stageProfileSwitch(origin: TabTransferOrigin, deadline: Long, sourceCurrent: () -> Boolean,
         reuseSeed: Boolean = false): PublishHome? {
         if (closed || privateLocked || activity.isFinishing || activity.isDestroyed || !origin.switching ||
-            !chromePreferences.profileRoutingEnabled() || (privateMode && !hasPrivateRoots) ||
+            !takesProfileSwitch() || (privateMode && !hasPrivateRoots) ||
             popups.isNotEmpty() || !canOpenTab() || tabProfiles.values.any { it.ref == origin.ref } ||
             pages.values.any { it.switchingProfile }) return null
         val seed = if (reuseSeed) vacantPrivateId ?: return null else null
@@ -1622,7 +1656,7 @@ class ManualTabView private constructor(
             if (closed) return@settle false
             val current = commit != null && sourceCurrent() && !activity.isFinishing && !activity.isDestroyed &&
                 !privateLocked && previous === attached && previous?.navigationRevision == navigation &&
-                previous?.displayAddress == address && chromePreferences.profileRoutingEnabled()
+                previous?.displayAddress == address && takesProfileSwitch()
             val id = checkNotNull(reservation.selected)
             var incoming: TabProfile? = null
             val committed = try {
@@ -2980,8 +3014,84 @@ class ManualTabView private constructor(
         page.closeBrowser()
     }
 
-    private fun leaveBrowser() {
-        if (privateMode) leavePrivate() else if (!activity.isFinishing) activity.finish()
+    /**
+     * Leaves the browser for whatever was there before it. A host calls this where it would close its browser window:
+     * while a Private window belongs to the same task, the whole browser steps back, so that closing one window never
+     * uncovers the other.
+     */
+    fun leaveBrowser() {
+        if (privateMode) leavePrivate()
+        else if (!activity.isFinishing && !(windowPair?.otherMayBeOpen == true && activity.moveTaskToBack(true))) activity.finish()
+    }
+
+    /** B60: a host forwards this from its browser activity, so that Private locks beside another app as it always has. */
+    fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        windowPair?.setTopResumed(isTopResumedActivity)
+    }
+
+    /** The other half of the browser. One window brings its live peer forward, with the same screen where it can. */
+    private fun switchWindow(list: Boolean) {
+        if (showOther(ShowRequest(list = list))) return
+        if (privateMode) leavePrivate() else openPrivate?.invoke()
+    }
+
+    private fun showOther(request: ShowRequest): Boolean =
+        if (privateMode) (activity as? PrivateTabsActivity)?.showPersonal(request) == true
+        else PrivateTabsActivity.show(activity, request)
+
+    /** The other window asked for one of these tabs, or for the list. The tab may have closed meanwhile. */
+    internal fun showShared(request: ShowRequest): Boolean {
+        if (closed || privateLocked || tabs.switchPending) return false
+        val id = request.tab?.let { key ->
+            tabs.snapshot.tabs.firstOrNull { profileForTab(it.id).run { ref == key.ref && version == key.version } }?.id
+        }
+        if (id != null && popups.isEmpty()) {
+            vacantPrivateId = null
+            if (selectFullTab(id, touchIfSelected = true)) {
+                libraryTabTimes?.noteUse(id)
+                closeSwitcher()
+                return true
+            }
+        }
+        if (request.list || request.tab != null) openTabSwitcher()
+        return true
+    }
+
+    /**
+     * B60: what the other window's list may show of these tabs. A copy for one live message: it never enters
+     * [tabs], which Drive, Companion, suggestions, history and sync read.
+     */
+    internal fun sharedTabs(locked: Boolean, titles: Boolean): SharedTabs {
+        if (closed) return SharedTabs(locked, emptyList(), emptyList())
+        val open = tabs.snapshot.tabs.associateBy { tab -> profileForTab(tab.id).let { SharedTabKey(it.ref, it.version) } }
+        return SharedTabs.of(open.keys.toList(), locked, titles, windowPair?.others?.lastOrder.orEmpty()) { key ->
+            val tab = open.getValue(key)
+            val page = pages[tab.id]
+            val blank = page?.navigation?.atNativeHome
+                ?: (tab.address == null || tab.address == NATIVE_NEW_TAB_ADDRESS || tab.address == BLANK_TAB_ADDRESS)
+            if (blank) newTabTitle()
+            else shownTitle((page?.let(::pageTitle) ?: tab.title)
+                .takeUnless { it == resources.getString(R.string.tab_loading) }, page?.location ?: tab.address)
+        }
+    }
+
+    /** B60: the other window's list closed one of these tabs. A locked tab can be closed too, and offers no Undo. */
+    internal fun closeShared(key: SharedTabKey) {
+        if (closed || tabs.switchPending) return
+        val id = tabs.snapshot.tabs.firstOrNull { profileForTab(it.id).run { ref == key.ref && version == key.version } }?.id ?: return
+        if (!privateLocked) change { tabs.closeTabs(listOf(id)) } else {
+            tabs.closeTabs(listOf(id))
+            prunePages()
+            windowPair?.ownTabsChanged()
+        }
+        if (privateMode && tabs.snapshot.tabs.isEmpty()) activity.finish()
+    }
+
+    /** B60: closing Private tabs is final in the shared list. With the last one, the Personal list comes forward. */
+    private fun closePrivate(ids: List<String>) {
+        if (!change { tabs.closeTabs(ids) } || tabs.snapshot.tabs.isNotEmpty()) return
+        switchWindow(list = true)
+        activity.finish()
     }
 
     private fun leaveFullscreen() {
@@ -3062,7 +3172,7 @@ class ManualTabView private constructor(
                 siteStatus = page?.siteStatus ?: R.string.browser_site_info_title,
                 backHistory = page?.navigation?.canMove(back = true) == true,
                 forward = page?.navigation?.canMove(back = false) == true,
-                tabCount = tabs.snapshot.tabs.size,
+                tabCount = tabs.snapshot.tabs.size + (windowPair?.others?.tabs?.size ?: 0),
                 popup = popups.isNotEmpty(),
                 trayOpen = switcherOpen,
                 capacity = tabs.snapshot.tabs.size + popups.size < MAX_TABS,
@@ -3102,6 +3212,7 @@ class ManualTabView private constructor(
     private fun updateTitle(page: Page) {
         if (!privateMode && !privateLocked) activity.title = pageTitle(page)
         if (wide) renderWideTabs(tabs.snapshot)
+        windowPair?.ownTabsChanged()
     }
 
     private fun showNotice(message: Int) {
@@ -3134,6 +3245,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        if (privateMode) windowPair?.others?.viewer = null else windowPair?.close()
         siteActivity?.close()
         siteActivity = null
         if (privateMode) retirePrivateCompanion()
@@ -4360,6 +4472,7 @@ class ManualTabView private constructor(
             tools?.title = title
             visits?.onTitle(title)
             if (attached === this) updateTitle(this)
+            windowPair?.ownTabsChanged()
             if (privateLocked || released) return
             rememberTitle()
             if (switcherOpen) switcher.refresh()
@@ -4652,7 +4765,7 @@ class ManualTabView private constructor(
 
         override fun switchProfile() {
             if (privateLocked || closed) return
-            if (privateMode) leavePrivate() else openPrivate?.invoke()
+            switchWindow(list = true)
         }
 
         override fun open(id: String) {
@@ -4686,7 +4799,8 @@ class ManualTabView private constructor(
         override fun newTab() = openNewTab()
 
         override fun close(ids: List<String>, label: Int) {
-            change { rememberUndo(tabs.closeTabs(ids), label) }
+            if (privateMode && windowPair != null) closePrivate(ids)
+            else change { rememberUndo(tabs.closeTabs(ids), label) }
         }
 
         override fun closeAll() {
@@ -4696,8 +4810,36 @@ class ManualTabView private constructor(
         }
 
         override fun closeGroup(id: String) {
-            change { rememberUndo(tabs.closeGroup(id), R.string.switcher_group_closed) }
+            if (privateMode && windowPair != null) closePrivate(tabs.snapshot.tabs.filter { it.groupId == id }.map(ManualTab::id))
+            else change { rememberUndo(tabs.closeGroup(id), R.string.switcher_group_closed) }
         }
+
+        override val oneList: Boolean get() = windowPair != null &&
+            (privateMode || chromePreferences.profileRoutingEnabled() || windowPair.others.tabs.isNotEmpty())
+
+        override val sharedTiles: List<SharedTile> get() = windowPair?.others?.let { others ->
+            val kind = if (privateMode) TabProfileKind.PERSONAL else TabProfileKind.PRIVATE
+            others.tabs.map { SharedTile(it.key, kind, it.number, others.locked) }
+        }.orEmpty()
+
+        override val sharedTitles: Map<SharedTabKey, String> get() = windowPair?.others?.titles.orEmpty()
+
+        override fun reference(id: String): String = profileForTab(id).ref
+
+        override fun sharedOrder(): List<String> {
+            val own = tabs.snapshot.tabs.map { profileForTab(it.id) }
+            val openers = own.associate { it.ref to it.openerRef }
+            return windowPair?.others?.arrange(own.map(TabProfile::ref), openers::get) ?: own.map(TabProfile::ref)
+        }
+
+        override fun openShared(tab: SharedTabKey) {
+            if (privateLocked || closed) return
+            // The owner chose a page: Back from there returns to this window's page, not to its list.
+            windowPair?.onceHidden = { if (!closed) closeSwitcher() }
+            if (!showOther(ShowRequest(tab))) windowPair?.onceHidden = null
+        }
+
+        override fun closeShared(tab: SharedTabKey) { windowPair?.closeOther(tab) }
 
         override fun restore(entry: ClosedTabs) = this@ManualTabView.restore(entry)
 

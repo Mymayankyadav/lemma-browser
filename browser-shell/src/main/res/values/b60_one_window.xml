@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="b60_private_tile_number">Private %1$d</string>
+    <string name="b60_personal_tile_number">Personal %1$d</string>
+    <string name="b60_preview_hidden">Preview hidden</string>
+    <string name="b60_close_all_personal">Close all Personal tabs</string>
+    <string name="b60_close_all_private">Close all Private tabs</string>
+    <item type="id" name="b60_shared_tab" />
+    <item type="id" name="b60_shared_tab_close" />
+    <!-- Until the Private window draws, Android keeps the browser's current page on screen instead of a start-up picture. -->
+    <style name="LemmaPrivateWindow" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>

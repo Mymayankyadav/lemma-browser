@@ -26,6 +26,6 @@ internal fun Parcel.readTabOrigin(): TabTransferOrigin? {
     return TabTransferOrigin(ref, version, openerRef, openerVersion.takeIf { it > 0 }, switching)
 }
 
-private fun validNativeTabRef(ref: String): Boolean =
+internal fun validNativeTabRef(ref: String): Boolean =
     ref.length in 5..40 && ref.startsWith("tab-") && ref.drop(4).all { it in '0'..'9' } &&
         ref[4] in '1'..'9'

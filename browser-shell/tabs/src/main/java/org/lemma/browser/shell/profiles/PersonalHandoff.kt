@@ -4,6 +4,7 @@ package org.lemma.browser.shell.profiles
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Binder
@@ -17,6 +18,10 @@ import android.os.RemoteException
 import android.os.SystemClock
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.webAddress
+import org.lemma.browser.shell.window.OneWindow
+import org.lemma.browser.shell.window.ShowRequest
+import org.lemma.browser.shell.window.readShowRequest
+import org.lemma.browser.shell.window.writeShowRequest
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -49,12 +54,29 @@ object PersonalHandoff {
         }
     }
 
+    /**
+     * For the registered host activity, when it starts [browser] with a received request. In one-window mode these
+     * flags bring the live browser window forward and leave the Private window behind it untouched. Null means the
+     * host keeps its own flags.
+     */
+    fun oneWindowFlags(context: Context, browser: ComponentName): Int? =
+        if (OneWindow.on(context, browser)) OneWindow.FLAGS else null
+
+    /** B60: "come forward" without a page, for the other window of the same browser. */
+    internal fun show(activity: Activity, component: ComponentName?, request: ShowRequest): Boolean =
+        open(activity, component, "about:blank", show = request)
+
     internal fun open(activity: Activity, component: ComponentName?, url: String,
-        onOpened: HoldSource? = null, origin: TabTransferOrigin? = null): Boolean {
+        onOpened: HoldSource? = null, origin: TabTransferOrigin? = null, show: ShowRequest? = null): Boolean {
         if (component == null || !isHost(activity, component) || activity.isFinishing || activity.isDestroyed) return false
         val target = canonical(url) ?: return false
-        val capability = UrlCapability(target, onOpened).also { it.origin = origin }
-        val intent = Intent(ACTION).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val capability = UrlCapability(target, onOpened).also {
+            it.origin = origin
+            it.show = show
+        }
+        // In one-window mode the receiver joins the caller's task, and so does the browser window it starts.
+        val intent = Intent(ACTION).setComponent(component).addFlags(if (OneWindow.on(activity))
+            Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_NO_USER_ACTION else Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtras(Bundle().apply { putBinder(EXTRA, capability) })
         return try {
             activity.startActivity(intent)
@@ -73,7 +95,7 @@ object PersonalHandoff {
         if (request.origin?.switching == true) {
             request.complete(false)
             null
-        } else request.url
+        } else request.url.takeIf { request.show == null }
     }
 
     /** Hosts call openIn on the receiving UI thread, including after a mailbox delay. */
@@ -91,8 +113,9 @@ object PersonalHandoff {
             val url = reply.readString()?.let(::canonical) ?: return null
             val origin = reply.readTabOrigin()
             val deadline = reply.readLong()
+            val show = reply.readShowRequest()
             if (reply.dataAvail() != 0 || SystemClock.elapsedRealtime() >= deadline) return null
-            ReceivedPersonalOpen(url, origin, deadline, endpoint)
+            ReceivedPersonalOpen(url, origin, deadline, endpoint, show)
         } catch (_: RemoteException) {
             null
         } catch (_: RuntimeException) {
@@ -105,12 +128,14 @@ object PersonalHandoff {
 
     class ReceivedPersonalOpen internal constructor(
         val url: String, val origin: TabTransferOrigin?, val expiresAtElapsed: Long, private val endpoint: IBinder,
+        internal val show: ShowRequest? = null,
     ) {
         private val completed = AtomicBoolean()
 
         /** True means a link opened or a blank was reserved. Only a synchronous source yes publishes its ref. */
         fun openIn(tray: ManualTabView): Boolean {
             if (Looper.myLooper() != Looper.getMainLooper() || !completed.compareAndSet(false, true)) return false
+            if (show != null) return SystemClock.elapsedRealtime() < expiresAtElapsed && tray.showShared(show)
             if (origin?.switching != true) {
                 return SystemClock.elapsedRealtime() < expiresAtElapsed && tray.openPersonalAddress(url, origin)
             }
@@ -143,6 +168,7 @@ object PersonalHandoff {
         private val source = onOpened?.let { SwitchSource(deadline, it) }
         private var claimed = false
         internal var origin: TabTransferOrigin? = null
+        internal var show: ShowRequest? = null
 
         init { main.postDelayed(timeout, TIMEOUT_MS) }
 
@@ -167,6 +193,7 @@ object PersonalHandoff {
                 reply.writeString(url)
                 reply.writeTabOrigin(if (url != null) origin else null)
                 reply.writeLong(deadline)
+                reply.writeShowRequest(if (url != null) show else null)
             } else {
                 if (!claimed || origin?.switching != true || source == null || !source.receiveReport(data, reply, main)) return false
                 claimed = false

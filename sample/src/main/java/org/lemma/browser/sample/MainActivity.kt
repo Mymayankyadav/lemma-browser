@@ -39,6 +39,7 @@ import org.lemma.browser.shell.companion.CompanionHost
 import org.lemma.browser.shell.companion.CompanionProtectedSurfaces
 import org.lemma.browser.shell.media.MediaSaveAttachment
 import org.lemma.browser.shell.media.MediaSaveHooks
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.provenance.BrowserProvenance
 import org.lemma.browser.shell.provenance.ProvenanceActions
 import org.lemma.browser.shell.provenance.ProvenanceSelection
@@ -142,11 +143,14 @@ class MainActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (researchFixture?.isShown == true || (!companion.back() && !tray.onBackPressed())) {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                    isEnabled = true
+                if (researchFixture?.isShown != true && (companion.back() || tray.onBackPressed())) return
+                if (BrowserChromePreferences(this@MainActivity).oneWindow) {
+                    tray.leaveBrowser()
+                    return
                 }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
             }
         })
         if (savedInstanceState == null) openExternalLink(intent)
@@ -221,6 +225,11 @@ class MainActivity : ComponentActivity() {
         if (::companion.isInitialized) companion.setOwnerVisible(false)
         provenance?.stop()
         super.onPause()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (::companion.isInitialized) tray.onTopResumedActivityChanged(isTopResumedActivity)
     }
 
     override fun onUserLeaveHint() {

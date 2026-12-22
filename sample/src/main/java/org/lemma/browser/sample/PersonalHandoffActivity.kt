@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -18,8 +19,10 @@ class PersonalHandoffActivity : Activity() {
         if (request != null) {
             PendingPersonalOpen.offer(request)
             try {
+                // B60: with one window for both profiles, CLEAR_TOP would close the Private tabs behind this one.
                 startActivity(Intent(this, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                    .addFlags(PersonalHandoff.oneWindowFlags(this, ComponentName(this, MainActivity::class.java))
+                        ?: (Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)))
             } catch (_: RuntimeException) {
                 PendingPersonalOpen.clear()
             }
