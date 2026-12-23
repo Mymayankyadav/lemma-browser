@@ -39,6 +39,7 @@ internal class ReaderSource(
     private class PartReply(val id: String, val address: String, val receive: (JSONObject) -> Unit)
     private var part: PartReply? = null
     private var picture: PartReply? = null
+    private var fields: PartReply? = null
     val partPort: Any? get() = if (closed) null else matchingPort()
     val available get() = readable && matchingPort() != null
 
@@ -64,7 +65,12 @@ internal class ReaderSource(
                             override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                                 if (candidate !== matchingPort()) return
                                 val data = message as? JSONObject ?: return
-                                if (data.optString("type") == "picturePosition") {
+                                if (data.optString("type") == "phoneBoxes") {
+                                    val active = fields ?: return
+                                    if (privateMode || session.settings.usePrivateMode || active.id != data.opt("id") ||
+                                        active.address != currentUrl()) return
+                                    active.receive(data)
+                                } else if (data.optString("type") == "picturePosition") {
                                     val expected = picture ?: return
                                     if (privateMode || session.settings.usePrivateMode || expected.id != data.opt("id") ||
                                         expected.address != currentUrl()) return
@@ -120,6 +126,7 @@ internal class ReaderSource(
                                 drain.disconnecting(candidate)
                                 if (port === candidate) {
                                     port = null
+                                    fields = null
                                     picture = null
                                     part = null
                                     readable = false
@@ -244,8 +251,30 @@ internal class ReaderSource(
         selected.postMessage(JSONObject().put("action", "documentStatus").put("id", id).put("url", pending.address))
     }
 
+    fun watchPhoneFields(peer: Any, colour: String, receive: (JSONObject) -> Unit): Boolean {
+        if (privateMode || closed || session.settings.usePrivateMode) return false
+        val selected = matchingPort()?.takeIf { it === peer } ?: return false
+        val address = currentUrl() ?: return false
+        val active = PartReply(UUID.randomUUID().toString(), address, receive)
+        fields = active
+        selected.postMessage(JSONObject().put("action", "phoneFields").put("command", "observe")
+            .put("id", active.id).put("url", address).put("colour", colour))
+        return true
+    }
+
+    fun phoneAction(peer: Any, command: String, revision: Int) {
+        val active = fields ?: return
+        val selected = port?.takeIf { it === peer } ?: return
+        if (command == "retire") fields = null
+        else if (closed || privateMode || session.settings.usePrivateMode || currentUrl() != active.address ||
+            matchingPort() !== peer || command !in setOf("another", "next", "clear")) return
+        selected.postMessage(JSONObject().put("action", "phoneFields").put("command", command)
+            .put("id", active.id).put("url", active.address).put("revision", revision))
+    }
+
     fun reset() {
         limit = null
+        fields = null
         picture = null
         part = null
         hit = null

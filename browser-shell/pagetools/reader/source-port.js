@@ -2,6 +2,8 @@
 // Wrap only the native port in the packaged readerability script. The component calls
 // disconnect on pagehide and creates a new port on pageshow.
 function readerSourcePort(native) {
+  /* PHONE_FIELDS */
+  let boxes;
   /* PAGE_PICTURE */
   let picture;
   /* DOCUMENT_PARTS */
@@ -245,6 +247,7 @@ function readerSourcePort(native) {
     if (retired) return;
     retired = true;
     if (forget) forget();
+    boxes?.close();
     picture?.close();
     parts?.close();
     clearStyle();
@@ -264,6 +267,13 @@ function readerSourcePort(native) {
           else if (message.action === 'hidePart') {
             if (!parts && message.part !== 'clear') parts = lineHiddenParts(native);
             parts?.receive(message);
+          }
+          else if (message.action === 'phoneFields') {
+            if (message.command === 'observe' || message.command === 'retire') {
+              boxes?.close();
+              boxes = message.command === 'observe' ? linePhoneFields(native) : null;
+            }
+            boxes?.receive(message);
           }
           else if (message.action === 'pagePicture') {
             if (!picture && !message.end) picture = linePictureScroll(native);

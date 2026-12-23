@@ -92,6 +92,7 @@ androidComponents.finalizeDsl { sample ->
         ',org.lemma.browser.sample.B69PageShotTest' +
         ',org.lemma.browser.sample.B69SoundOnlyTest' +
         ',org.lemma.browser.sample.B69StudyPlaybackTest' +
+        ',org.lemma.browser.sample.B69PhoneFieldsTest' +
         ',org.lemma.browser.sample.B69MemoryOriginTest,org.lemma.browser.sample.B69BookmarkImportTest' +
         ',org.lemma.browser.sample.B69ReadingListBatchTest,org.lemma.browser.sample.B69AwayMotionTest' +
         ',org.lemma.browser.sample.B69ArticlePrintTest' +
