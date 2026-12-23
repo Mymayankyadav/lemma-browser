@@ -162,6 +162,15 @@ public interface HistoryDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE) void addReadingList(ReadingListEntry entry);
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE) long addReadingListIfMissing(ReadingListEntry entry);
+
+    @Query("DELETE FROM reading_list WHERE address = :address AND title = :title AND savedAt = :savedAt "
+            + "AND readAt IS NULL AND offlineCopyUri IS NULL")
+    int removeUnchangedReadingAddition(String address, String title, long savedAt);
+
+    @Query("SELECT * FROM reading_list WHERE offlineCopyUri IS NOT NULL ORDER BY savedAt DESC, address")
+    List<ReadingListEntry> savedReadingCopies();
+
     @Query("SELECT * FROM reading_list WHERE ((readAt IS NOT NULL) = :read) "
             + "AND (instr(lower(address), lower(:text)) > 0 OR instr(lower(title), lower(:text)) > 0) "
             + "ORDER BY savedAt DESC, address")

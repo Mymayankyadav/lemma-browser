@@ -326,6 +326,35 @@ class HistoryStore private constructor(private val database: HistoryDatabase, pr
     fun readingList(read: Boolean, search: String, finished: (Result<List<ReadingListEntry>>) -> Unit) =
         query({ readingList(read, search.trim()) }, finished)
 
+    fun savedReadingCopies(finished: (Result<List<ReadingListEntry>>) -> Unit) =
+        query({ savedReadingCopies() }, finished)
+
+    /** Title/address pairs from one explicit Personal selection; existing rows stay unchanged. */
+    fun addReadingListBatch(
+        selected: List<Pair<String, String>>,
+        finished: (Result<ReadingListUndo>) -> Unit,
+    ) = transaction({
+        val saved = System.currentTimeMillis()
+        val added = selected.mapNotNull { (title, address) ->
+            val safe = historyAddress(address.trim()) ?: return@mapNotNull null
+            val entry = ReadingListEntry(safe, title.take(512), saved, null, null)
+            entry.takeIf { addReadingListIfMissing(it) != -1L }
+        }
+        ReadingListUndo(this@HistoryStore, added.toList())
+    }, finished)
+
+    fun undoReadingListBatch(change: ReadingListUndo, finished: (Result<Int>) -> Unit) = query({
+        require(change.owner === this@HistoryStore) { "This change belongs to another reading list" }
+        if (change.used) 0 else {
+            val removed = database.runInTransaction(Callable {
+                change.added.sumOf { removeUnchangedReadingAddition(it.address, it.title, it.savedAt) }
+            })
+            // A failed transaction leaves the original owner action available for Undo.
+            change.used = true
+            removed
+        }
+    }, finished)
+
     fun addReadingList(address: String, title: String, finished: (Result<Unit>) -> Unit) =
         query({
             addReadingList(ReadingListEntry(requireWebAddress(address), title.take(512),
