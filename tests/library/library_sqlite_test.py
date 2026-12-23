@@ -110,8 +110,13 @@ class LibrarySqliteTest(unittest.TestCase):
                               for f in entity["fields"]}, actual)
             keys = [c["name"] for c in sorted(columns, key=lambda c: c["pk"]) if c["pk"]]
             self.assertEqual(entity["primaryKey"]["columnNames"], keys)
-        self.db.executemany("INSERT INTO reading_progress VALUES (?, 300, 50, ?, ?)",
+        self.db.executemany("INSERT INTO reading_progress(address,words,percent,firstAt,lastAt) VALUES (?, 300, 50, ?, ?)",
                             (("before", 1, 4), ("overlap", 2, 8), ("within", 5, 6), ("after", 7, 8)))
+        self.assertTrue(all(row["scrolled"] is None for row in self.db.execute(query("readingPositions"))))
+        self.db.execute("UPDATE reading_progress SET scrolled = 1 WHERE address = 'overlap'")
+        self.db.execute("UPDATE reading_progress SET scrolled = 0 WHERE address = 'within'")
+        self.assertEqual({"before": None, "overlap": 1, "within": 0, "after": None},
+                         {r["address"]: r["scrolled"] for r in self.db.execute(query("readingPositions"))})
         self.db.execute(query("erasePositions"), {"since": 5, "until": 6})
         self.assertEqual(["after", "before"],
                          [row["address"] for row in self.db.execute(query("readingPositions"))])
@@ -161,7 +166,7 @@ class LibrarySqliteTest(unittest.TestCase):
         self.db.execute("INSERT INTO history_visits VALUES ('read', ?, 'Reading', 20)", (url,))
         self.assertEqual("read", self.db.execute(query("visitForReading"), {"address": url}).fetchone()[0])
         self.assertEqual("read", self.db.execute(query("lastUnfinished")).fetchone()["id"])
-        self.db.execute("INSERT INTO reading_progress VALUES (?, 300, 89, 20, 21)", (url,))
+        self.db.execute("INSERT INTO reading_progress(address,words,percent,firstAt,lastAt) VALUES (?, 300, 89, 20, 21)", (url,))
         self.assertEqual("read", self.db.execute(query("lastUnfinished")).fetchone()["id"])
         self.db.execute("UPDATE reading_progress SET percent = 90")
         self.assertEqual("old-visit", self.db.execute(query("lastUnfinished")).fetchone()["id"])

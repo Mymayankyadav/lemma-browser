@@ -15,6 +15,19 @@ internal fun readState(percent: Int?): ReadState = when {
     else -> ReadState.READ
 }
 
+/** A document can be retired between the initial admission and the deferred write. */
+internal inline fun writePersonalReading(privatePage: Boolean, privateSession: Boolean, write: () -> Unit) {
+    if (!privatePage && !privateSession) write()
+}
+
+/** Keep confirmed scrolling across visits. Missing evidence must not become a negative assertion. */
+internal fun mergedScroll(previous: ReadingPosition?, observed: Boolean?): Boolean? = when {
+    previous == null -> observed
+    observed == true || previous.scrolled == true -> true
+    observed == null || previous.scrolled == null -> null
+    else -> false
+}
+
 /** Round once, after discounting the portion the owner has seen. */
 internal fun minutesLeft(words: Int, percent: Int): Int? {
     if (words < 150) return null

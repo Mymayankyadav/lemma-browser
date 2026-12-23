@@ -33,7 +33,7 @@ public abstract class HistoryDatabase extends RoomDatabase {
             db.execSQL("CREATE TABLE IF NOT EXISTS reading_progress ("
                     + "address TEXT NOT NULL, words INTEGER NOT NULL, "
                     + "percent INTEGER NOT NULL, firstAt INTEGER NOT NULL, "
-                    + "lastAt INTEGER NOT NULL, "
+                    + "lastAt INTEGER NOT NULL, scrolled INTEGER, "
                     + "PRIMARY KEY(address))");
             db.execSQL("CREATE TABLE IF NOT EXISTS kept_out ("
                     + "day INTEGER NOT NULL, kind TEXT NOT NULL, "

@@ -6,6 +6,7 @@ import org.lemma.browser.approvals.look.PageEvents
 import org.lemma.browser.approvals.look.PageRef
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.historyAddress
+import org.lemma.browser.shell.history.writePersonalReading
 
 internal fun mayReadProgress(privateWindow: Boolean, privateSession: Boolean, current: Boolean, loaded: Boolean): Boolean =
     current && loaded && !privateWindow && !privateSession
@@ -22,6 +23,7 @@ internal class ReadingProgress(
         var visit: String? = null
         var words = 0
         var furthest = 0
+        var scrolled: Boolean? = null
         fun same(other: PageRef?) = other != null && !other.isPrivate && page.id == other.id &&
             page.session === other.session && page.address == other.address && document.generation == generation
     }
@@ -63,13 +65,14 @@ internal class ReadingProgress(
         history.query({ visitForReading(address) }) { answer ->
             if (active !== now || !now.same(host.page) || selected() !== document) return@query
             now.visit = answer.getOrNull() ?: return@query
-            document.source.watchReading { text, percent ->
+            document.source.watchReading { text, percent, scrolled ->
                 if (active !== now || !now.same(host.page) || selected() !== document) return@watchReading
                 if (text != null) {
                     article[page.id] = text
                     now.words = words.findAll(text).count()
                 }
                 now.furthest = maxOf(now.furthest, percent)
+                if (now.scrolled != true) now.scrolled = scrolled
             }
         }
     }
@@ -82,7 +85,10 @@ internal class ReadingProgress(
         active = null
         last.document.source.watchReading(null)
         val visit = last.visit ?: return
-        if (last.words > 0) history.writeReading(last.address, last.words, last.furthest, last.first, clock(), visit)
+        if (last.words <= 0) return
+        writePersonalReading(last.page.isPrivate, last.document.session.settings.usePrivateMode) {
+            history.writeReading(last.address, last.words, last.furthest, last.first, clock(), visit, last.scrolled)
+        }
     }
 
     override fun close() {

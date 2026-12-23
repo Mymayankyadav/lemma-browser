@@ -42,7 +42,8 @@ internal fun lineReadingSummary(
         val left = if (saved == null || progress == ReadState.READ) null else minutesLeft(saved.words, saved.percent)
         // The first screen already contributes to percent. Only an explicit
         // observation for this saved address can say nothing below it was seen.
-        val neverScrolled = saved != null && scrolled(saved.address) == false
+        val neverScrolled = saved != null && progress != ReadState.READ &&
+            (scrolled(saved.address) ?: saved.scrolled) == false
         rows[tab.id] = LineReadingStatus(full, progress, neverScrolled, left)
         if (left != null) total += left
     }
