@@ -15,6 +15,7 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import java.io.File
 import java.util.Locale
 
@@ -57,6 +58,15 @@ internal class AndroidNarration(
         .build()
     private val clips = LinkedHashMap<Int, ParcelFileDescriptor>(20, 0.75f, true)
     private var rendering: RenderJob? = null
+    private var voicePreferences: NarrationVoicePreferences? = null
+    private var voicePrivateMode = true
+    private var platformVoices: Map<String, Voice> = emptyMap()
+    private var selectedVoice: NarrationVoiceOption? = null
+    var voices: List<NarrationVoiceOption> = emptyList()
+        private set
+    val selectedVoiceId get() = selectedVoice?.id
+    private var previewing = false
+    private var previewFile: ParcelFileDescriptor? = null
     private var player: MediaPlayer? = null
     private var playerSentence: Int? = null
     private var playerReady = false
@@ -71,33 +81,57 @@ internal class AndroidNarration(
     val buffering get() = playing && !playerReady
     private val tts = TextToSpeech(context.applicationContext) { status -> ui.post { initialize(status) } }
 
+    /** Called by the Line reader before the asynchronous engine initialization is delivered. */
+    fun enableVoiceChoice(preferences: NarrationVoicePreferences, privateMode: Boolean) {
+        if (closed || state != State.PREPARING) return
+        voicePreferences = preferences
+        voicePrivateMode = privateMode
+    }
+
     private fun initialize(status: Int) {
         if (closed) return
-        val voice = if (status == TextToSpeech.SUCCESS) runCatching {
-            tts.voices.orEmpty().filter {
-                !it.isNetworkConnectionRequired && it.locale.language == locale.language &&
-                    "notInstalled" !in it.features.orEmpty()
-            }.maxWithOrNull(compareBy({ it.locale.country == locale.country }, { it.quality }))
-        }.getOrNull() else null
-        if (voice == null || tts.setVoice(voice) != TextToSpeech.SUCCESS || sentences.isEmpty()) {
+        if (status != TextToSpeech.SUCCESS || sentences.isEmpty()) {
             fail()
             return
         }
+        platformVoices = runCatching { tts.voices.orEmpty().associateBy { it.name } }.getOrDefault(emptyMap())
+        val catalog = NarrationVoices(platformVoices.values.map {
+            NarrationVoiceOption(it.name, it.locale, it.isNetworkConnectionRequired,
+                "notInstalled" !in it.features.orEmpty(), it.quality)
+        }, locale, voicePrivateMode)
+        if (voicePreferences != null) voices = catalog.choices
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) = Unit
             override fun onDone(id: String?) { ui.post { completeSynthesis(id, success = true) } }
             @Suppress("OVERRIDE_DEPRECATION")
             override fun onError(id: String?) { ui.post { completeSynthesis(id, success = false) } }
         })
+        val selected = if (voicePreferences != null) catalog.initial(voicePreferences?.chosen(locale))
+            else platformVoices.values.filter {
+                !it.isNetworkConnectionRequired && it.locale.language == locale.language &&
+                    "notInstalled" !in it.features.orEmpty()
+            }.maxWithOrNull(compareBy({ it.locale.country == locale.country }, { it.quality }))?.let {
+                NarrationVoiceOption(it.name, it.locale, false, true, it.quality)
+            }
+        val voice = selected?.let { platformVoices[it.id] }
+        if (voice == null || tts.setVoice(voice) != TextToSpeech.SUCCESS) {
+            fail()
+            return
+        }
+        selectedVoice = selected
         state = State.READY
         changed(this)
         if (wantsPlay) play()
     }
 
     override fun play() {
+        cancelVoicePreview()
         if (closed || state == State.UNAVAILABLE || playing) return
         wantsPlay = true
         if (state != State.READY) return
+        if (cursor.firstSentence > 0 && cursor.fullyRendered && cursor.positionMillis >= cursor.renderedMillis) {
+            discardAudio(0)
+        }
         if (audio?.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
         ownsFocus = true
         cursor.play()
@@ -107,6 +141,10 @@ internal class AndroidNarration(
 
     override fun pause() {
         wantsPlay = false
+        if (previewing) {
+            cancelVoicePreview()
+            return
+        }
         if (!playing) return
         rememberPosition()
         cursor.pause()
@@ -123,7 +161,65 @@ internal class AndroidNarration(
         tts.stop()
         pending?.close()
         finish()
-        cursor.moveTo(0)
+        if (cursor.firstSentence > 0) discardAudio(0) else cursor.moveTo(0)
+    }
+
+    /** One explicit row tap chooses a voice and previews only the current sentence. */
+    fun chooseVoice(id: String): Boolean {
+        if (closed || voicePreferences == null) return false
+        val choice = voices.firstOrNull { it.id == id } ?: return false
+        val voice = platformVoices[id] ?: return false
+        rememberPosition()
+        val sentence = cursor.currentSentence
+        pause()
+        discardAudio(sentence)
+        if (tts.setVoice(voice) != TextToSpeech.SUCCESS) {
+            fail()
+            return false
+        }
+        selectedVoice = choice
+        voicePreferences?.choose(locale, id)
+        state = State.READY
+        wantsPlay = false
+        if (audio?.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            ownsFocus = true
+            previewing = true
+            keepAwake()
+            highlight(sentences[sentence])
+            renderSentence(sentence, preview = true)
+        }
+        changed(this)
+        return true
+    }
+
+    fun cancelVoicePreview() {
+        if (!previewing) return
+        previewing = false
+        val pending = rendering?.takeIf { it.preview }
+        if (pending != null) {
+            rendering = null
+            tts.stop()
+            pending.close()
+        }
+        releasePlayer()
+        releaseFocus()
+        releaseWakeLock()
+        highlight(null)
+        if (!closed) changed(this)
+    }
+
+    private fun discardAudio(firstSentence: Int) {
+        val pending = rendering
+        rendering = null
+        tts.stop()
+        pending?.close()
+        previewing = false
+        releasePlayer()
+        releaseFocus()
+        releaseWakeLock()
+        clips.values.forEach(::closeFile)
+        clips.clear()
+        cursor.resetFrom(firstSentence)
     }
 
     val sentenceIndex get() = cursor.currentSentence
@@ -136,7 +232,7 @@ internal class AndroidNarration(
             val index = playerSentence ?: point?.sentence ?: cursor.renderedCount
             val duration = cursor.startOf(index + 1) - cursor.startOf(index)
             val saved = if (duration > 0) (point?.offsetMillis ?: 0L).toDouble() / duration else 0.0
-            val fraction = if (playerReady) runCatching {
+            val fraction = if (playerReady && !previewing) runCatching {
                 player?.let { if (it.duration > 0) it.currentPosition.toDouble() / it.duration else saved } ?: saved
             }.getOrDefault(saved) else saved
             return timing.secondsLeft(index, fraction, speed)
@@ -144,6 +240,14 @@ internal class AndroidNarration(
 
     fun selectSentence(index: Int) {
         if (closed || state != State.READY) return
+        cancelVoicePreview()
+        if (index.coerceAtLeast(0) < cursor.firstSentence) {
+            val resume = playing
+            pause()
+            discardAudio(index)
+            if (resume) play() else prepareAudio()
+            return
+        }
         rememberPosition()
         releasePlayer()
         cursor.selectSentence(index)
@@ -152,6 +256,7 @@ internal class AndroidNarration(
 
     fun move(seconds: Int) {
         if (closed || state != State.READY) return
+        cancelVoicePreview()
         rememberPosition()
         releasePlayer()
         cursor.seek(seconds)
@@ -171,6 +276,7 @@ internal class AndroidNarration(
     }
 
     private fun prepareAudio() {
+        if (previewing) return
         val point = cursor.point()
         if (playing && cursor.fullyRendered && point == null) {
             finish()
@@ -192,16 +298,18 @@ internal class AndroidNarration(
         changed(this)
     }
 
-    private fun renderSentence(index: Int) {
+    private fun renderSentence(index: Int, preview: Boolean = false) {
         val sentence = sentences[index]
         val id = (++nextId).toString()
         @Suppress("DEPRECATION")
-        val params = Bundle().apply { putBoolean(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, false) }
+        val params = Bundle().apply {
+            putBoolean(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, selectedVoice?.needsNetwork == true)
+        }
         val result = runCatching {
             val file = File.createTempFile("reader-audio-", ".wav", cacheDir)
             try {
                 val reader = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                rendering = RenderJob(id, index, reader)
+                rendering = RenderJob(id, index, reader, preview)
                 val speech = text.substring(sentence.start, sentence.end)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY).use { writer ->
@@ -229,6 +337,15 @@ internal class AndroidNarration(
             fail()
             return
         }
+        if (job.preview) {
+            if (!previewing || closed) {
+                job.close()
+                return
+            }
+            previewFile = job.file
+            startPlayer(SpeechPosition(job.index, 0), job.file, preview = true)
+            return
+        }
         if (job.index == cursor.renderedCount) cursor.rendered(duration)
         clips[job.index] = job.file
         while (clips.size > MAX_CLIPS) {
@@ -239,7 +356,7 @@ internal class AndroidNarration(
         prepareAudio()
     }
 
-    private fun startPlayer(point: SpeechPosition, file: ParcelFileDescriptor) {
+    private fun startPlayer(point: SpeechPosition, file: ParcelFileDescriptor, preview: Boolean = false) {
         val next = MediaPlayer()
         player = next
         playerReady = false
@@ -248,7 +365,7 @@ internal class AndroidNarration(
             next.setAudioAttributes(attributes)
             next.setDataSource(file.fileDescriptor)
             next.setOnPreparedListener {
-                if (player !== next || !playing) return@setOnPreparedListener
+                if (player !== next || !(playing || previewing)) return@setOnPreparedListener
                 if (point.offsetMillis > 0) {
                     next.setOnSeekCompleteListener { startPrepared(next) }
                     next.seekTo(point.offsetMillis.coerceIn(0L, (next.duration - 1L).coerceAtLeast(0L)),
@@ -257,6 +374,10 @@ internal class AndroidNarration(
             }
             next.setOnCompletionListener {
                 if (player !== next) return@setOnCompletionListener
+                if (preview) {
+                    cancelVoicePreview()
+                    return@setOnCompletionListener
+                }
                 cursor.moveTo(cursor.startOf(point.sentence + 1))
                 releasePlayer()
                 prepareAudio()
@@ -272,7 +393,7 @@ internal class AndroidNarration(
     }
 
     private fun startPrepared(next: MediaPlayer) {
-        if (player !== next || !playing) return
+        if (player !== next || !(playing || previewing)) return
         runCatching {
             playerReady = true
             next.playbackParams = playbackParams()
@@ -285,7 +406,7 @@ internal class AndroidNarration(
     private fun playbackParams() = PlaybackParams().allowDefaults().setSpeed(speed).setPitch(1f)
 
     private fun rememberPosition() {
-        if (!playerReady) return
+        if (!playerReady || previewing) return
         val sentence = playerSentence ?: return
         player?.let { cursor.moveTo(cursor.startOf(sentence) + it.currentPosition) }
     }
@@ -296,6 +417,8 @@ internal class AndroidNarration(
         playerSentence = null
         playerReady = false
         previous?.release()
+        closeFile(previewFile)
+        previewFile = null
     }
 
     private fun releaseFocus() {
@@ -322,6 +445,7 @@ internal class AndroidNarration(
 
     private fun finish() {
         wantsPlay = false
+        previewing = false
         cursor.pause()
         releasePlayer()
         releaseFocus()
@@ -343,7 +467,7 @@ internal class AndroidNarration(
         ui.removeCallbacksAndMessages(null)
     }
 
-    private class RenderJob(val id: String, val index: Int, val file: ParcelFileDescriptor) {
+    private class RenderJob(val id: String, val index: Int, val file: ParcelFileDescriptor, val preview: Boolean) {
         fun close() = closeFile(file)
     }
 
@@ -355,7 +479,7 @@ internal class AndroidNarration(
         fun closeFile(file: ParcelFileDescriptor?) { runCatching { file?.close() } }
 
         fun renderedAudioDuration(job: RenderJob, cursor: ListenCursor): Long? {
-            if (job.index < cursor.renderedCount) return cursor.startOf(job.index + 1) - cursor.startOf(job.index)
+            if (!job.preview && job.index < cursor.renderedCount) return cursor.startOf(job.index + 1) - cursor.startOf(job.index)
             val header = ByteArray(44)
             return runCatching {
                 if (android.system.Os.pread(job.file.fileDescriptor, header, 0, header.size, 0) == header.size) {

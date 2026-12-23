@@ -26,6 +26,10 @@
     <string name="line_audio_position">Position in prepared sentences</string>
     <string name="line_audio_left">%1$d min %2$02d left</string>
     <string name="line_audio_close">Stop reading aloud</string>
+    <string name="line_audio_voice">Voice</string>
+    <string name="line_audio_voice_number">Voice %1$d</string>
+    <string name="line_audio_voice_settings">Android’s voices</string>
+    <string name="line_audio_voice_network">Needs the internet</string>
     <string name="line_prev_sentence">Back one sentence</string>
     <string name="line_next_sentence">On one sentence</string>
     <string name="line_reader_star">Star it</string>

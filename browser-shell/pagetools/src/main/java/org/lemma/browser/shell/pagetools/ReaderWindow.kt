@@ -106,6 +106,7 @@ internal class ReaderWindow @JvmOverloads constructor(
     private var article: ReaderArticle? = null
     private var articleLocale: Locale = Locale.getDefault()
     private var secondaryDialog: Dialog? = null
+    private var voiceDialog: LineSheet? = null
     private var popover: PopupWindow? = null
     private var closed = false
     private val playbackTick = Runnable {
@@ -160,13 +161,15 @@ internal class ReaderWindow @JvmOverloads constructor(
         .apply { if (v12) v12Skip(V12Icon.ROTATE_CCW, "\u2212") }
     private val forward = icon(android.R.drawable.ic_media_ff, R.string.page_listen_next) { narration?.move(15) }
         .apply { if (v12) v12Skip(V12Icon.ROTATE_CW, "+") }
-    private val speed = activity.toolButton(R.string.page_listen_speed, ::pickSpeed).apply {
-        if (v12) {
+    private val speed = (if (line) lineAudioChip(R.string.page_listen_speed, ::pickSpeed)
+        else activity.toolButton(R.string.page_listen_speed, ::pickSpeed)).apply {
+        if (v12 && !line) {
             v12Chip(palette, on = true)
             minHeight = activity.dp(48)
             minimumHeight = activity.dp(48)
         }
     }
+    private val voice by lazy { lineAudioChip(R.string.line_audio_voice, ::pickVoice) }
     /** B43: the v12 player names what it reads and how (frame v9-b10); the platform player has neither line. */
     private val playerTitle = TextView(activity).apply {
         v12Text(palette.text, 14.5f, 600)
@@ -182,6 +185,7 @@ internal class ReaderWindow @JvmOverloads constructor(
         progressTintList = android.content.res.ColorStateList.valueOf(LineFill.marigold.of(activity))
         thumbTintList = progressTintList
         progressBackgroundTintList = android.content.res.ColorStateList.valueOf(LineFill.track.of(activity))
+        setPadding(activity.lineDp(6), 0, activity.lineDp(6), 0)
         setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, user: Boolean) = Unit
             override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
@@ -193,9 +197,9 @@ internal class ReaderWindow @JvmOverloads constructor(
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
         if (line) {
-            background = activity.lineShape(LineFill.raised, 28)
+            background = activity.lineShape(LineFill.raised, 32)
             val inset = activity.lineDp(16)
-            setPadding(inset, activity.lineDp(8), inset, inset)
+            setPadding(inset, activity.lineDp(14), inset, inset)
             playerStatus.setTextColor(LineWords.white.of(activity))
             playerStatus.textSize = 18f
             playerStatus.typeface = activity.lineWords("", LineTypes.section).typeface
@@ -205,10 +209,7 @@ internal class ReaderWindow @JvmOverloads constructor(
                 addView(activity.lineIconButton(activity.getString(R.string.line_audio_close),
                     Signs.drawable.line_icon_close, tint = LineWords.white) { closePlayer() })
             })
-            addView(checkNotNull(position), MATCH_PARENT, activity.lineDp(48))
-            speed.setTextColor(LineWords.white.of(activity))
-            speed.textSize = 17f
-            speed.background = activity.lineShape(null, 24, LineWords.white)
+            addView(checkNotNull(position), MATCH_PARENT, activity.lineDp(30))
             back.contentDescription = activity.getString(R.string.line_prev_sentence)
             forward.contentDescription = activity.getString(R.string.line_next_sentence)
             back.setOnClickListener { narration?.let { it.selectSentence(it.sentenceIndex - 1) } }
@@ -216,13 +217,8 @@ internal class ReaderWindow @JvmOverloads constructor(
             back.lineControl(Signs.drawable.line_icon_undo)
             forward.lineControl(Signs.drawable.line_icon_redo)
             play.lineControl(Signs.drawable.line_icon_play, true)
-            addView(LinearLayout(activity).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(speed, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                for (view in listOf(back, play, forward)) {
-                    val size = if (view === play) 56 else 48
-                    addView(view, activity.lineDp(size), activity.lineDp(size))
-                }
+            addView(linePlayerControls(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                topMargin = activity.lineDp(6)
             })
         } else if (v12) {
             // Frame `.player`: the surface over a hairline, 10 12 at the edges, the controls 18 apart.
@@ -468,12 +464,20 @@ internal class ReaderWindow @JvmOverloads constructor(
      * B43: frame v9-b10's text panel: Text size with its − and + steppers, line spacing as the segmented control and
      * the Day, Sepia and Night tiles; a popover under Aa (a sheet in a private tab, which keeps it secure).
      */
-    private fun lineDialog(title: Int, content: View) {
+    private fun lineDialog(title: Int, content: View, dismissed: (() -> Unit)? = null) {
+        retireVoicePicker()
         secondaryDialog?.dismiss()
         secondaryDialog = LineSheet(activity, activity.getText(title), content).also { sheet ->
             if (privateMode) sheet.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            if (dismissed != null) sheet.setOnDismissListener { dismissed() }
             sheet.show()
         }
+    }
+
+    private fun retireVoicePicker() {
+        if (voiceDialog == null) return
+        voiceDialog = null
+        narration?.cancelVoicePreview()
     }
 
     private fun showLineAppearance() {
@@ -624,6 +628,8 @@ internal class ReaderWindow @JvmOverloads constructor(
 
     private fun closePlayer() {
         ui.removeCallbacks(playbackTick)
+        retireVoicePicker()
+        secondaryDialog?.dismiss()
         narration?.close()
         narration = null
         player.visibility = View.GONE
@@ -635,9 +641,36 @@ internal class ReaderWindow @JvmOverloads constructor(
         val ink = if (main) LineWords.onGold else LineWords.white
         imageTintList = android.content.res.ColorStateList.valueOf(ink.of(activity))
         scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-        val pad = activity.lineDp(if (main) 15 else 12)
+        val pad = activity.lineDp(if (main) 16 else 13)
         setPadding(pad, pad, pad, pad)
-        background = if (main) activity.lineShape(LineFill.marigold, 28) else null
+        background = if (main) activity.lineShape(LineFill.marigold, 31) else null
+    }
+
+    private fun lineAudioChip(label: Int, action: () -> Unit) = activity.lineWords(activity.getString(label),
+        LineType(17f, 20f, 580), LineWords.white).apply {
+        gravity = Gravity.CENTER
+        minimumHeight = activity.lineDp(48)
+        setPadding(activity.lineDp(17), 0, activity.lineDp(17), 0)
+        background = activity.lineShape(null, 24, LineEdge.raisedEdge)
+        isFocusable = true
+        setOnClickListener { action() }
+    }
+
+    private fun linePlayerControls(): View {
+        fun controls(items: List<View>) = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            items.forEachIndexed { index, control ->
+                if (index > 0) addView(View(activity), LinearLayout.LayoutParams(0, 0, 1f))
+                val size = when (control) { play -> 62; back, forward -> 54; else -> null }
+                addView(control, if (size == null) LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)
+                    else LinearLayout.LayoutParams(activity.lineDp(size), activity.lineDp(size)))
+            }
+        }
+        return if (activity.lineLarge) LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(controls(listOf(back, play, forward)), MATCH_PARENT, WRAP_CONTENT)
+            addView(controls(listOf(speed, voice)), MATCH_PARENT, WRAP_CONTENT)
+        } else controls(listOf(speed, back, play, forward, voice))
     }
 
     private fun startListening() {
@@ -651,6 +684,7 @@ internal class ReaderWindow @JvmOverloads constructor(
             port?.postMessage(JSONObject().put("type", "highlight")
                 .put("start", sentence?.start ?: -1).put("end", sentence?.end ?: -1))
         }
+        if (line) player.enableVoiceChoice(NarrationVoicePreferences(activity, privateMode), privateMode = privateMode)
         narration = player
         showPlayback(player)
         player.play()
@@ -673,6 +707,8 @@ internal class ReaderWindow @JvmOverloads constructor(
             }
         }
         if (line) {
+            voice.isEnabled = narration.state != AndroidNarration.State.PREPARING
+            voice.alpha = if (voice.isEnabled) 1f else 0.4f
             status.visibility = View.GONE
             val remaining = if (ready) narration.secondsLeft else null
             val label = remaining?.let { activity.getString(R.string.line_audio_left, it / 60, it % 60) }
@@ -709,7 +745,7 @@ internal class ReaderWindow @JvmOverloads constructor(
         }
         play.contentDescription = activity.getString(if (narration.playing) R.string.browser_pause else R.string.browser_play)
         speed.text = activity.getString(R.string.page_listen_speed, localRate(narration.speed))
-        if (v12) {
+        if (v12 || line) {
             // The frame's chip reads "1.2×"; TalkBack keeps "Playback speed, 1.2×".
             speed.contentDescription = speed.text
             speed.text = activity.getString(R.string.page_listen_rate, localRate(narration.speed))
@@ -736,6 +772,54 @@ internal class ReaderWindow @JvmOverloads constructor(
             secondaryDialog?.dismiss()
         }
         secondaryDialog = activity.toolDialog(privateMode, R.string.page_listen_choose_speed, choices).also { it.show() }
+    }
+
+    private fun pickVoice() {
+        val active = narration ?: return
+        if (!line || closed) return
+        active.pause()
+        val choices = activity.toolColumn()
+        var sheet: LineSheet? = null
+        fun render() {
+            choices.removeAllViews()
+            if (active.voices.isEmpty()) {
+                choices.addView(activity.lineWords(activity.getText(R.string.page_listen_unavailable),
+                    LineTypes.second, LineWords.quiet))
+                choices.addView(LineRows.row(activity, activity.getText(R.string.line_audio_voice_settings)) {
+                    val current = sheet
+                    if (!closed && narration === active && current != null && voiceDialog === current &&
+                        current.acceptingInput) {
+                        retireVoicePicker()
+                        current.dismissImmediately()
+                        try {
+                            activity.startActivity(android.content.Intent("com.android.settings.TTS_SETTINGS"))
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS))
+                        }
+                    }
+                })
+            }
+            active.voices.forEachIndexed { index, option ->
+                val row = LineRows.row(activity, activity.getString(R.string.line_audio_voice_number, index + 1),
+                    detail = if (option.needsNetwork) activity.getString(R.string.line_audio_voice_network) else null,
+                    icon = if (option.id == active.selectedVoiceId) Signs.drawable.line_icon_check else null) {
+                    val current = sheet
+                    if (!closed && narration === active && current != null && voiceDialog === current &&
+                        current.acceptingInput && active.chooseVoice(option.id)) render()
+                }
+                row.isSelected = option.id == active.selectedVoiceId
+                choices.addView(row)
+            }
+        }
+        render()
+        lineDialog(R.string.line_audio_voice, choices) {
+            if (voiceDialog === sheet) {
+                voiceDialog = null
+                active.cancelVoicePreview()
+            }
+        }
+        sheet = secondaryDialog as? LineSheet
+        voiceDialog = sheet
     }
 
     private fun localRate(rate: Float): String = NumberFormat.getNumberInstance().apply {
@@ -767,6 +851,7 @@ internal class ReaderWindow @JvmOverloads constructor(
     override fun close() {
         if (closed) return
         closed = true
+        voiceDialog = null
         ui.removeCallbacksAndMessages(null)
         narration?.close()
         narration = null
