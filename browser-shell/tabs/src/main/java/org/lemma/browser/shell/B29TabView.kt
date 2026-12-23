@@ -3169,6 +3169,11 @@ class ManualTabView private constructor(
                 } else if (stamp.isCurrent()) menuRegistry.perform(action.id, decisionContext)
             }
         }
+        if (chromePreferences.lineLook && context.target == MenuTarget.IMAGE) {
+            stamp.page.menuImageSize(context) { bytes ->
+                if (menuSheet === result && stamp.isCurrent() && chromePreferences.lineLook) result.fileSize(bytes)
+            }
+        }
         return result
     }
 
@@ -4384,6 +4389,7 @@ class ManualTabView private constructor(
 
         private fun requestMenu(
             target: MenuEngineTarget, operation: String, options: JSONObject = JSONObject(),
+            deadlineMillis: Long = 31_000,
             received: (JSONObject) -> Boolean,
         ) {
             if (target.port !in menuPorts || target.revision != documentRevision || !target.live) {
@@ -4399,7 +4405,17 @@ class ManualTabView private constructor(
             }
             menuUi.postDelayed({
                 menuRequests.remove(request)?.second?.invoke(JSONObject().put("ok", false).put("request", request))
-            }, 31_000)
+            }, deadlineMillis)
+        }
+
+        fun menuImageSize(context: MenuContext, received: (Long?) -> Unit) {
+            val target = targetFor(context)?.takeIf { it.type == "image" }
+            if (target == null) { received(null); return }
+            requestMenu(target, "file-size", deadlineMillis =
+                org.lemma.browser.shell.features.DOWNLOAD_SIZE_DEADLINE_MILLIS) { result ->
+                received(if (targetFor(context) === target) org.lemma.browser.shell.features.downloadSize(result) else null)
+                true
+            }
         }
 
         fun inspectMenuTarget(context: MenuContext, received: (MenuContext?) -> Unit) {
