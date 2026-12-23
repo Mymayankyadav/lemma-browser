@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.text.LineBreaker
 import android.text.Layout
 import android.view.Gravity
 import android.view.View
@@ -44,7 +45,7 @@ fun Context.lineWords(
     lineText(words, type, tint.of(context), context.fonts())
     setTag(R.id.line_type, type)
     hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
-    if (balanced) breakStrategy = Layout.BREAK_STRATEGY_BALANCED
+    if (balanced) breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
     lineBox(words)
 }
 
