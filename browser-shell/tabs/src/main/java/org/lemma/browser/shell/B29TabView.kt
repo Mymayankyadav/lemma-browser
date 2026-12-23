@@ -2413,6 +2413,16 @@ class ManualTabView private constructor(
             activeSelection?.isActionAvailable(SelectionActionDelegate.ACTION_SELECT_ALL) == true
         }) { _, _ -> activeSelection?.selectAll() }
 
+        pageTools.readerChrome = chrome@{
+            val page = attached ?: return@chrome null
+            val stamp = PageStamp(page)
+            if (!stamp.isCurrent()) return@chrome null
+            org.lemma.browser.shell.pagetools.ReaderChrome(
+                toolbar::readerBar,
+                if (historyControls == null || privateMode || page.actionAddress?.let(::historyAddress) == null)
+                    null else ::bookmarkPage,
+            ) { action -> uiHandler.post { if (stamp.isCurrent()) action() } }
+        }
         pageTools.desktop = desktop@{
             val page = attached ?: return@desktop null
             val stamp = PageStamp(page)

@@ -70,7 +70,10 @@ mark {
   --reader-site: #a9b8ae;
   color-scheme: dark;
 }
+:root[data-line][data-size="small"] { --reading-size: 1.155rem; }
 :root[data-line][data-size="regular"] { --reading-size: 1.375rem; }
+:root[data-line][data-size="large"] { --reading-size: 1.65rem; }
+:root[data-line][data-size="largest"] { --reading-size: 1.98rem; }
 :root[data-line][data-spacing="regular"] { --reading-spacing: 1.5909; }
 :root[data-line] main { padding: 1.125rem 1.5rem 4rem; }
 :root[data-line] h1 { margin: 0; font-size: 2.25rem; line-height: 1.1944; font-weight: 600; }

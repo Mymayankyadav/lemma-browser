@@ -65,6 +65,12 @@ internal class ReaderStyle {
     }
 }
 
+internal class ReaderChrome(
+    val bar: (((() -> Unit) -> Unit) -> View?),
+    val bookmark: (() -> Unit)?,
+    val resume: (() -> Unit) -> Unit,
+)
+
 internal class ReaderWindow(
     private val activity: Activity,
     private val privateMode: Boolean,
@@ -76,6 +82,7 @@ internal class ReaderWindow(
     private val send: SendToReader?,
     private val listen: Boolean,
     private val notification: NarrationNotification,
+    private val chrome: ReaderChrome?,
     private val onDismiss: () -> Unit,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
@@ -264,6 +271,10 @@ internal class ReaderWindow(
                     Signs.drawable.line_icon_sun) { showAppearance() }
                 addView(settings)
                 v12Bar = settings
+                chrome?.bookmark?.let { save ->
+                    addView(activity.lineIconButton(activity.getText(R.string.line_reader_star),
+                        Signs.drawable.line_icon_bookmark) { leaveReader(save) })
+                }
                 sendButton?.let { button ->
                     addView(activity.lineIconButton(activity.getString(R.string.page_reader_send),
                         Signs.drawable.line_icon_book) { if (button.isEnabled) button.performClick() })
@@ -276,6 +287,11 @@ internal class ReaderWindow(
             addView(player, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 setMargins(activity.lineDp(12), activity.lineDp(8), activity.lineDp(12), activity.lineDp(20))
             })
+            chrome?.bar?.invoke(::leaveReader)?.let { bar ->
+                addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    setMargins(activity.lineDp(12), 0, activity.lineDp(12), activity.lineDp(10))
+                })
+            }
             return@apply
         }
         if (v12) {
@@ -401,7 +417,14 @@ internal class ReaderWindow(
         status.setText(R.string.page_reader_unavailable)
     }
 
+    private fun leaveReader(action: () -> Unit) {
+        if (closed) return
+        close()
+        chrome?.resume?.invoke(action)
+    }
+
     private fun showAppearance() {
+        if (line) return showLineAppearance()
         if (v12) return showV12Appearance()
         val controls = activity.toolColumn()
         val size = TextView(activity)
@@ -442,6 +465,69 @@ internal class ReaderWindow(
      * B43: frame v9-b10's text panel: Text size with its − and + steppers, line spacing as the segmented control and
      * the Day, Sepia and Night tiles; a popover under Aa (a sheet in a private tab, which keeps it secure).
      */
+    private fun lineDialog(title: Int, content: View) {
+        secondaryDialog?.dismiss()
+        secondaryDialog = LineSheet(activity, activity.getText(title), content).also { sheet ->
+            if (privateMode) sheet.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            sheet.show()
+        }
+    }
+
+    private fun showLineAppearance() {
+        val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val percent = activity.lineWords("", LineTypes.section).apply {
+            gravity = Gravity.CENTER
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val less = activity.lineIconButton(activity.getText(R.string.page_reader_smaller), Signs.drawable.line_icon_minus) {}
+        val more = activity.lineIconButton(activity.getText(R.string.page_reader_larger), Signs.drawable.line_icon_plus) {}
+        fun size() {
+            percent.text = NumberFormat.getPercentInstance().format(style.sizePercent / 100.0)
+            less.isEnabled = style.size > 0
+            more.isEnabled = style.size < style.sizeCount - 1
+            less.alpha = if (less.isEnabled) 1f else .45f
+            more.alpha = if (more.isEnabled) 1f else .45f
+        }
+        less.setOnClickListener { style.size--; size(); sendStyle() }
+        more.setOnClickListener { style.size++; size(); sendStyle() }
+        size()
+        column.addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(less)
+            addView(percent, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(more)
+        })
+        fun choices(title: Int, labels: List<Int>, selected: Int, change: (Int) -> Unit) {
+            column.addView(activity.lineWords(activity.getText(title), LineTypes.row))
+            val options = LinearLayout(activity).apply {
+                if (activity.lineLarge || activity.resources.configuration.screenWidthDp < 390) orientation = LinearLayout.VERTICAL
+            }
+            fun draw(index: Int) {
+                options.removeAllViews()
+                labels.forEachIndexed { i, label ->
+                    val choice = LineButtons.button(activity, activity.getText(label),
+                        if (i == index) LineButtons.Style.CHOSEN else LineButtons.Style.CHIP) {
+                        change(i)
+                        sendStyle()
+                        draw(i)
+                    }
+                    val params = if (options.orientation == LinearLayout.VERTICAL) LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+                        else LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+                    options.addView(choice, params.apply { setMargins(0, activity.lineDp(6), activity.lineDp(4), activity.lineDp(12)) })
+                }
+            }
+            draw(selected)
+            column.addView(options)
+        }
+        choices(R.string.page_reader_theme, ReaderTheme.entries.map { it.label }, style.theme.ordinal) {
+            style.theme = ReaderTheme.entries[it]
+        }
+        choices(R.string.page_reader_spacing, ReaderSpacing.entries.map { it.label }, style.spacing.ordinal) {
+            style.spacing = ReaderSpacing.entries[it]
+        }
+        lineDialog(R.string.page_reader_appearance, column)
+    }
+
     private fun showV12Appearance() {
         val gap = activity.dp(14)
         val content = LinearLayout(activity).apply {
@@ -626,6 +712,16 @@ internal class ReaderWindow(
         val rates = (8..20).map { it / 10f }
         val choices = activity.toolColumn()
         val labels = rates.map { activity.getString(R.string.page_listen_rate, localRate(it)) }
+        if (line) {
+            rates.forEachIndexed { i, rate ->
+                choices.addView(LineRows.row(activity, labels[i],
+                    icon = if (rate == active.speed) Signs.drawable.line_icon_check else null) {
+                    if (narration === active) active.setSpeed(rate)
+                    secondaryDialog?.dismiss()
+                })
+            }
+            return lineDialog(R.string.page_listen_choose_speed, choices)
+        }
         addChoices(choices, R.string.page_listen_choose_speed, labels, rates.indexOf(active.speed)) {
             active.setSpeed(rates[it])
             secondaryDialog?.dismiss()

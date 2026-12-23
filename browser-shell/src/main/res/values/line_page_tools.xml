@@ -26,4 +26,5 @@
     <string name="line_audio_close">Stop reading aloud</string>
     <string name="line_prev_sentence">Back one sentence</string>
     <string name="line_next_sentence">On one sentence</string>
+    <string name="line_reader_star">Star it</string>
 </resources>

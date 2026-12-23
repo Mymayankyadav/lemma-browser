@@ -51,6 +51,7 @@ internal class PageTools(
     private val sendToReader: () -> SendToReader?,
 ) : AutoCloseable {
     private val line get() = BrowserChromePreferences(activity).lineLook
+    var readerChrome: (() -> ReaderChrome?)? = null
     var desktop: (() -> Pair<Boolean, () -> Unit>?)? = null
     private val settings = PageToolSettings(activity, privateMode)
     private val main = Handler(Looper.getMainLooper())
@@ -301,7 +302,7 @@ internal class PageTools(
             Unit
         }
         val next = ReaderWindow(activity, privateMode, page.runtime, request, url, page.title, style,
-            guardedSend, listen, notification) {
+            guardedSend, listen, notification, if (line) readerChrome?.invoke() else null) {
             reader = null
             readerIcon.isSelected = false
         }

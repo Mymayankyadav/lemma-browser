@@ -20,4 +20,8 @@
     <string name="line_popup_body">%1$s tried to open it.</string>
     <string name="line_popup_show">Show it</string>
     <string name="line_popup_fine">Fine</string>
+    <string name="line_popup_two">Two windows were stopped</string>
+    <string name="line_popup_many">%1$d windows were stopped</string>
+    <string name="line_popup_bodies">%1$s tried to open them.</string>
+    <string name="line_popup_show_many">Show them</string>
 </resources>

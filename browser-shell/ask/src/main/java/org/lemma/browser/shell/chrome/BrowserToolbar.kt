@@ -481,6 +481,31 @@ internal class BrowserToolbar(
         controls.loading(if (state.loading) state.progress / 100f else null)
     }
 
+    /** Reader has its own window. Hand each action back to the same live page after dismissal. */
+    fun readerBar(leave: (() -> Unit) -> Unit): View? {
+        val (state, app) = linePresentation ?: return null
+        val source = lineControls ?: return null
+        return LineBar(context).apply {
+            bind(LineBar.Model(
+                label = state.address?.let(::browserDisplayAddress)?.first?.removePrefix("www.").orEmpty(),
+                sign = lineStatusSign(state), assistant = app, private = privateMode, pages = state.tabCount,
+                popup = state.popup, editOutside = { leave(actions.edit) }, siteInfo = { leave(actions.siteInfo) },
+                held = { leave { actions.history(true) } }, pageList = { leave(actions.tabs) },
+                assistantTap = if (privateMode) null else ({
+                    leave {
+                        val press = this@BrowserToolbar.bottom.lineHost()?.onAssistant
+                        if (press != null) press()
+                        else (source.assistantAnchor.companionEntry ?: ask.companionEntry)?.open?.invoke("")
+                    }
+                }),
+                profile = profileSwitch?.takeIf { it.isEnabled }?.let { button ->
+                    { leave { button.performClick() } }
+                },
+                menu = { leave { actions.menu(source) } }, submit = {},
+            ))
+        }
+    }
+
     private var profileSwitch: ProfileSwitchButton? = null
 
     /** The host binds the current, native tab identity, not a page-supplied profile. */
