@@ -196,6 +196,15 @@ internal class MediaSaveController(private val activity: Activity, private val h
                         select(index)
                     }
                 }))
+                if (media.video && option == MediaOption.SAVE_FILE) {
+                    body.addView(LineRows.row(activity, activity.getString(R.string.line_file_sound), null,
+                        Signs.drawable.line_icon_ear, onTap = {
+                            if (dialog === sheet && page.current() && !closed) {
+                                sheet.dismiss()
+                                activity.window.decorView.post { confirmSave(page, media, soundOnly = true) }
+                            }
+                        }))
+                }
             }
             showDialog(sheet)
             return
@@ -283,16 +292,23 @@ internal class MediaSaveController(private val activity: Activity, private val h
             }.setNegativeButton(android.R.string.cancel, null).create())
     }
 
-    private fun confirmSave(page: MediaSavePage, media: OwnerMedia, siteIndex: Int? = null) {
+    private fun confirmSave(
+        page: MediaSavePage, media: OwnerMedia, siteIndex: Int? = null, soundOnly: Boolean = false,
+    ) {
         val policy = decision(page, media)
-        if (!page.current() || !canSave(media, policy)) return
+        fun allowed(item: OwnerMedia, current: Decision): Boolean {
+            val permitted = canSave(item, current)
+            if (!soundOnly) return permitted
+            return SoundOnly.offered(BrowserChromePreferences(activity).lineLook, item.video, permitted, siteIndex != null)
+        }
+        if (!page.current() || !allowed(media, policy)) return
         fun begin() {
-            if (!page.current() || closed) return
+            if (!page.current() || closed || soundOnly && !allowed(media, decision(page, media))) return
             page.request("b36-check", media.request()) { reply ->
                 val live = OwnerMedia.read(reply?.optJSONObject("media"))
                 val expected = siteIndex?.let { media.links.getOrNull(it) }
                 if (!page.current() || live == null || live.source != media.source || live.id != media.id ||
-                    !canSave(live, decision(page, live)) ||
+                    soundOnly && live.licence != media.licence || !allowed(live, decision(page, live)) ||
                     siteIndex != null && (live.links.getOrNull(siteIndex) != expected || siteIndex !in siteLinks(page, live))
                 ) {
                     if (page.current()) notice(R.string.browser_media_unavailable)
@@ -300,14 +316,14 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 }
                 val authorized = {
                     val latest = decision(page, live)
-                    page.current() && !closed && canSave(live, latest) &&
+                    page.current() && !closed && allowed(live, latest) &&
                         (policy == Decision.ASK_EVERY_TIME || latest == Decision.ALLOW) &&
                         (siteIndex == null || siteIndex in siteLinks(page, live))
                 }
                 recordSave(page, live, siteIndex != null) {
                     if (!authorized()) return@recordSave
                     val origin = webMediaAddress(page.address)?.let(::ruleOrigin)?.value ?: return@recordSave
-                    val metadata = MediaDownloadDetails(title(page, live), live.video, origin, licenceLabel(page, live))
+                    val metadata = MediaDownloadDetails(title(page, live), live.video, origin, licenceLabel(page, live), soundOnly)
                     val request = live.request().put("licence", live.licence)
                     if (siteIndex != null && expected != null) request.put("index", siteIndex).put("address", expected)
                     page.download(request, metadata, authorized) { address ->
@@ -317,7 +333,8 @@ internal class MediaSaveController(private val activity: Activity, private val h
             }
         }
         if (policy == Decision.ASK_EVERY_TIME) {
-            val details = listOfNotNull(title(page, media), webMediaAddress(page.address)?.host, licenceLabel(page, media))
+            val details = listOfNotNull(if (soundOnly) activity.getString(R.string.line_file_sound) else null,
+                title(page, media), webMediaAddress(page.address)?.host, licenceLabel(page, media))
             if (BrowserChromePreferences(activity).lineLook) {
                 lateinit var confirmation: LineSheet
                 val save = LineButtons.button(activity, activity.getText(R.string.browser_save)) {

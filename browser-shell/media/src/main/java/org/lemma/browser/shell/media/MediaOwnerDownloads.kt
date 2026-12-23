@@ -37,6 +37,8 @@ internal class MediaOwnerDownloads(
         val name = safeFileName(download.filename)
         val request = owner.begin { BrowserDownloads.discard(input) } ?: return
         val description = listOfNotNull(activity.getString(R.string.browser_download_description, name),
+            if (details.soundOnly) activity.getString(R.string.line_sound_size,
+                android.text.format.Formatter.formatFileSize(activity, download.size)) else null,
             details.title, details.pageOrigin, details.licence).joinToString("\n")
         request.show(V12AlertBuilder(activity).setTitle(R.string.browser_download).setMessage(description)
             .setNegativeButton(android.R.string.cancel, null)
