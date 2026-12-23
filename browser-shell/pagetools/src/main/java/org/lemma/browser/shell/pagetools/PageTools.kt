@@ -464,8 +464,25 @@ internal class PageTools(
         fun valid() = isCurrent(page) && page.generation == generation
         if (line) {
             val pdf: (() -> Unit)? = if (privateMode || !page.loaded) null else ({ if (valid()) showPrint(page) })
+            val host = if (privateMode) null else page.view.lineHost()
+            val targets = host?.let { owner ->
+                val initial = owner.page ?: return@let null
+                val services = owner.services
+                fun current(): Boolean {
+                    if (!valid() || !line || page.url != url || page.view.lineHost() !== owner ||
+                        owner.services !== services) return false
+                    val visible = owner.page ?: return false
+                    return !visible.isPrivate && visible.id == initial.id && visible.address == url &&
+                        visible.session === page.session
+                }
+                if (current()) SharePageTargets(services, ::current) { work -> main.post { work() } } else null
+            }
             return show(activity.lineShare(url, !privateMode,
-                { selected -> if (valid()) copyLink(selected) }, { selected -> if (valid()) shareLink(selected) }, pdf))
+                { selected -> if (valid()) copyLink(selected) }, { selected -> if (valid()) shareLink(selected) }, pdf,
+                page.title, targets) { words, receipt ->
+                if (receipt == null) host?.note(words)
+                else host?.note(words, activity.getString(R.string.line_menu_undo)) { receipt.undo() }
+            })
         }
         choices(R.string.page_share, listOf(
             R.string.page_share_android to { if (valid()) shareLink(url) },

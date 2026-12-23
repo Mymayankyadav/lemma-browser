@@ -17,6 +17,7 @@ import org.lemma.browser.shell.R
 
 internal fun Activity.lineShare(
     url: String, personal: Boolean, copy: (String) -> Unit, send: (String) -> Unit, pdf: (() -> Unit)?,
+    title: String, targets: SharePageTargets?, note: (String, Undo?) -> Unit,
 ): LineSheet {
     val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val sheet = LineSheet(this, getString(R.string.line_share_page), column)
@@ -46,23 +47,60 @@ internal fun Activity.lineShare(
         column.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = lineDp(12) })
     }
     var decided = false
-    fun action(label: Int, icon: Int, run: () -> Unit) = LineRows.row(this, getString(label), icon = icon) {
-        if (!decided) {
+    fun action(label: String, icon: Int, run: () -> Unit) = LineRows.row(this, label, icon = icon) {
+        if (!decided && sheet.acceptingInput) {
             decided = true
             sheet.dismiss()
             run()
         }
     }
-    val rows = mutableListOf<View>(action(R.string.line_copy_link, Signs.drawable.line_icon_copy) { copy(address()) })
+    val rows = mutableListOf<View>(action(getString(R.string.line_copy_link), Signs.drawable.line_icon_copy) { copy(address()) })
     if (clean != url) {
         val label = getString(R.string.line_without_tracking)
         rows += LineRows.row(this, label, end = LineButtons.toggle(this, label, true) { enabled ->
             if (!decided) { withoutTracking = enabled; updateQr?.invoke() }
         })
     }
-    rows += action(R.string.line_send_other, Signs.drawable.line_icon_share) { send(address()) }
-    pdf?.takeIf { personal }?.let { rows += action(R.string.line_as_pdf, Signs.drawable.line_icon_file, it) }
-    column.addView(LineRows.list(this, rows))
+    rows += action(getString(R.string.line_send_other), Signs.drawable.line_icon_share) { send(address()) }
+    val list = LineRows.list(this, rows)
+    column.addView(list)
+    fun insert(at: Int, row: View) {
+        list.addView(View(this).apply { setBackgroundColor(LineEdge.line.of(context)) }, at,
+            LinearLayout.LayoutParams(MATCH_PARENT, lineDp(1)))
+        list.addView(row, at + 1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+    if (personal && targets != null) {
+        val sentTitle = title.takeUnless { it.isBlank() || it == url || it == clean }
+            ?: getString(R.string.line_share_page)
+        val afterShare = list.childCount
+        sheet.setOnShowListener {
+            targets.devices { devices ->
+                if (!decided && sheet.acceptingInput) {
+                    devices.forEachIndexed { i, device ->
+                        val label = getString(R.string.line_send_page_to, device.name)
+                        insert(afterShare + i * 2, action(label, Signs.drawable.line_icon_phone) {
+                            val selected = address()
+                            targets.send(device, selected, sentTitle) { sent ->
+                                note(if (sent) getString(R.string.line_sent_page_to, device.name)
+                                    else getString(R.string.line_retry), null)
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        if (targets.tutorAvailable) {
+            insert(list.childCount, action(getString(R.string.line_give_page), Signs.drawable.line_icon_chat) {
+                val selected = address()
+                targets.give(selected, sentTitle) { receipt ->
+                    note(getString(if (receipt != null) R.string.line_tutor_done else R.string.line_retry), receipt)
+                }
+            })
+        }
+    }
+    pdf?.takeIf { personal }?.let {
+        insert(list.childCount, action(getString(R.string.line_as_pdf), Signs.drawable.line_icon_file, it))
+    }
     return sheet
 }
 

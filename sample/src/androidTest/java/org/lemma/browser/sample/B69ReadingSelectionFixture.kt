@@ -12,6 +12,10 @@ import android.view.inspector.WindowInspector
 import android.widget.TextView
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
+import org.lemma.browser.approvals.look.LineServices
+import org.lemma.browser.approvals.look.OtherDevice
+import org.lemma.browser.approvals.look.TutorNote
+import org.lemma.browser.approvals.look.Undo
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.HistoryEntry
@@ -91,6 +95,88 @@ internal object B69ReadingSelectionFixture {
         }
     }
 
+    /** Serve only the fixture document. The other end of each owner action is a local stand-in. */
+    fun share(instrumentation: Instrumentation) = Documents("?utm_source=sample&chapter=2").use { documents ->
+        val context = instrumentation.targetContext
+        val store = HistoryStore.personal(context)
+        val chrome = context.getSharedPreferences(BrowserChromePreferences.FILE_NAME, Context.MODE_PRIVATE)
+        val keys = listOf(BrowserChromePreferences.KEY_LINE_LOOK, BrowserChromePreferences.KEY_V12_LOOK)
+        val previous = keys.associateWith { chrome.all[it] as? Boolean }
+        val shortcut = "line_toolbar_shortcut"
+        val saved = chrome.getString(shortcut, null)
+        val address = documents.addresses.first()
+        val title = documents.titles.first()
+        var activity: LinePartsActivity? = null
+        var shell: ManualTabView? = null
+        val offered = listOf("Tablet", "East", "West", "Fourth").map { OtherDevice(UUID.randomUUID().toString(), it) }
+        val sends = mutableListOf<Triple<OtherDevice, String, String>>()
+        val gifts = mutableListOf<TutorNote>()
+        var undos = 0
+        var requests = 0
+        try {
+            chrome.edit().apply { keys.forEach { putBoolean(it, true) } }.putString(shortcut, "SHARE").apply()
+            val owner = instrumentation.startActivitySync(Intent(context, LinePartsActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as LinePartsActivity
+            activity = owner
+            val view = ui(instrumentation) {
+                ManualTabView.personal(owner, "about:blank").also { browser ->
+                    shell = browser
+                    owner.setContentView(browser)
+                    browser.services = LineServices(
+                        devices = { answer -> requests++; browser.post { answer(offered) } },
+                        sendPage = { device, url, name, done ->
+                            sends.add(Triple(device, url, name))
+                            browser.post { done(true) }
+                        },
+                        giveToTutor = { note, done -> gifts.add(note); done(Undo { undos++ }) },
+                    )
+                }
+            }
+            waitFor("Personal window") { ui(instrumentation) { view.hasWindowFocus() && view.canReceivePersonalTab() } }
+            assertTrue(ui(instrumentation) { view.openPersonalAddress(address) })
+            waitFor("fixture article") { ui(instrumentation) { view.page?.title == title && view.page?.address == address } }
+
+            fun text(id: Int, vararg args: String) = context.getString(id, *args)
+            fun openSheet() {
+                val share = text(R.string.line_address_share)
+                waitFor("address action") { ui(instrumentation) { descriptionButton(share) != null } }
+                assertTrue(ui(instrumentation) { checkNotNull(descriptionButton(share)).performClick() })
+                waitFor("device choices") { ui(instrumentation) {
+                    offered.take(3).all { label(text(R.string.line_send_page_to, it.name), visible = false) != null }
+                } }
+                assertTrue(ui(instrumentation) { label(text(R.string.line_send_page_to, offered.last().name), false) == null })
+            }
+            openSheet()
+            assertTrue(ui(instrumentation) { sends.isEmpty() && gifts.isEmpty() })
+            tap(instrumentation, text(R.string.line_send_page_to, "Tablet"))
+            waitFor("confirmed delivery") { ui(instrumentation) { label(text(R.string.line_sent_page_to, "Tablet")) != null } }
+            assertEquals(listOf(Triple(offered.first(), address.replace("utm_source=sample&", ""), title)),
+                ui(instrumentation) { sends.toList() })
+
+            openSheet()
+            val tracking = text(R.string.line_without_tracking)
+            waitFor("tracking switch") { ui(instrumentation) {
+                label(tracking, false)?.let { it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), true) }
+                descriptionButton(tracking) != null
+            } }
+            assertTrue(ui(instrumentation) { checkNotNull(descriptionButton(tracking)).performClick() })
+            tap(instrumentation, text(R.string.line_give_page))
+            waitFor("tutor handoff") { ui(instrumentation) { label(text(R.string.line_tutor_done)) != null } }
+            assertEquals(listOf(title to address), ui(instrumentation) { gifts.single().pages })
+            tap(instrumentation, text(R.string.line_menu_undo))
+            assertTrue(ui(instrumentation) { requests == 2 && sends.size == 1 && undos == 1 })
+        } finally {
+            try { ui(instrumentation) { shell?.close(); activity?.finish() } } finally {
+                chrome.edit().apply {
+                    for ((key, value) in previous) if (value == null) remove(key) else putBoolean(key, value)
+                }.putString(shortcut, saved).apply()
+                val visits = await<List<HistoryEntry>> { store.historyEntries(documents.token, it) }
+                    .filter { it.address == address }.map { it.id }
+                if (visits.isNotEmpty()) await<Unit> { store.deleteVisits(visits, it) }
+            }
+        }
+    }
+
     private fun tap(instrumentation: Instrumentation, words: String) {
         waitFor("control $words") {
             ui(instrumentation) {
@@ -146,11 +232,11 @@ internal object B69ReadingSelectionFixture {
         return checkNotNull(result.poll(10, TimeUnit.SECONDS)) { "Reading fixture callback missing" }.getOrThrow()
     }
 
-    private class Documents : AutoCloseable {
+    private class Documents(query: String = "") : AutoCloseable {
         val token = UUID.randomUUID().toString()
         val titles = (1..3).map { "B69 reading ${token.take(8)} page $it" }
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val addresses = (1..3).map { "http://127.0.0.1:${listener.localPort}/$token/$it" }
+        val addresses = (1..3).map { "http://127.0.0.1:${listener.localPort}/$token/$it$query" }
         @Volatile private var closed = false
         private val server = Thread({
             while (!closed) {
@@ -160,7 +246,7 @@ internal object B69ReadingSelectionFixture {
                     val input = socket.getInputStream().bufferedReader()
                     val path = input.readLine()?.split(' ')?.getOrNull(1)
                     while (!input.readLine().isNullOrEmpty()) { }
-                    val index = (1..3).indexOfFirst { path == "/$token/$it" }
+                    val index = (1..3).indexOfFirst { path == "/$token/$it$query" }
                     val html = if (index < 0) "" else "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>" +
                         "<title>${titles[index]}</title><h1>${titles[index]}</h1><p>A synthetic reading selection.</p>"
                     val body = html.toByteArray(Charsets.UTF_8)
