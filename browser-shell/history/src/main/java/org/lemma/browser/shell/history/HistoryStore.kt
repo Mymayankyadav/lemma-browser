@@ -8,6 +8,7 @@ import androidx.room.Room
 import org.lemma.browser.shell.features.geckoWebAddress
 import org.lemma.browser.shell.memory.BrowserMemoryRuntime
 import org.lemma.browser.shell.memory.MemoryInbox
+import org.lemma.browser.shell.settings.BrowserOrigin
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -23,6 +24,11 @@ data class LibraryHistoryPage(val entries: List<HistoryEntry>, val hasMore: Bool
 class HistoryStore private constructor(private val database: HistoryDatabase, private val memories: (() -> MemoryInbox)? = null) {
     private val dao = database.history()
     private val ui = Handler(Looper.getMainLooper())
+
+    init {
+        // Older v3 installations may hold several answers for a single origin and permission.
+        query({ removeSupersededRequests() }) { }
+    }
 
     internal fun visit(address: String, title: String, failed: () -> Unit): String? {
         val safeAddress = historyAddress(address) ?: return null
@@ -56,10 +62,13 @@ class HistoryStore private constructor(private val database: HistoryDatabase, pr
         query({ reportUse(request.site, request.permission, request.askedAt, whenUsed, minutes) }) { }
     }
 
-    internal fun rememberBlocked(day: Long, kind: String) {
+    internal fun rememberBlocked(changes: List<BlockedCount>) {
+        if (changes.isEmpty()) return
         transaction({
-            addCounter(BlockedCount(day, kind, 0))
-            markBlocked(day, kind)
+            for (entry in changes) {
+                addCounter(BlockedCount(entry.day, entry.kind, 0))
+                markBlocked(entry.day, entry.kind, entry.number)
+            }
         }) { }
     }
 
@@ -104,6 +113,8 @@ class HistoryStore private constructor(private val database: HistoryDatabase, pr
             HistoryPrivacy.delete {
                 memories?.invoke()?.clearSourceHistory(since, until)
                 erasePositions(since, until)
+                if (since == Long.MIN_VALUE && until == Long.MAX_VALUE) eraseRequests()
+                else eraseRequestsInRange(since, until)
                 deleteHistoryInRange(since, until)
             }
         }, finished)
@@ -113,12 +124,21 @@ class HistoryStore private constructor(private val database: HistoryDatabase, pr
         transaction({
             if (batches.isEmpty()) emptyList() else HistoryPrivacy.delete {
                 memories?.invoke()?.clearSourceVisits(batches.flatten().toSet())
-                batches.flatMap { batch ->
+                val deleted = batches.flatMap { batch ->
                     visitsById(batch).also { entries ->
                         if (entries.isNotEmpty()) erasePositionsFor(entries.map { it.address }.distinct())
                         deleteVisitsById(batch)
                     }
                 }
+                val removedSites = deleted.mapNotNullTo(mutableSetOf()) { BrowserOrigin.parse(it.address)?.value }
+                if (removedSites.isNotEmpty()) {
+                    for (address in visitedAddresses()) {
+                        removedSites.remove(BrowserOrigin.parse(address)?.value)
+                        if (removedSites.isEmpty()) break
+                    }
+                    removedSites.forEach(::eraseSiteRequests)
+                }
+                deleted
             }
         }, finished)
     }

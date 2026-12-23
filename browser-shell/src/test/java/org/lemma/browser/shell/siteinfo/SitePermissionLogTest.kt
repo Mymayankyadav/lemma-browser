@@ -24,6 +24,19 @@ class SitePermissionLogTest {
         use.add(Triple(entry, at, minutes))
     }, { now })
 
+    @Test fun automaticAndSharedAutoplayAnswersCannotAddRequests() {
+        repeat(100) {
+            for (state in listOf(PermissionState.ON, PermissionState.OFF)) {
+                if (logOwnerQuestion(state)) log.record(site, SitePermission.AUTOPLAY, state)
+            }
+        }
+        assertTrue(saved.isEmpty())
+        for (reused in listOf(false, true)) {
+            if (logOwnerQuestion(PermissionState.ASK, reused)) log.record(site, SitePermission.AUTOPLAY, PermissionState.ON)
+        }
+        assertEquals("AUTOPLAY", saved.single().permission)
+    }
+
     @Test fun onlyObservedCaptureCountsAndEndsWithTheDocument() {
         log.record(site, camera, PermissionState.ON)
         log.record(site, mic, PermissionState.OFF)

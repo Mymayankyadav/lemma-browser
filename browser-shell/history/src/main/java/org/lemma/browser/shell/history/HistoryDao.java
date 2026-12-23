@@ -202,11 +202,33 @@ public interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     void addCounter(BlockedCount count);
 
-    @Query("UPDATE kept_out SET number = number + 1 WHERE day = :day AND kind = :kind")
-    void markBlocked(long day, String kind);
+    @Query("UPDATE kept_out SET number = number + :count WHERE day = :day AND kind = :kind")
+    void markBlocked(long day, String kind, long count);
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    void writeRequest(SiteRequest request);
+    void insertRequest(SiteRequest request);
+
+    @Query("DELETE FROM site_requests WHERE site = :site AND permission = :kind AND askedAt < " +
+            "(SELECT MAX(askedAt) FROM site_requests WHERE site = :site AND permission = :kind)")
+    void keepNewestRequest(String site, String kind);
+
+    @Transaction
+    default void writeRequest(SiteRequest request) {
+        insertRequest(request);
+        keepNewestRequest(request.site, request.permission);
+    }
+
+    @Query("DELETE FROM site_requests WHERE askedAt BETWEEN :since AND :until " +
+            "OR lastUsedAt BETWEEN :since AND :until")
+    void eraseRequestsInRange(long since, long until);
+
+    @Query("DELETE FROM site_requests WHERE EXISTS (SELECT 1 FROM site_requests AS newer " +
+            "WHERE newer.site = site_requests.site AND newer.permission = site_requests.permission " +
+            "AND newer.askedAt > site_requests.askedAt)")
+    void removeSupersededRequests();
+
+    @Query("SELECT DISTINCT address FROM history_visits")
+    List<String> visitedAddresses();
 
     @Query("UPDATE site_requests SET lastUsedAt = :whenUsed, minutes = :minutes " +
         "WHERE site = :site AND permission = :kind AND askedAt = :asked AND answer = 'ON'")

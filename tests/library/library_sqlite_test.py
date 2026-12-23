@@ -116,6 +116,44 @@ class LibrarySqliteTest(unittest.TestCase):
         self.assertEqual(["after", "before"],
                          [row["address"] for row in self.db.execute(query("readingPositions"))])
 
+    def test_only_latest_request_per_site_and_permission_survives(self):
+        for sql in migration_sql("MIGRATION_2_3"):
+            self.db.execute(sql)
+        insert = "INSERT INTO site_requests VALUES (?, ?, ?, 'ON', NULL, 0)"
+        self.db.executemany(insert, [("first", "CAMERA", 10), ("first", "CAMERA", 20),
+                                     ("second", "CAMERA", 10), ("first", "LOCATION", 10)])
+        self.db.execute(query("removeSupersededRequests"))
+        self.assertEqual(3, len(self.db.execute(query("recentRequests")).fetchall()))
+        for asked in (30, 15):
+            self.db.execute(insert, ("first", "CAMERA", asked))
+            self.db.execute(query("keepNewestRequest"), {"site": "first", "kind": "CAMERA"})
+        rows = self.db.execute(query("recentRequests")).fetchall()
+        self.assertEqual({("first", "CAMERA", 30), ("second", "CAMERA", 10), ("first", "LOCATION", 10)},
+                         {(r["site"], r["permission"], r["askedAt"]) for r in rows})
+
+    def test_clear_permission_asked_or_used_in_range_and_all(self):
+        for sql in migration_sql("MIGRATION_2_3"):
+            self.db.execute(sql)
+        self.db.executemany("INSERT INTO site_requests VALUES (?, 'CAMERA', ?, 'ON', ?, 0)", [
+            ("asked", 100, None), ("used", 7, 200), ("both", 121, 150),
+            ("outside", 8, 99), ("newer", 201, None)])
+        self.db.execute(query("eraseRequestsInRange"), {"since": 100, "until": 200})
+        self.db.execute(query("reportUse"), {"site": "used", "kind": "CAMERA", "asked": 7,
+                                             "whenUsed": 220, "minutes": 5})
+        self.assertEqual(["newer", "outside"], [r["site"] for r in self.db.execute(query("recentRequests"))])
+        self.db.execute(query("eraseSiteRequests"), {"site": "outside"})
+        self.assertEqual(["newer"], [r["site"] for r in self.db.execute(query("recentRequests"))])
+        self.db.execute(query("eraseRequests"))
+        self.assertEqual([], self.db.execute(query("recentRequests")).fetchall())
+
+    def test_daily_counter_applies_an_entire_page_at_once(self):
+        for sql in migration_sql("MIGRATION_2_3"):
+            self.db.execute(sql)
+        self.db.execute("INSERT INTO kept_out VALUES (17, 'TRACKER', 4)")
+        self.db.execute(query("markBlocked"), {"day": 17, "kind": "TRACKER", "count": 203})
+        row = self.db.execute(query("blockedCounts"), {"first": 17, "last": 17}).fetchone()
+        self.assertEqual((17, "TRACKER", 207), tuple(row))
+
     def test_reading_requires_live_visit_and_home_skips_completed_pages(self):
         for sql in migration_sql("MIGRATION_2_3"):
             self.db.execute(sql)
