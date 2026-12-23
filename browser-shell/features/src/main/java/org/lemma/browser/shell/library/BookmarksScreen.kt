@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.library
 
 import android.app.Activity
+import org.lemma.browser.core.R as Signs
+import org.lemma.browser.approvals.look.*
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -53,6 +55,7 @@ internal class BookmarksScreen(
     private var countRequest = 0
 
     override fun shown() {
+        if (line) lineShortcut(R.string.library_new_folder, Signs.drawable.line_icon_folder) { createFolder(folderId) }
         if (v12) {
             val button = ui.libraryButton(ui.getString(R.string.library_save_current_page)) {
                 if (folderId == BookmarkFolder.MOBILE_ID) saveCurrentPage()
@@ -177,6 +180,10 @@ internal class BookmarksScreen(
     private fun loadFolders(loaded: () -> Unit) {
         store.bookmarkFolders { result ->
             if (!active) return@bookmarkFolders
+            if (line && result.isFailure) {
+                listFailed { loadFolders(loaded) }
+                return@bookmarkFolders
+            }
             result.onSuccess { folders = it }.onFailure { failed() }
             loaded()
         }
@@ -186,6 +193,10 @@ internal class BookmarksScreen(
         val revision = ++request
         store.bookmarks(folderId, query, sort) { result ->
             if (!active || request != revision) return@bookmarks
+            if (line && result.isFailure) {
+                listFailed { loadBookmarks(scrollToTop = true) }
+                return@bookmarks
+            }
             result.onSuccess { bookmarks = it }.onFailure { failed() }
             render(scrollToTop)
             if (query.isEmpty()) refreshCounts()
@@ -249,6 +260,7 @@ internal class BookmarksScreen(
             details = details,
             open = { open(row) },
             longPress = { selecting = true; tick(row.id) },
+            editAction = if (line) action(R.string.line_star_edit) { edit(row) } else null,
             actions = listOf(
                 action(R.string.library_open) { open(row) },
                 action(R.string.library_edit) { edit(row) },
@@ -344,7 +356,7 @@ internal class BookmarksScreen(
 
     private fun bookmarkForm(row: Bookmark?, originalTitle: String, originalAddress: String) {
         if (detailShowing) return
-        val choices = folders.toList()
+        val choices = folders.toMutableList()
         var chosen = row?.folderId ?: folderId
         var saving = false
         var formActive = true
@@ -380,7 +392,7 @@ internal class BookmarksScreen(
                 }
             }, ui.getString(R.string.b47h_bookmark_folder))
         }.apply {
-            v12Button(palette, V12ButtonKind.OUTLINED)
+            if (line) libraryLook() else v12Button(palette, V12ButtonKind.OUTLINED)
             gravity = android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
             val chevron = V12IconDrawable(ui, V12Icon.CHEVRON_DOWN, palette.text, ui.dp(18))
             chevron.setBounds(0, 0, chevron.intrinsicWidth, chevron.intrinsicHeight)
@@ -389,46 +401,70 @@ internal class BookmarksScreen(
             id = View.generateViewId()
         }
         folderControlText = { folder.text = it }
+        lateinit var contents: LinearLayout
         val form = ScrollView(ui).apply {
             isFillViewport = true
             addView(LinearLayout(ui).apply {
                 orientation = LinearLayout.VERTICAL
                 setPaddingRelative(inset, ui.dp(16), inset, ui.dp(24))
-                addView(ui.libraryText(14f, ui.getString(if (row == null) R.string.b47h_bookmark_save_instruction
+                if (!line) addView(ui.libraryText(14f, ui.getString(if (row == null) R.string.b47h_bookmark_save_instruction
                     else R.string.b47h_bookmark_edit_instruction)).apply { v12Text(palette.muted, 14f) })
                 addView(LinearLayout(ui).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16))
-                    background = ui.v12CardRow(palette, true, true)
-                    addView(ui.libraryText(22f, originalTitle.ifBlank { originalAddress }).apply {
-                        v12Text(palette.text, 22f)
-                        typeface = Typeface.SERIF
+                    contents = this
+                    if (!line) setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16))
+                    if (!line) background = ui.v12CardRow(palette, true, true)
+                    if (!line) addView(ui.libraryText(22f, originalTitle.ifBlank { originalAddress }).apply {
+                        if (line) lineAppearance(LineType(22f, 27f, 600, serif = true))
+                        else {
+                            v12Text(palette.text, 22f)
+                            typeface = Typeface.SERIF
+                        }
                     })
-                    addView(ui.libraryText(13f, ui.getString(R.string.library_item_details, libraryHost(originalAddress), name(chosen))).apply {
-                        v12Text(palette.muted, 13f)
+                    if (!line) addView(ui.libraryText(13f, ui.getString(R.string.library_item_details, libraryHost(originalAddress), name(chosen))).apply {
+                        if (line) lineAppearance(LineTypes.second, LineWords.quiet) else v12Text(palette.muted, 13f)
                         setPadding(0, ui.dp(4), 0, ui.dp(10))
                     })
-                    addView(v12Hairline(ui, palette))
+                    if (!line) addView(v12Hairline(ui, palette))
                     fun field(label: Int, view: View) {
                         addView(ui.libraryText(14f, ui.getString(label)).apply {
-                            v12Text(palette.text, 14f, 600)
+                            if (line) lineAppearance(LineTypes.row) else v12Text(palette.text, 14f, 600)
                             labelFor = view.id
                             setPadding(0, ui.dp(16), 0, ui.dp(6))
                         })
-                        if (view is EditText) {
+                        if (line && view is EditText) view.libraryInput() else if (view is EditText) {
                             view.background = outline()
                             view.v12Text(palette.text, 16f)
                             view.setPaddingRelative(ui.dp(12), 0, ui.dp(12), 0)
                         }
-                        addView(view, LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(48)))
+                        addView(view, LinearLayout.LayoutParams(MATCH_PARENT, if (line) WRAP_CONTENT else ui.dp(48)))
                     }
-                    field(R.string.b47h_bookmark_name, title)
+                    field(if (line) R.string.line_list_name else R.string.b47h_bookmark_name, title)
                     field(R.string.b47h_bookmark_address, address)
-                    field(R.string.b47h_bookmark_folder, folder)
-                    val save = ui.libraryButton(ui.getString(if (row == null) R.string.b47h_bookmark_save_title
-                        else R.string.b47h_bookmark_save_changes)) {}.apply { v12Button(palette, V12ButtonKind.PRIMARY) }
+                    field(if (line) R.string.line_star_folder else R.string.b47h_bookmark_folder, folder)
+                    if (line) {
+                        addView(LineButtons.button(ui, ui.getText(R.string.library_new_folder), LineButtons.Style.NOTE) {
+                            if (!saving) createFolder(chosen) { added ->
+                                if (formActive && detailShowing && !saving) {
+                                    choices.add(added)
+                                    chosen = added.id
+                                    folder.text = folderName(added)
+                                    folder.isEnabled = true
+                                }
+                            }
+                        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = ui.dp(8) })
+                        if (row != null) addView(LineRows.row(ui, ui.getText(R.string.line_star_remove),
+                            icon = Signs.drawable.line_icon_close, onTap = {
+                                if (!saving) {
+                                    closeDetail()
+                                    delete(listOf(row.id))
+                                }
+                            }))
+                    }
+                    val save = ui.libraryButton(ui.getString(if (line) R.string.line_list_keep else if (row == null) R.string.b47h_bookmark_save_title
+                        else R.string.b47h_bookmark_save_changes)) {}.apply { if (line) libraryLook(true) else v12Button(palette, V12ButtonKind.PRIMARY) }
                     val cancel = ui.libraryButton(ui.getString(android.R.string.cancel)) { closeDetail() }.apply {
-                        v12Button(palette, V12ButtonKind.QUIET)
+                        if (line) libraryLook() else v12Button(palette, V12ButtonKind.QUIET)
                     }
                     save.setOnClickListener {
                         if (saving) return@setOnClickListener
@@ -460,12 +496,34 @@ internal class BookmarksScreen(
                         if (row == null) store.saveBookmarkInFolder(target, title.text.toString(), chosen, completed)
                         else store.editBookmarkInFolder(row.id, title.text.toString(), target, chosen, completed)
                     }
-                    addView(LinearLayout(ui).apply {
+                    if (line) {
+                        addView(save, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = ui.dp(12) })
+                        fun transfer(label: Int, detail: Int, importing: Boolean) {
+                            addView(LineRows.row(ui, ui.getText(label), ui.getText(detail), Signs.drawable.line_icon_folder,
+                                onTap = {
+                                    if (!saving) {
+                                        closeDetail()
+                                        transferBookmarks(importing)
+                                    }
+                                }))
+                        }
+                        transfer(R.string.line_star_bring, R.string.line_star_bring_detail, true)
+                        transfer(R.string.line_star_export, R.string.line_star_export_detail, false)
+                    } else addView(LinearLayout(ui).apply {
                         addView(save, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                         addView(cancel, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = ui.dp(8) })
                     }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = ui.dp(16) })
                 }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = ui.dp(24) })
             })
+        }
+        if (line) {
+            (contents.parent as LinearLayout).removeView(contents)
+            showStarSheet(contents) {
+                formActive = false
+                folderControlText = null
+                if (active) render()
+            }
+            return
         }
         showDetail(if (row == null) R.string.b47h_bookmark_save_title else R.string.library_edit_bookmark, form) {
             formActive = false
@@ -476,7 +534,7 @@ internal class BookmarksScreen(
 
     private var folderControlText: ((String) -> Unit)? = null
 
-    private fun createFolder(parentId: String) {
+    private fun createFolder(parentId: String, created: ((BookmarkFolder) -> Unit)? = null) {
         showSheet(ui.getString(R.string.library_new_folder)) { sheet ->
             val name = editField(R.string.library_folder_name)
             addView(name)
@@ -490,6 +548,7 @@ internal class BookmarksScreen(
                 sheet.dismiss()
                 store.createBookmarkFolder(title, parentId) { result ->
                     if (active && result.isFailure) failed()
+                    if (active) result.onSuccess { created?.invoke(it) }
                     if (active) loadFolders { if (v12) loadBookmarks() else render() }
                 }
             }.sheetButton(primary = true))

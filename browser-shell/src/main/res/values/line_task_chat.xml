@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_main_app">Main %1$s</string>
+    <string name="line_task_recipient">Choose who receives this reply</string>
+    <string name="line_task_title">Task</string>
+    <string name="line_task_show">Show %1$s</string>
+    <string name="line_task_ask">Ask %1$s</string>
+    <string name="line_task_cancelled">Request cancelled. No file was sent. %1$s needs a new request to use this tab.</string>
+</resources>

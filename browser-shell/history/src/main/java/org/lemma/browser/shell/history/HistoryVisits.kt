@@ -55,3 +55,7 @@ internal class HistoryVisits(
         currentVisit = address?.let { addVisit(it, title) }
     }
 }
+
+/** Private windows do not even construct a personal writer or subscribe to its queries. */
+internal inline fun <T> personalHistory(privateMode: Boolean, create: () -> T): T? =
+    if (privateMode) null else create()

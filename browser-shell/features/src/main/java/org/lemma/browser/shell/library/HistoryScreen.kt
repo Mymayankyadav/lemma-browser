@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.library
 
 import android.app.Activity
+import org.lemma.browser.core.R as Signs
+import org.lemma.browser.approvals.look.*
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
@@ -47,14 +49,25 @@ internal class HistoryScreen(
     private val newer = ui.libraryButton(ui.getString(R.string.library_history_newer)) { turnPage(-1) }
     private val older = ui.libraryButton(ui.getString(R.string.library_history_older)) { turnPage(1) }
 
+    var switchLibrary: ((LibraryPage) -> Unit)? = null
+
     override fun shown() {
-        if (v12) {
+        if (line) {
+            pageLabel.lineAppearance(LineTypes.second, LineWords.quiet)
+            newer.libraryLook()
+            older.libraryLook()
+            switchLibrary?.let { switch ->
+                lineShortcut(R.string.line_list_stars, Signs.drawable.line_icon_star) { switch(LibraryPage.BOOKMARKS) }
+                lineShortcut(R.string.line_list_files, Signs.drawable.line_icon_down2) { switch(LibraryPage.DOWNLOADS) }
+            }
+            lineShortcut(R.string.line_list_clear, Signs.drawable.line_icon_trash, clearData)
+        } else if (v12) {
             pageLabel.v12Text(palette.muted, 13f)
             pageLabel.setPaddingRelative(ui.dp(16), ui.dp(8), ui.dp(16), 0)
             newer.v12Button(palette, V12ButtonKind.QUIET)
             older.v12Button(palette, V12ButtonKind.QUIET)
         }
-        if (v12) {
+        if (v12 && !line) {
             // B46: frame native-history: "Recent visits" with the outlined Clear history button at the end.
             controls.addView(LinearLayout(ui).apply {
                 gravity = android.view.Gravity.CENTER_VERTICAL
@@ -177,7 +190,7 @@ internal class HistoryScreen(
             load(scrollToTop = true)
         },
         action(R.string.library_clear_data, run = clearData),
-    )
+    ) + if (line) listOf(action(R.string.b47h_clear_history, run = ::confirmClearHistory)) else emptyList()
 
     private fun load(scrollToTop: Boolean = false) {
         val revision = ++request
@@ -203,7 +216,15 @@ internal class HistoryScreen(
                             topic.pageCount), topic.entries)
                     }
                 } else days(page.entries)
-            }.onFailure { hasMore = false; failed() }
+            }.onFailure {
+                hasMore = false
+                if (line) {
+                    updatePaging()
+                    listFailed(history = true) { load(scrollToTop = true) }
+                    return@historyPage
+                }
+                failed()
+            }
             newer.isEnabled = offset > 0
             older.isEnabled = hasMore
             updatePaging()
@@ -232,6 +253,9 @@ internal class HistoryScreen(
             sections.forEach { section ->
                 add(LibraryRow.Heading(section.title))
                 section.rows.mapTo(this, ::historyRow)
+            }
+            if (line && sections.isNotEmpty() && !selecting) {
+                add(LibraryRow.Message(ui.getString(R.string.line_list_no_private)))
             }
         }
         display(rows, if (query.isEmpty()) R.string.library_history_empty else R.string.library_no_matches, scrollToTop,

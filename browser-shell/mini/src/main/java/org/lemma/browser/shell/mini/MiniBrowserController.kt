@@ -31,8 +31,8 @@ internal interface MiniWatchBinding : AutoCloseable {
 }
 
 /** Owns one in-app mini window. Call and observe on the UI thread. */
-class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs: MiniPersonalTabs<S>, v12: Boolean = false) : TabBadgeProvider {
-    private val geometry = MiniBrowserLayout(v12)
+class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs: MiniPersonalTabs<S>, v12: Boolean = false, line: Boolean = false) : TabBadgeProvider {
+    private val geometry = MiniBrowserLayout(v12, line)
     private val observers = linkedSetOf<(MiniBrowserSnapshot) -> Unit>()
     private var state = MiniState.BUBBLE
     private var restoreState = MiniState.DOCK_BOTTOM

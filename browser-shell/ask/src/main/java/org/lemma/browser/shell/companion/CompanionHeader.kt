@@ -4,6 +4,8 @@ package org.lemma.browser.shell.companion
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.Switch
@@ -97,21 +99,31 @@ fun DriveTaskHeaderState.description(): String = when (this) {
 /** Native header for a host-owned task, independent of any selected browser tab. */
 fun driveTaskHeader(context: Context, name: String, state: DriveTaskHeaderState, stop: () -> Unit): LinearLayout {
     val palette = V12Tokens.palette(context)
+    val line = BrowserChromePreferences(context).lineLook
     return LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         isSaveFromParentEnabled = false
+        if (line) {
+            background = context.lineShape(LineFill.marigold, 22)
+            setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
+        }
         addView(TextView(context).apply {
             text = name
-            v12Text(palette.text, 16f, 600)
+            if (line) lineAppearance(LineTypes.section, LineWords.onGold) else v12Text(palette.text, 16f, 600)
         })
         addView(TextView(context).apply {
             text = state.description()
-            v12Text(palette.muted, 14f, 500)
+            if (line) lineAppearance(LineTypes.second, LineWords.onGold) else v12Text(palette.muted, 14f, 500)
         })
         addView(android.widget.Button(context).apply {
             text = context.getString(R.string.companion_stop)
             isAllCaps = false
             minimumHeight = context.dp(48)
+            if (line) {
+                lineAppearance(LineTypes.button, LineWords.buttonWords)
+                background = context.lineShape(LineFill.fieldButton, 26)
+                minimumHeight = context.dp(52)
+            }
             setOnClickListener {
                 if (isEnabled) {
                     isEnabled = false

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.companion.PrivateReply
+
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -98,6 +100,7 @@ internal object PrivateCompanionWire {
     const val CLOSE = SEND + 1
     const val SNAPSHOT = SEND + 2
     const val AUTHORIZE = SEND + 3
+    const val LIVE_VIEW = SEND + 4
 
     fun writeTab(parcel: Parcel, tab: PrivateCompanionTab) {
         parcel.writeString(tab.ref)
@@ -254,15 +257,23 @@ internal class PrivateCompanionBridge(
             }, { it.readInt() == 1 }) == true
     }
 
-    fun snapshot(current: PrivateCompanionTab): List<PrivateCompanionEvent>? {
+    fun snapshot(current: PrivateCompanionTab): List<PrivateCompanionEvent>? = view(current, false)?.events
+
+    class Snapshot(val events: List<PrivateCompanionEvent>, val state: PrivateReply)
+
+    fun view(current: PrivateCompanionTab, line: Boolean): Snapshot? {
         if (closed || current != tab) return null
         val target = endpoint ?: return null
-        return PrivateCompanionWire.exchange(target, PrivateCompanionWire.TAB, PrivateCompanionWire.SNAPSHOT,
+        val operation = if (line) PrivateCompanionWire.LIVE_VIEW else PrivateCompanionWire.SNAPSHOT
+        return PrivateCompanionWire.exchange(target, PrivateCompanionWire.TAB, operation,
             { PrivateCompanionWire.writeTab(it, current) }, { reply ->
                 val size = reply.readInt()
-                if (size !in 0..PrivateCompanionLease.MAX_EVENTS) null
-                else List(size) { PrivateCompanionWire.readEvent(reply) }.filterNotNull()
-                    .takeIf { it.size == size && it.all(PrivateCompanionEvent::transient) }
+                if (size !in 0..PrivateCompanionLease.MAX_EVENTS) return@exchange null
+                val events = List(size) { PrivateCompanionWire.readEvent(reply) }.filterNotNull()
+                if (events.size != size || events.any { !it.transient }) return@exchange null
+                val state = if (line) PrivateReply.from(reply.readString(), reply.readInt() == 1) else PrivateReply.external
+                if (line && reply.dataAvail() != 0) return@exchange null
+                Snapshot(events, state)
             })
     }
 

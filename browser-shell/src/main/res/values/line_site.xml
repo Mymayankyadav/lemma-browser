@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_site_proved">The site proved it is %1$s.</string>
+    <string name="line_site_private">The connection is private.</string>
+    <string name="line_site_use">What it may use</string>
+    <string name="line_site_keep">What it keeps here</string>
+    <string name="line_site_access">What %1$s may do here</string>
+    <string name="line_site_ask">Ask me</string>
+    <string name="line_site_allowed">Allowed</string>
+    <string name="line_site_never">Never</string>
+    <string name="line_site_all">What sites may use</string>
+    <string name="line_site_permissions">Site permissions</string>
+    <string name="line_site_default">Any other site</string>
+    <string name="line_site_settings">Your phone asks you to choose Lemma</string>
+    <string name="line_site_links">Open links from other apps</string>
+    <string name="line_site_switch">You can go back in your phone’s settings.</string>
+    <string name="line_site_role_action">Do it</string>
+    <string name="line_site_moves_four">Four moves</string>
+    <string name="line_site_moves_five">Five moves</string>
+    <string name="line_site_sideways">The bar, sideways</string>
+    <string name="line_site_next">The next page of the group</string>
+    <string name="line_site_up">The bar, up</string>
+    <string name="line_site_all_pages">All your pages</string>
+    <string name="line_site_down">The bar, down</string>
+    <string name="line_site_waits">The page waits beside the bar</string>
+    <string name="line_site_held">The name, held down</string>
+    <string name="line_site_where">Where this page has been</string>
+    <string name="line_site_link">A link, held down</string>
+    <string name="line_site_open">Open it, keep it, or ask about it</string>
+    <string name="line_site_open_local">Open it or keep it</string>
+    <string name="line_site_passwords">Passwords</string>
+    <string name="line_site_phone_passwords">They stay with your phone. Lemma asks it.</string>
+    <string name="line_site_gestures_optional">You can always do without them</string>
+</resources>

@@ -115,6 +115,17 @@ native.onMessage.addListener(message => {
   if (message.action === "close-port") return disconnect();
   const settings = document.documentElement.dataset;
   if (message.type === "style") {
+    if (message.line === true) {
+      settings.line = message.night === true ? "night" : "day";
+      if (!document.getElementById("reader-site")) {
+        const site = document.createElement("div");
+        site.id = "reader-site";
+        try { site.textContent = new URL(sourceUrl).hostname; } catch { return; }
+        article.before(site);
+      }
+    } else {
+      delete settings.line;
+    }
     settings.theme = message.theme;
     settings.size = message.size;
     settings.spacing = message.spacing;

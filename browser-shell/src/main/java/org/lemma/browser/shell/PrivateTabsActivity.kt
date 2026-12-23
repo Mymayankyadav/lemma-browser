@@ -26,6 +26,7 @@ import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.approvals.look.LineServices
 import org.lemma.browser.shell.omnibox.OneWindowHolder
 import org.lemma.browser.shell.profiles.HoldSource
 import org.lemma.browser.shell.profiles.PersonalHandoff
@@ -46,6 +47,8 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
     override val oneWindow: Boolean get() = false
 
     // The private PID can outlive a tray. SharedPreferences caches are process-local.
+    internal var launchLineLook: Boolean? = null
+        private set
     internal var launchLook: Boolean? = null
         private set
     internal var launchPrivateByDefault: Boolean? = null
@@ -87,6 +90,7 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
             }
         }
         activeHost = WeakReference(this)
+        if (intent.hasExtra(EXTRA_LINE_LOOK)) launchLineLook = intent.getBooleanExtra(EXTRA_LINE_LOOK, false)
         if (intent.hasExtra(EXTRA_LOOK)) launchLook = intent.getBooleanExtra(EXTRA_LOOK, false)
         if (intent.hasExtra(EXTRA_PRIVATE_DEFAULT)) {
             launchPrivateByDefault = intent.getBooleanExtra(EXTRA_PRIVATE_DEFAULT, false)
@@ -341,9 +345,15 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
             dropLaunch()
             return
         }
+        putPrivateAside()
+    }
+
+    private fun putPrivateAside() {
+        tray?.setPrivateCompanionVisible(false)
         together?.end()
         if (::lock.isInitialized) lock.leave(preferences.lockPrivateTabs)
         dropLaunch()
+        if (onLeave?.invoke(this) == true) return
         if (!moveTaskToBack(true)) finish()
     }
 
@@ -360,6 +370,7 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
                 it.setPrivateLocked(true, pendingSystemRequest?.takeIf { request -> request.retainsOwner }?.owner)
             }
             val unavailable = preferences.lockPrivateTabsUnavailableReason
+            lockScreen.pageCount = tray?.privatePageCount() ?: 0
             lockScreen.showLocked(unavailable, lock.isAuthenticating, lock.authenticationFailed)
             lockScreen.visibility = View.VISIBLE
             return
@@ -408,6 +419,9 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
             onSystemOwnerReady = ::drainSystemResult,
         ).also {
             tray = it
+            if (onLeave != null && BrowserChromePreferences(this).lineLook) {
+                it.services = LineServices(putAside = ::putPrivateAside)
+            }
             root.addView(it, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         privateLaunchStartPage(launch?.action != MOVE_TABS, addresses)?.let(view::setPrivateStartPage)
@@ -530,6 +544,9 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
     private data class Launch(val action: String?, val endpoint: IBinder?)
 
     companion object {
+        /** Called after leaving the private session. Return true if the host brought its own window forward. */
+        @JvmStatic var onLeave: ((Activity) -> Boolean)? = null
+
         private var activeHost: WeakReference<PrivateTabsActivity>? = null
         // Set only between the two halves of a configuration change in this same process.
         private var recreating = false
@@ -573,6 +590,7 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
         }
 
         private const val EXTRA_REF_FLOOR = "org.lemma.browser.shell.PRIVATE_REF_FLOOR"
+        private const val EXTRA_LINE_LOOK = "org.lemma.browser.shell.PRIVATE_LINE_LOOK"
         private const val EXTRA_LOOK = "org.lemma.browser.shell.PRIVATE_V12_LOOK"
         private const val EXTRA_PRIVATE_DEFAULT = "org.lemma.browser.shell.PRIVATE_BY_DEFAULT"
         private const val BLANK = "about:blank"
@@ -645,6 +663,7 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
                     Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
             val chrome = BrowserChromePreferences(activity)
             intent.putExtra(EXTRA_LOOK, chrome.v12Look)
+            intent.putExtra(EXTRA_LINE_LOOK, chrome.lineLook)
             intent.putExtra(EXTRA_PRIVATE_DEFAULT, chrome.privateByDefault)
             if (chrome.profileRoutingEnabled() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 Application.getProcessName() == activity.applicationInfo.processName) {

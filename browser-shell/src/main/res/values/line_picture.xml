@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_picture_boundary">What this search can’t tell you</string>
+    <string name="line_picture_places">See the other places</string>
+    <string name="line_picture_ask">Made by a machine?</string>
+    <string name="line_picture_question">Could this picture be AI-generated? What evidence is there?</string>
+    <string name="line_picture_busy">Finish your current question or reconnect your assistant first.</string>
+</resources>

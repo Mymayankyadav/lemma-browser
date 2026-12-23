@@ -48,6 +48,9 @@ import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PersonalTabStore
 import org.lemma.browser.shell.PrivateCompanionService
 import org.lemma.browser.shell.R
+import org.lemma.browser.approvals.look.LineSheet
+import org.lemma.browser.approvals.look.displayName
+import org.lemma.browser.approvals.look.lineLarge
 import org.lemma.browser.shell.ask.AskProvider
 import org.lemma.browser.shell.ask.AskSayAnswer
 import org.lemma.browser.shell.ask.AskSource
@@ -93,7 +96,10 @@ class CompanionBrowser private constructor(
     private val ruleEngine = RuleEngine(RuleDefaults.bundled())
     private val access = CompanionAccess(ruleEngine::requestable, host.askOffForSite)
     private val v12Look get() = BrowserChromePreferences(activity).v12Look
+    private val lineLook get() = BrowserChromePreferences(activity).lineLook
     private val composerV12 get() = v12Look
+    private var whoSheet: org.lemma.browser.approvals.look.LineSheet? = null
+    private val openAssistant: () -> Unit = { tapAssistant() }
     private val pins = PinnedAnswers(activity.applicationContext)
     private val handOffs = CompanionHandOffStore(activity.applicationContext)
     private val pinningHandOffs = mutableSetOf<PendingHandOff>()
@@ -148,7 +154,7 @@ class CompanionBrowser private constructor(
         ?.getTag(R.id.companion_omnibox) as? OmniboxOverlay
     private val groupStore = if (omnibox != null && host.groupForTab == null) PersonalTabStore.personal(activity, "") else null
     private val toolbarAsk = browser.findViewById<View>(R.id.browser_ask)
-    private val askEntry = CompanionEntry(host.transport != null, ::open) {
+    private val askEntry = CompanionEntry(host.transport != null, ::open, ::chooseAssistant) {
         syncPage()
         if (v12Look) ownerCanListen() && access.refusal(tab) == null
         else access.refusal(tab) != CaptureRefusal.NEVER_ASK
@@ -270,13 +276,14 @@ class CompanionBrowser private constructor(
         }
         if (toolbarAsk != null) {
             toolbarAsk.companionEntry = askEntry
-            toolbarAsk.setOnLongClickListener { drawOnPage(); true }
+            if (!lineLook) toolbarAsk.setOnLongClickListener { drawOnPage(); true }
         } else (address?.parent as? LinearLayout)?.let { toolbar ->
             toolbar.addView(entry, toolbar.indexOfChild(address) + 1)
             toolbar.addView(marksRail)
         }
         if (omnibox != null) omnibox.setCompanion(askEntry)
         else browser.findViewById<View>(R.id.ask_actions)?.companionEntry = askEntry
+        if (lineLook && browser.onAssistant == null) browser.onAssistant = openAssistant
         if (browser.menuHost.askAbout == null) browser.menuHost.askAbout = menuHandler
         browser.menuRegistry.register(MenuIds.DrawToAsk, visible = { !it.isPrivate && access.captureRefusal(tab) == null }) { context ->
             if (openFrom(context, defaultContext = false)) drawAfterMenuDismiss()
@@ -294,6 +301,8 @@ class CompanionBrowser private constructor(
 
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(poll)
+        withdrawSheet()
+        browser.coverBar(barOwner, false)
         unregisterBack()
         driveSetup?.dismiss()
         deactivateAll()
@@ -334,7 +343,103 @@ class CompanionBrowser private constructor(
         refreshHeader()
     }
 
+    private fun clearRecipient() {
+        if (browser.onAssistant === openAssistant && browser.assistant != null) browser.assistant = null
+    }
+
+    private fun refreshRecipient(now: Instant) {
+        if (browser.onAssistant == null) browser.onAssistant = openAssistant
+        if (browser.onAssistant !== openAssistant) return
+        val page = tab
+        val assistant = lineRecipient(
+            page?.group?.let { threads[it]?.presence?.current(now) }, now,
+            personal = gecko?.session?.settings?.usePrivateMode == false,
+            visible = ownerCanListen() && page != null && page == selectedPage(),
+            eligible = access.refusal(page) == null && !closed,
+        )
+        if (browser.assistant != assistant) browser.assistant = assistant
+    }
+
+    private fun tapAssistant() {
+        if (closed || !ownerCanListen()) return
+        syncPage(refreshGroups = true)
+        refreshRecipient(Instant.now())
+        val active = driveHost?.let { binding -> runCatching { binding.snapshot() }.getOrNull() }
+            ?.takeUnless { it.task == stoppedTask }
+        if (browser.assistant != null || active != null) open() else chooseAssistant()
+    }
+
+    private fun chooseAssistant() {
+        if (closed || !lineLook || !ownerCanListen() || whoSheet != null) return
+        syncPage(refreshGroups = true)
+        if (gecko?.session?.settings?.usePrivateMode == true) return
+        val page = tab
+        val transport = host.transport
+        val stamp = generation
+        var waiting = false
+        lateinit var sheet: org.lemma.browser.approvals.look.LineSheet
+        fun active() = !closed && generation == stamp && ownerCanListen() && whoSheet === sheet &&
+            sheet.acceptingInput && lineLook && page != null && tab == page && selectedPage() == page &&
+            gecko?.session?.settings?.usePrivateMode == false && access.refusal(page) == null
+        fun finish(offer: CompanionAttachOffer?) {
+            if (!active() || page == null) return
+            val copied = offer != null && offer.expiresAt > Instant.now() &&
+                CompanionWire.validCode(offer.code) && activity.copyConnectPrompt(offer.code)
+            if (copied) thread(page).attachOffer = offer
+            sheet.dismiss()
+            browser.note(activity.getText(if (copied) R.string.line_who_copied else R.string.line_who_failed))
+        }
+        val blocked = access.refusal(page)
+        fun allow() = !closed && generation == stamp && ownerCanListen() && whoSheet === sheet &&
+            sheet.acceptingInput && page == tab && gecko?.session?.settings?.usePrivateMode != true
+        val task: (() -> Unit)? = if (driveHost == null) null else ({
+            if (allow()) {
+                sheet.dismiss()
+                if (!expanded) openWith("", defaultContext = false)
+                if (!showingDriveTask) showDriveSetup()
+            }
+        })
+        val openPage: (() -> Unit)? = if (blocked == null) null else ({
+            if (allow()) {
+                sheet.dismiss()
+                if (expanded) hide()
+                browser.openOmnibox()
+            }
+        })
+        sheet = activity.lineChoice(transport != null && page != null && blocked == null, toolbarAsk,
+            openPage, task, blocked == CaptureRefusal.NEVER_ASK) {
+            if (!waiting && active() && page != null && transport != null) {
+                waiting = true
+                val offer = thread(page).attachOffer?.takeIf { it.expiresAt > Instant.now() }
+                if (offer != null) finish(offer)
+                else runCatching { transport.offerAttachCode(page.group) }
+                    .onFailure { finish(null) }
+                    .onSuccess { request ->
+                        request.whenCompleteAsync({ value, error -> finish(value.takeIf { error == null }) }, main)
+                    }
+            }
+        }
+        whoSheet = sheet
+        sheet.setOnDismissListener { if (whoSheet === sheet) whoSheet = null }
+        sheet.show()
+    }
+
     fun open(question: String = "") = openWith(question, defaultContext = true)
+
+    /** Prepare a question only. Looking at a source never sends a picture or overwrites an existing draft. */
+    internal fun askOrigin(owner: ManualTabView.SelectedTab): Boolean {
+        if (!lineLook || closed || sending || preparing || !ownerCanListen() || expanded) return false
+        syncPage(refreshGroups = true)
+        val page = tab ?: return false
+        if (browser.selectedPersonalTab() != owner || selectedPage() != page || access.refusal(page) != null ||
+            gecko?.session?.settings?.usePrivateMode != false || browser.assistant == null) return false
+        val active = threads[page.group] ?: return false
+        val listener = active.presence.current(Instant.now()) as? CompanionPresence.Listening ?: return false
+        if (listener.attachment.assistant != browser.assistant || active.draft.isNotBlank() ||
+            active.pendingAsk(Instant.now()) != null) return false
+        openWith(activity.getString(R.string.line_picture_question), defaultContext = false)
+        return true
+    }
 
     internal val handoff = if (host.transport == null) null else CompanionHandoff(
         currentPage = {
@@ -515,6 +620,7 @@ class CompanionBrowser private constructor(
         val previous = tab
         if (next == previous) return
         tab = next
+        whoSheet?.dismiss()
         if (previous != null && (previous.group != next?.group || access.refusal(next) != null)) stopGroup(previous.group)
         generation++
         sending = false
@@ -728,7 +834,7 @@ class CompanionBrowser private constructor(
             // Re-reading the committed groups can renew the tab's record (and the generation) for the same page, as on
             // the first + after a new tab is filed; the owner's choice still stands for that page, never for another one.
             fun samePage(): CompanionTab? = tab?.takeIf { it.id == page.id && it.address == page.address }
-            val dialog = companionAddMenu(activity, safeItems, tasks, onChip = { chip ->
+            val dialog = companionAddMenu(activity, safeItems, tasks, assistant = browser.assistant, onChip = { chip ->
                 syncPage(refreshGroups = true)
                 val current = samePage()
                 if (current != null && ownerCanListen()) chooseChip(current, chip)
@@ -749,7 +855,7 @@ class CompanionBrowser private constructor(
         val route = drivePreparationTask(driveHost != null, ::showDriveSetup) ?: return
         if (!expanded || !ownerCanListen() || closed) return
         chooser?.dismiss()
-        val dialog = companionAddMenu(activity, emptyList(), listOf(route), onChip = {}, onTask = {
+        val dialog = companionAddMenu(activity, emptyList(), listOf(route), assistant = browser.assistant, onChip = {}, onTask = {
             if (!closed && expanded && ownerCanListen() && driveHost != null) it.run()
         })
         dialog.setOnDismissListener { if (chooser === dialog) chooser = null }
@@ -771,14 +877,20 @@ class CompanionBrowser private constructor(
                 done(file)
             }
         }, binding.viewSettings,
-            stillOpen = { !closed && expanded && dialog.isShowing && driveHost === binding && ownerCanListen() },
-            abandon = binding.stopTask,
+            stillOpen = { !closed && expanded && dialog.isShowing && (dialog as? LineSheet)?.acceptingInput != false && driveHost === binding && ownerCanListen() },
+            abandon = binding.stopTask, recipient = browser.assistant, sheetHeading = lineLook,
         ) { _, _, failed ->
             dialog.dismiss()
             if (failed > 0) Toast.makeText(activity, "$failed file(s) not staged.", Toast.LENGTH_LONG).show()
             if (!closed) refreshHeader()
         }
-        dialog = v12SheetDialog(activity, V12Tokens.palette(activity), "New task",
+        dialog = if (lineLook) {
+            val content = setup.getChildAt(0)
+            setup.removeView(content)
+            LineSheet(activity, "New task", content).apply {
+                window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        } else v12SheetDialog(activity, V12Tokens.palette(activity), "New task",
             activity.getString(R.string.b45_close), setup, secure = true)
         dialog.setOnDismissListener { if (driveSetup === dialog) driveSetup = null }
         driveSetup = dialog
@@ -808,7 +920,8 @@ class CompanionBrowser private constructor(
             layoutPanel()
         }
         val activeBinding = checkNotNull(binding)
-        val pane = drivePane ?: DriveTaskPane(activity, activeBinding, { !closed && expanded && ownerCanListen() && driveHost === activeBinding }) { task ->
+        val pane = drivePane ?: DriveTaskPane(activity, activeBinding, { !closed && expanded && ownerCanListen() && driveHost === activeBinding },
+            close = { hide() }) { task ->
             // Stop the authenticated task/session at the host boundary, never just the UI.
             if (driveHost === activeBinding && stoppedTask != task) {
                 stoppedTask = task
@@ -1118,7 +1231,7 @@ class CompanionBrowser private constructor(
             draft.page.group == page.group && otherTabChoices(page).any { it.id == draft.page.id && it.address == draft.page.address }
         }
 
-    private fun sendQuestion() {
+    private fun sendQuestion(destination: LineDestination? = null) {
         syncPage(refreshGroups = true)
         val page = tab ?: return
         if (access.refusal(page) != null) return refreshHeader()
@@ -1132,12 +1245,17 @@ class CompanionBrowser private constructor(
         if (v12Look && thread.pendingAsk(Instant.now()) != null) return
         val question = localDrafts.question(thread.draft)
         if (!validQuestion(question)) return
+        if (destination != null) {
+            if (destination != mountedDestination || !destination.accepts(page, lineAttachment(), Instant.now()) ||
+                host.transport == null || activity.lineOffline()) return refreshHeader()
+        }
         if (host.transport == null) return handOffToClaude(page, thread, question, chips.values.flatten(), chips.keys.toList())
         val draftRevision = thread.draftRevision
         val drafts = chips.values.flatten()
         val labels = chips.keys.toList()
         val attachmentLabels = if (v12Look) sentAttachmentLabels(activity, chips) else emptyMap()
         val attached = localDrafts.attachment(thread.presence.current(Instant.now()))
+        if (destination != null && attached != destination.listener) return refreshHeader()
         val stamp = generation
         val topic = thread.topic
         val availableTabs = if (v12Look) personalTabs() else emptyList()
@@ -1151,6 +1269,7 @@ class CompanionBrowser private constructor(
         fun stillAllowed(): Boolean {
             syncPage()
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
+                (destination == null || destination == mountedDestination && destination.accepts(tab, lineAttachment(), Instant.now())) &&
                 tab == page && ownerCanListen() && access.refusal(page) == null &&
                 (tabs == null || tabs == turnTabs(page, personalTabs(), access)) &&
                 otherTabChipsAllowed(page) && drafts == chips.values.flatten() && drafts.all { draft ->
@@ -1201,12 +1320,17 @@ class CompanionBrowser private constructor(
                 return@whenCompleteAsync
             }
             sending = false
-            if (failure != null && persistenceFailure == null && handoffFallbackApplies(failure) && access.refusal(page) == null) {
+            if (destination == null && failure != null && persistenceFailure == null &&
+                handoffFallbackApplies(failure) && access.refusal(page) == null) {
                 // B45: Lemma could not carry the question. It still reaches Claude, through the hand-off link.
                 handOffToClaude(page, thread, question, drafts, labels)
                 return@whenCompleteAsync
             } else if (failure != null) {
-                status(failure, if (persistenceFailure != null) R.string.companion_turn_save_failed else R.string.companion_send_failed)
+                if (destination != null && destination == mountedDestination && persistenceFailure == null) {
+                    status(null)
+                    panel.noReply()
+                } else status(failure,
+                    if (persistenceFailure != null) R.string.companion_turn_save_failed else R.string.companion_send_failed)
             } else {
                 localDrafts.clear(discardQuestion = false)
                 panelChips()
@@ -1325,6 +1449,9 @@ class CompanionBrowser private constructor(
             runCatching { host.transport?.ownerVisibility(visible) }
         }
         if (!visible) {
+            whoSheet?.dismiss()
+            withdrawSheet()
+            clearRecipient()
             if (alternate != null && ownerInForeground()) return
             val cancelOffer = bubble || activity.isInPictureInPictureMode || activity.isFinishing || deviceLocked()
             threads.keys.toList().forEach { stopGroup(it, cancelOffer) }
@@ -1349,12 +1476,15 @@ class CompanionBrowser private constructor(
         activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
     private fun deactivateAll() {
+        whoSheet?.dismiss()
+        clearRecipient()
         lastVisibility = false
         runCatching { host.transport?.ownerVisibility(false) }
         threads.keys.toList().forEach(::stopGroup)
     }
 
     private fun stopGroup(group: String, cancelOffer: Boolean = true) {
+        if (group == tab?.group) clearRecipient()
         if (group == pageMarks?.tab?.group) pageMarks?.stop()
         val thread = threads[group] ?: return
         val active = thread.presence.deactivate(Instant.now())
@@ -1580,9 +1710,10 @@ class CompanionBrowser private constructor(
             (thread.presence.current(now) as? CompanionPresence.Listening)?.attachment == attachment
     }
 
-    private fun replyToAsk(message: CompanionMessage, reply: String) {
+    private fun replyToAsk(message: CompanionMessage, reply: String, destination: LineDestination? = null) {
         syncPage(refreshGroups = true)
         if (!canReply(message)) return
+        if (mountedDestination != null && activity.lineOffline()) return refreshHeader()
         val page = tab ?: return
         val ask = message.answer?.ask ?: return
         if (!ask.accepts(reply, Instant.now())) return
@@ -1595,6 +1726,7 @@ class CompanionBrowser private constructor(
         val tabs = turnTabs(page, availableTabs, access)
         if (tabs.count(CompanionTurnTab::active) != 1) return status(R.string.companion_send_failed)
         val previous = thread.liveReply
+        val draftRevision = thread.draftRevision
         val route = CompanionAnswerRoute(topic, page, previous?.sources.orEmpty(), tabs.mapNotNull { item ->
             if (item.active) page.copy(title = item.title)
             else availableTabs.singleOrNull { it.id == item.tabRef }
@@ -1608,6 +1740,8 @@ class CompanionBrowser private constructor(
             syncPage()
             return !closed && expanded && sending && stamp == generation && thread.topic == topic &&
                 tab == page && ownerCanListen() && access.refusal(page) == null &&
+                (destination == null || destination == mountedDestination &&
+                    destination.accepts(tab, lineAttachment(), Instant.now())) &&
                 ask.id in thread.answeringAsks && thread.pendingAsk(Instant.now()) == message &&
                 tabs == turnTabs(page, personalTabs(), access) &&
                 (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == attachment
@@ -1624,6 +1758,7 @@ class CompanionBrowser private constructor(
             if (failure != null && thread.liveReply == route) {
                 thread.liveReply = previous
             }
+            if (destination != null && failure == null && thread.draftRevision == draftRevision) thread.draft = ""
             if (stamp == generation) {
                 sending = false
                 if (failure != null && !ask.expired(Instant.now())) status(R.string.companion_send_failed)
@@ -1826,7 +1961,106 @@ class CompanionBrowser private constructor(
         layoutPanel()
     }
 
+    private var conversationSheet: LineSheet? = null
+    private var mountedDestination: LineDestination? = null
+    private val mountedAttachment get() = mountedDestination?.listener
+    private val barOwner = Any()
+
+    private fun lineAttachment(now: Instant = Instant.now()): CompanionAttachment? {
+        if (!lineLook || closed || !expanded || localDrafts.handOff || showingDriveTask ||
+            !ownerCanListen() || gecko?.session?.settings?.usePrivateMode != false) return null
+        val page = tab ?: return null
+        if (selectedPage() != page || access.refusal(page) != null) return null
+        val listener = threads[page.group]?.presence?.current(now) as? CompanionPresence.Listening
+        return listener?.attachment?.takeIf { it.expiresAt > now && browser.assistant == it.assistant }
+    }
+
+    private fun withdrawSheet() {
+        val sheet = conversationSheet ?: return
+        conversationSheet = null
+        mountedDestination = null
+        (panel.parent as? ViewGroup)?.removeView(panel)
+        sheet.dismiss()
+        panel.bindListener(null, ::chooseAssistant) {}
+        panel.visibility = GONE
+        addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+    }
+
+    private fun sendToListener(destination: LineDestination) {
+        syncPage(refreshGroups = true)
+        val now = Instant.now()
+        if (conversationSheet?.acceptingInput != true || mountedDestination != destination ||
+            !destination.accepts(tab, lineAttachment(now), now) || activity.lineOffline()) return refreshHeader()
+        val thread = thread(destination.page)
+        val pending = thread.pendingAsk(now)
+        if (pending == null) sendQuestion(destination)
+        else if (pending.answer?.ask?.allowText == true && pending.askAttachment == destination.listener) {
+            replyToAsk(pending, thread.draft.trim(), destination)
+        }
+    }
+
+    private fun showConversation(attachment: CompanionAttachment, high: Int, sideWidth: Int? = null, top: Int = 0) {
+        val desired = when {
+            sideWidth != null -> high
+            sheetHeight == SheetHeight.FULL || imeVisible() || activity.lineLarge -> high
+            sheetHeight == SheetHeight.PEEK -> activity.dp(190)
+            else -> (high * .52f).toInt().coerceAtLeast(activity.dp(238))
+        }
+        val destination = LineDestination(tab ?: return, attachment)
+        if (mountedDestination == destination && conversationSheet != null) {
+            conversationSheet?.viewport(desired)
+            conversationSheet?.tabletSide(sideWidth, high, top)
+            return
+        }
+        withdrawSheet()
+        removeView(panel)
+        panel.bindListener(attachment, ::chooseAssistant) { sendToListener(destination) }
+        panel.connection(activity.lineOffline())
+        panel.visibility = VISIBLE
+        panel.setSide(false)
+        panel.resize(false)
+        val title = activity.getString(R.string.line_ask_page, attachment.assistant.displayName(activity))
+        val subtitle = if (attachment.mode == org.lemma.browser.agent.watch.ViewSessionMode.WATCH)
+            activity.getString(R.string.line_ask_watch) else null
+        val sheet = LineSheet(activity, title, panel, subtitle, assistant = true, opener = toolbarAsk, viewportHeight = desired)
+        conversationSheet = sheet
+        mountedDestination = destination
+        sheet.window?.apply {
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        sheet.setOnDismissListener {
+            if (conversationSheet === sheet) {
+                withdrawSheet()
+                if (expanded) hide()
+            }
+        }
+        sheet.show()
+        sheet.tabletSide(sideWidth, high, top)
+        refreshMessages()
+    }
+
     private fun layoutPanel() {
+        browser.coverBar(barOwner, lineLook && expanded && !drawingFromPanel && !closed)
+        val live = if (drawingFromPanel || picking) null else lineAttachment()
+        if (live != null && isAttachedToWindow && !activity.isDestroyed) {
+            val available = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            val fullHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+            val dock = activity.dp(390).takeIf { available >= activity.dp(840) }
+            val top = insetTop + if (dock != null) activity.dp(72) else 0
+            val bottom = if (imeVisible() && isLaidOut) {
+                val visible = Rect()
+                getWindowVisibleDisplayFrame(visible)
+                val position = IntArray(2).also(::getLocationOnScreen)
+                if (visible.isEmpty) insetBottom else (position[1] + fullHeight - visible.bottom).coerceIn(0, fullHeight)
+            } else insetBottom
+            browser.setEndMargin(0)
+            browser.setCompanionInset(if (dock != null) dock + insetEnd else 0)
+            showConversation(live, (fullHeight - top - bottom).coerceAtLeast(1), dock, top)
+            return
+        }
+        browser.setCompanionInset(0)
+        withdrawSheet()
         if (!expanded || drawingFromPanel) {
             panel.visibility = GONE
             browser.setEndMargin(0)
@@ -1917,9 +2151,22 @@ class CompanionBrowser private constructor(
     }
 
     private fun refreshHeader() {
-        if (!expanded) return
         val now = Instant.now()
+        if (lineLook) refreshRecipient(now)
+        if (!expanded) return
         if (refreshDriveTask(now)) return
+        if (lineLook && (lineAttachment(now) != mountedAttachment ||
+                mountedDestination?.let { it.page != tab } == true)) {
+            val before = mountedAttachment
+            if (before != null && lineAttachment(now) == null && !drawingFromPanel && !picking) {
+                hide()
+                if (ownerCanListen()) browser.note(activity.getString(R.string.line_ask_left,
+                    before.assistant.displayName(activity)), activity.getText(R.string.line_who_copy), ::chooseAssistant)
+                return
+            }
+            layoutPanel()
+        }
+        if (mountedDestination != null) panel.connection(activity.lineOffline())
         val page = tab
         val refusal = access.refusal(page)
         val thread = page?.let(::thread)
@@ -1932,7 +2179,10 @@ class CompanionBrowser private constructor(
             thread.pendingLaunches.remove(page)
             if (hasStatus) status(null)
         }
-        val label = when (refusal) {
+        val label = if (conversationSheet != null && presence is CompanionPresence.Listening) {
+            val minutes = ((Duration.between(now, presence.attachment.expiresAt).seconds + 59) / 60).coerceAtLeast(1)
+            activity.getString(R.string.line_ask_listening, minutes)
+        } else when (refusal) {
             CaptureRefusal.NEVER_ASK -> activity.getString(R.string.companion_never)
             null -> if (localDrafts.handOff) activity.getString(R.string.companion_shared_handoff) else when (presence) {
                 is CompanionPresence.HandOff -> activity.getString(R.string.companion_handoff)
@@ -1955,7 +2205,7 @@ class CompanionBrowser private constructor(
 
     private fun imeVisible(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+            return (conversationSheet?.window?.decorView?.rootWindowInsets ?: rootWindowInsets)?.isVisible(WindowInsets.Type.ime()) == true
         }
         val frame = Rect()
         getWindowVisibleDisplayFrame(frame)
@@ -1965,7 +2215,8 @@ class CompanionBrowser private constructor(
     private fun dismissKeyboard() {
         if (composerV12 && expanded) {
             val input = panel.input()
-            val token = activity.currentFocus?.windowToken ?: input.windowToken ?: windowToken
+            val token = if (conversationSheet != null) input.windowToken
+                else activity.currentFocus?.windowToken ?: input.windowToken ?: windowToken
             if (token != null) activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
             isFocusableInTouchMode = true
             requestFocus()
@@ -2008,6 +2259,7 @@ class CompanionBrowser private constructor(
         toolbarAsk?.companionEntry = null
         omnibox?.setCompanion(null)
         browser.findViewById<View>(R.id.ask_actions)?.companionEntry = null
+        if (browser.onAssistant === openAssistant) browser.onAssistant = null
         if (browser.menuHost.askAbout === menuHandler) browser.menuHost.askAbout = null
         browser.menuRegistry.unregister(MenuIds.DrawToAsk)
         for (session in sessions.values) session.bridge.close()

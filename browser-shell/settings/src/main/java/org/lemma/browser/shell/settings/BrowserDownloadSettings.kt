@@ -5,7 +5,8 @@ package org.lemma.browser.shell.settings
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
-import android.app.AlertDialog
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.app.Fragment
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
@@ -90,35 +91,51 @@ internal class BrowserDownloadSettings(
         val description = if (pdf) activity.getString(R.string.b32_pdf_open_description, name)
             else if (ask) activity.getString(R.string.b32_download_choose_destination, name)
             else activity.getString(R.string.b32_download_save_to_folder, name, locationLabel(location))
-        request.show(V12AlertBuilder(activity)
-            .setTitle(if (pdf) R.string.b32_pdf_open else R.string.browser_download)
-            .setMessage(description)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(if (pdf) R.string.b32_pdf_save_open else R.string.browser_save) { _, _ ->
-                when {
-                    !stillSelected() -> request.cancel()
-                    ask -> selectDestination(request, mime, name, tree, stillSelected, ::save)
-                    tree != null -> request.finish {
-                        disk.execute {
-                            val target = runCatching {
-                                DocumentsContract.createDocument(resolver, tree.documentUri(), mime, name)
-                            }.getOrNull()
-                            if (target == null) {
-                                BrowserDownloads.discard(body)
-                                notify(R.string.browser_download_failed)
-                            } else save(target)
-                        }
-                    }
-                    pdf && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> request.finish {
-                        save(null)
-                    }
-                    pdf -> selectDestination(request, mime, name, null, stillSelected, ::save)
-                    else -> {
-                        request.cancel()
-                        notify(R.string.b32_download_folder_unavailable)
+        val title = if (pdf) R.string.b32_pdf_open else R.string.browser_download
+        val confirm = if (pdf) R.string.b32_pdf_save_open else R.string.browser_save
+        fun saveChoice() {
+            if (!request.pending) return
+            when {
+                !stillSelected() -> request.cancel()
+                ask -> selectDestination(request, mime, name, tree, stillSelected, ::save)
+                tree != null -> request.finish {
+                    disk.execute {
+                        val target = runCatching {
+                            DocumentsContract.createDocument(resolver, tree.documentUri(), mime, name)
+                        }.getOrNull()
+                        if (target == null) {
+                            BrowserDownloads.discard(body)
+                            notify(R.string.browser_download_failed)
+                        } else save(target)
                     }
                 }
-            }.create())
+                pdf && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> request.finish {
+                    save(null)
+                }
+                pdf -> selectDestination(request, mime, name, null, stillSelected, ::save)
+                else -> {
+                    request.cancel()
+                    notify(R.string.b32_download_folder_unavailable)
+                }
+            }
+        }
+        if (BrowserChromePreferences(activity).lineLook) {
+            val panel = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                addView(activity.lineWords(description, LineTypes.read))
+                val yes = LineButtons.button(activity, activity.getText(confirm), onTap = ::saveChoice)
+                val cancel = LineButtons.button(activity, activity.getText(android.R.string.cancel),
+                    LineButtons.Style.SECOND, request::cancel)
+                addView(LineButtons.pair(activity, yes, cancel), android.widget.LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = activity.lineDp(18)
+                })
+            }
+            request.show(LineSheet(activity, activity.getString(title), panel))
+        } else request.show(V12AlertBuilder(activity)
+            .setTitle(title)
+            .setMessage(description)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(confirm) { _, _ -> saveChoice() }.create())
         return true
     }
 
@@ -169,6 +186,16 @@ internal class BrowserDownloadSettings(
     private fun chooseLocation(onChosen: (String) -> Unit) {
         val window = settingsWindow() ?: return
         val request = folder.begin {} ?: return
+        if (BrowserChromePreferences(activity).lineLook) {
+            val rows = LineRows.list(activity, listOf(
+                LineRows.row(activity, defaultLocation) { request.finish { onChosen(defaultLocation) } },
+                LineRows.row(activity, activity.getText(R.string.b32_download_choose_folder)) {
+                    if (request.pending) selectFolder(request, window, onChosen)
+                },
+            ))
+            request.show(LineSheet(activity, activity.getString(R.string.b32_download_location), rows))
+            return
+        }
         request.show(V12AlertBuilder(activity)
             .setTitle(R.string.b32_download_location)
             .setItems(arrayOf(defaultLocation, activity.getString(R.string.b32_download_choose_folder))) { _, index ->

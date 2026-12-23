@@ -2,6 +2,10 @@
 package org.lemma.browser.shell.features
 
 import android.app.Activity
+import org.lemma.browser.approvals.look.LineNote
+import org.lemma.browser.approvals.look.lineHost
+import org.lemma.browser.shell.library.OverlayNotes
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -37,7 +41,8 @@ internal class BrowserUndoSnackbar(private val activity: Activity) {
         onDismiss: () -> Unit = {},
     ) {
         dismiss()
-        val row = LinearLayout(activity).apply {
+        val line = BrowserChromePreferences(activity).lineLook
+        val row = if (line) LineNote(activity) else LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(4), dp(8), dp(4))
@@ -48,7 +53,7 @@ internal class BrowserUndoSnackbar(private val activity: Activity) {
                 cornerRadius = dp(12).toFloat()
             }
         }
-        row.addView(TextView(activity).apply {
+        if (!line) row.addView(TextView(activity).apply {
             text = message
             textSize = 14f
             setTextColor(colors.textPrimary.toInt())
@@ -56,7 +61,20 @@ internal class BrowserUndoSnackbar(private val activity: Activity) {
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val entry = Entry(row, onDismiss)
         current = entry
-        if (onUndo != null) {
+        if (row is LineNote) {
+            val label = onUndo?.let { activity.getText(R.string.browser_snackbar_undo) }
+            val undo: (() -> Unit)? = onUndo?.let { restore ->
+                {
+                    if (current === entry) {
+                        remove(entry)
+                        restore()
+                    }
+                }
+            }
+            val owner = anchor.lineHost()
+            if (owner != null) OverlayNotes(owner, row).note(message, label, undo)
+            else row.show(message, label, undo)
+        } else if (onUndo != null) {
             row.addView(Button(activity).apply {
                 setText(R.string.browser_snackbar_undo)
                 isAllCaps = false

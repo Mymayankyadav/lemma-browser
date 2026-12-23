@@ -2,6 +2,8 @@
 package org.lemma.browser.shell
 
 import org.lemma.browser.shell.chrome.v12PopupContext
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.approvals.look.Way
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
@@ -95,9 +97,34 @@ internal class TabSwitcher(
         fun sharedOrder(): List<String> = emptyList()
         fun openShared(tab: SharedTabKey) = Unit
         fun closeShared(tab: SharedTabKey) = Unit
+        fun places(): List<Way>? = null
+        fun openPlace(way: Way) = Unit
+        fun openAddress(address: String) = Unit
+        fun submit(words: String) = Unit
+        fun searchStars(words: String, answer: (List<Pair<String, String>>) -> Unit) = Unit
+        fun addInGroup(id: String) = Unit
+        fun lockPrivateNow() = Unit
+        fun destination(route: String) = Unit
     }
 
     private val style = TabSwitcherStyle(context, privateMode)
+    private var pages: LinePages? = null
+    private var tabletList = false
+
+    fun tablet(enabled: Boolean) {
+        if (tabletList == enabled) return
+        tabletList = enabled
+        pages?.tablet(enabled)
+    }
+
+    fun lineUndo(entry: ClosedTabs?) { pages?.undo(entry) }
+
+    private fun detachPages() {
+        pages?.let { it.release(); removeView(it) }
+        pages = null
+        header.visibility = VISIBLE
+        scroll.visibility = VISIBLE
+    }
     /** B60: one list for both windows, so both draw it in the same places. Only colours differ then. */
     private val oneList: Boolean get() = style.isV12 && host.oneList
     /** The Private window's own layout, for a host that keeps two lists. */
@@ -180,12 +207,13 @@ internal class TabSwitcher(
     fun show() {
         if (visibility == VISIBLE) return
         visibility = VISIBLE
-        styleHeader()
+        if (!BrowserChromePreferences(activity).lineLook) styleHeader()
         refresh()
         requestFocus()
     }
 
     fun hide() {
+        if (pages != null) detachPages()
         dismissMenus()
         closeCitedPages()
         hideKeyboard()
@@ -210,6 +238,7 @@ internal class TabSwitcher(
     }
 
     fun onBackPressed(): Boolean {
+        pages?.let { return it.back() }
         if (citedPagePicker != null) {
             closeCitedPages()
         } else if (selecting) {
@@ -227,12 +256,24 @@ internal class TabSwitcher(
         if (visibility != VISIBLE) return
         dismissMenus()
         scroll.reset()
-        styleHeader()
+        if (pages == null) styleHeader()
         refresh()
     }
 
     fun refresh() {
         if (visibility != VISIBLE) return
+        if (BrowserChromePreferences(activity).lineLook) {
+            val current = pages ?: LinePages(activity, privateMode, preferences, tabs, host) { onBack?.invoke() }.also {
+                header.visibility = GONE
+                scroll.visibility = GONE
+                pages = it
+                addView(it, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            }
+            current.tablet(tabletList)
+            current.drawPages()
+            return
+        }
+        if (pages != null) { detachPages(); styleHeader() }
         if (scroll.isTracking || popup != null || dialog != null) {
             dirty = true
             return
@@ -321,7 +362,10 @@ internal class TabSwitcher(
         }.also(sharedCards::add)
 
     /** Changes the live labels at once, also while a finger or a menu holds the list's own redraw. */
-    fun showOtherTitles(titles: Map<SharedTabKey, String>) = sharedCards.forEach { it.showTitle(titles[it.key]) }
+    fun showOtherTitles(titles: Map<SharedTabKey, String>) {
+        pages?.showTitles(titles)
+        sharedCards.forEach { it.showTitle(titles[it.key]) }
+    }
 
     fun updatePreview(id: String, frame: Bitmap?) {
         // A null frame explicitly invalidates the preview; a transient black frame must not erase a painted one.

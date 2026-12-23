@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_private_draft">Message your assistant</string>
+    <string name="line_private_disclosure">Your app answers there. Lemma keeps nothing of it.</string>
+    <string name="line_private_notice">Like any external chat, your assistant may retain information it processes under its own settings.</string>
+    <string name="line_private_prompt">Use this code in your assistant app</string>
+    <string name="line_private_here">Answers appear here only while this private page stays open.</string>
+</resources>

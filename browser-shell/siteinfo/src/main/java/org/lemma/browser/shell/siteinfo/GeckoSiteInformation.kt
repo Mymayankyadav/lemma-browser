@@ -7,7 +7,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.widget.Toast
+import android.widget.LinearLayout
+import org.lemma.browser.approvals.look.*
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.features.LineQuestions
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.features.OwnerInteraction
 import org.lemma.browser.shell.settings.BrowserOrigin
 import org.lemma.browser.shell.settings.BrowserPreferenceChange
@@ -724,6 +728,51 @@ internal class GeckoSiteInformation(
             .accept({ onResult(true) }, { onResult(false) })
     }
 
+    private var linePopups: LinePopups? = null
+
+    private fun askAboutPopups(origin: BrowserOrigin, current: () -> Boolean, complete: (Boolean) -> Unit) {
+        val earlier = linePopups
+        if (earlier?.generation == documentGeneration) return earlier.add(current, complete)
+        val batch = LinePopups(documentGeneration)
+        batch.add(current, complete)
+        if (batch.count == 0) return
+        linePopups = batch
+        fun finish(show: Boolean, displayed: Int = batch.count) {
+            if (linePopups === batch) linePopups = null
+            batch.finish(show, displayed)
+        }
+        LineQuestions.ask(activity, owner, { finish(false) }) { request ->
+            if (batch.generation != documentGeneration || !matches(origin)) return@ask null
+            val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val dialog = LineSheet(activity, activity.getText(R.string.line_popup), column)
+            fun render(count: Int) {
+                val plural = count > 1
+                val heading = when (count) {
+                    1 -> activity.getString(R.string.line_popup)
+                    2 -> activity.getString(R.string.line_popup_two)
+                    else -> activity.getString(R.string.line_popup_many, count)
+                }
+                dialog.replaceTitle(heading)
+                column.removeAllViews()
+                val message = if (plural) R.string.line_popup_bodies else R.string.line_popup_body
+                column.addView(activity.lineWords(activity.getString(message, origin.host), LineType(19f, 25f, 460)))
+                val show = if (plural) R.string.line_popup_show_many else R.string.line_popup_show
+                val allow = LineButtons.button(activity, activity.getText(show), LineButtons.Style.SECOND) {
+                    request.finish { finish(true, count) }
+                }
+                val deny = LineButtons.button(activity, activity.getText(R.string.line_popup_fine)) {
+                    request.finish { finish(false) }
+                }
+                column.addView(LineButtons.pair(activity, allow, deny), LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = activity.lineDp(18) })
+            }
+            batch.changed = ::render
+            render(batch.count)
+            dialog
+        }
+    }
+
     private fun popupOrRedirect(
         popup: PromptDelegate.BasePrompt,
         confirm: (AllowOrDeny) -> PromptDelegate.PromptResponse,
@@ -740,7 +789,12 @@ internal class GeckoSiteInformation(
         when (configuredState(origin, SitePermission.POP_UPS)) {
             PermissionState.ON -> complete(activity.hasWindowFocus())
             PermissionState.OFF -> complete(false)
-            PermissionState.ASK -> prompt(origin, SitePermission.POP_UPS.label, ::complete)
+            PermissionState.ASK -> if (popup is PromptDelegate.PopupPrompt && BrowserChromePreferences(activity).lineLook) {
+                val generation = documentGeneration
+                fun current() = generation == documentGeneration && matches(origin) && !popup.isComplete &&
+                    configuredState(origin, SitePermission.POP_UPS) == PermissionState.ASK
+                askAboutPopups(origin, ::current, ::complete)
+            } else prompt(origin, SitePermission.POP_UPS.label, ::complete)
         }
         return result
     }

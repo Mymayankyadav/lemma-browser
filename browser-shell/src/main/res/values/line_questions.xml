@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_says">%1$s says</string>
+    <string name="line_quote">“%1$s”</string>
+    <string name="line_leave_question">Leave this page?</string>
+    <string name="line_leave_body">What you typed may not be saved.</string>
+    <string name="line_leave">Leave</string>
+    <string name="line_stay">Stay</string>
+    <string name="line_location_question">May it know where you are?</string>
+    <string name="line_camera_question">May it use your camera?</string>
+    <string name="line_mic_question">May it use your microphone?</string>
+    <string name="line_camera_mic_question">May it use your camera and microphone?</string>
+    <string name="line_permission_body">%1$s asks for it. Sites can’t say why.</string>
+    <string name="line_open_app">It wants to open another app</string>
+    <string name="line_app_destination">“%1$s” You leave Lemma.</string>
+    <string name="line_open_it">Open it</string>
+    <string name="line_stay_here">Stay here</string>
+    <string name="line_popup">A window was stopped</string>
+    <string name="line_popup_body">%1$s tried to open it.</string>
+    <string name="line_popup_show">Show it</string>
+    <string name="line_popup_fine">Fine</string>
+    <string name="line_popup_two">Two windows were stopped</string>
+    <string name="line_popup_many">%1$d windows were stopped</string>
+    <string name="line_popup_bodies">%1$s tried to open them.</string>
+    <string name="line_popup_show_many">Show them</string>
+</resources>

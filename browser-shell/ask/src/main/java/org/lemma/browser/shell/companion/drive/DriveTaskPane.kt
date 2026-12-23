@@ -3,6 +3,14 @@ package org.lemma.browser.shell.companion.drive
 
 import android.content.Context
 import android.widget.LinearLayout
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.companion.description
+import org.lemma.browser.shell.R
+import org.lemma.browser.core.R as Signs
 import android.widget.ScrollView
 import org.lemma.browser.shell.companion.dp
 import org.lemma.browser.shell.companion.driveTaskHeader
@@ -10,9 +18,12 @@ import java.time.Instant
 
 /** Task content is independent of the currently selected Personal browser page. */
 internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, available: () -> Boolean,
+                             private val close: () -> Unit,
                              private val stop: (DriveTaskRef) -> Unit) : LinearLayout(context) {
+    private val modern = BrowserChromePreferences(context).lineLook
     private val header = LinearLayout(context).apply { orientation = VERTICAL }
     private val contents = LinearLayout(context).apply { orientation = VERTICAL }
+    private val title = LinearLayout(context).apply { orientation = VERTICAL }
     private val thread = DriveThread(context, binding, available, stop)
     private var previous: DriveTaskSnapshot? = null
     private val workflow = binding.workflows?.let { link ->
@@ -25,9 +36,11 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
     private val scroll = ScrollView(context).apply {
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
+            if (modern) addView(title)
             workflow?.let { addView(it) }
             addView(contents)
             addView(thread.cards)
+            if (modern) addView(thread.composer)
         })
     }
     private var minute: Long? = null
@@ -39,7 +52,36 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
         setPadding(context.dp(12), 0, context.dp(12), 0)
         addView(header)
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        addView(thread.composer)
+        if (!modern) addView(thread.composer)
+        else setBackgroundColor(LineFill.sheet.of(context))
+    }
+
+    /** Only the thread scrolls. Stop and Close stay reachable with a tall keyboard or a long task name. */
+    private fun taskControls(snapshot: DriveTaskSnapshot): View {
+        title.removeAllViews()
+        title.addView(context.lineWords(snapshot.title, LineTypes.assistant))
+        title.addView(context.lineWords(snapshot.state.description(), LineTypes.second, LineWords.quiet))
+        return LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.dp(12), context.dp(6), context.dp(6), context.dp(6))
+            background = context.lineShape(LineFill.marigold, 22)
+            addView(context.lineIconButton(context.getText(Signs.string.line_back), Signs.drawable.line_icon_back,
+                26, tint = LineWords.onGold, onTap = close))
+            addView(context.lineWords(context.getText(R.string.line_task_title), LineTypes.section, LineWords.onGold),
+                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(Button(context).apply {
+                text = context.getText(R.string.companion_stop)
+                lineControl()
+                background = context.lineShape(LineFill.fieldButton, 26)
+                lineAppearance(LineTypes.button, LineWords.buttonWords)
+                setOnClickListener {
+                    if (isEnabled && previous?.task == snapshot.task) {
+                        isEnabled = false
+                        stop(snapshot.task)
+                    }
+                }
+            })
+        }
     }
 
     fun render(snapshot: DriveTaskSnapshot, now: Instant) {
@@ -48,7 +90,8 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
         val old = previous
         if (old == null || old.task != snapshot.task || old.title != snapshot.title || old.state != snapshot.state) {
             header.removeAllViews()
-            header.addView(driveTaskHeader(context, snapshot.title, snapshot.state, snapshot.taskAction(stop)))
+            header.addView(if (modern) taskControls(snapshot)
+                else driveTaskHeader(context, snapshot.title, snapshot.state, snapshot.taskAction(stop)))
         }
         val metadata = snapshot.copy(files = files, events = emptyList(), participants = emptyList(), liveTabs = emptyList())
         if (old != metadata || minute != bucket || liveFiles != files) {
@@ -68,6 +111,7 @@ internal class DriveTaskPane(context: Context, binding: DriveTaskCompanionHost, 
         minute = null
         liveFiles = emptyList()
         header.removeAllViews()
+        title.removeAllViews()
         contents.removeAllViews()
         workflow?.clear()
         thread.clear(retire)

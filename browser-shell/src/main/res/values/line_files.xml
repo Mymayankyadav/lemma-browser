@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_file_pdf">A PDF</string>
+    <string name="line_file_save_here">Save it on this phone</string>
+    <string name="line_file_video">Keep from this video</string>
+    <string name="line_file_audio">Keep from this recording</string>
+    <string name="line_file_moment">This moment</string>
+    <string name="line_file_caption">Everything that’s said</string>
+    <string name="line_file_source">The video</string>
+    <string name="line_file_sound">Only the sound</string>
+    <string name="line_file_why">When a video can’t be saved</string>
+    <string name="line_notes_page">Remembered from pages</string>
+    <string name="line_notes_keep">Keep this note?</string>
+    <string name="line_notes_accept">Keep it</string>
+    <string name="line_notes_reject">No</string>
+    <string name="line_notes_remove">Forget this note</string>
+    <string name="line_notes_empty">No notes yet</string>
+</resources>

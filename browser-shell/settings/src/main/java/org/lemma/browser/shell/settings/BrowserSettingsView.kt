@@ -91,7 +91,9 @@ class BrowserSettingsView(
     private var undoAction: (() -> Unit)? = null
     private val clearNotice = Runnable { clearChangeNotice() }
     private val editors = SettingsEditors(activity, preferences, host.siteSettings, ::showChange, ::showFailure)
-    private val groups = BrowserSettingsCatalog(activity, preferences, host, editors) { safeBrowsingStatus }.groups().map { group ->
+    private val catalog = BrowserSettingsCatalog(activity, preferences, host, editors) { safeBrowsingStatus }.groups()
+    private val line = if (BrowserChromePreferences(activity).lineLook) LineSettings(activity, catalog, onClose) else null
+    private val groups = (if (line == null) catalog else emptyList()).map { group ->
         val header = (if (v12) v12GroupHeading(activity, palette, group.title).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
         } else activity.settingsHeading(group.title, 16f)).apply {
@@ -109,6 +111,13 @@ class BrowserSettingsView(
         orientation = VERTICAL
         isFocusableInTouchMode = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        if (line != null) addView(line, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        else installClassic()
+        requestFocus()
+        refresh()
+    }
+
+    private fun installClassic() {
         if (v12) {
             setBackgroundColor(palette.page)
             addView(v12Bar(), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -145,9 +154,9 @@ class BrowserSettingsView(
                 true
             }
         }
-        requestFocus()
-        refresh()
     }
+
+    internal fun handleBack(): Boolean = line?.handleBack() == true
 
     /**
      * Spec section 6's detail bar for the Settings stack (frame v9-b14-settings-browser): Back (48), the title 17/600
@@ -177,6 +186,7 @@ class BrowserSettingsView(
 
     /** Lets a host prefill the settings search from its own Settings screen. */
     fun searchFor(query: CharSequence) {
+        line?.let { it.searchFor(query); return }
         search.setText(query)
         search.setSelection(search.length())
     }
@@ -220,6 +230,7 @@ class BrowserSettingsView(
     }
 
     private fun refresh() {
+        line?.let { it.refresh(); return }
         val match = SettingsSearch(search.text)
         var anyVisible = false
         for (group in groups) {
@@ -243,6 +254,7 @@ class BrowserSettingsView(
     }
 
     private fun showNotice(message: String, revert: (() -> Unit)?) {
+        line?.let { it.notice(message, revert); return }
         removeCallbacks(clearNotice)
         undoAction = revert
         changeMessage.text = message

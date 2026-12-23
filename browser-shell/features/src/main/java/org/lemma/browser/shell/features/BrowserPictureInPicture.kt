@@ -11,6 +11,7 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
 import org.lemma.browser.shell.R
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.GeckoSession
@@ -27,6 +28,7 @@ internal class BrowserPictureInPicture(
     private val onReturn: () -> Unit,
 ) : Application.ActivityLifecycleCallbacks {
     private val v12 = BrowserChromePreferences(activity).v12Look
+    private val line = BrowserChromePreferences(activity).lineLook
     private val session = page?.session
     private val playback: PipPlayback<MediaSession>?
         get() {
@@ -39,7 +41,11 @@ internal class BrowserPictureInPicture(
     private var mediaAction: MediaControl? = null
     private var watching = false
     private val backAction = RemoteAction(
-        Icon.createWithResource(activity, if (v12) V12Icon.EXTERNAL.resource else android.R.drawable.ic_menu_revert),
+        Icon.createWithResource(activity, when {
+            line -> Signs.drawable.line_icon_expand
+            v12 -> V12Icon.EXTERNAL.resource
+            else -> android.R.drawable.ic_menu_revert
+        }),
         activity.getText(R.string.browser_pip_back_to_tab),
         activity.getText(R.string.browser_pip_back_to_tab),
         PendingIntent.getActivity(
@@ -94,7 +100,9 @@ internal class BrowserPictureInPicture(
         val command = Intent(activity, MediaPlaybackService::class.java).setAction(PLAYBACK_ACTION).setData(address)
         val intent = PendingIntent.getService(activity, 0, command, PendingIntent.FLAG_IMMUTABLE)
         val pause = target.action == PipPlayback.Action.PAUSE
-        val icon = if (v12) {
+        val icon = if (line) {
+            if (pause) Signs.drawable.line_icon_pause else Signs.drawable.line_icon_play
+        } else if (v12) {
             if (pause) V12Icon.PAUSE.resource else V12Icon.PLAY.resource
         } else if (pause) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val label = activity.getText(if (pause) R.string.browser_pause else R.string.browser_play)

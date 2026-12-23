@@ -1070,7 +1070,7 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         val minimum = (48f * activity.resources.displayMetrics.density).roundToInt()
         val node = requireNode(label, scroll = scroll) {
             val bounds = Rect().also(it::getBoundsInScreen)
-            bounds.height() >= minimum && bounds.width() >= minimum && it.isClickable &&
+            bounds.height() >= minimum && bounds.width() >= minimum && it.isEnabled && it.isClickable &&
                 (!checkable || it.isCheckable) && (state == null || it.announcesState(state))
         }
         assertTrue("$label has no accessibility click action", AccessibilityAction.ACTION_CLICK in node.actionList)

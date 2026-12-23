@@ -26,6 +26,7 @@ internal class BrowserLibrary(
     private val downloadContext: (String) -> GeckoSession?,
     private val navigationRules: BrowserNavigationRules,
     private val openNewTab: (() -> Unit)? = null,
+    private val navigation: LibraryNavigation? = null,
 ) : AutoCloseable {
     private var screen: LibraryScreen? = null
     private var clearSheet: android.app.Dialog? = null
@@ -42,11 +43,14 @@ internal class BrowserLibrary(
             }
             LibraryPage.HISTORY -> HistoryScreen(activity, history, openHere, openTabs, openPrivate) {
                 show(LibraryPage.DELETE_BROWSING_DATA, fromHistory = true)
-            }.apply { this.openNewTab = this@BrowserLibrary.openNewTab }
+            }.apply {
+                this.openNewTab = this@BrowserLibrary.openNewTab
+                switchLibrary = { target -> this@BrowserLibrary.show(target) }
+            }
             LibraryPage.DOWNLOADS -> DownloadsScreen(activity, downloads, reader, regeneratePdf, downloadContext, navigationRules)
             LibraryPage.DELETE_BROWSING_DATA -> ClearBrowsingDataScreen(activity, clearData::clearData,
                 if (fromHistory) ({ show(LibraryPage.HISTORY) }) else null)
-        }.also { it.show() }
+        }.also { it.navigation(navigation); it.show() }
     }
 
     /** B47G: under v12 the delete-data page is a sheet over the current page; History stays beneath and refreshes. */

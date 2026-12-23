@@ -2,6 +2,9 @@
 package org.lemma.browser.shell.library
 
 import android.app.Activity
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.core.R as Signs
 import android.app.Dialog
 import android.content.res.ColorStateList
 import android.view.Gravity
@@ -35,12 +38,14 @@ internal fun createB47ClearBrowsingDataSheet(
     onDismiss: () -> Unit,
 ): Dialog? {
     if (!v12DialogsOn(activity)) return null
+    val line = BrowserChromePreferences(activity).lineLook
     val palette = V12Tokens.palette(activity)
     val body = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        setPaddingRelative(activity.dp(16), activity.dp(4), activity.dp(16), activity.dp(12))
+        if (!line) setPaddingRelative(activity.dp(16), activity.dp(4), activity.dp(16), activity.dp(12))
     }
-    val sheet = v12SheetDialog(activity, palette, activity.getString(R.string.library_clear_data),
+    val sheet = if (line) LineSheet(activity, activity.getString(R.string.line_list_clear), body)
+    else v12SheetDialog(activity, palette, activity.getString(R.string.library_clear_data),
         activity.getString(R.string.b43_close), body, secure = false, centerWide = true, closeTarget = 48)
     var range = ClearDataRange.LAST_15_MINUTES
     val selected = ClearDataPolicy.defaults(range).toMutableSet()
@@ -56,12 +61,12 @@ internal fun createB47ClearBrowsingDataSheet(
     }
     val checks = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     val delete = activity.libraryButton(activity.getString(R.string.library_delete_data)) {}.apply {
-        v12RoundedButton(palette, V12ButtonKind.PRIMARY)
+        if (line) libraryLook(true) else v12RoundedButton(palette, V12ButtonKind.PRIMARY)
         text = activity.getString(R.string.library_delete)
         contentDescription = activity.getString(R.string.library_delete_data)
     }
     val feedback = TextView(activity).apply {
-        v12Text(palette.muted, 13f)
+        if (line) lineAppearance(LineTypes.second, LineWords.quiet) else v12Text(palette.muted, 13f)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         visibility = View.GONE
         setPaddingRelative(0, activity.dp(8), 0, activity.dp(8))
@@ -69,8 +74,27 @@ internal fun createB47ClearBrowsingDataSheet(
     fun names(types: Set<ClearDataType>, separator: String) =
         types.joinToString(separator) { activity.getString(it.b47Label()) }
 
+    val rangeRows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     fun render() {
         val label = activity.getString(range.b47Label())
+        if (line) {
+            rangeRows.removeAllViews()
+            for (choice in ClearDataRange.entries) {
+                val title = activity.getString(choice.b47Label())
+                val check = if (choice == range) activity.lineIcon(Signs.drawable.line_icon_check, 24) else null
+                val option = LineRows.row(activity, title, style = LineRows.Style.SECOND, end = check, onTap = {
+                    if (!waiting && sheet.isShowing && choice != range) {
+                        range = choice
+                        selected.retainAll(ClearDataPolicy.allowed(range, selected))
+                        render()
+                    }
+                }).apply { isSelected = choice == range; isEnabled = !waiting }
+                rangeRows.addView(option)
+            }
+            delete.text = activity.getString(R.string.library_label_value,
+                activity.getString(R.string.library_delete), label)
+            delete.contentDescription = delete.text
+        }
         rangeControl.text = label
         rangeControl.contentDescription = activity.getString(R.string.library_label_value,
             activity.getString(R.string.library_time_range), label)
@@ -78,6 +102,19 @@ internal fun createB47ClearBrowsingDataSheet(
         checks.removeAllViews()
         for (type in ClearDataType.entries) {
             val available = ClearDataPolicy.available(range, type)
+            if (line) {
+                val name = activity.getString(type.b47Label())
+                val check = LineButtons.toggle(activity, name, available && type in selected) { checked ->
+                    if (!waiting && available && sheet.isShowing) {
+                        if (checked) selected.add(type) else selected.remove(type)
+                        delete.isEnabled = selected.isNotEmpty()
+                    }
+                }.apply { isEnabled = available && !waiting }
+                checks.addView(LineRows.row(activity, name,
+                    if (available) null else activity.getString(R.string.library_all_time_only),
+                    style = LineRows.Style.SETTINGS, end = check))
+                continue
+            }
             checks.addView(CheckBox(activity).apply {
                 val name = activity.getString(type.b47Label())
                 text = if (available) name else "$name\n${activity.getString(R.string.library_all_time_only)}"
@@ -150,7 +187,19 @@ internal fun createB47ClearBrowsingDataSheet(
                 }
             }
         }
-        if (V12Sheet.wide(activity)) {
+        if (line) {
+            lateinit var confirmation: LineSheet
+            val positive = LineButtons.button(activity, activity.getString(R.string.library_delete_data)) {
+                confirmation.dismiss()
+                if (!waiting && sheet.isShowing) beginDeletion()
+            }
+            val cancel = LineButtons.button(activity, activity.getString(android.R.string.cancel), LineButtons.Style.SECOND) {
+                confirmation.dismiss()
+            }
+            confirmation = LineSheet(activity, activity.getString(R.string.library_confirm_clear),
+                activity.lineWords(summary, LineTypes.read), footer = LineButtons.pair(activity, positive, cancel))
+            showChild(confirmation)
+        } else if (V12Sheet.wide(activity)) {
             val confirmationBody = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPaddingRelative(activity.dp(16), activity.dp(12), activity.dp(16), activity.dp(16))
@@ -186,8 +235,9 @@ internal fun createB47ClearBrowsingDataSheet(
                 .setPositiveButton(R.string.library_delete_data) { _, _ -> beginDeletion() }.create())
         }
     }
-    body.addView(rangeControl, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    body.addView(TextView(activity).apply {
+    if (line) body.addView(rangeRows, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    else body.addView(rangeControl, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    if (!line) body.addView(TextView(activity).apply {
         text = ClearDataRange.entries.joinToString(" · ") { activity.getString(it.b47Label()) }
         v12Text(palette.muted, 12f)
         setPaddingRelative(0, activity.dp(4), 0, activity.dp(8))
@@ -195,7 +245,7 @@ internal fun createB47ClearBrowsingDataSheet(
     body.addView(checks, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     body.addView(TextView(activity).apply {
         setText(R.string.b47g_clear_all_time_note)
-        v12Text(palette.muted, 12f)
+        if (line) lineAppearance(LineTypes.second, LineWords.quiet) else v12Text(palette.muted, 12f)
         setPaddingRelative(0, activity.dp(8), 0, activity.dp(8))
     })
     body.addView(delete, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))

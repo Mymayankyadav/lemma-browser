@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_forward">Forward</string>
+    <string name="line_reload">Reload</string>
+    <string name="line_star_it">Star it</string>
+</resources>

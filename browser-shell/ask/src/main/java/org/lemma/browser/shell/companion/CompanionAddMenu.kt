@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.companion
 
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.companion.drive.taskSheet
 import android.app.Activity
 import android.app.Dialog
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -61,7 +64,9 @@ private fun CompanionChip.addLabel(): Int = when (this) {
 internal fun companionAddMenu(
     activity: Activity, chips: List<CompanionChip>, tasks: List<CompanionTask>,
     onChip: (CompanionChip) -> Unit, onTask: (CompanionTask) -> Unit,
+    assistant: Assistant? = null,
 ): Dialog {
+    val modern = BrowserChromePreferences(activity).lineLook
     val palette = V12Tokens.palette(activity)
     lateinit var dialog: Dialog
     val list = LinearLayout(activity).apply {
@@ -70,13 +75,29 @@ internal fun companionAddMenu(
     }
     fun heading(label: Int) {
         list.addView(TextView(activity).apply {
-            setText(label)
-            v12Text(palette.muted, 13f, 600)
+            if (modern) {
+                val action = if (label == R.string.b47d_show_claude) R.string.line_task_show else R.string.line_task_ask
+                text = activity.getString(action, (assistant ?: Assistant.OTHER).displayName(activity, true))
+                lineAppearance(LineTypes.section)
+            } else {
+                setText(label)
+                v12Text(palette.muted, 13f, 600)
+            }
             setPaddingRelative(activity.dp(16), activity.dp(12), activity.dp(16), activity.dp(8))
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) isAccessibilityHeading = true
         })
     }
     fun row(label: String, icon: V12Icon, run: () -> Unit) {
+        if (modern) {
+            list.addView(LineRows.row(activity, label) {
+                val active = dialog as LineSheet
+                if (active.acceptingInput) {
+                    active.dismissImmediately()
+                    run()
+                }
+            })
+            return
+        }
         list.addView(V12Row(activity, palette, icon, label, height = 48).apply {
             isClickable = true
             isFocusable = true
@@ -105,7 +126,8 @@ internal fun companionAddMenu(
             row(task.label, icon) { onTask(task) }
         }
     }
-    dialog = v12SheetDialog(activity, palette, activity.getString(R.string.b47d_add_message),
+    val title = activity.getString(R.string.b47d_add_message)
+    dialog = if (modern) activity.taskSheet(title, list) else v12SheetDialog(activity, palette, title,
         activity.getString(R.string.b45_close), list, secure = false)
     return dialog
 }

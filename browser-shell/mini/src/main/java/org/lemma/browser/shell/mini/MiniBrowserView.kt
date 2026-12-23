@@ -20,6 +20,8 @@ import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -71,7 +73,7 @@ class MiniBrowserView(
     private val colors = MiniColors(activity)
     // The menu button stays in the row built by buildChrome, even when the preference changes.
     private val mountedV12 = colors.palette != null
-    val controller = MiniBrowserController(geckoPersonalTabs(geckoView), mountedV12)
+    val controller = MiniBrowserController(geckoPersonalTabs(geckoView), mountedV12, colors.line)
 
     private val density get() = resources.displayMetrics.density
     private val menus = MiniMenus(activity, colors)
@@ -92,6 +94,7 @@ class MiniBrowserView(
     private var locked = false
     private var pip = false
     private var pipRequested = false
+    private var keepAbove = false
     private val inPip get() = pip || pipRequested
     private var animateNextPlacement = false
     private var lastLayout: MiniLayoutRequest? = null
@@ -120,8 +123,16 @@ class MiniBrowserView(
         }
     }
     private val title = FrameLayout(activity)
+    private val lineDockGrip = FrameLayout(activity).apply {
+        setBackgroundColor(colors.chrome)
+        visibility = GONE
+        addView(View(activity).apply { background = activity.lineShape(LineFill.handleDark, 3) },
+            LayoutParams(activity.lineDp(52), activity.lineDp(6), Gravity.CENTER))
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
     private val titleRow = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
     private val favicon = MiniFavicon(activity, colors)
+    private val grip = activity.lineIcon(Signs.drawable.line_icon_grip, 22, LineWords.raisedQuiet)
     private val titleText = text(colors.ink, 14f)
     private val tabsButton = text(colors.ink, 14f).apply {
         gravity = Gravity.CENTER
@@ -144,6 +155,7 @@ class MiniBrowserView(
         background = if (mountedV12) colors.ripple(context) else colors.ripple(context, colors.sunk, 24)
         isFocusable = true
         setOnClickListener { openAddress() }
+        if (colors.line) lineAppearance(LineType(17f, 24f, 600), LineWords.white)
     }
     private val askButton = button(MiniSymbol.ASK, R.string.mini_ask, colors.ai, ::showAsk)
     private val menu = button(MiniSymbol.MENU, R.string.page_menu, run = ::showMenu)
@@ -162,7 +174,8 @@ class MiniBrowserView(
         setBackgroundColor(colors.border)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private val resize = button(MiniSymbol.RESIZE, R.string.mini_resize, colors.secondary, ::showResizeSizes)
+    private val resize = button(MiniSymbol.RESIZE, R.string.mini_resize,
+        if (colors.line) colors.ink else colors.secondary, ::showResizeSizes)
     private val loadProgress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
         max = 100
         progressTintList = android.content.res.ColorStateList.valueOf(colors.progress)
@@ -339,6 +352,7 @@ class MiniBrowserView(
         val snapshot = controller.snapshot
         val playback = selected?.playbackState ?: MiniPlaybackState()
         if (!closed && snapshot.foreground && snapshot.visible && !inPip && fullscreen.supportsPictureInPicture &&
+            (!colors.line || keepAbove) &&
             miniPictureInPictureAllowed(playback, selected != null, snapshot.obscured, locked)
         ) {
             pipRequested = true
@@ -486,14 +500,24 @@ class MiniBrowserView(
         divider.addView(dividerGrip)
         card.addView(column, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         card.addView(addressSlot, LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        column.addView(title, LinearLayout.LayoutParams(MATCH_PARENT, context.miniPx(TARGET)))
+        column.addView(lineDockGrip, LinearLayout.LayoutParams(MATCH_PARENT, context.miniPx(26)))
+        column.addView(title, LinearLayout.LayoutParams(MATCH_PARENT, context.miniPx(if (colors.line) 54 else TARGET)))
         // The paint boundary is 44 dp; a 4 dp gutter gives both title buttons a 48 dp row.
         val titleRule = View(context).apply { setBackgroundColor(colors.border) }
         title.addView(titleRule, LayoutParams(MATCH_PARENT, context.miniPx(1)).apply {
             if (mountedV12) gravity = Gravity.BOTTOM else topMargin = context.miniPx(44)
         })
+        if (colors.line) {
+            titleRule.visibility = GONE
+            title.setBackgroundColor(colors.chrome)
+            titleRow.setPadding(0, context.miniPx(3), 0, context.miniPx(3))
+            menu.contentDescription = context.getString(R.string.line_mini_menu)
+            close.contentDescription = context.getString(R.string.line_mini_close)
+            expand.contentDescription = context.getString(R.string.mini_full_screen)
+        }
         title.addView(titleRow.apply {
-            addView(favicon, LinearLayout.LayoutParams(context.miniPx(24), context.miniPx(24)))
+            addView(if (colors.line) grip else favicon, LinearLayout.LayoutParams(
+                context.miniPx(if (colors.line) 22 else 24), context.miniPx(if (colors.line) 22 else 24)))
             addView(if (mountedV12) address else titleText, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
             if (mountedV12) addView(menu, buttonSize()) else addView(tabsButton, buttonSize())
             addView(expand, buttonSize())
@@ -575,10 +599,15 @@ class MiniBrowserView(
         // the window is not shown (bubble, closed, picture in picture); otherwise it stays as a blank panel.
         if (!showWindow) floatCompanion.visibility = GONE
         val floating = showWindow && snapshot.state == MiniState.FLOAT
+        lineDockGrip.visibility = visibleWhen(colors.line && expanded && snapshot.state == MiniState.DOCK_BOTTOM)
         if (showWindow || showPip) {
-            card.background = context.miniBackground(colors.surface, if (floating) 12 else 0, colors.border.takeIf { floating })
+            card.background = if (colors.line) context.lineShape(LineFill.ground, if (floating) 26 else 0,
+                if (floating) LineEdge.outline else null, 3)
+                else context.miniBackground(colors.surface, if (floating) 12 else 0, colors.border.takeIf { floating })
+            val inset = context.miniPx(if (colors.line && floating) 3 else 0)
+            card.setPadding(inset, inset, inset, inset)
             card.clipToOutline = floating
-            card.elevation = if (floating) context.miniPx(8).toFloat() else 0f
+            card.elevation = if (floating) context.miniPx(if (colors.line) 18 else 8).toFloat() else 0f
         }
         bubble.visibility = visibleWhen(showBubble)
         title.visibility = visibleWhen(showWindow)
@@ -692,13 +721,36 @@ class MiniBrowserView(
         if (errorPage?.first == failure) return
         errorPage?.second?.let(pageArea::removeView)
         errorPage = failure?.let { shown ->
-            shown to browserErrorPage(activity, shown) { selected?.retry() }.also { page ->
+            val page = if (colors.line) miniLineErrorPage(activity, shown,
+                retry = { if (isInteractive() && selected?.failure == shown) selected?.retry() },
+                openFull = { if (selected?.failure == shown) perform(MiniAction.FULL_SCREEN) })
+            else browserErrorPage(activity, shown) { selected?.retry() }
+            shown to page.also {
                 pageArea.addView(page, 1, LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }
         }
     }
 
     private fun layoutTitle(windowWidth: Float) {
+        if (colors.line) {
+            val floating = controller.snapshot.state == MiniState.FLOAT
+            grip.visibility = visibleWhen(floating)
+            titleRow.setPadding(context.miniPx(if (floating) 16 else 20), context.miniPx(3), 0, context.miniPx(3))
+            (address.layoutParams as LinearLayout.LayoutParams).let { params ->
+                if (params.marginStart != 0) { params.marginStart = 0; address.layoutParams = params }
+            }
+            close.visibility = VISIBLE
+            menu.visibility = VISIBLE
+            menu.setImageResource(if (floating) Signs.drawable.line_icon_more else Signs.drawable.line_icon_split)
+            menu.imageTintList = android.content.res.ColorStateList.valueOf(colors.chromeInk)
+            menu.contentDescription = context.getString(if (floating) R.string.line_mini_menu else R.string.line_mini_float)
+            menu.setOnClickListener {
+                if (isInteractive()) { if (floating) showMenu() else perform(MiniAction.DOCK) }
+            }
+            menu.setOnLongClickListener { if (isInteractive()) showMenu(); true }
+            expand.setOnClickListener { if (isInteractive()) perform(MiniAction.FULL_SCREEN) }
+            return
+        }
         val width = context.miniPx(windowWidth)
         val target = context.miniPx(TARGET)
         val leading = context.miniPx(12)
@@ -771,11 +823,16 @@ class MiniBrowserView(
     private fun positionDivider(bounds: MiniBounds?, snapshot: MiniBrowserSnapshot, show: Boolean) {
         divider.visibility = visibleWhen(show && bounds != null && snapshot.state.isDocked)
         dividerTrack.visibility = divider.visibility
+        if (colors.line) {
+            dividerTrack.visibility = GONE
+            dividerGrip.visibility = visibleWhen(snapshot.state == MiniState.DOCK_SIDE)
+            dividerGrip.background = context.lineShape(LineFill.handleDark, 3)
+        }
         if (divider.visibility == GONE || bounds == null) return
         val side = snapshot.state == MiniState.DOCK_SIDE
         val size = context.miniPx(TARGET)
         val splitX = if (side) context.miniPx(bounds.left) else width / 2
-        val splitY = if (side) height / 2 else context.miniPx(bounds.top)
+        val splitY = if (side) height / 2 else context.miniPx(bounds.top) + if (colors.line) context.miniPx(13) else 0
         if (side) place(dividerTrack, splitX, 0, context.miniPx(1), height)
         else place(dividerTrack, 0, splitY, width, context.miniPx(1))
         place(divider, (splitX - size / 2).coerceAtLeast(0), (splitY - size / 2).coerceAtLeast(0), size, size)
@@ -1051,7 +1108,12 @@ class MiniBrowserView(
                 if (back.isEnabled) add(item(R.string.mini_back) { tab.session.goBack(true) })
                 add(item(R.string.reload_page) { tab.retry() })
                 if (companion != null || host.askTutor != null) add(item(R.string.mini_ask, run = ::showAsk))
-                add(MiniMenuItem(tabCountLabel(), icon = V12Icon.TABS) { showTabs(menu) })
+                add(MiniMenuItem(if (colors.line) context.getString(R.string.line_mini_another) else tabCountLabel(), icon = V12Icon.TABS) {
+                    showTabs(menu)
+                }.apply { key = R.string.line_mini_another })
+            }
+            if (colors.line && fullscreen.supportsPictureInPicture && tab.playbackState.video == true) {
+                add(item(R.string.line_mini_keep, keepAbove) { keepAbove = !keepAbove })
             }
             if (host.openFullDrive != null) {
                 val taskId = controller.selectedTab?.let(host::driveTaskFor)?.takeIf(String::isNotBlank)
@@ -1061,7 +1123,10 @@ class MiniBrowserView(
         }
         // Ask before the menu takes focus, while the selected page still has its selection.
         val rows = controller.selectedTab?.let(host::miniMenuRows).orEmpty()
-        showItems(menu, actions, MiniMainMenu(v12, miniHostItems(rows), host::onMiniMenuShown))
+        showItems(menu, actions, MiniMainMenu(v12, miniHostItems(rows), host::onMiniMenuShown).apply {
+            title = address.text.toString()
+            otherPages = (controller.snapshot.tabCount - 1).coerceAtLeast(0)
+        })
     }
 
     private fun inlineSizes(): List<MiniMenuItem> {
@@ -1261,6 +1326,7 @@ class MiniBrowserView(
             else -> null
         }, run,
     ).apply {
+        key = label
         symbol = when (label) {
             R.string.mini_full_browser -> MiniSymbol.EXPAND
             R.string.mini_float -> MiniSymbol.FLOAT
@@ -1274,7 +1340,7 @@ class MiniBrowserView(
         }
     }
 
-    private fun button(symbol: MiniSymbol, label: Int, color: Int = colors.ink, run: () -> Unit) =
+    private fun button(symbol: MiniSymbol, label: Int, color: Int = colors.chromeInk, run: () -> Unit) =
         miniButton(context, colors, symbol, label, color) { if (isInteractive()) run() }
 
     private fun text(color: Int, size: Float) = TextView(context).apply {

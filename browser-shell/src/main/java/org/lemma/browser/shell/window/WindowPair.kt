@@ -73,6 +73,13 @@ internal class WindowPair(
 
     fun closeOther(tab: SharedTabKey): Boolean = !closed && client.close(tab)
 
+    fun lockPrivateNow() {
+        if (closed || privateMode || others.locked || others.tabs.isEmpty()) return
+        // Stop holding titles here before the other process handles the lock request.
+        others.listShown(false)
+        client.send(WindowEvent.LOCK_NOW)
+    }
+
     /** Lemma is about to bring the other window forward. Call before startActivity. */
     fun startSwitch() {
         if (closed || !resumed || switching) return

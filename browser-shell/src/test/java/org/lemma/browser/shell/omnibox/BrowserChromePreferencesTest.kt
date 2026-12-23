@@ -148,6 +148,42 @@ class BrowserChromePreferencesTest {
         assertEquals(1, redraws)
     }
 
+    @Test fun lineNeedsBothOptInsAndOnlyInvalidatesTheChrome() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        val preferences = BrowserChromePreferences(store)
+        assertFalse(preferences.lineLook)
+        preferences.v12Look = true
+        assertFalse(preferences.lineLook)
+        var redraws = 0
+        val observer = preferences.observeChromeChanges { redraws++ }
+        val search = preferences.observeSearchChanges { error("a look change must not restart a search") }
+        preferences.lineLook = true
+        assertEquals(true, values["line_look"])
+        assertTrue(BrowserChromePreferences(store).lineLook)
+        assertEquals(1, redraws)
+        preferences.v12Look = false
+        assertFalse(preferences.lineLook)
+        assertEquals(2, redraws)
+        observer.close()
+        preferences.lineLook = false
+        assertEquals(2, redraws)
+        search.close()
+    }
+
+    @Test fun privateLaunchLineOverridesStalePrivateCacheWithoutWriting() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        fun privateLook(v12: Boolean, line: Boolean) =
+            BrowserChromePreferences(store, launchLook = v12, launchLineLook = line).lineLook
+        assertTrue(privateLook(true, true))
+        assertFalse(privateLook(false, true))
+        assertTrue(values.isEmpty())
+        values["line_look"] = true
+        assertFalse(privateLook(true, false))
+        assertEquals(mapOf("line_look" to true), values)
+    }
+
     private fun fakePreferences(values: MutableMap<String, Any?>): SharedPreferences {
         val listeners = mutableSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
         lateinit var store: SharedPreferences

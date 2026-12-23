@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.media
 
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12Row
@@ -153,6 +156,50 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 }
             }
         }
+        if (BrowserChromePreferences(activity).lineLook) {
+            val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val heading = if (media.video) R.string.line_file_video else R.string.line_file_audio
+            val sheet = LineSheet(activity, activity.getString(heading), body)
+            options.indices.sortedBy { index ->
+                when (options[index]) {
+                    MediaOption.MOMENT -> 0
+                    MediaOption.CAPTIONS -> 1
+                    else -> 2
+                }
+            }.forEach { index ->
+                val option = options[index]
+                val label = when (option) {
+                    MediaOption.MOMENT -> activity.getString(R.string.line_file_moment)
+                    MediaOption.CAPTIONS -> activity.getString(R.string.line_file_caption)
+                    MediaOption.SAVE_FILE -> activity.getString(if (media.video) R.string.line_file_source else R.string.line_file_sound)
+                    MediaOption.WHY -> if (media.video) activity.getString(R.string.line_file_why) else items[index]
+                    else -> items[index]
+                }
+                val icon = when (option) {
+                    MediaOption.MOMENT -> Signs.drawable.line_icon_pin
+                    MediaOption.CAPTIONS -> Signs.drawable.line_icon_list
+                    MediaOption.SAVE_FILE -> if (media.video) Signs.drawable.line_icon_down2 else Signs.drawable.line_icon_ear
+                    MediaOption.SITE_DOWNLOAD -> Signs.drawable.line_icon_down2
+                    MediaOption.APP -> Signs.drawable.line_icon_link
+                    MediaOption.LOOKUP -> Signs.drawable.line_icon_search
+                    MediaOption.WHY -> Signs.drawable.line_icon_info
+                }
+                val detail = when (option) {
+                    MediaOption.SITE_DOWNLOAD, MediaOption.SAVE_FILE -> licenceLabel(page, media)
+                    MediaOption.CAPTIONS -> media.captions.joinToString(", ").takeIf(String::isNotBlank)
+                    MediaOption.WHY -> activity.getString(R.string.browser_media_stream_explanation)
+                    else -> null
+                }
+                body.addView(LineRows.row(activity, label, detail, icon, onTap = {
+                    if (dialog === sheet && page.current() && !closed) {
+                        sheet.dismiss()
+                        select(index)
+                    }
+                }))
+            }
+            showDialog(sheet)
+            return
+        }
         if (v12DialogsOn(activity)) {
             val palette = V12Tokens.palette(activity)
             val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -271,6 +318,23 @@ internal class MediaSaveController(private val activity: Activity, private val h
         }
         if (policy == Decision.ASK_EVERY_TIME) {
             val details = listOfNotNull(title(page, media), webMediaAddress(page.address)?.host, licenceLabel(page, media))
+            if (BrowserChromePreferences(activity).lineLook) {
+                lateinit var confirmation: LineSheet
+                val save = LineButtons.button(activity, activity.getText(R.string.browser_save)) {
+                    if (dialog === confirmation) {
+                        confirmation.dismiss()
+                        activity.window.decorView.post(::begin)
+                    }
+                }
+                val cancel = LineButtons.button(activity, activity.getText(android.R.string.cancel), LineButtons.Style.SECOND) {
+                    confirmation.dismiss()
+                }
+                confirmation = LineSheet(activity, activity.getText(R.string.browser_media_confirm_save),
+                    activity.lineWords(details.joinToString("\n"), LineTypes.read),
+                    footer = LineButtons.pair(activity, save, cancel))
+                showDialog(confirmation)
+                return
+            }
             showDialog(V12AlertBuilder(activity).setTitle(R.string.browser_media_confirm_save)
                 .setMessage(details.joinToString("\n")).setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.browser_save) { _, _ -> activity.window.decorView.post(::begin) }.create())

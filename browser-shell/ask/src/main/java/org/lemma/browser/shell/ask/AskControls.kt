@@ -14,7 +14,12 @@ import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
-internal data class CompanionEntry(val canSend: Boolean, val open: (String) -> Unit, val canOpenDraft: () -> Boolean)
+internal data class CompanionEntry(
+    val canSend: Boolean,
+    val open: (String) -> Unit,
+    val choose: (() -> Unit)? = null,
+    val canOpenDraft: () -> Boolean,
+)
 
 internal var View.companionEntry: CompanionEntry?
     get() = getTag(R.id.companion_entry) as? CompanionEntry

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_pref_title">Browser</string>
+    <string name="line_pref_more_title">More for the browser</string>
+    <string name="line_pref_more">Every browser setting</string>
+    <string name="line_pref_rest">The rest</string>
+    <string name="line_pref_pages">Pages</string>
+    <string name="line_pref_looking">Looking things up</string>
+    <string name="line_pref_keep">What you keep</string>
+    <string name="line_pref_searching">Searching</string>
+    <string name="line_pref_safety">Safety</string>
+    <string name="line_pref_sites">What sites may do</string>
+    <string name="line_pref_private_lock">Lock Private when I leave</string>
+    <string name="line_pref_forgotten">Close pages I forgot</string>
+    <string name="line_pref_search">Search with</string>
+    <string name="line_pref_trackers">Protection from trackers</string>
+    <string name="line_pref_passwords">Passwords and passkeys</string>
+    <string name="line_pref_clear">Clear history and data</string>
+    <string name="line_pref_suggest">Suggest while I type</string>
+    <string name="line_pref_new">New page shows</string>
+    <string name="line_pref_safe">Always ask for a safe connection</string>
+    <string name="line_pref_dns">Look names up in private</string>
+    <string name="line_pref_warn">Warn me about dangerous sites</string>
+    <string name="line_pref_gpc">Tell sites not to sell my data</string>
+    <string name="line_pref_play">Play with sound by themselves</string>
+    <string name="line_pref_windows">Open new windows</string>
+    <string name="line_pref_clipboard">Read what I copied</string>
+    <string name="line_pref_browser">Make this your browser</string>
+</resources>

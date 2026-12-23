@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
@@ -43,26 +44,33 @@ internal class AppLinks(private val activity: Activity, private val owner: Owner
             intent.setPackage(app.activityInfo.packageName)
         }
         val result = GeckoResult<AllowOrDeny>()
-        val request = owner.begin { result.complete(fallback) } ?: return result
         val destination = browserOrigin(target.toString()) ?: target.scheme.orEmpty()
-        request.show(V12AlertBuilder(activity)
-            .setTitle(R.string.browser_open_app)
-            .setMessage(activity.getString(R.string.browser_open_app_description, destination))
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.browser_open) { _, _ ->
-                request.finish {
-                    val opened = try {
-                        activity.startActivity(intent)
-                        true
-                    } catch (_: ActivityNotFoundException) {
-                        false
-                    } catch (_: SecurityException) {
-                        false
-                    }
-                    if (!opened) Toast.makeText(activity, R.string.browser_open_app_failed, Toast.LENGTH_SHORT).show()
-                    result.complete(if (opened) AllowOrDeny.DENY else fallback)
-                }
-            }.create())
+        fun open() {
+            val opened = try {
+                activity.startActivity(intent)
+                true
+            } catch (_: ActivityNotFoundException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+            if (!opened) Toast.makeText(activity, R.string.browser_open_app_failed, Toast.LENGTH_SHORT).show()
+            result.complete(if (opened) AllowOrDeny.DENY else fallback)
+        }
+        if (BrowserChromePreferences(activity).lineLook) {
+            LineQuestions.ask(activity, owner, { result.complete(fallback) }) { request ->
+                LineQuestions.sheet(activity, request, activity.getString(R.string.line_open_app),
+                    activity.getString(R.string.line_app_destination, destination),
+                    R.string.line_open_it, ::open, R.string.line_stay_here)
+            }
+        } else {
+            val request = owner.begin { result.complete(fallback) } ?: return result
+            request.show(V12AlertBuilder(activity)
+                .setTitle(R.string.browser_open_app)
+                .setMessage(activity.getString(R.string.browser_open_app_description, destination))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.browser_open) { _, _ -> request.finish(::open) }.create())
+        }
         return result
     }
 }

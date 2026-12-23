@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.companion.drive
 
 import android.content.Context
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -77,6 +79,7 @@ internal class SetupPicker {
  * No file is staged, and no task is created, until the explicit Create task press.
  */
 object DriveTaskSetup {
+    @JvmOverloads
     fun view(
         context: Context,
         host: DriveTaskHost,
@@ -84,6 +87,8 @@ object DriveTaskSetup {
         viewSettings: () -> Unit,
         stillOpen: () -> Boolean = { true },
         abandon: (DriveTaskRef) -> Unit = {},
+        recipient: Assistant? = null,
+        sheetHeading: Boolean = false,
         created: (DriveTaskRef, List<StagedFile>, Int) -> Unit,
     ): ScrollView {
         val palette = V12Tokens.palette(context)
@@ -101,32 +106,39 @@ object DriveTaskSetup {
         }
         fun label(value: String, heading: Boolean = false) = TextView(context).apply {
             text = value
-            v12Text(if (heading) palette.text else palette.muted, if (heading) 14f else 15f, if (heading) 600 else 400)
+            if (BrowserChromePreferences(context).lineLook) lineAppearance(
+                if (heading) LineTypes.section else LineTypes.read, if (heading) LineWords.words else LineWords.quiet)
+            else v12Text(if (heading) palette.text else palette.muted, if (heading) 14f else 15f, if (heading) 600 else 400)
             setPadding(0, context.dp(8), 0, context.dp(4))
         }
         fun button(value: String, action: () -> Unit) = Button(context).apply {
             text = value
             isAllCaps = false
             minimumHeight = context.dp(48)
+            if (BrowserChromePreferences(context).lineLook) lineControl()
             isSaveEnabled = false
             setOnClickListener { action() }
         }
-        fun field(hintText: String) = EditText(context).apply {
+        fun field(hintText: String) = (if (BrowserChromePreferences(context).lineLook) LineButtons.field(context, hintText) else EditText(context)).apply {
             hint = hintText
             contentDescription = hintText
             minLines = 2
             maxLines = 6
             isSaveEnabled = false
-            setTextColor(palette.text)
-            setHintTextColor(palette.muted)
+            if (!BrowserChromePreferences(context).lineLook) {
+                setTextColor(palette.text)
+                setHintTextColor(palette.muted)
+            }
         }
-        body.addView(label("New task", true))
+        if (!sheetHeading) body.addView(label("New task", true))
         body.addView(label("TASK", true))
         val goal = field("What do you want to do?")
         body.addView(goal)
         val count = label("0 / 500")
         body.addView(count)
-        body.addView(label("SHOW CLAUDE", true))
+        val showTo = if (!BrowserChromePreferences(context).lineLook) "SHOW CLAUDE"
+            else "SHOW " + (recipient ?: Assistant.OTHER).displayName(context).uppercase(java.util.Locale.ROOT)
+        body.addView(label(showTo, true))
         body.addView(label("Research in chat · Public brief only"))
         val settings = button("View settings") { if (!busy && !finished) viewSettings() }
         body.addView(settings)

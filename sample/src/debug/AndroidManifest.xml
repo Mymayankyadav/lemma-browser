@@ -6,6 +6,7 @@
             android:exported="false" android:process=":lemma_private" />
         <service android:name="org.lemma.browser.shell.B51AdmissionPeer"
             android:exported="false" android:process=":lemma_private" />
+        <activity android:name=".LinePartsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".B31PageToolsHostActivity" android:exported="false" />
         <activity
             android:name="org.lemma.browser.shell.features.B40BrowserFixtureActivity"

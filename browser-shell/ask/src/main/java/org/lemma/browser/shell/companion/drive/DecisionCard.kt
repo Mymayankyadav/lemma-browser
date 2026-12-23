@@ -2,6 +2,9 @@
 package org.lemma.browser.shell.companion.drive
 
 import android.content.Context
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -30,7 +33,10 @@ object DecisionCard {
         val tabNumber = request.tabRef.removePrefix("t")
         val profile = line("${request.profile.name.uppercase(Locale.ROOT)} / TAB $tabNumber", true)
         val palette = V12Tokens.palette(context)
-        profile.v12Text(if (request.profile == TabProfileKind.PRIVATE) palette.info else palette.accentInk, 14f, 600)
+        val modern = BrowserChromePreferences(context).lineLook
+        if (modern) profile.lineAppearance(LineTypes.section,
+            if (request.profile == TabProfileKind.PRIVATE) LineWords.alarmWords else LineWords.seaWords)
+        else profile.v12Text(if (request.profile == TabProfileKind.PRIVATE) palette.info else palette.accentInk, 14f, 600)
         val title = when (request.effect) {
             DecisionEffect.EXPORT -> "Keep this file?"
             DecisionEffect.READ_ACCESS -> "Read your application?"
@@ -104,7 +110,9 @@ object DecisionCard {
                 DecisionPresentation.FAILED -> "Site reported failure"
                 DecisionPresentation.UNCERTAIN -> "Outcome uncertain. Do not retry."
                 DecisionPresentation.REPLACED -> "Replaced. No file was sent."
-                DecisionPresentation.CANCELLED -> "Request cancelled. No file was sent. Claude needs a new request to use this tab."
+                DecisionPresentation.CANCELLED -> if (modern)
+                    context.getString(R.string.line_task_cancelled, (snapshot()?.assistant ?: Assistant.OTHER).displayName(context))
+                else "Request cancelled. No file was sent. Claude needs a new request to use this tab."
                 DecisionPresentation.CHANGED -> "Changed"
                 DecisionPresentation.EXPIRED -> "Expired"
                 DecisionPresentation.DENIED -> "Denied"

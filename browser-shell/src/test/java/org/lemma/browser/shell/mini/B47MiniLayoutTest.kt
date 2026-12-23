@@ -3,9 +3,48 @@ package org.lemma.browser.shell.mini
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class B47MiniLayoutTest {
+    @Test fun lineWindowKeepsItsPageBoundsWhenDockAndKeyboardChange() {
+        val layout = MiniBrowserLayout(v12 = true, line = true)
+        layout.setViewport(390f, 698f, false)
+        val floating = checkNotNull(layout.request(MiniState.FLOAT, false, false).bounds)
+        assertEquals(MiniBounds(12f, 290f, 366f, 396f), floating)
+        val docked = layout.request(MiniState.DOCK_BOTTOM, false, false)
+        assertEquals(0.56f, checkNotNull(docked.dockFraction), 0.001f)
+        assertEquals(698f, checkNotNull(docked.bounds).height + docked.workspaceBounds.height, 0.01f)
+        val typing = layout.request(MiniState.DOCK_BOTTOM, true, false)
+        assertTrue(typing.dockCollapsed)
+        assertEquals(54f, checkNotNull(typing.bounds).height, 0.01f)
+        assertEquals(644f, typing.workspaceBounds.height, 0.01f)
+        assertEquals(docked, layout.request(MiniState.DOCK_BOTTOM, false, false))
+        assertEquals(floating, layout.request(MiniState.FLOAT, false, false).bounds)
+    }
+
+    @Test fun lineWindowRetainsResizeAndDockChoiceAcrossRotationAndClamping() {
+        val layout = MiniBrowserLayout(v12 = true, line = true)
+        layout.setViewport(390f, 698f, false)
+        layout.resizeBy(-30f, -40f)
+        val chosen = checkNotNull(layout.request(MiniState.FLOAT, false, false).bounds)
+        assertNull(layout.selectedQuickSize(MiniState.FLOAT))
+        layout.quickDockSize(MiniAction.SIZE_LARGE)
+        layout.setViewport(1180f, 757f, true)
+        val rotated = checkNotNull(layout.request(MiniState.FLOAT, false, false).bounds)
+        assertEquals(chosen.width, rotated.width, 0.01f)
+        assertEquals(chosen.height, rotated.height, 0.01f)
+        layout.setViewport(310f, 240f, false)
+        val small = checkNotNull(layout.request(MiniState.FLOAT, false, false).bounds)
+        assertTrue(small.left >= 0f && small.top >= 0f && small.right <= 310f && small.bottom <= 240f)
+        layout.setViewport(390f, 698f, false)
+        val restored = checkNotNull(layout.request(MiniState.FLOAT, false, false).bounds)
+        assertEquals(chosen, restored)
+        assertEquals(MiniAction.SIZE_LARGE, layout.selectedQuickSize(MiniState.DOCK_BOTTOM))
+        layout.quickSize(MiniAction.SIZE_MEDIUM)
+        assertEquals(396f, checkNotNull(layout.request(MiniState.FLOAT, false, false).bounds).height, 0.01f)
+    }
+
     @Test fun v12DefaultDockAndKeyboardStripMatchTheReferenceProportions() {
         val layout = MiniBrowserLayout(v12 = true)
         layout.setViewport(390f, 734f, false)
