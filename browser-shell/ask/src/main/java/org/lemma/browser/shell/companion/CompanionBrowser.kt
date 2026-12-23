@@ -877,14 +877,20 @@ class CompanionBrowser private constructor(
                 done(file)
             }
         }, binding.viewSettings,
-            stillOpen = { !closed && expanded && dialog.isShowing && driveHost === binding && ownerCanListen() },
+            stillOpen = { !closed && expanded && dialog.isShowing && (dialog as? LineSheet)?.acceptingInput != false && driveHost === binding && ownerCanListen() },
             abandon = binding.stopTask, recipient = browser.assistant,
         ) { _, _, failed ->
             dialog.dismiss()
             if (failed > 0) Toast.makeText(activity, "$failed file(s) not staged.", Toast.LENGTH_LONG).show()
             if (!closed) refreshHeader()
         }
-        dialog = v12SheetDialog(activity, V12Tokens.palette(activity), "New task",
+        dialog = if (lineLook) {
+            val content = setup.getChildAt(0)
+            setup.removeView(content)
+            LineSheet(activity, "New task", content).apply {
+                window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        } else v12SheetDialog(activity, V12Tokens.palette(activity), "New task",
             activity.getString(R.string.b45_close), setup, secure = true)
         dialog.setOnDismissListener { if (driveSetup === dialog) driveSetup = null }
         driveSetup = dialog
