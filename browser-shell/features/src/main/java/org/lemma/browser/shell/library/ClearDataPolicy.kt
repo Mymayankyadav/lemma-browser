@@ -60,7 +60,15 @@ class ClearDataEngine(
 ) {
     private var active = false
 
-    fun clearData(range: ClearDataRange, types: Set<ClearDataType>, finished: (Result<ClearDataResult>) -> Unit) {
+    fun clearData(range: ClearDataRange, types: Set<ClearDataType>, finished: (Result<ClearDataResult>) -> Unit) =
+        perform(range, types, null, finished)
+
+    /** The Line confirmation uses the exact window whose counts the owner saw. */
+    internal fun clearWindow(range: ClearDataRange, window: ClearDataWindow, types: Set<ClearDataType>,
+        finished: (Result<ClearDataResult>) -> Unit) = perform(range, types, window, finished)
+
+    private fun perform(range: ClearDataRange, types: Set<ClearDataType>, frozen: ClearDataWindow?,
+        finished: (Result<ClearDataResult>) -> Unit) {
         synchronized(this) {
             if (active) {
                 finished(Result.failure(IllegalStateException("Browsing data deletion is already running")))
@@ -68,7 +76,7 @@ class ClearDataEngine(
             }
             active = true
         }
-        val window = range.window(now())
+        val window = frozen ?: range.window(now())
         val refused = ClearDataPolicy.allTimeOnly(range, types)
         val allowed = ClearDataPolicy.allowed(range, types)
         // Close requested tabs first: a live page can accumulate fresh cookies/cache after deletion.

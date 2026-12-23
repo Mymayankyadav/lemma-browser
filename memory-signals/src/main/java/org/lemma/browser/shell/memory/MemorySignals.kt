@@ -13,11 +13,25 @@ internal object MemorySignals {
     val weekMillis: Long = Duration.ofDays(7).toMillis()
 
     fun analyze(history: List<HistoryEntry>, categories: Set<MemoryCategory>, now: Long): List<BrowsingMemory> {
+        return analyze(history, categories, now, null)
+    }
+
+    fun withOrigins(history: List<HistoryEntry>, categories: Set<MemoryCategory>, now: Long): MemoryProposals {
+        val sources = mutableMapOf<String, MutableList<HistoryEntry>>()
+        val memories = analyze(history, categories, now) { category, text, visit ->
+            sources.getOrPut(memoryId(category, text)) { mutableListOf() }.add(visit)
+        }
+        return MemoryProposals(memories, memories.associate { it.id to MemoryOrigin.from(sources.getValue(it.id), now) })
+    }
+
+    private fun analyze(history: List<HistoryEntry>, categories: Set<MemoryCategory>, now: Long,
+        source: ((MemoryCategory, String, HistoryEntry) -> Unit)?): List<BrowsingMemory> {
         val signals = mutableMapOf<MemoryCategory, MutableMap<String, Int>>()
-        fun observe(category: MemoryCategory, text: String) {
+        fun observe(category: MemoryCategory, text: String, visit: HistoryEntry) {
             if (category !in categories) return
             val counts = signals.getOrPut(category) { mutableMapOf() }
             counts[text] = (counts[text] ?: 0) + 1
+            source?.invoke(category, text, visit)
         }
         for (visit in history) {
             if (visit.visitedAt !in (now - weekMillis)..now) continue
@@ -26,15 +40,15 @@ internal object MemorySignals {
                 uri.rawUserInfo != null
             ) continue
             val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: continue
-            sites[host]?.let { (site, category) -> observe(category, "Often visit $site") }
+            sites[host]?.let { (site, category) -> observe(category, "Often visit $site", visit) }
             if ((host in searchHosts && uri.path == "/search") || (host == "duckduckgo.com" && uri.path in setOf("", "/"))) {
                 val query = uri.rawQuery.orEmpty().split('&').firstOrNull { it.startsWith("q=") }?.substringAfter('=')
                 query?.let(::decodeQuery)?.let(::signalText)?.lowercase(Locale.ROOT)?.let {
-                    observe(MemoryCategory.LEARNING, "Repeatedly search for $it")
+                    observe(MemoryCategory.LEARNING, "Repeatedly search for $it", visit)
                 }
             }
             if (host in videoHosts) videoSignal(host, uri.path.orEmpty(), visit.title)?.let { (category, text) ->
-                observe(category, text)
+                observe(category, text, visit)
             }
         }
         return signals.flatMap { (category, counts) ->

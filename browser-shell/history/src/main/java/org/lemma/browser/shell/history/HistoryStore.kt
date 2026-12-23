@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import androidx.room.Room
 import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.memory.BrowserMemoryRuntime
+import org.lemma.browser.shell.memory.MemoryInbox
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -18,7 +20,7 @@ data class HistorySuggestion(val address: String, val title: String, val bookmar
 data class LibraryHistoryPage(val entries: List<HistoryEntry>, val hasMore: Boolean)
 
 /** The personal shell shares one writer queue, including across activity recreation. */
-class HistoryStore private constructor(private val database: HistoryDatabase) {
+class HistoryStore private constructor(private val database: HistoryDatabase, private val memories: (() -> MemoryInbox)? = null) {
     private val dao = database.history()
     private val ui = Handler(Looper.getMainLooper())
 
@@ -100,6 +102,7 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
     fun clearHistory(since: Long, until: Long, finished: (Result<Int>) -> Unit) =
         transaction({
             HistoryPrivacy.delete {
+                memories?.invoke()?.clearSourceHistory(since, until)
                 erasePositions(since, until)
                 deleteHistoryInRange(since, until)
             }
@@ -109,6 +112,7 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         val batches = LibrarySelection.batches(ids)
         transaction({
             if (batches.isEmpty()) emptyList() else HistoryPrivacy.delete {
+                memories?.invoke()?.clearSourceVisits(batches.flatten().toSet())
                 batches.flatMap { batch ->
                     visitsById(batch).also { entries ->
                         if (entries.isNotEmpty()) erasePositionsFor(entries.map { it.address }.distinct())
@@ -312,7 +316,7 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
                 val path = File(app.noBackupFilesDir, "lemma-browsing.db").absolutePath
                 val database = Room.databaseBuilder(app, HistoryDatabase::class.java, path)
                     .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
-                HistoryStore(database).also { instance = it }
+                HistoryStore(database) { BrowserMemoryRuntime.inbox(app) }.also { instance = it }
             }
         }
     }

@@ -181,7 +181,7 @@ internal class MemoryPages(
                     boxPadding(16, 14)
                     place(activity.lineWords(activity.getText(R.string.line_notes_keep), LineTypes.section))
                     place(activity.lineWords(draft.text, LineTypes.read), 8)
-                    place(activity.lineWords(label(draft.category), LineTypes.second, LineWords.quiet), 4)
+                    place(activity.lineWords(sourceLine(state.origins[draft.id]) ?: label(draft.category), LineTypes.second, LineWords.quiet), 4)
                     place(LineRows.row(activity, activity.getText(R.string.memory_review_suggestion),
                         activity.getText(R.string.memory_reason), onTap = { if (!busy) detail(draft, false) }))
                     val keep = LineButtons.button(activity, activity.getText(R.string.line_notes_accept)) {
@@ -198,7 +198,7 @@ internal class MemoryPages(
                 for (memory in state.kept.asReversed()) {
                     val remove = activity.lineIconButton(activity.getString(R.string.line_notes_remove) + " " + memory.text,
                         CoreR.drawable.line_icon_trash) { if (!busy) change { inbox.removeForUndo(memory.id) } }
-                    content.place(LineRows.row(activity, memory.text, label(memory.category), end = remove,
+                    content.place(LineRows.row(activity, memory.text, sourceLine(state.origins[memory.id]) ?: label(memory.category), end = remove,
                         style = LineRows.Style.LIST, onTap = { if (!busy) detail(memory, true) }))
                 }
             } else if (state.visibleDrafts.isEmpty()) {
@@ -207,6 +207,22 @@ internal class MemoryPages(
             }
             content.place(LineRows.row(activity, activity.getText(R.string.memory_private_notice),
                 icon = CoreR.drawable.line_icon_eyeoff, tint = LineWords.quiet), 16)
+        }
+
+        private fun sourceLine(origin: MemoryOrigin?): String? {
+            if (origin == null) return null
+            val today = java.time.LocalDate.now()
+            val first = java.time.Instant.ofEpochMilli(origin.visits.minOfOrNull { it.at } ?: origin.recordedAt)
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            val age = when {
+                first == today -> activity.getString(R.string.line_note_today)
+                first >= today.minusDays(6) && first <= today -> activity.getString(R.string.line_note_week)
+                first.year == today.year && first.month == today.month -> activity.getString(R.string.line_note_month)
+                else -> java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).format(first)
+            }
+            return if (origin.pageCount == 1) {
+                activity.getString(R.string.line_note_one_source, origin.title?.takeIf(String::isNotBlank) ?: origin.address.orEmpty(), age)
+            } else activity.resources.getQuantityString(R.plurals.line_note_sources, origin.pageCount, origin.pageCount, age)
         }
 
         private fun renderInbox(state: MemoryInboxState) {

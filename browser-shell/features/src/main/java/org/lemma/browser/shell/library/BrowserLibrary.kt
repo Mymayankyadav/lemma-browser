@@ -57,11 +57,17 @@ internal class BrowserLibrary(
     private fun showClearSheet(fromHistory: Boolean): Boolean {
         clearSheet?.dismiss()
         var sheet: android.app.Dialog? = null
-        sheet = createB47ClearBrowsingDataSheet(activity, clearData::clearData) {
-            if (clearSheet !== sheet) return@createB47ClearBrowsingDataSheet
-            clearSheet = null
-            if (fromHistory && screen is HistoryScreen) show(LibraryPage.HISTORY)
-        } ?: return false
+        val dismissed: () -> Unit = {
+            if (clearSheet === sheet) {
+                clearSheet = null
+                if (fromHistory && screen is HistoryScreen) show(LibraryPage.HISTORY)
+            }
+        }
+        sheet = if (org.lemma.browser.shell.chrome.v12DialogsOn(activity) &&
+            org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity).lineLook) {
+            createLineClearDataSheet(activity, history, clearData, dismissed)
+        } else createB47ClearBrowsingDataSheet(activity, clearData::clearData, dismissed)
+        if (sheet == null) return false
         if (!fromHistory) {
             screen?.dismiss()
             screen = null
