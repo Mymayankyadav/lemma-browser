@@ -29,7 +29,7 @@ internal class LinePages(
     private val tabs: ManualTabs, private val host: TabSwitcher.Host,
     private val backToPage: () -> Unit,
 ) : LinearLayout(activity) {
-    private enum class Mode { GRID, LIST, CHOOSE, SEARCH, GROUP, CLOSED, FORGOTTEN }
+    private enum class Mode { GRID, LIST, CHOOSE, SEARCH, GROUP, CLOSED, FORGOTTEN, GROUPS, SORT }
     private val ink get() = if (privateMode) LineWords.privateWords else LineWords.words
     private val ground get() = if (privateMode) LineFill.privateGround else LineFill.ground
     private val insets get() = context.lineDp(16)
@@ -159,6 +159,7 @@ internal class LinePages(
         if (stopped) return
         if (mode == Mode.CHOOSE && next != Mode.CHOOSE) selected.clear()
         if (next == Mode.LIST || next == Mode.GRID) normal = next
+        if (mode == Mode.SORT && next != mode) sorting = null
         mode = next
         cards.scrollTo(0, 0)
         drawPages()
@@ -201,6 +202,8 @@ internal class LinePages(
             Mode.CHOOSE -> choose()
             Mode.CLOSED -> closed()
             Mode.FORGOTTEN -> forgotten()
+            Mode.GROUPS -> groupsPage()
+            Mode.SORT -> sortPage()
         }
         if (previous.isNotEmpty()) {
             val returning = total > previousCount
@@ -414,6 +417,11 @@ internal class LinePages(
             }
         }
         if (mixed.isEmpty()) note(text(R.string.line_empty_pages))
+        if (!privateMode && (tabs.snapshot.parked.isNotEmpty() || tabs.snapshot.parkedGroups.isNotEmpty())) {
+            inset(LineRows.row(activity, text(R.string.line_tray_away), icon = Signs.drawable.line_icon_folder) {
+                allGroups()
+            })
+        }
     }
 
     private fun localCell(tab: ManualTab, ref: String, odd: Boolean, colour: LineTiles.Group?): LineTiles.Cell {
@@ -529,6 +537,19 @@ internal class LinePages(
         }
         fun fits(tab: ManualTab) = tab.title.contains(words, true) || tab.address.orEmpty().contains(words, true)
         fun section(id: Int) = inset(activity.lineWords(text(id), LineTypes.row, ink))
+        val away = if (privateMode) emptyList() else tabs.snapshot.parked.map { it.value }.filter(::fits)
+        if (away.isNotEmpty()) {
+            section(R.string.line_tray_away)
+            for (tab in away.asReversed()) {
+                val shown = host.presentation(tab)
+                val detail = if (tabs.snapshot.parkedGroups.any { it.value.id == tab.groupId })
+                    text(R.string.line_tray_search_away) else shown.host
+                inset(LineRows.row(activity, shown.title, detail, Signs.drawable.line_icon_folder) {
+                    bringBack(listOf(tab))
+                    if (tabs.snapshot.tabs.any { it.id == tab.id }) host.open(tab.id)
+                })
+            }
+        }
         val recent = if (privateMode) emptyList() else tabs.snapshot.recentlyClosed.filter { it.tabs.any(::fits) }
         if (recent.isNotEmpty()) {
             section(R.string.line_closed_lately)
@@ -554,7 +575,7 @@ internal class LinePages(
             submit = { host.open(matches.first().id) }
         } else {
             submit = { host.submit(words) }
-            if (stars.isEmpty() && recent.isEmpty()) {
+            if (stars.isEmpty() && recent.isEmpty() && away.isEmpty()) {
                 inset(LineRows.row(activity, text(R.string.line_search_web, words), text(R.string.line_nothing_matched),
                     Signs.drawable.line_icon_search, tint = ink) { host.submit(words) })
             }
@@ -575,7 +596,7 @@ internal class LinePages(
             Signs.drawable.line_icon_share, tint = ink) { host.share(members) })
         header.addView(activity.lineIconButton(text(R.string.switcher_group_actions, group.name),
             Signs.drawable.line_icon_more, tint = ink) { groupMenu(group) })
-        note(title(members.size))
+        note(groupDetail(group, members.size))
         members.forEach(::localListRow)
         if (tabs.snapshot.tabs.size < MAX_TABS) inset(LineRows.row(activity, text(R.string.line_new_in_group),
             icon = Signs.drawable.line_icon_plus, tint = ink) { host.addInGroup(group.id) })
@@ -613,6 +634,7 @@ internal class LinePages(
         }
         if (preferences.tabGroupsEnabled) button(text(R.string.line_group_chosen)) { chooseGroup(ids) }
         if (!privateMode) button(text(R.string.switcher_bookmark)) { host.bookmark(chosen); changeMode(normal) }
+        if (!privateMode) button(text(R.string.line_tray_away)) { putAway(chosen) }
         if (chosen.any { it.host != null }) button(text(R.string.switcher_share_links)) { host.share(chosen) }
         button(text(R.string.line_close_chosen, chosen.size)) {
             changeMode(normal)
@@ -631,7 +653,12 @@ internal class LinePages(
         val page = entry.tabs.firstOrNull()
         val label = if (entry.isGroup) entry.groups.firstOrNull()?.name else page?.title?.takeIf { it.isNotBlank() }
         val title = label ?: page?.host ?: text(R.string.new_tab)
-        val detail = if (entry.isGroup || entry.tabs.size > 1) this@LinePages.title(entry.tabs.size) else page?.host
+        val base = if (entry.isGroup) text(R.string.line_tray_group_count, number(entry.tabs.size))
+            else if (entry.tabs.size > 1) this@LinePages.title(entry.tabs.size) else page?.host
+        val detail = entry.closedAt?.let { time ->
+            val clock = android.text.format.DateFormat.getTimeFormat(activity).format(java.util.Date(time))
+            if (base == null) clock else text(R.string.line_tray_closed_at, base, clock)
+        } ?: base
         inset(LineRows.row(activity, title, detail,
             if (entry.isGroup) Signs.drawable.line_icon_folder else Signs.drawable.line_icon_clock,
             end = activity.lineIconButton(text(R.string.line_bring_back), Signs.drawable.line_icon_undo) {
@@ -641,7 +668,23 @@ internal class LinePages(
 
     private fun closed() {
         heading(text(R.string.line_closed_lately))
-        if (!privateMode) tabs.snapshot.recentlyClosed.forEach(::closedRow)
+        if (!privateMode) {
+            val entries = tabs.snapshot.recentlyClosed
+            entries.forEach(::closedRow)
+            TabTimeLabels.restoreWindow(entries.map { it.closedAt }, System.currentTimeMillis())?.let { window ->
+                val label = when (window.kind) {
+                    ClosedTabsWindowKind.TODAY -> R.string.line_tray_bulk_today
+                    ClosedTabsWindowKind.THIS_MORNING -> R.string.line_tray_bulk_morning
+                    ClosedTabsWindowKind.YESTERDAY -> R.string.line_tray_bulk_yesterday
+                }
+                val batch = entries.filter { window.contains(it.closedAt) }
+                inset(LineButtons.button(activity, text(label)) {
+                    var restored = false
+                    host.change { restored = tabs.restoreAll(batch) }
+                    if (restored) changeMode(normal) else notice(text(R.string.line_tray_limit))
+                })
+            }
+        }
         note(text(R.string.line_closed_private))
     }
 
@@ -697,8 +740,15 @@ internal class LinePages(
     private fun pageMenu() = sheet(text(R.string.line_list_pages)) {
         if (tabs.snapshot.tabs.isNotEmpty()) item(text(R.string.line_choose_pages), Signs.drawable.line_icon_check,
             text(R.string.line_choose_note)) { changeMode(Mode.CHOOSE) }
-        if (preferences.tabGroupsEnabled && tabs.snapshot.groups.isNotEmpty()) {
+        if (preferences.tabGroupsEnabled && privateMode && tabs.snapshot.groups.isNotEmpty()) {
+            item(text(R.string.line_all_groups), Signs.drawable.line_icon_folder) { privateGroups() }
+        }
+        if (!privateMode && preferences.tabGroupsEnabled) {
             item(text(R.string.line_all_groups), Signs.drawable.line_icon_folder) { allGroups() }
+            item(text(R.string.line_tray_sort), Signs.drawable.line_icon_spark) { suggestSorting() }
+        }
+        if (!privateMode && (tabs.snapshot.parked.isNotEmpty() || tabs.snapshot.parkedGroups.isNotEmpty())) {
+            item(text(R.string.line_tray_away), Signs.drawable.line_icon_folder) { allGroups() }
         }
         if (!privateMode && tabs.snapshot.recentlyClosed.isNotEmpty()) item(text(R.string.line_closed_lately),
             Signs.drawable.line_icon_undo, text(R.string.line_private_final)) { changeMode(Mode.CLOSED) }
@@ -726,6 +776,7 @@ internal class LinePages(
         if (preferences.tabGroupsEnabled) item(text(R.string.switcher_add_to_group), Signs.drawable.line_icon_folder) {
             chooseGroup(listOf(tab.id))
         }
+        if (!privateMode) item(text(R.string.line_tray_away), Signs.drawable.line_icon_down) { putAway(listOf(tab)) }
         if (!privateMode && host.privateAvailable) item(text(R.string.switcher_move_private), Signs.drawable.line_icon_eyeoff) {
             host.moveToPrivate(listOf(tab))
         }
@@ -740,12 +791,249 @@ internal class LinePages(
         }
     }
 
-    private fun allGroups() = sheet(text(R.string.line_all_groups)) {
+    private fun number(value: Int): String =
+        resources.getStringArray(R.array.line_tray_numbers).getOrNull(value) ?: value.toString()
+
+    private fun counted(value: Int): String = if (value == 1) title(1)
+        else text(R.string.line_tray_pages, number(value)).replaceFirstChar { it.titlecase() }
+
+    private fun groupDetail(group: TabGroup, count: Int): String {
+        val age = TabTimeLabels.groupAge(group.madeAt, System.currentTimeMillis()) ?: return title(count)
+        fun dated(pattern: String) = age.date.format(java.time.format.DateTimeFormatter.ofPattern(pattern))
+        val since = when (age.kind) {
+            TabGroupAgeKind.TODAY -> text(R.string.line_tray_group_today)
+            TabGroupAgeKind.YESTERDAY -> text(R.string.line_tray_group_yesterday)
+            TabGroupAgeKind.WEEKDAY -> dated("EEEE")
+            TabGroupAgeKind.DATE -> dated("d MMMM")
+            TabGroupAgeKind.MONTH -> dated("MMMM")
+        }
+        return text(if (group.fromTrail) R.string.line_tray_group_trail else R.string.line_tray_group_since,
+            title(count), since)
+    }
+
+    private fun allGroups() {
+        if (privateMode) return
+        changeMode(Mode.GROUPS)
+    }
+
+    private fun groupsPage() {
+        if (privateMode) return
+        heading(text(R.string.line_tray_groups))
+        header.addView(activity.lineIconButton(text(R.string.line_tray_sort), Signs.drawable.line_icon_spark) {
+            suggestSorting()
+        })
+        header.addView(activity.lineIconButton(text(R.string.line_tray_new_group), Signs.drawable.line_icon_plus) {
+            nameGroup(null)
+        })
+        val snapshot = tabs.snapshot
+        val bands = TabGroupsPage(activity)
+        for (group in snapshot.groupsByUse()) {
+            val members = snapshot.tabs.filter { it.groupId == group.id }
+            bands.band(group, members, groupDetail(group, members.size), { host.presentation(it).title },
+                { openGroup(group) }, { groupMenu(group) }, { host.open(it.id) })
+        }
+        content.addView(bands, across())
+        inset(activity.lineWords(text(R.string.line_tray_away), LineTypes.section, ink))
+        val hidden = snapshot.parkedGroups.map { it.value.id }.toSet()
+        for (record in snapshot.parkedGroups.sortedByDescending { it.putAwayAt }) {
+            val group = record.value
+            val pages = snapshot.parked.filter { it.value.groupId == group.id }.map { it.value }
+            fun restore() = bringBack(pages, group)
+            inset(LineRows.row(activity, group.name, groupDetail(group, pages.size), Signs.drawable.line_icon_folder,
+                end = LineButtons.button(activity, text(R.string.line_tray_open), LineButtons.Style.SECOND) { restore() }) {
+                restore()
+            })
+        }
+        val singles = snapshot.parked.filterNot { it.value.groupId in hidden }
+        if (singles.isNotEmpty()) {
+            inset(activity.lineWords(text(R.string.line_tray_singles), LineTypes.row, ink))
+            for (entry in singles.sortedByDescending { it.putAwayAt }) {
+                val page = entry.value
+                val view = host.presentation(page)
+                inset(LineRows.row(activity, view.title, view.host, Signs.drawable.line_icon_globe,
+                    end = LineButtons.button(activity, text(R.string.line_tray_open), LineButtons.Style.SECOND) {
+                        bringBack(listOf(page))
+                    }) { bringBack(listOf(page)) })
+            }
+        } else if (snapshot.parkedGroups.isEmpty()) note(text(R.string.line_tray_empty))
+    }
+
+    private fun notice(label: String, button: String? = null, action: () -> Unit = {}) {
+        if (stopped || privateMode) return
+        undo.removeAllViews()
+        val row = horizontal()
+        row.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        row.setPaddingRelative(insets, 0, insets, 0)
+        row.minimumHeight = context.lineDp(52)
+        row.addView(activity.lineWords(label, LineType(17f, 22f)), space())
+        if (button != null) row.addView(LineButtons.button(activity, button, LineButtons.Style.NOTE) {
+            if (!stopped && row.parent === undo) {
+                undo.removeView(row)
+                action()
+            }
+        })
+        undo.addView(row, across())
+        undo.postDelayed({ if (row.parent === undo) undo.removeView(row) }, 6_000)
+    }
+
+    private fun putAway(pages: List<ManualTab>, group: TabGroup? = null) {
+        if (stopped || privateMode) return
+        val label = group?.name ?: pages.singleOrNull()?.let { host.presentation(it).title }
+        var moved = false
+        host.change { moved = tabs.putAway(pages.map { it.id }.toSet(), group?.id) }
+        if (!moved) return
+        if (mode == Mode.CHOOSE || mode == Mode.GROUP) changeMode(normal) else drawPages()
+        val words = if (label != null) text(R.string.line_tray_moved, label)
+            else text(R.string.line_tray_moved_count, counted(pages.size))
+        notice(words, text(R.string.line_bring_back)) { bringBack(pages, group) }
+    }
+
+    private fun bringBack(pages: List<ManualTab>, group: TabGroup? = null) {
+        if (stopped || privateMode) return
+        val label = group?.name ?: pages.singleOrNull()?.let { host.presentation(it).title } ?: title(pages.size)
+        var restored = false
+        host.change { restored = tabs.bringBack(pages.map { it.id }.toSet(), group?.id) }
+        if (restored) {
+            drawPages()
+            notice(text(R.string.line_tray_restored, label))
+        } else notice(text(R.string.line_tray_limit))
+    }
+
+    private fun announceGrouping(edit: TabGroupEdit?) {
+        if (edit == null) { notice(text(R.string.line_tray_sort_stale)); return }
+        val label = when {
+            edit.created > 1 -> text(R.string.line_tray_sort_done, groupCount(edit.created).replaceFirstChar { it.titlecase() })
+            edit.created == 1 -> text(R.string.line_tray_sort_one)
+            edit.reused != null -> text(R.string.line_tray_sort_added, edit.reused.name)
+            else -> text(R.string.line_tray_sort_closed)
+        }
+        notice(label, text(R.string.library_undo)) {
+            var undone = false
+            host.change { undone = tabs.undoGrouping(edit) }
+            if (!undone) notice(text(R.string.line_tray_sort_stale))
+        }
+    }
+
+    private class Sorting(val before: TabSnapshot, val plan: TabSortingSuggestion) {
+        val names = plan.groups.map { it.nameSuggestions.firstOrNull().orEmpty() }.toMutableList()
+        val omitted = mutableSetOf<Int>()
+        val duplicates = linkedSetOf<TabSortingDuplicate>()
+        val editing = mutableSetOf<Int>()
+    }
+
+    private var sorting: Sorting? = null
+
+    private fun groupCount(count: Int) = if (count == 1) text(R.string.line_tray_sort_one_group)
+        else text(R.string.line_tray_sort_groups, number(count))
+
+    private fun suggestSorting() {
+        if (privateMode) return
+        val before = tabs.snapshot
+        val excluded = before.tabs.filter { it.host == null }.map { it.id }.toSet()
+        sorting = Sorting(before, TabSorting.suggest(before.tabs, false, excluded, selectedId = before.selected))
+        changeMode(Mode.SORT)
+    }
+
+    private fun sortPage() {
+        val draft = sorting ?: return
+        val proposal = draft.plan
+        val pages = draft.before.tabs.associateBy { it.id }
+        val shown = proposal.groups.indices.filterNot(draft.omitted::contains)
+        heading(text(R.string.line_tray_sort_count, counted(proposal.examinedIds.size), groupCount(shown.size)))
+        note(text(R.string.line_tray_sort_note))
+        for (index in shown) {
+            val group = proposal.groups[index]
+            val band = LineTiles.Group.entries[index % LineTiles.Group.entries.size].band
+            val block = column()
+            block.setBackgroundColor(band.of(activity))
+            block.setPaddingRelative(insets, activity.lineDp(6), insets, activity.lineDp(10))
+            val row = horizontal()
+            val name = draft.names[index]
+            if (index in draft.editing || name.isEmpty()) {
+                val field = LineButtons.field(activity, text(R.string.line_group_name), name)
+                field.importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+                field.imeOptions = field.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                field.addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: android.text.Editable?) { draft.names[index] = s.toString() }
+                })
+                row.addView(field, space())
+                if (index in draft.editing) field.requestFocus()
+            } else {
+                row.addView(activity.lineWords(name, LineTypes.section, LineWords.white), space())
+                row.addView(activity.lineIconButton(text(R.string.line_tray_sort_rename, name),
+                    Signs.drawable.line_icon_pencil, tint = LineWords.white) {
+                    draft.editing.clear()
+                    draft.editing.add(index)
+                    drawPages()
+                })
+            }
+            row.addView(activity.lineIconButton(text(R.string.line_tray_sort_skip), Signs.drawable.line_icon_close,
+                tint = LineWords.white) { draft.omitted.add(index); drawPages() })
+            block.addView(row, across())
+            val detail = group.ids.mapNotNull(pages::get).joinToString(". ") { host.presentation(it).title }
+            block.addView(activity.lineWords(detail, LineType(17f, 22f), LineWords.white))
+            content.addView(block, across().apply { bottomMargin = activity.lineDp(8) })
+        }
+        if (shown.isEmpty()) note(text(R.string.line_tray_sort_zero))
+        for (copy in proposal.duplicates) {
+            val page = pages[copy.keepId] ?: continue
+            val chosen = copy in draft.duplicates
+            inset(LineRows.row(activity, text(R.string.line_tray_sort_duplicate, host.presentation(page).title),
+                text(R.string.line_tray_sort_older), Signs.drawable.line_icon_globe,
+                end = LineButtons.button(activity, text(R.string.line_tray_sort_yes),
+                    if (chosen) LineButtons.Style.CHOSEN else LineButtons.Style.SECOND) {
+                    if (!draft.duplicates.add(copy)) draft.duplicates.remove(copy)
+                    drawPages()
+                }.apply { isSelected = chosen }))
+        }
+        if (others.any { it.kind == TabProfileKind.PRIVATE }) note(text(R.string.line_tray_sort_private))
+        val cancel = LineButtons.button(activity, text(R.string.line_tray_sort_cancel), LineButtons.Style.SECOND) {
+            changeMode(normal)
+        }
+        val use = if (shown.isNotEmpty() || draft.duplicates.isNotEmpty()) {
+            val label = if (draft.omitted.isEmpty() || shown.isEmpty()) text(R.string.line_tray_sort_use)
+                else text(R.string.line_tray_sort_use_count, number(shown.size))
+            LineButtons.button(activity, label) {
+                if (stopped || sorting !== draft || privateMode) return@button
+                val blank = shown.firstOrNull { draft.names[it].isBlank() }
+                if (blank != null) {
+                    draft.editing.clear()
+                    draft.editing.add(blank)
+                    drawPages()
+                    return@button
+                }
+                val selectedNames = shown.map { draft.names[it] to proposal.groups[it].ids }
+                var result: TabGroupEdit? = null
+                host.change { result = tabs.useGroups(draft.before, selectedNames, draft.duplicates.toList()) }
+                changeMode(normal)
+                announceGrouping(result)
+            }
+        } else null
+        controls.addView(LineButtons.pair(activity, cancel, use), across().apply { marginStart = insets; marginEnd = insets })
+    }
+
+    private fun privateGroups() = sheet(text(R.string.line_all_groups)) {
         for (group in tabs.snapshot.groups) item(group.name, Signs.drawable.line_icon_folder,
             title(tabs.snapshot.tabs.count { it.groupId == group.id })) { openGroup(group) }
     }
 
-    private fun nameGroup(group: TabGroup?, ids: List<String> = emptyList()) {
+    private fun nameGroup(group: TabGroup?, ids: List<String> = emptyList(), editing: Boolean = false) {
+        if (!privateMode && group == null && !editing) {
+            val before = tabs.snapshot
+            val labels = TabSorting.names(before.tabs.filter { it.id in ids })
+            sheet(text(R.string.line_group_prompt)) {
+                for (name in labels) item(name, Signs.drawable.line_icon_folder) {
+                    var edit: TabGroupEdit? = null
+                    host.change { edit = tabs.useGroups(before, listOf(name to ids), colour = nextLineGroupColour(before.groups)) }
+                    changeMode(normal)
+                    announceGrouping(edit)
+                }
+                item(text(R.string.line_tray_another), Signs.drawable.line_icon_pencil) { nameGroup(null, ids, true) }
+            }
+            return
+        }
         sheet(text(if (group == null) R.string.line_group_prompt else R.string.line_group_name)) {
             val field = LineButtons.field(activity, text(R.string.line_group_name), group?.name.orEmpty())
             field.id = R.id.tab_switcher_group_name
@@ -758,6 +1046,14 @@ internal class LinePages(
                 dialog?.dismiss()
                 dialog = null
                 if (stopped) return
+                if (!privateMode && group == null) {
+                    val before = tabs.snapshot
+                    var edit: TabGroupEdit? = null
+                    host.change { edit = tabs.useGroups(before, listOf(name to ids), colour = nextLineGroupColour(before.groups)) }
+                    changeMode(normal)
+                    announceGrouping(edit)
+                    return
+                }
                 host.change {
                     if (group != null) tabs.renameGroup(group.id, name)
                     else if (ids.isNotEmpty() && ids.all { id -> tabs.snapshot.tabs.any { it.id == id } }) {
@@ -767,7 +1063,7 @@ internal class LinePages(
                 }
                 changeMode(normal)
             }
-            if (group == null) {
+            if (privateMode && group == null) {
                 val labels = tabs.snapshot.tabs.filter { it.id in ids }.mapNotNull { it.host }.distinct()
                 labels.take(3).forEach { label -> item(label, Signs.drawable.line_icon_folder) { save(label) } }
             }
@@ -779,7 +1075,8 @@ internal class LinePages(
 
     private fun groupMenu(group: TabGroup) {
         val members = tabs.snapshot.tabs.filter { it.groupId == group.id }
-        sheet(group.name, title(members.size)) {
+        sheet(group.name, groupDetail(group, members.size)) {
+            if (!privateMode) item(text(R.string.line_tray_away), Signs.drawable.line_icon_down) { putAway(members, group) }
             item(text(R.string.line_group_name), Signs.drawable.line_icon_pencil) { nameGroup(group) }
             item(text(R.string.line_fold_group), Signs.drawable.line_icon_collapse, text(R.string.line_fold_note)) {
                 host.change { tabs.setGroupCollapsed(group.id, true) }
