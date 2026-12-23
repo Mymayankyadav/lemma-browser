@@ -3028,7 +3028,10 @@ const lemmaPageMap = (() => {
       }
       focus = pagePrivacy.shadowTree(focus)?.activeElement ?? focus.contentDocument?.activeElement;
     }
-    const plan = screenshotMask(null, undefined, { rect, media, coverNumbers: options.coverNumbers === true });
+    // Drawing placement uses the shared capture call. Only an owner picture asks for extra covers.
+    const plan = options.coverNumbers === true
+      ? screenshotMask(null, undefined, { rect, media, coverNumbers: true })
+      : screenshotMask(null, undefined, { rect, media });
     return plan && plan.rectangles.length <= 1024 ? plan : null;
   }
 
