@@ -616,6 +616,7 @@ private val menuSlots = mapOf(
             row(MenuIds.PageListen, "Listen to this page")
             row(MenuIds.ReaderView, "Reader view")
             row(MenuIds.Zoom, "Zoom")
+            row(MenuIds.HidePart, "Hide a part of it")
             row(MenuIds.DesktopSite, "Desktop site")
             row(MenuIds.Print, "Print or save as PDF")
             row(MenuIds.AddToHomeScreen, "Add to Home screen", privateAllowed = false)

@@ -79,6 +79,10 @@ abstract class PrepareReaderAssets extends DefaultTask {
     @PathSensitive(PathSensitivity.RELATIVE)
     abstract DirectoryProperty getReaderAssets()
 
+    @InputFile
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract RegularFileProperty getHidePartScript()
+
     @OutputDirectory
     abstract DirectoryProperty getOutputDirectory()
 
@@ -111,6 +115,7 @@ abstract class PrepareReaderAssets extends DefaultTask {
         def connect = 'browser.runtime.connectNative("mozacReaderview")'
         if (script.count(connect) != 1) throw new GradleException('Reader source port changed')
         def wrapper = readerAssets.file('source-port.js').get().asFile.getText('UTF-8')
+        wrapper = wrapper.replace('/* DOCUMENT_PARTS */', hidePartScript.get().asFile.getText('UTF-8'))
         source.setText(script.replace(connect, "(\n${wrapper}\n)(${connect})"), 'UTF-8')
     }
 }
@@ -118,6 +123,7 @@ abstract class PrepareReaderAssets extends DefaultTask {
 def prepareReaderAssets = tasks.register('prepareReaderAssets', PrepareReaderAssets) {
     readerArchive.from(configurations.readerComponentAssets)
     readerAssets.set(layout.projectDirectory.dir('pagetools/reader'))
+    hidePartScript.set(layout.projectDirectory.file('../guard-extension/view/hide-part.js'))
     outputDirectory.set(layout.buildDirectory.dir('generated/assets/reader'))
 }
 // Hosts add their tab manifest and menu assets when they configure the shell.
@@ -133,7 +139,7 @@ tasks.register('b31ReaderViewTest', Exec) {
     description = 'Checks the isolated reader with the pinned component’s packaged parser.'
     dependsOn prepareReaderAssets
     workingDir rootProject.projectDir
-    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs', 'tests/b31/reader-viewer-close.test.mjs'
+    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs', 'tests/b31/reader-viewer-close.test.mjs', 'tests/b31/hide-part.test.mjs'
     doFirst {
         environment 'B31_READER_COMPONENT_ASSETS', prepareReaderAssets.get().outputDirectory.dir('extensions/lemma-reader').get().asFile
     }
