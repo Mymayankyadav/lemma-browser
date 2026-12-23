@@ -45,6 +45,7 @@ internal class AndroidNarration(
     private val ui = Handler(Looper.getMainLooper())
     private val sentences = speechSentences(text, locale)
     private val cursor = ListenCursor(sentences.size)
+    private val timing by lazy { NarrationTime.from(text, sentences, locale) }
     private val audio = context.getSystemService(AudioManager::class.java)
     private val wakeLock = context.getSystemService(PowerManager::class.java)
         ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lemma:ReaderAudio")?.apply { setReferenceCounted(false) }
@@ -127,6 +128,19 @@ internal class AndroidNarration(
 
     val sentenceIndex get() = cursor.currentSentence
     val lastSentence get() = cursor.lastSentence
+
+    val secondsLeft: Int?
+        get() {
+            if (cursor.fullyRendered && cursor.positionMillis >= cursor.renderedMillis) return 0
+            val point = cursor.point()
+            val index = playerSentence ?: point?.sentence ?: cursor.renderedCount
+            val duration = cursor.startOf(index + 1) - cursor.startOf(index)
+            val saved = if (duration > 0) (point?.offsetMillis ?: 0L).toDouble() / duration else 0.0
+            val fraction = if (playerReady) runCatching {
+                player?.let { if (it.duration > 0) it.currentPosition.toDouble() / it.duration else saved } ?: saved
+            }.getOrDefault(saved) else saved
+            return timing.secondsLeft(index, fraction, speed)
+        }
 
     fun selectSentence(index: Int) {
         if (closed || state != State.READY) return

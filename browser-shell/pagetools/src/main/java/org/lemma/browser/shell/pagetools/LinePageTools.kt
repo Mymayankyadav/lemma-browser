@@ -16,28 +16,34 @@ import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.R
 
 internal fun Activity.lineShare(
-    url: String, personal: Boolean, copy: () -> Unit, send: () -> Unit, pdf: (() -> Unit)?,
+    url: String, personal: Boolean, copy: (String) -> Unit, send: (String) -> Unit, pdf: (() -> Unit)?,
 ): LineSheet {
     val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val sheet = LineSheet(this, getString(R.string.line_share_page), column)
+    val clean = CleanLink.withoutTracking(url)
+    var withoutTracking = clean != url
+    fun address() = if (withoutTracking) clean else url
+    var updateQr: (() -> Unit)? = null
     if (personal) {
-        val bitmap = pageQrBitmap(url)
-        if (bitmap != null) {
-            val code = ImageView(this).apply {
-                contentDescription = getString(R.string.page_qr_image)
-                setImageDrawable(BitmapDrawable(resources, bitmap).apply { isFilterBitmap = false })
-                setBackgroundColor(Color.WHITE)
-            }
-            val row = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                if (lineLarge || resources.configuration.screenWidthDp < 360) orientation = LinearLayout.VERTICAL
-                addView(code, lineDp(142), lineDp(142))
-                addView(lineWords(getString(R.string.line_qr_detail), LineType(19f, 25f, 520)).apply {
-                    setPadding(lineDp(16), 0, 0, 0)
-                })
-            }
-            column.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = lineDp(12) })
+        val code = ImageView(this).apply {
+            contentDescription = getString(R.string.page_qr_image)
+            setBackgroundColor(Color.WHITE)
         }
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            if (lineLarge || resources.configuration.screenWidthDp < 360) orientation = LinearLayout.VERTICAL
+            addView(code, lineDp(142), lineDp(142))
+            addView(lineWords(getString(R.string.line_qr_detail), LineType(19f, 25f, 520)).apply {
+                setPadding(lineDp(16), 0, 0, 0)
+            })
+        }
+        updateQr = {
+            val bitmap = pageQrBitmap(address())
+            code.setImageDrawable(bitmap?.let { BitmapDrawable(resources, it).apply { isFilterBitmap = false } })
+            row.visibility = if (bitmap == null) View.GONE else View.VISIBLE
+        }
+        updateQr?.invoke()
+        column.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = lineDp(12) })
     }
     var decided = false
     fun action(label: Int, icon: Int, run: () -> Unit) = LineRows.row(this, getString(label), icon = icon) {
@@ -47,11 +53,16 @@ internal fun Activity.lineShare(
             run()
         }
     }
-    column.addView(LineRows.list(this, listOf(
-        action(R.string.line_copy_link, Signs.drawable.line_icon_copy, copy),
-        action(R.string.line_send_other, Signs.drawable.line_icon_share, send),
-        pdf?.takeIf { personal }?.let { action(R.string.line_as_pdf, Signs.drawable.line_icon_file, it) },
-    )))
+    val rows = mutableListOf<View>(action(R.string.line_copy_link, Signs.drawable.line_icon_copy) { copy(address()) })
+    if (clean != url) {
+        val label = getString(R.string.line_without_tracking)
+        rows += LineRows.row(this, label, end = LineButtons.toggle(this, label, true) { enabled ->
+            if (!decided) { withoutTracking = enabled; updateQr?.invoke() }
+        })
+    }
+    rows += action(R.string.line_send_other, Signs.drawable.line_icon_share) { send(address()) }
+    pdf?.takeIf { personal }?.let { rows += action(R.string.line_as_pdf, Signs.drawable.line_icon_file, it) }
+    column.addView(LineRows.list(this, rows))
     return sheet
 }
 

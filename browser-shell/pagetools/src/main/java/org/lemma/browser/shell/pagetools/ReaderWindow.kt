@@ -108,6 +108,9 @@ internal class ReaderWindow @JvmOverloads constructor(
     private var secondaryDialog: Dialog? = null
     private var popover: PopupWindow? = null
     private var closed = false
+    private val playbackTick = Runnable {
+        narration?.takeIf { line && !closed && it.playing }?.let(::showPlayback)
+    }
     private val close = icon(android.R.drawable.ic_menu_close_clear_cancel, R.string.page_reader_close) {
         close()
     }.apply { if (v12) v12Glyph(V12Icon.ARROW_LEFT, palette.text) }
@@ -620,6 +623,7 @@ internal class ReaderWindow @JvmOverloads constructor(
     }
 
     private fun closePlayer() {
+        ui.removeCallbacks(playbackTick)
         narration?.close()
         narration = null
         player.visibility = View.GONE
@@ -653,7 +657,7 @@ internal class ReaderWindow @JvmOverloads constructor(
     }
 
     private fun showPlayback(narration: AndroidNarration) {
-        if (closed) return
+        if (closed || (line && this.narration !== narration)) return
         val ready = narration.state == AndroidNarration.State.READY
         listOf(play, back, forward, speed).forEach {
             it.isEnabled = ready
@@ -670,7 +674,12 @@ internal class ReaderWindow @JvmOverloads constructor(
         }
         if (line) {
             status.visibility = View.GONE
-            playerStatus.setText(words)
+            val remaining = if (ready) narration.secondsLeft else null
+            val label = remaining?.let { activity.getString(R.string.line_audio_left, it / 60, it % 60) }
+                ?: activity.getString(words)
+            if (playerStatus.text.toString() != label) playerStatus.text = label
+            ui.removeCallbacks(playbackTick)
+            if (narration.playing) ui.postDelayed(playbackTick, 1_000L)
             position?.apply {
                 max = narration.lastSentence
                 progress = narration.sentenceIndex
