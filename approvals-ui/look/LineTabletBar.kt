@@ -112,9 +112,16 @@ class LineTabletBar(context: Context) : LinearLayout(context) {
             model.held?.let { held -> setOnLongClickListener { held(); true } }
         }
         addView(field, LayoutParams(0, context.lineDp(48), 1f).apply { marginEnd = context.lineDp(gap) })
-        if (!plain) add(action(R.string.line_star_it, R.drawable.line_icon_star,
-            navigation.canBookmark, navigation.bookmarkId, navigation.bookmark))
-        model.profile?.let { profile ->
+        val addressAction = model.addressAction
+        if (!plain && addressAction?.icon != R.drawable.line_icon_star) {
+            add(action(R.string.line_star_it, R.drawable.line_icon_star,
+                navigation.canBookmark, navigation.bookmarkId, navigation.bookmark))
+        }
+        if (addressAction != null) {
+            add(context.addressButton(addressAction, tablet = true).apply {
+                if (addressAction.icon == R.drawable.line_icon_star) id = navigation.bookmarkId
+            })
+        } else model.profile?.let { profile ->
             val private = model.private
             val title = context.getString(if (private) R.string.line_private else R.string.line_personal)
             val tint = if (private) LineWords.onPrivateLight else LineWords.mintLabelWords

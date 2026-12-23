@@ -9,7 +9,7 @@ import org.lemma.browser.shell.omnibox.BrowserSearchEngine
 
 enum class AddressBarPosition { BOTTOM, TOP }
 
-enum class ToolbarShortcut { FORWARD, NEW_TAB, SHARE, VOICE_SEARCH, TRANSLATE, LISTEN, BOOKMARK, DRAW_TO_ASK, MINI_BROWSER }
+enum class ToolbarShortcut { FORWARD, NEW_TAB, SHARE, VOICE_SEARCH, TRANSLATE, LISTEN, BOOKMARK, DRAW_TO_ASK, MINI_BROWSER, PERSONAL_OR_PRIVATE }
 
 enum class NewTabShortcuts { MOST_VISITED, MY_SHORTCUTS, HIDE_SHORTCUTS }
 

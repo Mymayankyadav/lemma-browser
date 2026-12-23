@@ -143,6 +143,7 @@ internal class SharedBrowserPreferenceStorage(
         val chromeKeys = mapOf(
             BrowserPreferences.AddressBar.storageId to listOf(BrowserChromePreferences.KEY_ADDRESS_BAR_POSITION),
             BrowserPreferences.ToolbarShortcut.storageId to listOf(BrowserChromePreferences.KEY_TOOLBAR_SHORTCUT),
+            BrowserPreferences.LineToolbarShortcut.storageId to listOf(BrowserChromePreferences.KEY_LINE_TOOLBAR_SHORTCUT),
             BrowserPreferences.SearchSuggestions.storageId to listOf(BrowserChromePreferences.KEY_SEARCH_SUGGESTIONS),
             searchName to listOf(engine, template),
             shortcutsName to listOf(NewTabPreferences.SHORTCUTS_KEY),

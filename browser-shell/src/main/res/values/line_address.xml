@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_address_button">Button beside the address</string>
+    <string name="line_address_profiles">Personal or private</string>
+    <string name="line_address_share">Share</string>
+    <string name="line_address_listen">Read aloud</string>
+    <string name="line_address_star">Star</string>
+    <string name="line_address_draw">Draw to ask</string>
+</resources>

@@ -384,6 +384,58 @@ class LineTargetTest : InstrumentationTestCase() {
             "private mark has no actions") { "holds=$holds, taps=$taps" }
     }
 
+    fun testAddressButtonPicturesAndNames() = parts { activity ->
+        for (night in listOf(false, true)) for (width in listOf(320, 390, 1180)) {
+            val c = activity.display(width, night, 1f)
+            val phone = LineBar(c)
+            val tablet = LineTabletBar(c)
+            val pictures = mutableSetOf<Int>()
+            val activated = mutableListOf<String>()
+            val profile = c.getString(R.string.line_personal)
+            val options = listOf(profile to R.drawable.line_icon_user,
+                "Share" to R.drawable.line_icon_share, "Read aloud" to R.drawable.line_icon_ear,
+                "Star" to R.drawable.line_icon_star, "Draw to ask" to R.drawable.line_icon_pencil)
+            for ((title, sign) in options) {
+                val action = if (title == profile) null else LineBar.AddressAction(title, sign) { activated += title }
+                val model = LineBar.Model(label = "test.example", profile = { activated += profile },
+                    pageList = {}, menu = {}, addressAction = action, submit = {})
+                val row: View = if (width < 900) phone.apply { bind(model) } else tablet.apply {
+                    bind(model, LineTabletBar.Navigation({}, {}, {}, {}, true, true, true, true), false)
+                }
+                row.fit(width - 24)
+                val cells = row.tree().filter { it.isClickable && it.contentDescription == title }
+                c.expect(cells.size == 1, "one accessible button for $title") { cells.cellSizes() }
+                val cell = cells.single() as ViewGroup
+                val height = if (title == profile && width < 900) 56 else 48
+                c.expect(cell.width == c.lineDp(48) && cell.height == c.lineDp(height),
+                    "48dp touch width for $title") { cells.cellSizes() }
+                val disc = cell.getChildAt(0)
+                c.expect(disc.width == c.lineDp(38) && disc.height == c.lineDp(38) &&
+                    disc.left * 2 + disc.width == cell.width && disc.top * 2 + disc.height == cell.height,
+                    "centred 38dp disc for $title") { listOf(disc.left, disc.top, disc.width, disc.height) }
+                val bitmap = android.graphics.Bitmap.createBitmap(disc.width, disc.height, android.graphics.Bitmap.Config.ARGB_8888)
+                try {
+                    disc.draw(android.graphics.Canvas(bitmap))
+                    val pixels = IntArray(bitmap.width * bitmap.height)
+                    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                    c.expect(pixels.any { it != 0 } && pictures.add(pixels.contentHashCode()),
+                        "distinct visible sign for $title") { pictures.size }
+                } finally {
+                    bitmap.recycle()
+                }
+                cell.performClick()
+            }
+            c.expect(activated == options.map { it.first }, "one press per chosen button") { activated }
+            phone.bind(LineBar.Model(private = true, profile = {}, label = "test.example",
+                addressAction = LineBar.AddressAction("Draw to ask", R.drawable.line_icon_pencil) { error("Private") },
+                submit = {}))
+            phone.fit(width - 24)
+            c.expect(phone.tree().none { it.contentDescription == "Draw to ask" } &&
+                phone.tree().any { it.contentDescription == c.getString(R.string.line_private) },
+                "private switch retained") { phone.tree().cellSizes() }
+        }
+    }
+
     fun testAddressIdsAndPrivateRebinding() = parts { activity ->
         val c = activity.display(390, false, 1f)
         val ids = LineBar.Ids(View.generateViewId(), View.generateViewId(), View.generateViewId(),
