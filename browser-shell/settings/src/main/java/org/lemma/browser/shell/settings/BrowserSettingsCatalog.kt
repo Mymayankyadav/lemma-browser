@@ -3,7 +3,7 @@ package org.lemma.browser.shell.settings
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
-import android.app.AlertDialog
+import org.lemma.browser.approvals.look.*
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -404,6 +404,23 @@ internal class BrowserSettingsCatalog(
     }
 
     private fun openAutofill() {
+        if (BrowserChromePreferences(activity).lineLook) {
+            lateinit var sheet: LineSheet
+            val body = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                addView(activity.lineWords(activity.getText(R.string.b32_settings_autofill_how), LineTypes.read))
+                val go = LineButtons.button(activity, activity.getText(R.string.b32_settings_open_android_settings)) {
+                    if (sheet.acceptingInput) {
+                        sheet.dismiss()
+                        openAndroidSettings(Settings.ACTION_SETTINGS)
+                    }
+                }
+                addView(go, android.widget.LinearLayout.LayoutParams(-1, -2).apply { topMargin = activity.lineDp(18) })
+            }
+            sheet = LineSheet(activity, activity.getText(R.string.b32_settings_password_manager), body)
+            sheet.show()
+            return
+        }
         V12AlertBuilder(activity).setTitle(R.string.b32_settings_password_manager)
             .setMessage(R.string.b32_settings_autofill_how).setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.b32_settings_open_android_settings) { _, _ -> openAndroidSettings(Settings.ACTION_SETTINGS) }

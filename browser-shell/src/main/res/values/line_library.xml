@@ -21,4 +21,11 @@
     <string name="line_list_keep">Keep it</string>
     <string name="line_list_clear">Clear what it kept</string>
     <string name="line_list_sheet">More</string>
+    <string name="line_star_folder">Keep it in</string>
+    <string name="line_star_remove">Take the star off</string>
+    <string name="line_star_bring">Bring stars in</string>
+    <string name="line_star_bring_detail">From another browser’s file, folders and all</string>
+    <string name="line_star_export">Take all of them out</string>
+    <string name="line_star_export_detail">One file any browser reads</string>
+    <string name="line_star_edit">Rename, move or remove</string>
 </resources>

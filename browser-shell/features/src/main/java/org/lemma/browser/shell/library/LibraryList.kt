@@ -54,6 +54,7 @@ internal sealed interface LibraryRow {
         val icon: V12Icon? = null,
         val trailingText: CharSequence? = null,
         val readerAction: LibraryAction? = null,
+        val editAction: LibraryAction? = null,
     ) : LibraryRow
 }
 
@@ -275,7 +276,11 @@ private class LibraryRowView(
         setPaddingRelative(context.dp(12), context.dp(8), context.dp(8), context.dp(8))
         setOnClickListener { item?.open?.invoke() }
     }
-    private val menu = context.libraryIcon(R.drawable.library_more, "") { item?.actions?.let(showActions) }
+    private val menu = context.libraryIcon(R.drawable.library_more, "") {
+        val current = item ?: return@libraryIcon
+        val edit = current.editAction
+        if (line && edit != null) edit.run() else showActions(current.actions)
+    }
     private val quickActions = LinearLayout(context).apply { setPaddingRelative(context.dp(8), 0, context.dp(8), 0) }
     private val quickButtons = List(2) { index ->
         context.libraryButton("") { item?.quickActions?.getOrNull(index)?.run?.invoke() }
@@ -356,6 +361,7 @@ private class LibraryRowView(
         state.lineAppearance(LineTypes.second, LineWords.quiet)
         tick.lineAppearance(LineTypes.row)
         trailing.lineAppearance(LineTypes.second, LineWords.quiet)
+        row.editAction?.let { menu.contentDescription = it.label }
         menu.setImageResource(Signs.drawable.line_icon_more)
         menu.setColorFilter(LineWords.words.of(context))
         menu.layoutParams = LayoutParams(context.dp(48), context.dp(48))

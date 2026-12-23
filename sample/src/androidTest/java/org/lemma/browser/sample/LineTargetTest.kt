@@ -360,6 +360,30 @@ class LineTargetTest : InstrumentationTestCase() {
         }
     }
 
+    fun testLocalListSearchAndAssistantActions() = matrix { c, width ->
+        val bar = LineBar(c)
+        val changes = mutableListOf<String>()
+        val editing = mutableListOf<Boolean>()
+        var taps = 0
+        var holds = 0
+        bar.bind(LineBar.Model(mode = LineBar.Mode.SEARCH, hint = "Find a star",
+            typed = { changes.add(it) }, editing = { editing.add(it) }, dismissOnSubmit = false,
+            assistantTap = { taps++ }, assistantHold = { holds++ }, submit = {}))
+        bar.fit(width - 4)
+        c.expect(bar.assistantAnchor.performLongClick() && holds == 1 && taps == 0,
+            "one hold without a tap") { "holds=$holds, taps=$taps" }
+        bar.openEditor()
+        bar.editor.setText("example")
+        checkRow(bar, width - 4)
+        c.expect(changes.lastOrNull() == "example", "filter example") { changes }
+        bar.closeEditor()
+        c.expect(editing == listOf(true, false) && bar.editor.text.isEmpty(),
+            "open and close once with filter cleared") { "editing=$editing, text=${bar.editor.text}" }
+        bar.bind(LineBar.Model(private = true, assistantHold = { holds++ }, assistantTap = { taps++ }, submit = {}))
+        c.expect(!bar.assistantAnchor.isLongClickable && !bar.assistantAnchor.isClickable,
+            "private mark has no actions") { "holds=$holds, taps=$taps" }
+    }
+
     fun testAddressIdsAndPrivateRebinding() = parts { activity ->
         val c = activity.display(390, false, 1f)
         val ids = LineBar.Ids(View.generateViewId(), View.generateViewId(), View.generateViewId(),

@@ -792,6 +792,12 @@ class ManualTabView private constructor(
             regeneratePdf = ::generateCurrentPdf,
             downloadContext = ::downloadContext,
             navigationRules = navigationRules,
+            navigation = org.lemma.browser.shell.library.LibraryNavigation(
+                ::openOmnibox,
+                { route -> if (route != "web" && !closed) workspaceDestination?.invoke(route) ?: leaveBrowser() },
+                { onAssistant },
+                { findViewById<View>(R.id.browser_ask)?.companionEntry?.choose },
+            ),
             // B47H: History's empty state opens a real new tab (never a blank address through validation).
             openNewTab = {
                 if (switcherOpen) closeSwitcher()

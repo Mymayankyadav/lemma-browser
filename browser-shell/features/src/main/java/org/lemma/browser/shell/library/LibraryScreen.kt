@@ -55,6 +55,13 @@ internal data class LibraryAction(
     val run: () -> Unit,
 )
 
+internal class LibraryNavigation(
+    val address: () -> Unit,
+    val place: (String) -> Unit,
+    val ask: () -> (() -> Unit)?,
+    val choose: () -> (() -> Unit)?,
+)
+
 internal abstract class LibraryScreen(
     protected val activity: Activity,
     private val pageTitle: Int,
@@ -99,7 +106,9 @@ internal abstract class LibraryScreen(
         maxLines = 1
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private val search = EditText(ui).apply {
+    private val lineSearch = if (line) LineBar(ui) else null
+    private val destinations = if (line) LinearLayout(ui) else null
+    private val search = lineSearch?.editor ?: EditText(ui).apply {
         setHint(searchHint)
         setSingleLine()
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_FILTER
@@ -117,10 +126,7 @@ internal abstract class LibraryScreen(
             hideKeyboard()
             true
         }
-        if (line) {
-            hint = ui.libraryHint(searchHint)
-            libraryInput()
-        } else if (v12) v12SearchField(palette, outlined = inlineSearch)
+        if (v12) v12SearchField(palette, outlined = inlineSearch)
     }
     private val searchButton: android.widget.ImageView = if (line) {
         ui.lineIconButton(ui.libraryHint(searchHint), Signs.drawable.line_icon_search, onTap = ::toggleSearch)
@@ -189,10 +195,14 @@ internal abstract class LibraryScreen(
         if (line) {
             addView(lineNote, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             searchParams.topMargin = ui.dp(8)
-            searchParams.bottomMargin = ui.dp(12)
-            addView(search, searchParams)
+            searchParams.bottomMargin = ui.dp(0)
+            searchParams.marginStart = ui.dp(14)
+            searchParams.marginEnd = ui.dp(14)
+            addView(lineSearch, searchParams)
+            addView(destinations, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         } else addView(notices, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
+    private var starSheet: LineSheet? = null
     private var detail: View? = null
     private var detailClosed: (() -> Unit)? = null
     private var detailVisibility = emptyList<Pair<View, Int>>()
@@ -217,7 +227,7 @@ internal abstract class LibraryScreen(
         addView(ui.lineIconButton(ui.getString(R.string.library_back), Signs.drawable.line_icon_back, onTap = ::back))
         addView(pageHeading, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(lineShortcuts, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        if (!inlineSearch) addView(searchButton)
+        if (pageTitle != R.string.history_visits) addView(searchButton)
         addView(ui.lineIconButton(ui.getString(R.string.library_more_options), Signs.drawable.line_icon_more) {
             if (detail == null) showActions(topActions()) else closeDetail()
         })
@@ -285,6 +295,7 @@ internal abstract class LibraryScreen(
         clearUndo()
         child?.dismiss()
         child = null
+        starSheet?.dismiss()
         closed()
     }
 
@@ -301,11 +312,47 @@ internal abstract class LibraryScreen(
             closeDetail()
             return
         }
-        if (search.visibility == View.VISIBLE && !(v12 && inlineSearch)) toggleSearch()
+        if (lineSearch?.expanded == true || (!line && search.visibility == View.VISIBLE && !(v12 && inlineSearch))) toggleSearch()
         else if (!goUp()) dismiss()
     }
 
+    internal fun navigation(actions: LibraryNavigation?) {
+        val bar = lineSearch ?: return
+        val places = destinations ?: return
+        fun leave(action: () -> Unit) {
+            if (!active || detail != null) return
+            dismiss()
+            action()
+        }
+        val local = actions == null || pageTitle == R.string.history_visits || pageTitle == R.string.history_bookmarks
+        bar.bind(LineBar.Model(
+            mode = LineBar.Mode.SEARCH,
+            hint = if (local) ui.libraryHint(searchHint) else null,
+            editOutside = if (local || actions == null) null else ({ leave(actions.address) }),
+            assistantTap = actions?.ask?.invoke()?.let { ask -> { leave(ask) } },
+            assistantHold = actions?.choose?.invoke()?.let { choose -> { leave(choose) } },
+            typed = { if (active) searchChanged() },
+            editing = { open ->
+                places.visibility = if (open) View.GONE else View.VISIBLE
+                searchButton.contentDescription = ui.getString(if (open) R.string.library_close_search else searchHint)
+                if (!open && active) searchChanged()
+            },
+            dismissOnSubmit = false,
+            submit = { hideKeyboard() },
+        ))
+        if (actions != null) {
+            val tabs = org.lemma.browser.shell.chrome.LineDestinations(ui) { route -> leave { actions.place(route) } }
+            places.addView(tabs, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+    }
+
     private fun toggleSearch() {
+        if (lineSearch != null) {
+            if (detail == null) {
+                if (lineSearch.expanded) lineSearch.closeEditor() else lineSearch.openEditor()
+            }
+            return
+        }
         if (detail != null || v12 && inlineSearch) return
         if (search.visibility == View.VISIBLE) {
             hideKeyboard()
@@ -357,7 +404,7 @@ internal abstract class LibraryScreen(
     /** A v12 form replaces the list under the existing detail bar, retaining its scroll and search state. */
     protected fun showDetail(title: Int, content: View, onClosed: () -> Unit) {
         check(v12 && detail == null)
-        detailVisibility = (listOf(controls, search, belowSearch) +
+        detailVisibility = (listOfNotNull(controls, lineSearch ?: search, destinations, belowSearch) +
             (0 until body.childCount).map { body.getChildAt(it) }).map { it to it.visibility }
         detailVisibility.forEach { (view, _) -> view.visibility = View.GONE }
         lineShortcuts?.visibility = View.GONE
@@ -368,9 +415,24 @@ internal abstract class LibraryScreen(
         root.requestFocus()
     }
 
-    protected val detailShowing: Boolean get() = detail != null
+    /** The folder chooser is an independent child. Closing it must preserve both edited fields. */
+    protected fun showStarSheet(content: LinearLayout, onClosed: () -> Unit) {
+        check(line && !detailShowing)
+        val sheet = LineSheet(activity, ui.getText(R.string.line_list_star), content)
+        starSheet = sheet
+        sheet.setOnDismissListener {
+            if (starSheet === sheet) {
+                starSheet = null
+                onClosed()
+            }
+        }
+        sheet.show()
+    }
+
+    protected val detailShowing: Boolean get() = detail != null || starSheet?.acceptingInput == true
 
     protected fun closeDetail() {
+        starSheet?.let { it.dismiss(); return }
         val view = detail ?: return
         hideKeyboard()
         root.requestFocus()
