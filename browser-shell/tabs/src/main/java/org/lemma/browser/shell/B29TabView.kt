@@ -139,6 +139,7 @@ import org.lemma.browser.shell.history.Bookmark
 import org.lemma.browser.shell.history.HistoryControls
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.HistoryVisits
+import org.lemma.browser.shell.history.personalHistory
 import org.lemma.browser.shell.history.historyAddress
 import org.lemma.browser.shell.library.BrowserLibrary
 import org.lemma.browser.shell.library.ClearBrowsingData
@@ -313,7 +314,7 @@ class ManualTabView private constructor(
     private val downloadOwner = WeakReference(this)
     // Private activities never construct a personal history, memory, or pinned-answer store.
     private var siteActivity: ManualSiteActivity? = null
-    private val history = if (privateMode) null else HistoryStore.personal(activity)
+    private val history = personalHistory(privateMode) { HistoryStore.personal(activity) }
     private val historyControls = history?.let { HistoryControls(activity, it, ::navigate) }
     private val libraryTabTimes = history?.let { LibraryTabTimes(activity) }
     private val downloads by lazy { history?.let { DownloadController.forContext(activity) } }

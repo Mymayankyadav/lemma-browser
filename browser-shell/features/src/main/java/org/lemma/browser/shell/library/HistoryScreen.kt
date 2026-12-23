@@ -203,7 +203,15 @@ internal class HistoryScreen(
                             topic.pageCount), topic.entries)
                     }
                 } else days(page.entries)
-            }.onFailure { hasMore = false; failed() }
+            }.onFailure {
+                hasMore = false
+                if (line) {
+                    updatePaging()
+                    listFailed(history = true) { load(scrollToTop = true) }
+                    return@historyPage
+                }
+                failed()
+            }
             newer.isEnabled = offset > 0
             older.isEnabled = hasMore
             updatePaging()
@@ -232,6 +240,9 @@ internal class HistoryScreen(
             sections.forEach { section ->
                 add(LibraryRow.Heading(section.title))
                 section.rows.mapTo(this, ::historyRow)
+            }
+            if (line && sections.isNotEmpty() && !selecting) {
+                add(LibraryRow.Message(ui.getString(R.string.line_list_no_private)))
             }
         }
         display(rows, if (query.isEmpty()) R.string.library_history_empty else R.string.library_no_matches, scrollToTop,

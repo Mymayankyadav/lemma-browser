@@ -88,6 +88,7 @@ class LineServices(
 
     val sendPage: ((device: OtherDevice, address: String, title: String, done: (Boolean) -> Unit) -> Unit)? = null,
 
+    /** Accepted MIME types, image wildcard or extensions. The app decides which local files are eligible. */
     val filesThatFit: ((kinds: List<String>, largest: Long?, answer: (List<AppFile>) -> Unit) -> Unit)? = null,
 
     val pageChanged: ((address: String, title: String, stopped: Boolean) -> Unit)? = null,
@@ -132,6 +133,7 @@ interface PullAside {
     fun release(speed: Float)
 }
 
+/** Pages carry title first, then address. */
 class TutorNote(val pages: List<Pair<String, String>>, val words: String? = null, val file: Uri? = null) {
     init { require(pages.isNotEmpty()) }
 }

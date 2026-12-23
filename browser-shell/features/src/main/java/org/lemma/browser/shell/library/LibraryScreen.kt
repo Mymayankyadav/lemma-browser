@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.library
 
 import android.app.Activity
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 import android.app.Dialog
 import android.content.Context
 import android.content.res.Configuration
@@ -61,6 +63,7 @@ internal abstract class LibraryScreen(
     private val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
         Configuration.UI_MODE_NIGHT_YES
     /** B43 VP04: the v12 detail bar, search field, rows and sheets while v12 is on (read when the screen opens). */
+    protected val line = BrowserChromePreferences(activity).lineLook
     protected val v12 = BrowserChromePreferences(activity).v12Look
     protected val palette: V12Palette = V12Tokens.palette(activity)
     private val dialog = object : Dialog(activity, if (night) android.R.style.Theme_Material_NoActionBar
@@ -79,7 +82,10 @@ internal abstract class LibraryScreen(
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         setPaddingRelative(0, ui.dp(4), 0, ui.dp(4))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
-        if (v12) {
+        if (line) {
+            text = ui.libraryTitle(pageTitle)
+            lineAppearance(LineTypes.page)
+        } else if (v12) {
             v12Text(palette.text, V12Library.TITLE_BAR_SP, 600)
             setPaddingRelative(0, 0, 0, 0)
             maxLines = 1
@@ -111,9 +117,14 @@ internal abstract class LibraryScreen(
             hideKeyboard()
             true
         }
-        if (v12) v12SearchField(palette, outlined = inlineSearch)
+        if (line) {
+            hint = ui.libraryHint(searchHint)
+            libraryInput()
+        } else if (v12) v12SearchField(palette, outlined = inlineSearch)
     }
-    private val searchButton: ImageButton = if (v12) {
+    private val searchButton: android.widget.ImageView = if (line) {
+        ui.lineIconButton(ui.libraryHint(searchHint), Signs.drawable.line_icon_search, onTap = ::toggleSearch)
+    } else if (v12) {
         v12IconButton(ui, palette, V12Icon.SEARCH, ui.getString(searchHint)) { toggleSearch() }
     } else ui.libraryIcon(R.drawable.library_search, ui.getString(searchHint), ::toggleSearch)
     private val noticeText = ui.libraryText(14f).apply {
@@ -122,7 +133,7 @@ internal abstract class LibraryScreen(
     }
     private val undoActions = LibraryUndo()
     private val undoButton: Button = ui.libraryButton(ui.getString(R.string.library_undo)) {
-        notices.removeCallbacks(expireUndo)
+        (lineNote ?: notices).removeCallbacks(expireUndo)
         notices.visibility = View.GONE
         undoActions.restore()
     }.apply { if (v12) v12Button(palette, V12ButtonKind.QUIET) }
@@ -134,11 +145,12 @@ internal abstract class LibraryScreen(
         visibility = View.GONE
         if (v12) setBackgroundColor(palette.surface)
     }
+    private val lineNote = if (line) LineNote(ui) else null
     private val root = LinearLayout(ui).apply {
         id = R.id.library_root
         orientation = LinearLayout.VERTICAL
         isFocusableInTouchMode = true
-        val bar = if (v12) v12Bar() else LinearLayout(ui).apply {
+        val bar = if (line) lineBar() else if (v12) v12Bar() else LinearLayout(ui).apply {
             id = R.id.library_bar
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = ui.dp(56)
@@ -149,9 +161,9 @@ internal abstract class LibraryScreen(
                 showActions(topActions())
             })
         }
-        if (v12) setBackgroundColor(palette.page)
+        if (line) setBackgroundColor(LineFill.ground.of(ui)) else if (v12) setBackgroundColor(palette.page)
         addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        addView(if (v12) v12Hairline(ui, palette) else ui.libraryDivider())
+        if (!line) addView(if (v12) v12Hairline(ui, palette) else ui.libraryDivider())
         val searchParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             marginStart = ui.dp(16)
             marginEnd = ui.dp(16)
@@ -161,7 +173,10 @@ internal abstract class LibraryScreen(
             }
         }
         // The frame's History keeps the field under its "Recent visits" row, so the controls come first there.
-        if (v12 && inlineSearch) {
+        if (line) {
+            addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(belowSearch, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        } else if (v12 && inlineSearch) {
             addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(search, searchParams)
             addView(belowSearch, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -170,7 +185,12 @@ internal abstract class LibraryScreen(
             addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        addView(notices, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        if (line) {
+            addView(lineNote, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            searchParams.topMargin = ui.dp(8)
+            searchParams.bottomMargin = ui.dp(12)
+            addView(search, searchParams)
+        } else addView(notices, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
     private var detail: View? = null
     private var detailClosed: (() -> Unit)? = null
@@ -182,6 +202,18 @@ internal abstract class LibraryScreen(
     /** B46: native-history shows the search field at all times, so its bar has no Search button. */
     protected open val inlineSearch: Boolean get() = false
     protected val query: String get() = search.text.toString().trim()
+
+    private fun lineBar() = LinearLayout(ui).apply {
+        id = R.id.library_bar
+        gravity = Gravity.CENTER_VERTICAL
+        setPaddingRelative(ui.dp(8), 0, ui.dp(8), 0)
+        addView(ui.lineIconButton(ui.getString(R.string.library_back), Signs.drawable.line_icon_back, onTap = ::back))
+        addView(pageHeading, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (!inlineSearch) addView(searchButton)
+        addView(ui.lineIconButton(ui.getString(R.string.library_more_options), Signs.drawable.line_icon_more) {
+            if (detail == null) showActions(topActions()) else closeDetail()
+        })
+    }
 
     /**
      * Spec section 6's detail bar: Back (44), the title 17/600 over the parent line "Browser" (12 muted), then
@@ -290,14 +322,20 @@ internal abstract class LibraryScreen(
     }
 
     protected fun setSelectedCount(count: Int?, title: CharSequence? = null) {
-        pageHeading.text = if (count == null) title ?: ui.getString(pageTitle) else ui.getString(R.string.library_selected, count)
+        pageHeading.text = if (count != null) ui.getString(R.string.library_selected, count)
+        else title ?: (if (line) ui.libraryTitle(pageTitle) else ui.getString(pageTitle))
     }
 
     /** The count and outlined action above the persistent library search. */
     protected fun libraryHeader(count: TextView, button: Button) {
         if (!v12) return
-        count.v12Text(palette.muted, 14f)
-        button.v12Button(palette, V12ButtonKind.OUTLINED)
+        if (line) {
+            count.lineAppearance(LineTypes.second, LineWords.quiet)
+            button.libraryLook()
+        } else {
+            count.v12Text(palette.muted, 14f)
+            button.v12Button(palette, V12ButtonKind.OUTLINED)
+        }
         controls.addView(LinearLayout(ui).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPaddingRelative(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(4))
@@ -356,21 +394,33 @@ internal abstract class LibraryScreen(
         val preservingUndo = undoAction == null && undoActions.pending
         undoActions.add(undoAction)
         noticeText.text = if (preservingUndo) "${noticeText.text}\n$message" else message
-        undoButton.visibility = if (undoActions.pending) View.VISIBLE else View.GONE
-        notices.visibility = View.VISIBLE
-        if (undoAction != null) {
-            notices.removeCallbacks(expireUndo)
+        if (lineNote != null) {
+            val label = if (undoActions.pending) ui.getString(R.string.library_undo) else null
+            val undo = if (label != null) ({
+                (lineNote ?: notices).removeCallbacks(expireUndo)
+                if (active) undoActions.restore()
+            }) else null
+            val owner = activity.window.decorView.lineHost()
+            if (owner != null) LibraryNotes(owner, lineNote).note(noticeText.text, label, undo)
+            else lineNote.show(noticeText.text, label, undo)
+        } else {
+            undoButton.visibility = if (undoActions.pending) View.VISIBLE else View.GONE
+            notices.visibility = View.VISIBLE
+        }
+        if (undoAction != null || line && preservingUndo) {
+            (lineNote ?: notices).removeCallbacks(expireUndo)
+            val duration = if (line) LineMotion.ms("lineLives").toInt() else UNDO_MILLIS
             val timeout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ui.getSystemService(AccessibilityManager::class.java)?.getRecommendedTimeoutMillis(
-                    UNDO_MILLIS, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
-                ) ?: UNDO_MILLIS
-            } else UNDO_MILLIS
-            notices.postDelayed(expireUndo, timeout.toLong())
+                    duration, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
+                ) ?: duration
+            } else duration
+            (lineNote ?: notices).postDelayed(expireUndo, timeout.toLong())
         }
     }
 
     private fun clearUndo() {
-        notices.removeCallbacks(expireUndo)
+        (lineNote ?: notices).removeCallbacks(expireUndo)
         undoActions.expire()
         notices.visibility = View.GONE
     }
@@ -386,6 +436,14 @@ internal abstract class LibraryScreen(
                 val choose = {
                     sheet.dismiss()
                     if (active && action.enabled) action.run()
+                }
+                if (line) {
+                    val mark = if (action.checked == true) ui.lineIcon(Signs.drawable.line_icon_check, 24) else null
+                    val lineRow = LineRows.row(ui, action.label, end = mark, onTap = choose)
+                    lineRow.isEnabled = action.enabled
+                    lineRow.isSelected = action.checked == true
+                    addView(lineRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                    return@forEach
                 }
                 val view = if (action.checked == null) ui.libraryButton(action.label, choose) else RadioButton(ui).apply {
                     text = action.label
@@ -406,6 +464,16 @@ internal abstract class LibraryScreen(
     protected fun showSheet(title: CharSequence? = null, content: LinearLayout.(Dialog) -> Unit) {
         if (!active) return
         child?.dismiss()
+        if (line) {
+            val column = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL; isFocusableInTouchMode = true }
+            val sheet = LineSheet(activity, title ?: ui.getString(R.string.line_list_sheet), column)
+            column.content(sheet)
+            sheet.setOnDismissListener { if (child === sheet) child = null }
+            child = sheet
+            sheet.show()
+            column.requestFocus()
+            return
+        }
         if (v12) {
             // B43 VP04: the v12 sheet (head with Close, rows inside); the content is built once the sheet exists.
             val contentView = LinearLayout(ui).apply {
@@ -449,6 +517,11 @@ internal abstract class LibraryScreen(
 
     /** B43 VP04: a sheet's button in the v12 look (the accent button or the quiet one), 16 in from the edges. */
     protected fun Button.sheetButton(primary: Boolean): Button = apply {
+        if (line) {
+            libraryLook(primary)
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = ui.dp(10) }
+            return@apply
+        }
         if (!v12) return@apply
         v12Button(palette, if (primary) V12ButtonKind.PRIMARY else V12ButtonKind.QUIET)
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
@@ -460,6 +533,11 @@ internal abstract class LibraryScreen(
 
     /** B43 VP04: a sheet's text field in the v12 look (frame native-bookmark-edit: the sunken field, radius 12). */
     protected fun EditText.sheetField(): EditText = apply {
+        if (line) {
+            libraryInput()
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = ui.dp(8) }
+            return@apply
+        }
         if (!v12) return@apply
         background = android.graphics.drawable.GradientDrawable().apply {
             setColor(palette.sunken)
@@ -476,6 +554,12 @@ internal abstract class LibraryScreen(
     }
 
     protected fun confirm(title: Int, message: CharSequence, positive: Int, confirmed: () -> Unit) {
+        if (line) return showSheet(ui.getString(title)) { sheet ->
+            addView(ui.lineWords(message, LineTypes.read))
+            val ok = LineButtons.button(ui, ui.getString(positive)) { sheet.dismiss(); confirmed() }
+            val cancel = LineButtons.button(ui, ui.getString(android.R.string.cancel), LineButtons.Style.SECOND) { sheet.dismiss() }
+            addView(LineButtons.pair(ui, ok, cancel))
+        }
         if (v12) return showSheet(ui.getString(title)) { sheet ->
             addView(TextView(ui).apply {
                 text = message

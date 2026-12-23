@@ -105,6 +105,10 @@ internal class ReadingListScreen(
         if (scrollToTop) display(emptyList(), R.string.library_loading, scrollToTop = true)
         store.readingList(read, query) { result ->
             if (!active || request != revision) return@readingList
+            if (line && result.isFailure) {
+                listFailed { load(scrollToTop = true) }
+                return@readingList
+            }
             val entries = result.getOrElse { failed(); emptyList() }
             val candidates = files
             val resolver = activity.applicationContext.contentResolver

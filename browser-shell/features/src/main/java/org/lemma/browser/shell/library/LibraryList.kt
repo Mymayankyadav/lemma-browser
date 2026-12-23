@@ -3,6 +3,9 @@ package org.lemma.browser.shell.library
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.widget.FrameLayout
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 import android.content.Context
 import android.graphics.Typeface
 import android.os.Build
@@ -60,13 +63,17 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
     protected open val rowIcon: V12Icon? get() = null
     protected open val flatRows: Boolean get() = false
     protected open val inlineActions: Boolean get() = flatRows
-    private val rows = LibraryAdapter(ui, v12, palette, { rowIcon }, flatRows, inlineActions) { showActions(it) }
+    private val rows = LibraryAdapter(ui, v12, line, palette, { rowIcon }, flatRows, inlineActions) { showActions(it) }
     private val list = ListView(ui).apply {
         adapter = rows
         divider = null
         itemsCanFocus = true
         descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        if (v12) {
+        if (line) {
+            setPaddingRelative(ui.dp(20), 0, ui.dp(12), ui.dp(20))
+            clipToPadding = false
+            selector = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+        } else if (v12) {
             // The rows draw their own cards 16 in from the edges; the press shows on the row, not the list.
             val inset = if (flatRows) 0 else ui.dp(if (org.lemma.browser.shell.chrome.V12Sheet.wide(ui)) 32 else V12Library.CARD_INSET)
             setPaddingRelative(inset, 0, inset, ui.dp(V12Library.CARD_INSET))
@@ -76,6 +83,15 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
     }
 
     init { body.addView(list, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
+
+    protected fun listFailed(history: Boolean = false, retry: () -> Unit) {
+        if (!line) { failed(); return }
+        val title = ui.getString(if (history) R.string.line_list_bad_history else R.string.line_list_bad)
+        rows.submit(listOf(LibraryRow.Message(title, action = action(R.string.line_list_retry) {
+            if (active) retry()
+        })))
+        list.setSelection(0)
+    }
 
     protected fun display(rows: List<LibraryRow>, emptyLabel: Int, scrollToTop: Boolean = false, emptyAction: LibraryAction? = null) {
         this.rows.submit(rows.ifEmpty { listOf(LibraryRow.Message(ui.getString(emptyLabel), artwork = v12 && emptyLabel in setOf(
@@ -89,6 +105,7 @@ internal abstract class LibraryListScreen(activity: Activity, title: Int, search
 private class LibraryAdapter(
     private val context: Context,
     private val v12: Boolean,
+    private val line: Boolean,
     private val palette: V12Palette,
     private val icon: () -> V12Icon?,
     private val flatRows: Boolean,
@@ -115,7 +132,23 @@ private class LibraryAdapter(
         is LibraryRow.Item -> 2
     }
 
-    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = when (val row = rows[position]) {
+    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+        if (line) return when (val row = rows[position]) {
+            is LibraryRow.Heading -> context.lineWords(row.label, LineTypes.section).apply {
+                setPaddingRelative(0, context.dp(16), 0, context.dp(6))
+                if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+            }
+            is LibraryRow.Message -> context.libraryMessage(row)
+            is LibraryRow.Item -> (convertView as? LibraryRowView ?:
+                LibraryRowView(context, menu, palette, inlineActions, true)).apply {
+                bind(row)
+                lineStyle(row, row.icon ?: icon())
+            }
+        }
+        return classic(position, convertView)
+    }
+
+    private fun classic(position: Int, convertView: View?): View = when (val row = rows[position]) {
         is LibraryRow.Heading -> (convertView as? TextView ?: context.libraryText(14f, secondary = true).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPaddingRelative(context.dp(16), context.dp(16), context.dp(16), context.dp(8))
@@ -200,7 +233,9 @@ private class LibraryRowView(
     /** The v12 tokens when the v12 look is on; null keeps the earlier look. */
     private val palette: V12Palette? = null,
     private val inlineActions: Boolean = false,
+    private val line: Boolean = false,
 ) : LinearLayout(context) {
+    private val face = if (line) FrameLayout(context) else null
     private var item: LibraryRow.Item? = null
     private val title = context.libraryText(16f)
     private val details = context.libraryText(14f, secondary = true)
@@ -271,6 +306,9 @@ private class LibraryRowView(
         orientation = VERTICAL
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
+            if (face != null) addView(face, LayoutParams(context.dp(42), context.dp(42)).apply {
+                marginEnd = context.dp(12)
+            })
             addView(primary, LayoutParams(0, WRAP_CONTENT, 1f))
             addView(tick, LayoutParams(0, WRAP_CONTENT, 1f))
             if (palette != null) addView(trailing, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
@@ -286,7 +324,55 @@ private class LibraryRowView(
             marginStart = context.dp(60)
             bottomMargin = context.dp(4)
         })
-        if (palette == null) addView(context.libraryDivider()) else v12Look(palette)
+        if (palette == null) addView(context.libraryDivider()) else if (!line) v12Look(palette)
+    }
+
+    fun lineStyle(row: LibraryRow.Item, icon: V12Icon?) {
+        val holder = face ?: return
+        val reading = icon == V12Icon.READING
+        val file = icon == V12Icon.DOWNLOAD
+        val folder = icon == V12Icon.LAYERS
+        holder.removeAllViews()
+        holder.visibility = if (reading || row.checked != null) GONE else VISIBLE
+        if (holder.visibility == VISIBLE) {
+            val mark = when {
+                folder -> Signs.drawable.line_icon_folder
+                file -> Signs.drawable.line_icon_file
+                else -> null
+            }
+            if (mark == null) holder.addView(LineRows.letter(context, row.details.toString().ifBlank { row.title.toString() }),
+                FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            else holder.addView(context.lineIcon(mark, 24), FrameLayout.LayoutParams(context.dp(24), context.dp(24), Gravity.CENTER))
+            holder.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        primary.minimumHeight = context.dp(65)
+        primary.setPaddingRelative(0, context.dp(8), context.dp(6), context.dp(8))
+        title.lineAppearance(if (reading) LineType(22f, 27f, 620, serif = true) else LineType(18f, 22f, 580))
+        title.maxLines = if (context.lineLarge) 6 else 4
+        title.ellipsize = android.text.TextUtils.TruncateAt.END
+        details.lineAppearance(LineType(14f, 17f, 460), LineWords.quiet)
+        details.maxLines = if (file || reading || context.lineLarge) 3 else 1
+        details.ellipsize = if (details.maxLines == 1) android.text.TextUtils.TruncateAt.START else android.text.TextUtils.TruncateAt.END
+        state.lineAppearance(LineTypes.second, LineWords.quiet)
+        tick.lineAppearance(LineTypes.row)
+        trailing.lineAppearance(LineTypes.second, LineWords.quiet)
+        menu.setImageResource(Signs.drawable.line_icon_more)
+        menu.setColorFilter(LineWords.words.of(context))
+        menu.layoutParams = LayoutParams(context.dp(48), context.dp(48))
+        menu.setPadding(context.dp(12), context.dp(12), context.dp(12), context.dp(12))
+        if (row.showProgress) {
+            progress.progressTintList = android.content.res.ColorStateList.valueOf(LineFill.neel.of(context))
+            progress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(LineFill.tint.of(context))
+        }
+        quickButtons.forEachIndexed { index, button ->
+            val action = row.quickActions.getOrNull(index) ?: return@forEachIndexed
+            button.text = action.label
+            button.setCompoundDrawablesRelative(null, null, null, null)
+            button.libraryLook()
+            button.layoutParams = if (inlineActions) LayoutParams(WRAP_CONTENT, WRAP_CONTENT) else LayoutParams(0, WRAP_CONTENT, 1f)
+        }
+        reader.libraryLook()
+        reader.setCompoundDrawablesRelative(null, null, null, null)
     }
 
     /** Frame `.br-row`: the title 16/630 over the detail 12 muted, the row's own menu as the v12 More slot. */
@@ -374,7 +460,7 @@ private class LibraryRowView(
             button.visibility = if (action == null) GONE else VISIBLE
             button.text = action?.label
             button.isEnabled = action?.enabled == true
-            if (inlineActions && palette != null) {
+            if (!line && inlineActions && palette != null) {
                 val glyph = when (action?.label) {
                     context.getString(R.string.library_pause) -> V12Icon.PAUSE
                     context.getString(android.R.string.cancel) -> V12Icon.CLOSE

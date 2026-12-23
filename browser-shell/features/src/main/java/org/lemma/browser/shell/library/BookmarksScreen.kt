@@ -177,6 +177,10 @@ internal class BookmarksScreen(
     private fun loadFolders(loaded: () -> Unit) {
         store.bookmarkFolders { result ->
             if (!active) return@bookmarkFolders
+            if (line && result.isFailure) {
+                listFailed { loadFolders(loaded) }
+                return@bookmarkFolders
+            }
             result.onSuccess { folders = it }.onFailure { failed() }
             loaded()
         }
@@ -186,6 +190,10 @@ internal class BookmarksScreen(
         val revision = ++request
         store.bookmarks(folderId, query, sort) { result ->
             if (!active || request != revision) return@bookmarks
+            if (line && result.isFailure) {
+                listFailed { loadBookmarks(scrollToTop = true) }
+                return@bookmarks
+            }
             result.onSuccess { bookmarks = it }.onFailure { failed() }
             render(scrollToTop)
             if (query.isEmpty()) refreshCounts()
