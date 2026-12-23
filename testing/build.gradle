@@ -58,6 +58,7 @@ sourceSets {
             'org/lemma/browser/shell/features/SendToDevicesState.kt', 'org/lemma/browser/shell/features/BrowserMediaSurfaceState.kt',
             'org/lemma/browser/shell/features/B40SendToDevicesCheck.kt', 'org/lemma/browser/shell/features/B40MediaSurfaceCheck.kt',
             'org/lemma/browser/shell/memory/BrowsingMemory.kt', 'org/lemma/browser/shell/memory/MemoryInbox.kt',
+            'org/lemma/browser/shell/memory/MemoryOrigin.kt',
             'org/lemma/browser/shell/memory/B40MemoryUndoCheck.kt',
             'org/lemma/browser/lookups/ProvenancePageReview.kt'
     }

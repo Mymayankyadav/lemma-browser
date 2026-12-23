@@ -10,6 +10,7 @@ import org.lemma.browser.shell.memory.MemoryCategory;
 import org.lemma.browser.shell.memory.MemoryOrigin;
 import org.lemma.browser.shell.memory.MemoryOriginCodec;
 import org.lemma.browser.shell.memory.MemorySignals;
+import org.lemma.browser.shell.memory.MemorySignalsKt;
 
 /** Android's real JSON implementation owns this snapshot boundary; local Android JVM jars are stubs. */
 public final class B69MemoryOriginTest extends InstrumentationTestCase {
@@ -27,7 +28,7 @@ public final class B69MemoryOriginTest extends InstrumentationTestCase {
 
     public void testPartialAndEmptySourcesRoundTripWithoutRestoringDeletedMetadata() throws Exception {
         long now = 1_800_000_000_000L;
-        var original = MemoryOrigin.Companion.from(Arrays.asList(
+        var original = MemorySignalsKt.from(MemoryOrigin.Companion, Arrays.asList(
                 new HistoryEntry("first", "https://first.example/", "First page", now - 2),
                 new HistoryEntry("second", "https://second.example/", "Second page", now - 1)), now);
         var remaining = original.withoutSources(visit -> visit.getId().equals("first"));
