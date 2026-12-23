@@ -90,7 +90,7 @@ class TransferredDocumentTest {
         val reads = mutableListOf<Boolean>()
 
         override fun releaseSession(): Page? {
-            document?.close()
+            document?.cancel()
             return mounted.also { mounted = null }
         }
 
