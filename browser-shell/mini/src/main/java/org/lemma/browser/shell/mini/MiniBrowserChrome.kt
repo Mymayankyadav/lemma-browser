@@ -30,19 +30,24 @@ import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import kotlin.math.roundToInt
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 
 internal fun Context.miniPx(dp: Float): Int = (dp * resources.displayMetrics.density).roundToInt()
 internal fun Context.miniPx(dp: Int): Int = miniPx(dp.toFloat())
 
 internal class MiniColors(context: Context) {
+    val line = BrowserChromePreferences(context).lineLook
     private val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
         Configuration.UI_MODE_NIGHT_YES
     val palette = V12Tokens.palette(context).takeIf { BrowserChromePreferences(context).v12Look }
-    val surface = palette?.surface ?: color("#FFFFFF", "#3B3B39")
+    val surface = if (line) LineFill.ground.of(context) else palette?.surface ?: color("#FFFFFF", "#3B3B39")
     val sunk = palette?.sunken ?: color("#ECE9E2", "#2E2E2C")
-    val border = palette?.border ?: color("#D4D1C9", "#50504D")
-    val ink = palette?.text ?: color("#181716", "#F9F9F5")
-    val secondary = palette?.muted ?: color("#5E5D59", "#CAC9C1")
+    val border = if (line) LineEdge.outline.of(context) else palette?.border ?: color("#D4D1C9", "#50504D")
+    val ink = if (line) LineWords.words.of(context) else palette?.text ?: color("#181716", "#F9F9F5")
+    val secondary = if (line) LineWords.quiet.of(context) else palette?.muted ?: color("#5E5D59", "#CAC9C1")
+    val chrome = if (line) LineFill.raised.of(context) else surface
+    val chromeInk = if (line) LineWords.white.of(context) else ink
     val progress = palette?.accent ?: color("#A8476D", "#E993B2")
     val ai = palette?.info ?: color("#2F6DB5", "#8DB8EA")
     val onAi = color("#FFFFFF", "#10233A")
@@ -82,7 +87,21 @@ internal fun miniButton(
         MiniSymbol.GLOBE -> V12Icon.GLOBE
         else -> null
     }
-    setImageDrawable(if (colors.palette != null && icon != null)
+    val lineIcon = when (symbol) {
+        MiniSymbol.BACK -> Signs.drawable.line_icon_back
+        MiniSymbol.RELOAD -> Signs.drawable.line_icon_reload
+        MiniSymbol.EXPAND -> Signs.drawable.line_icon_expand
+        MiniSymbol.CLOSE -> Signs.drawable.line_icon_close
+        MiniSymbol.ASK -> Signs.drawable.line_mark
+        MiniSymbol.MENU -> Signs.drawable.line_icon_more
+        MiniSymbol.GLOBE -> Signs.drawable.line_icon_globe
+        MiniSymbol.UP -> Signs.drawable.line_icon_up
+        MiniSymbol.DOWN -> Signs.drawable.line_icon_down
+        MiniSymbol.DOCK -> Signs.drawable.line_icon_split
+        else -> null
+    }
+    setImageDrawable(if (colors.line && lineIcon != null) context.getDrawable(lineIcon)?.mutate()?.apply { setTint(color) }
+    else if (colors.palette != null && icon != null)
         V12IconDrawable(context, icon, color, context.miniPx(22))
     else MiniIcon(context, symbol, color))
     contentDescription = context.getString(label)

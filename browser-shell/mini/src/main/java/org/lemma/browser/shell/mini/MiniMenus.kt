@@ -27,6 +27,8 @@ import org.lemma.browser.shell.chrome.V12SheetHead
 import org.lemma.browser.shell.chrome.v12SheetWindow
 import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 
 internal data class MiniMenuItem(
     val label: CharSequence,
@@ -34,6 +36,7 @@ internal data class MiniMenuItem(
     val icon: V12Icon? = null,
     val action: () -> Unit,
 ) {
+    var key: Int? = null
     var enabled = true
     var segments: List<MiniMenuItem> = emptyList()
     var symbol: MiniSymbol? = null
@@ -55,6 +58,8 @@ internal class MiniMenuShownReport(private val onShown: (Boolean) -> Unit) {
 /** One opening of the main menu. Its action list and its window use the same look. */
 internal class MiniMainMenu(val v12: Boolean, val hostItems: List<MiniMenuItem>, onShown: (Boolean) -> Unit) {
     val report = MiniMenuShownReport(onShown)
+    var title: CharSequence? = null
+    var otherPages: Int? = null
 }
 
 /** A35 · a tap on a host row: the menu is reported closed first, then the row runs (only when usable and enabled). */
@@ -94,6 +99,10 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
         dismiss()
         if (items.isEmpty() || !anchor.isAttachedToWindow || !canUse()) return
         val activity = context as? Activity
+        if (colors.line && activity != null) {
+            showLine(activity, anchor, items, canUse, mainMenu)
+            return
+        }
         if (mainMenu?.v12 == true && activity != null) {
             val palette = V12Tokens.palette(activity)
             val secure = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
@@ -204,6 +213,96 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
         mainMenu?.report?.opened()
     }
 
+    private fun showLine(activity: Activity, anchor: View, items: List<MiniMenuItem>, canUse: () -> Boolean,
+                         main: MiniMainMenu?) {
+        val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val dialog = LineSheet(activity, main?.title?.takeIf { it.isNotBlank() }
+            ?: activity.getString(R.string.mini_browser), column, opener = anchor)
+        if (activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) {
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        var chosen = false
+        fun choose(item: MiniMenuItem) {
+            if (chosen || !item.enabled || !dialog.acceptingInput) return
+            chosen = true
+            dialog.dismissImmediately()
+            main?.report?.closed()
+            if (canUse()) item.action()
+        }
+        fun label(item: MiniMenuItem): CharSequence = when (item.key) {
+            R.string.reload_page -> activity.getString(R.string.line_menu_reload)
+            R.string.find_in_page -> activity.getString(R.string.line_mini_find)
+            R.string.share_page -> activity.getString(R.string.line_menu_share_page)
+            R.string.mini_dock, R.string.mini_dock_to_bottom, R.string.mini_dock_to_side -> activity.getString(R.string.line_mini_dock)
+            R.string.mini_float -> activity.getString(R.string.line_mini_float)
+            R.string.mini_full_browser -> activity.getString(R.string.mini_full_screen)
+            R.string.mini_minimise, R.string.mini_minimise_to_bubble -> activity.getString(R.string.line_mini_beside)
+            else -> item.label
+        }
+        fun sign(item: MiniMenuItem): Int = when (item.key) {
+            R.string.reload_page -> Signs.drawable.line_icon_reload
+            R.string.find_in_page -> Signs.drawable.line_icon_search
+            R.string.share_page -> Signs.drawable.line_icon_share
+            R.string.mini_full_browser -> Signs.drawable.line_icon_expand
+            R.string.mini_dock, R.string.mini_dock_to_bottom, R.string.mini_dock_to_side, R.string.mini_float -> Signs.drawable.line_icon_split
+            R.string.mini_minimise, R.string.mini_minimise_to_bubble -> Signs.drawable.line_icon_down2
+            R.string.line_mini_keep -> Signs.drawable.line_icon_phone
+            R.string.line_mini_another -> Signs.drawable.line_icon_swap
+            R.string.mini_close -> Signs.drawable.line_icon_close
+            R.string.mini_back -> Signs.drawable.line_icon_back
+            else -> Signs.drawable.line_icon_more
+        }
+        val tiles = if (main == null) emptyList() else listOfNotNull(
+            items.firstOrNull { it.key == R.string.reload_page },
+            items.firstOrNull { it.key == R.string.find_in_page },
+            items.firstOrNull { it.key == R.string.share_page },
+            items.firstOrNull { it.key in setOf(R.string.mini_dock, R.string.mini_dock_to_bottom, R.string.mini_dock_to_side, R.string.mini_float) },
+        )
+        tiles.chunked(if (activity.lineLarge) 2 else 4).forEach { group ->
+            val row = LinearLayout(activity).apply { isBaselineAligned = false }
+            group.forEachIndexed { index, item ->
+                row.addView(LineButtons.tile(activity, label(item), sign(item)) { choose(item) }.apply {
+                    isEnabled = item.enabled
+                    alpha = if (item.enabled) 1f else .45f
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (index != group.lastIndex) marginEnd = activity.lineDp(8)
+                })
+            }
+            column.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = activity.lineDp(8)
+            })
+        }
+        val remaining = items.filter { it !in tiles }
+        val preferred = listOf(R.string.mini_full_browser, R.string.line_mini_another,
+            R.string.mini_minimise_to_bubble, R.string.mini_minimise, R.string.line_mini_keep)
+        val first = preferred.mapNotNull { key -> remaining.firstOrNull { it.key == key } }
+        val rows = (first + remaining.filter { it !in first } + main?.hostItems.orEmpty()).map { item ->
+            val words = label(item)
+            val tail = item.checked?.let { checked -> LineButtons.toggle(activity, words, checked) { choose(item) } }
+                ?: main?.otherPages?.takeIf { item.key == R.string.line_mini_another }?.let {
+                    activity.lineWords(it.toString(), LineTypes.second, LineWords.quiet)
+                }
+            tail?.isEnabled = item.enabled
+            LineRows.row(activity, words,
+                detail = if (item.key == R.string.line_mini_keep) activity.getString(R.string.line_mini_keep_note) else null,
+                icon = sign(item), end = tail) { choose(item) }.apply {
+                isEnabled = item.enabled
+                alpha = if (item.enabled) 1f else .45f
+            }
+        }.toMutableList<View>()
+        if (main != null) rows += LineRows.row(activity, activity.getString(R.string.line_mini_private),
+            activity.getString(R.string.line_mini_private_note), Signs.drawable.line_icon_eyeoff,
+            fill = LineFill.violetPale)
+        column.addView(LineRows.list(activity, rows))
+        sheet = dialog
+        dialog.setOnDismissListener {
+            if (sheet === dialog) sheet = null
+            main?.report?.closed()
+        }
+        dialog.show()
+        main?.report?.opened()
+    }
+
     private fun LinearLayout.addHostRows(menu: MiniMainMenu, border: Int, dismiss: () -> Unit, canUse: () -> Boolean) {
         if (menu.hostItems.isEmpty()) return
         addView(View(context).apply {
@@ -288,6 +387,6 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
         shown?.dismiss()
         val dialog = sheet
         sheet = null
-        dialog?.dismiss()
+        if (dialog is LineSheet) dialog.dismissImmediately() else dialog?.dismiss()
     }
 }
