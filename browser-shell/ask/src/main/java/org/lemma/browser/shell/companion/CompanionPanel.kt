@@ -441,7 +441,7 @@ internal class CompanionPanel(
     }
 
     private fun restyleSurface() {
-        if (inBubble) {
+        if (inBubble || taskActive && BrowserChromePreferences(context).lineLook) {
             setBackgroundColor(LineFill.sheet.of(context))
             return
         }
@@ -604,7 +604,9 @@ internal class CompanionPanel(
 
     fun taskSurface(available: Boolean, view: View?) {
         taskAvailable = available
+        val changed = taskActive != (view != null)
         taskActive = view != null
+        if (changed && BrowserChromePreferences(context).lineLook) restyleSurface()
         if (taskBody.getChildAt(0) !== view) {
             taskBody.removeAllViews()
             if (view != null) taskBody.addView(view, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -954,7 +956,7 @@ internal class CompanionPanel(
         }
         if (taskActive) {
             for (view in listOf(header, peekAsk, scroll, empty, statusCard, modeAction, openChat, chipsScroll, composer)) view.visibility = GONE
-            head.visibility = VISIBLE
+            head.visibility = if (BrowserChromePreferences(context).lineLook) GONE else VISIBLE
         }
     }
 

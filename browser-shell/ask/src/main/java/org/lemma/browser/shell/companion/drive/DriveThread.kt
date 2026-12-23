@@ -8,6 +8,8 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.widget.EditText
 import android.widget.LinearLayout
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.companion.validQuestion
 import org.lemma.browser.shell.profiles.TabProfileKind
 import java.time.Instant
@@ -20,6 +22,8 @@ internal class DriveThread(
     private val stop: (DriveTaskRef) -> Unit,
 ) {
     private val state = DriveTaskState()
+    private val modern = BrowserChromePreferences(context).lineLook
+    private var assistant = Assistant.OTHER
     private var task: DriveTaskRef? = null
     private var session: String? = null
     private var previousEvents: List<DriveTaskEvent> = emptyList()
@@ -46,7 +50,8 @@ internal class DriveThread(
     private val send = composer.control("Send") { send() }
 
     init {
-        composer.control("Participants") { participants() }
+        val people = composer.control("Participants") { participants() }
+        if (modern) composer.organizeReply(destinations, input, mention, send, people)
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -79,19 +84,23 @@ internal class DriveThread(
     private fun refreshRecipients() {
         val to = routed()
         destinations.text = if (to.isEmpty()) "Choose who receives your reply."
-            else "Your reply goes to ${to.joinToString(" and ") { if (it.role == ParticipantRole.MAIN) "Main" else it.name }}."
+            else "Your reply goes to ${to.joinToString(" and ") { if (modern) it.speaker(context, assistant) else if (it.role == ParticipantRole.MAIN) "Main" else it.name }}."
         mention.isEnabled = currentParticipants().isNotEmpty()
         val value = input.text.toString()
         send.isEnabled = to.isNotEmpty() && validQuestion(value) && '@' !in value
+        if (modern) {
+            send.alpha = if (send.isEnabled) 1f else .45f
+            destinations.lineAppearance(LineTypes.second, LineWords.quiet)
+        }
     }
 
     private fun pickRole() {
         val list = currentParticipants()
         if (list.isEmpty() || picking) return
         picking = true
-        sheet?.dismiss()
-        val picker = RolePicker.show(context, list, Instant.now()) { participant ->
-                if (participant !in currentParticipants()) return@show
+        sheet?.dismissTaskSheet()
+        val picker = chooseRecipient(context, list, Instant.now(), assistant) { participant ->
+                if (participant !in currentParticipants()) return@chooseRecipient
                 if (participant.role == ParticipantRole.SECURITY) {
                     // This opens the Security status/case, not a message or grant.
                     showSecurity()
@@ -112,10 +121,11 @@ internal class DriveThread(
         val live = current() ?: return
         val latest = live.events.lastOrNull { (it is DriveTaskEvent.SecurityCase || it is DriveTaskEvent.SecurityStatus) && currentEvent(it) }
         val content = if (latest == null) driveCard(context).apply { line("No active Security review.") }
-            else securityCard(latest) { sheet?.dismiss() }
-        sheet?.dismiss()
-        sheet = org.lemma.browser.shell.chrome.v12SheetDialog(activity, org.lemma.browser.shell.chrome.V12Tokens.palette(activity),
-            "Security", "Close", content, secure = true).also { it.show() }
+            else securityCard(latest) { sheet?.dismissTaskSheet() }
+        sheet?.dismissTaskSheet()
+        sheet = (if (modern) activity.taskSheet("Security", content)
+            else org.lemma.browser.shell.chrome.v12SheetDialog(activity, org.lemma.browser.shell.chrome.V12Tokens.palette(activity),
+                "Security", "Close", content, secure = true)).also { it.show() }
     }
 
     /** [claimed] closes the sheet that holds the card before the claimed action starts. */
@@ -158,10 +168,10 @@ internal class DriveThread(
 
     private fun participants() {
         val activity = context as? Activity ?: return
-        sheet?.dismiss()
+        sheet?.dismissTaskSheet()
         sheet = ParticipantsSheet.show(activity, currentParticipants(), Instant::now,
             current = { it in currentParticipants() }, revoke = binding.operations::revokeParticipant,
-            replaceSecurity = binding.replaceSecurity)
+            replaceSecurity = binding.replaceSecurity, assistant = assistant)
     }
 
     fun render(snapshot: DriveTaskSnapshot, now: Instant) {
@@ -193,15 +203,25 @@ internal class DriveThread(
             }
         }
         val participants = RolePicker.eligible(snapshot.participants, now)
-        if (visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings) {
-            sheet?.dismiss()
+        if (visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings ||
+            modern && assistant != snapshot.assistant) {
+            assistant = snapshot.assistant
+            sheet?.dismissTaskSheet()
             cards.removeAllViews()
             visible.forEach { event ->
                 when (event) {
                     is DriveTaskEvent.Message -> {
-                        val author = if (event.from == null) "You" else speakers[event.from]?.name ?: return@forEach
+                        val author = if (event.from == null) "You" else speakers[event.from]?.let {
+                            if (modern) it.speaker(context, assistant) else it.name
+                        } ?: return@forEach
                         cards.line(author, true)
-                        cards.line(event.text)
+                        cards.line(event.text).apply {
+                            if (modern && event.from == null) {
+                                background = context.lineShape(LineFill.tint, 20)
+                                val pad = context.lineDp(14)
+                                setPadding(pad, pad, pad, pad)
+                            }
+                        }
                     }
                     is DriveTaskEvent.Report -> cards.addView(ResearchReportCard.view(context, event.report))
                     is DriveTaskEvent.Question -> {
@@ -211,7 +231,7 @@ internal class DriveThread(
                             return event.ref !in answered &&
                                 RolePicker.questionRoute(event, live, state, Instant.now()) == route
                         }
-                        cards.addView(QuestionCard.view(context, event, route.author.name, Instant::now,
+                        cards.addView(QuestionCard.view(context, event, if (modern) route.author.speaker(context, assistant) else route.author.name, Instant::now,
                             available = ::canAnswer, answer = { value ->
                                 if (canAnswer() && answered.add(event.ref)) {
                                     binding.operations.send(event.scope.task, value, route.recipients, event.ref)
@@ -227,8 +247,8 @@ internal class DriveThread(
                                 else done(DecisionOutcome.CHANGED)
                             })) }
                     }
-                    is DriveTaskEvent.HandOver -> cards.addView(HandOverCard.view(context, event,
-                        current = { currentEvent(event) }, stop = snapshot.taskAction(stop),
+                    is DriveTaskEvent.HandOver -> cards.addView(HandOverCard.content(context, event,
+                        current = { currentEvent(event) }, stop = if (modern) null else snapshot.taskAction(stop),
                         takeOver = binding.takeOver?.let { snapshot.taskAction(it) }))
                     is DriveTaskEvent.Decision -> {
                         val request = event.request
@@ -280,7 +300,7 @@ internal class DriveThread(
         }
         recipients.clear()
         explicitRecipients = false
-        sheet?.dismiss()
+        sheet?.dismissTaskSheet()
         sheet = null
         cards.removeAllViews()
         input.setText("")

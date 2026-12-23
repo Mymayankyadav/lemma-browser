@@ -30,6 +30,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
@@ -522,13 +523,13 @@ class ManualTabView private constructor(
             val panel = privateCompanionPanel ?: return
             val tab = currentPrivateCompanionTab()
             val bridge = privateCompanionBinding.current
-            val events = tab?.let { bridge?.snapshot(it) }
-            if (events == null) {
+            val feed = tab?.let { bridge?.view(it, chromePreferences.lineLook) }
+            if (feed == null) {
                 retirePrivateCompanion()
                 toolbar.setPrivateCompanionAvailable(false)
                 return
             }
-            panel.render(events)
+            panel.render(feed.events, feed.state)
             panel.setReadAvailable(privateCapture?.isReady == true)
             uiHandler.postDelayed(this, 400)
         }
@@ -1721,7 +1722,7 @@ class ManualTabView private constructor(
         }
         privateCompanionPanel?.let { return it }
         val bridge = privateCompanionBinding.current?.takeIf { it.ready && it.tab == tab } ?: return null
-        val events = bridge.snapshot(tab) ?: return null
+        val feed = bridge.view(tab, chromePreferences.lineLook) ?: return null
         val page = attached ?: return null
         val number = tab.ref.removePrefix("tab-").toIntOrNull()
             ?: (tabs.snapshot.tabs.indexOfFirst { it.id == page.tabId } + 1).coerceAtLeast(1)
@@ -1742,7 +1743,7 @@ class ManualTabView private constructor(
         if (chromePreferences.lineLook) coverBar(panel, true)
         viewport.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         viewportArea.addView(panel, FrameParams(MATCH_PARENT, MATCH_PARENT))
-        panel.render(events)
+        panel.render(feed.events, feed.state)
         uiHandler.post(privateRefresh)
         return panel
     }

@@ -42,7 +42,10 @@ object LineTiles {
         val privateWindow: Boolean = false,
     )
 
-    fun head(context: Context, name: CharSequence, group: Group, count: Int, compact: Boolean = false, onTap: () -> Unit) =
+    fun head(context: Context, name: CharSequence, group: Group, count: Int, onTap: () -> Unit) =
+        head(context, name, group, count, false, onTap)
+
+    fun head(context: Context, name: CharSequence, group: Group, count: Int, compact: Boolean, onTap: () -> Unit) =
         context.row().apply {
             lineBox(name)
             minimumHeight = context.lineDp(if (compact) 48 else 52)

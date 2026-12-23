@@ -37,6 +37,11 @@ internal class PrivateCompanionPanel(
                                   val origin: String, val current: () -> Boolean)
     private var staged: Attachment? = null
     private var displayed = 0
+    private var connection = PrivateReply.external
+    private var preparingContext = false
+    private var canAskPage = canRead
+    private val disclosure = label(if (line) context.getString(R.string.line_private_disclosure)
+        else PrivateCompanionHeader.DISCLOSURE, 13f)
     private val messages = LinearLayout(activity).apply { orientation = VERTICAL }
     private val scroll = ScrollView(activity).apply { addView(messages) }
     private val status = label("")
@@ -79,8 +84,8 @@ internal class PrivateCompanionPanel(
         addView(label(PrivateCompanionHeader.tabLine(number), 14f))
         if (line) {
             messages.addView(label(context.getString(R.string.line_private_notice), 13f))
-            addView(label(context.getString(R.string.line_private_disclosure), 13f))
-        } else addView(label(PrivateCompanionHeader.DISCLOSURE, 13f))
+        }
+        addView(disclosure)
         addView(LinearLayout(activity).apply {
             addView(button("Close Companion", hide), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             addView(button("Stop", stop), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -128,20 +133,25 @@ internal class PrivateCompanionPanel(
         setOnClickListener { action() }
     }
 
-    fun setReadAvailable(available: Boolean) { pageButton.isEnabled = available }
+    fun setReadAvailable(available: Boolean) {
+        canAskPage = available
+        pageButton.isEnabled = available && connection.code == null
+    }
 
     fun preparing() {
         clearStage()
+        preparingContext = true
         status.text = "Preparing private context…"
         sendButton.isEnabled = false
     }
 
     fun stage(kind: PrivateCompanionEventKind, text: String, origin: String, current: () -> Boolean) {
+        preparingContext = false
         staged = Attachment(kind, text, origin, current)
         attachment.text = if (kind == PrivateCompanionEventKind.SELECTION) "Selection attached" else "Page attached"
         clearAttachment.visibility = VISIBLE
         status.text = ""
-        sendButton.isEnabled = true
+        sendButton.isEnabled = connection.code == null
     }
 
     fun unavailable() {
@@ -150,14 +160,16 @@ internal class PrivateCompanionPanel(
     }
 
     fun clearStage() {
+        preparingContext = false
         staged = null
         attachment.text = ""
         clearAttachment.visibility = GONE
-        sendButton.isEnabled = true
+        sendButton.isEnabled = connection.code == null
         status.text = ""
     }
 
     private fun submit() {
+        if (connection.code != null) return
         val value = question.text.toString().trim()
         if (!validQuestion(value)) return
         val selected = staged
@@ -171,8 +183,15 @@ internal class PrivateCompanionPanel(
         } else status.text = "Message not sent"
     }
 
-    fun render(events: List<PrivateCompanionEvent>) {
-        if (events.size == displayed) return
+    @JvmOverloads
+    fun render(events: List<PrivateCompanionEvent>, state: PrivateReply = PrivateReply.external) {
+        if (events.size == displayed && connection.code == state.code && connection.answersHere == state.answersHere) return
+        connection = state
+        if (line) {
+            disclosure.setText(if (state.answersHere) R.string.line_private_here else R.string.line_private_disclosure)
+            sendButton.isEnabled = state.code == null && !preparingContext
+            pageButton.isEnabled = canAskPage && state.code == null
+        }
         messages.removeAllViews()
         if (line) messages.addView(label(context.getString(R.string.line_private_notice), 13f))
         displayed = events.size
@@ -183,6 +202,14 @@ internal class PrivateCompanionPanel(
             messages.addView(label(sender, 12f))
             messages.addView(label(event.text, 16f))
         }
+        if (line) state.code?.let { code ->
+            messages.addView(label(context.getString(R.string.line_private_prompt), 14f))
+            messages.addView(label(code, 18f).apply {
+                isSaveEnabled = false
+                isSaveFromParentEnabled = false
+                setTextIsSelectable(false)
+            })
+        }
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
@@ -191,6 +218,7 @@ internal class PrivateCompanionPanel(
         question.text.clear()
         messages.removeAllViews()
         displayed = 0
+        connection = PrivateReply.external
         status.text = ""
     }
 }

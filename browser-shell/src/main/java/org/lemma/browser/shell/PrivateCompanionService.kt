@@ -16,6 +16,7 @@ import android.os.RemoteException
 import org.lemma.browser.rules.RuleDefaults
 import org.lemma.browser.rules.RuleEngine
 import org.lemma.browser.shell.companion.PrivateCompanionLiveSession
+import org.lemma.browser.shell.companion.PrivateReply
 import org.lemma.browser.shell.companion.PrivateCompanionRelay
 import org.lemma.browser.shell.companion.policyOrigin
 import org.lemma.browser.shell.companion.webUri
@@ -221,7 +222,8 @@ class PrivateCompanionService : Service() {
             live = runCatching {
                 registered.relay.open(lease.tab) { text ->
                     synchronized(sessions) {
-                        if (sessions[lease.tab.ref] === this && registered === registration && client.isBinderAlive) {
+                        if (sessions[lease.tab.ref] === this && registered === registration && client.isBinderAlive &&
+                            PrivateReply.acceptsAnswer(live, text)) {
                             lease.append(Process.myUid(), lease.tab,
                                 PrivateCompanionEvent(PrivateCompanionEventKind.ANSWER, text, transient = true))
                         }
@@ -253,7 +255,7 @@ class PrivateCompanionService : Service() {
         }
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code !in PrivateCompanionWire.SEND..PrivateCompanionWire.AUTHORIZE) {
+            if (code !in PrivateCompanionWire.SEND..PrivateCompanionWire.LIVE_VIEW) {
                 return super.onTransact(code, data, reply, flags)
             }
             val uid = Binder.getCallingUid()
@@ -283,12 +285,19 @@ class PrivateCompanionService : Service() {
                             retire(this)
                             reply.writeNoException()
                         }
-                        PrivateCompanionWire.SNAPSHOT -> {
+                        PrivateCompanionWire.SNAPSHOT, PrivateCompanionWire.LIVE_VIEW -> {
                             if (data.dataAvail() != 0) return false
                             val events = lease.snapshot(uid, tab) ?: return false
                             reply.writeNoException()
                             reply.writeInt(events.size)
                             events.forEach { PrivateCompanionWire.writeEvent(reply, it) }
+                            if (code == PrivateCompanionWire.LIVE_VIEW) {
+                                val pending = events.lastOrNull()?.kind in setOf(PrivateCompanionEventKind.MESSAGE,
+                                    PrivateCompanionEventKind.SELECTION, PrivateCompanionEventKind.ASK_PAGE)
+                                val state = PrivateReply.current(live, pending)
+                                reply.writeString(state.code)
+                                reply.writeInt(if (state.answersHere) 1 else 0)
+                            }
                         }
                         PrivateCompanionWire.AUTHORIZE -> {
                             val origin = data.readString()

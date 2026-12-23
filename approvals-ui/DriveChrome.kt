@@ -1021,7 +1021,8 @@ class DriveChrome(
                     setup = null
                     render()
                 }
-                val panel = createDriveSetup(current.request, current.draft, surfaceOptions.v12, cancel) start@{ selection ->
+                val shown = if (surfaceOptions.line) current.request.copy(client = recipient) else current.request
+                val panel = createDriveSetup(shown, current.draft, surfaceOptions.v12, cancel) start@{ selection ->
                     if (rev != version || setup !== current) return@start
                     if (!current.start(selection) || setup !== current) return@start
                     setup = null
@@ -1030,7 +1031,7 @@ class DriveChrome(
                 current.panel = panel
                 if (surfaceOptions.v12) {
                     val overlay = createV12SetupOverlay(panel.view,
-                        context.getString(R.string.b47c_setup_title, current.request.client), cancel)
+                        context.getString(R.string.b47c_setup_title, shown.client), cancel)
                     column.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     tabTray.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     addView(overlay, LayoutParams(MATCH, MATCH))

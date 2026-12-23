@@ -834,7 +834,7 @@ class CompanionBrowser private constructor(
             // Re-reading the committed groups can renew the tab's record (and the generation) for the same page, as on
             // the first + after a new tab is filed; the owner's choice still stands for that page, never for another one.
             fun samePage(): CompanionTab? = tab?.takeIf { it.id == page.id && it.address == page.address }
-            val dialog = companionAddMenu(activity, safeItems, tasks, onChip = { chip ->
+            val dialog = companionAddMenu(activity, safeItems, tasks, assistant = browser.assistant, onChip = { chip ->
                 syncPage(refreshGroups = true)
                 val current = samePage()
                 if (current != null && ownerCanListen()) chooseChip(current, chip)
@@ -855,7 +855,7 @@ class CompanionBrowser private constructor(
         val route = drivePreparationTask(driveHost != null, ::showDriveSetup) ?: return
         if (!expanded || !ownerCanListen() || closed) return
         chooser?.dismiss()
-        val dialog = companionAddMenu(activity, emptyList(), listOf(route), onChip = {}, onTask = {
+        val dialog = companionAddMenu(activity, emptyList(), listOf(route), assistant = browser.assistant, onChip = {}, onTask = {
             if (!closed && expanded && ownerCanListen() && driveHost != null) it.run()
         })
         dialog.setOnDismissListener { if (chooser === dialog) chooser = null }
@@ -877,14 +877,20 @@ class CompanionBrowser private constructor(
                 done(file)
             }
         }, binding.viewSettings,
-            stillOpen = { !closed && expanded && dialog.isShowing && driveHost === binding && ownerCanListen() },
-            abandon = binding.stopTask, recipient = browser.assistant,
+            stillOpen = { !closed && expanded && dialog.isShowing && (dialog as? LineSheet)?.acceptingInput != false && driveHost === binding && ownerCanListen() },
+            abandon = binding.stopTask, recipient = browser.assistant, sheetHeading = lineLook,
         ) { _, _, failed ->
             dialog.dismiss()
             if (failed > 0) Toast.makeText(activity, "$failed file(s) not staged.", Toast.LENGTH_LONG).show()
             if (!closed) refreshHeader()
         }
-        dialog = v12SheetDialog(activity, V12Tokens.palette(activity), "New task",
+        dialog = if (lineLook) {
+            val content = setup.getChildAt(0)
+            setup.removeView(content)
+            LineSheet(activity, "New task", content).apply {
+                window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        } else v12SheetDialog(activity, V12Tokens.palette(activity), "New task",
             activity.getString(R.string.b45_close), setup, secure = true)
         dialog.setOnDismissListener { if (driveSetup === dialog) driveSetup = null }
         driveSetup = dialog
@@ -914,7 +920,8 @@ class CompanionBrowser private constructor(
             layoutPanel()
         }
         val activeBinding = checkNotNull(binding)
-        val pane = drivePane ?: DriveTaskPane(activity, activeBinding, { !closed && expanded && ownerCanListen() && driveHost === activeBinding }) { task ->
+        val pane = drivePane ?: DriveTaskPane(activity, activeBinding, { !closed && expanded && ownerCanListen() && driveHost === activeBinding },
+            close = { hide() }) { task ->
             // Stop the authenticated task/session at the host boundary, never just the UI.
             if (driveHost === activeBinding && stoppedTask != task) {
                 stoppedTask = task

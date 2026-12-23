@@ -25,6 +25,7 @@ import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabIdentity
 import org.lemma.browser.agent.tabs.DriveTabProfile
 import org.lemma.browser.approvals.look.Assistant
+import org.lemma.browser.approvals.look.displayName
 import org.lemma.browser.approvals.BrowserSurfaceOptions
 import org.lemma.browser.approvals.BrowserSurfaceTheme
 import org.lemma.browser.approvals.DriveActivityLog
@@ -69,7 +70,7 @@ internal object B59CardChecks {
             DriveParticipant(ParticipantRef("sam"), "Sam", ParticipantRole.SECURITY, emptyList(), now.plusSeconds(900)))
         fun press(label: String, index: Int): List<String> {
             val calls = mutableListOf<String>()
-            val sheet = ParticipantsSheet.show(activity, people, { now }, { true }, { calls += "revoke ${it.value}" }, { calls += "replace ${it.value}" })
+            val sheet = ParticipantsSheet.show(activity, people, { now }, { true }, { calls += "revoke ${it.value}" }, { calls += "replace ${it.value}" }, Assistant.CLAUDE)
             try {
                 val root = checkNotNull(sheet.window).decorView
                 check(b50Labels(root).containsAll(listOf("Main Claude", "Task brief, Shared tabs", "Until Stop",
@@ -83,6 +84,16 @@ internal object B59CardChecks {
         check(press("Revoke", 0) == listOf("revoke main"))
         check(press("Revoke", 1) == listOf("revoke sam"))
         check(press("Replace", 0) == listOf("replace sam"))
+        val other = ParticipantsSheet.show(activity, people, { now }, { false }, { error("Stale revoke") }, null)
+        try {
+            val window = checkNotNull(other.window).decorView
+            check(Assistant.OTHER.displayName(activity) in b50Labels(window))
+            check(b50Labels(window).none { it.contains("Claude") })
+            b50Views(window).filterIsInstance<Button>().first { it.text.toString() == "Revoke" }.performClick()
+            check(other.isShowing)
+        } finally {
+            other.dismiss()
+        }
     }
 
     private fun shown(view: View): List<View> = if (view.visibility != View.VISIBLE) emptyList()

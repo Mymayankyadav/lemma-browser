@@ -221,6 +221,15 @@ class LineSheet @JvmOverloads constructor(
         }
     }
 
+    /** Retire the sheet before a host-owned approval, file picker or account action opens its window. */
+    fun dismissImmediately() {
+        if (!isShowing) return
+        leaving = true
+        clock.cancel()
+        super.dismiss()
+        opener?.requestFocus()
+    }
+
     override fun dismiss() {
         if (!isShowing || leaving) return
         leaving = true

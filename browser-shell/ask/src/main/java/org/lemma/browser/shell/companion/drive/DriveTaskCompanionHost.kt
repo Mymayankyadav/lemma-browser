@@ -5,6 +5,7 @@ import android.os.SystemClock
 import org.lemma.browser.agent.tabs.DriveTabBinding
 import org.lemma.browser.agent.tabs.DriveTabProfile
 import org.lemma.browser.approvals.DriveChrome
+import org.lemma.browser.approvals.look.Assistant
 import org.lemma.browser.core.resources.LocalResourceTabs
 import org.lemma.browser.shell.companion.DriveTaskHeaderState
 import org.lemma.browser.shell.profiles.TabProfileKind
@@ -13,7 +14,7 @@ import java.time.Instant
 /** The embedding app supplies the task snapshot from its authenticated task channel.
  * Do not construct it from Companion messages or infer it from a page.
  */
-data class DriveTaskSnapshot(
+data class DriveTaskSnapshot @JvmOverloads constructor(
     val task: DriveTaskRef,
     val title: String,
     val state: DriveTaskHeaderState,
@@ -25,6 +26,8 @@ data class DriveTaskSnapshot(
     val events: List<DriveTaskEvent> = emptyList(),
     /** Current generation from the authenticated host, independent of the events it returns. */
     val generation: Long? = null,
+    /** The host supplies a server-confirmed recipient, never a participant's chosen label. */
+    val assistant: Assistant = Assistant.OTHER,
 )
 
 /** A header or hand-over can outlive a Private tab. Bind only its task ID, never its events. */
