@@ -2571,6 +2571,59 @@ const lemmaPageMap = (() => {
       /^(?:(?:content|padding|border)-box(?: 0px)?|0px)$/.test(style.overflowClipMargin || '0px');
   }
 
+  // Owner's picture only. Keep strings inside the isolated page map. Match across inline
+  // fragments, including a number split between links, without exporting their text or IDs.
+  function pictureRuns(nodes, runs, view) {
+    const fragments = new Map();
+    const masks = new WeakMap();
+    const places = [];
+    for (const { node, frames } of nodes) {
+      if (node.nodeType !== Node.TEXT_NODE || frames.length) continue;
+      const run = runs.byNode.get(node);
+      if (!run) continue;
+      let flow = fragments.get(run);
+      if (!flow) fragments.set(run, flow = { text: '', parts: [] });
+      if (flow.text.length + node.data.length > 65536) return null;
+      flow.parts.push({ node, start: flow.text.length });
+      flow.text += node.data;
+    }
+    for (const { text, parts } of fragments.values()) {
+      let from = 0;
+      for (const token of text.matchAll(/[^\s,;<>]+/gu)) {
+        const email = token[0].includes('@');
+        const values = email ? [token] : token[0].matchAll(/\p{Nd}{4,}/gu);
+        for (const value of values) {
+          const start = email ? token.index : token.index + value.index;
+          const end = start + value[0].length;
+          while (from < parts.length && parts[from].start + parts[from].node.length <= start) from++;
+          let top = Infinity;
+          for (let i = from; i < parts.length && parts[i].start < end; i++) {
+            const { node, start: offset } = parts[i];
+            // The surrounding credential scan still owns proof for editors, frames, masks
+            // and non-local paint effects. A CSS transform cannot move this ink unnoticed.
+            const range = node.ownerDocument.createRange();
+            range.setStart(node, Math.max(0, start - offset));
+            range.setEnd(node, Math.min(node.length, end - offset));
+            const bounds = viewportRect(node, [], view, true);
+            if (!bounds) continue;
+            for (const box of range.getClientRects()) {
+              const visible = intersect(bounds, [box.left - view.left, box.top - view.top,
+                box.right - view.left, box.bottom - view.top]);
+              if (!visible) continue;
+              let list = masks.get(node);
+              if (!list) masks.set(node, list = []);
+              if (list.length >= 1024) return null;
+              list.push(visible);
+              top = Math.min(top, visible[1]);
+            }
+          }
+          if (Number.isFinite(top)) places.push(top);
+        }
+      }
+    }
+    return { masks, places };
+  }
+
   function screenshotMask(crop, readSnapshot, companion) {
     // Constant diagnostic categories never include page text, values, origins or geometry.
     screenshotFailure = 'credentials';
@@ -2598,6 +2651,8 @@ const lemmaPageMap = (() => {
     const rectangles = [];
     const reasons = [];
     const runs = renderedRuns(nodes, secrets, true);
+    const picture = companion?.coverNumbers === true ? pictureRuns(nodes, runs, view) : undefined;
+    if (picture === null) return null;
     const inkEffects = new WeakMap();
     const transformsText = new WeakMap();
     const scrollFrames = new WeakMap();
@@ -2710,10 +2765,18 @@ const lemmaPageMap = (() => {
       if (companion && (needsMask || text && pagePrivacy.plain(node.data)) &&
           (canScrollIndependently(parentOf(node)) ||
           frames.some(frame => canScrollIndependently(parentOf(frame))))) return null;
-      if (!needsMask) continue;
+      const extra = picture?.masks.get(node);
+      if (!needsMask && !extra) continue;
       // Layout bounds cannot prove coverage of CSS ink extending beyond the box.
       if (unboundedInk(text ? parentOf(node) : node) || frames.some(unboundedInk)) return null;
       const rect = viewportRect(node, frames, view, true);
+      if (extra && !needsMask) {
+        for (const area of extra) {
+          rectangles.push(area);
+          reasons.push(null);
+        }
+        continue;
+      }
       const visible = rect && (clip ? intersect(rect, clip) : rect);
       if (visible) {
         rectangles.push(visible);
@@ -2721,7 +2784,8 @@ const lemmaPageMap = (() => {
       }
     }
     screenshotFailure = 'proved';
-    return { view, rectangles, ...(companion && { reasons }), ...(clip && { clip }) };
+    return { view, rectangles, ...(companion && { reasons }), ...(clip && { clip }),
+      ...(picture && { places: picture.places }) };
   }
 
   function companionFieldReason(node) {
@@ -2960,11 +3024,11 @@ const lemmaPageMap = (() => {
     for (let depth = 0; focus && depth < 24; depth++) {
       if (pagePrivacy.editable(focus) || companionFieldReason(focus)) {
         return { view, rectangles: [[0, 0, view.width, view.height]], reasons: [companionFieldReason(focus)],
-          ...(rect && { clip: rect }) };
+          ...(options.coverNumbers === true && { places: [] }), ...(rect && { clip: rect }) };
       }
       focus = pagePrivacy.shadowTree(focus)?.activeElement ?? focus.contentDocument?.activeElement;
     }
-    const plan = screenshotMask(null, undefined, { rect, media });
+    const plan = screenshotMask(null, undefined, { rect, media, coverNumbers: options.coverNumbers === true });
     return plan && plan.rectangles.length <= 1024 ? plan : null;
   }
 

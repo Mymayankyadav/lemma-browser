@@ -2,6 +2,8 @@
 // Wrap only the native port in the packaged readerability script. The component calls
 // disconnect on pagehide and creates a new port on pageshow.
 function readerSourcePort(native) {
+  /* PAGE_PICTURE */
+  let picture;
   /* DOCUMENT_PARTS */
   let styleSheet;
   function clearStyle() {
@@ -94,7 +96,7 @@ function readerSourcePort(native) {
     let previous = -1;
     let scrolled = false;
     const report = () => {
-      if (retired || document.hidden || message.url !== location.href) return;
+      if (retired || picture?.moving || document.hidden || message.url !== location.href) return;
       const root = document.scrollingElement || document.documentElement;
       const percent = Math.min(100, Math.max(0, Math.floor((root.scrollTop + root.clientHeight) * 100 / Math.max(1, root.scrollHeight))));
       // A one-pixel move can reveal a line without changing the rounded percentage.
@@ -118,6 +120,7 @@ function readerSourcePort(native) {
     if (retired) return;
     retired = true;
     if (forget) forget();
+    picture?.close();
     parts?.close();
     clearStyle();
     native.disconnect();
@@ -136,6 +139,10 @@ function readerSourcePort(native) {
           else if (message.action === 'hidePart') {
             if (!parts && message.part !== 'clear') parts = lineHiddenParts(native);
             parts?.receive(message);
+          }
+          else if (message.action === 'pagePicture') {
+            if (!picture && !message.end) picture = linePictureScroll(native);
+            picture?.receive(message);
           }
           else if (message.action === 'documentPart') documentPart(message);
           else if (message.action === 'documentStatus') documentStatus(message);

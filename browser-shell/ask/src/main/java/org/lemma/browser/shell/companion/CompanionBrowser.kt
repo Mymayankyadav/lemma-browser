@@ -649,6 +649,30 @@ class CompanionBrowser private constructor(
     private fun bridge(page: CompanionTab): CompanionGecko? =
         sessions.values.firstOrNull { it.tab == page && it.bridge.session.isOpen }?.bridge
 
+    /** The owner's local picture needs no connection. Ask only stages it on this
+     * page after rechecking the exact live listener originally shown in the sheet. */
+    internal fun pictureAccess(view: GeckoView): PictureAccess? {
+        val page = tab ?: return null
+        val source = bridge(page)?.takeIf { it.isReady } ?: return null
+        fun valid() = lineLook && !closed && ownerCanListen() && gecko === view &&
+            source.session === view.session && !source.session.settings.usePrivateMode && view.isShown &&
+            tab == page && selectedPage() == page && access.captureRefusal(page) == null &&
+            bridge(page) === source && source.isReady
+        if (!valid()) return null
+        fun listener() = (threads[page.group]?.presence?.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
+        val offered = listener()
+        fun connected() = valid() && offered != null && offered == listener() && !sending && !preparing
+        return PictureAccess(::valid, ::connected, { numbers -> source.picture(page, view, numbers) }) { jpeg ->
+            if (connected()) {
+                openWith("", defaultContext = false)
+                if (connected() && canCompose()) {
+                    val file = CaptureDraft(page, CaptureKind.FILE, safeTitle = "Photo", jpeg = jpeg)
+                    putChip(CompanionChip.FILE, listOf(file))
+                }
+            }
+        }
+    }
+
     private fun syncPageMarks(page: CompanionTab?, view: GeckoView?, bridge: CompanionGecko?) {
         val mounted = pageMarks
         if (mounted != null && (mounted.tab != page || mounted.gecko !== view || !mounted.gecko.isAttachedToWindow)) {
