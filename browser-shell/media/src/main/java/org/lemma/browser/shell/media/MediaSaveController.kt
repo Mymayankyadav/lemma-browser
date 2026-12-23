@@ -206,6 +206,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                         }))
                 }
             }
+            addCaptionSearch(body, sheet, page, media)
             showDialog(sheet)
             return
         }
@@ -470,6 +471,61 @@ internal class MediaSaveController(private val activity: Activity, private val h
             text = activity.getString(R.string.browser_media_inbox_item, moment.title, timestamp(moment.seconds))
         })
         setOnClickListener { dismiss(); open(moment) }
+    }
+
+    private fun addCaptionSearch(body: LinearLayout, sheet: LineSheet, page: MediaSavePage, media: OwnerMedia) {
+        if (!media.video || media.captions.isEmpty()) return
+        val label = activity.getString(R.string.line_find_moment)
+        fun current() = !closed && page.current() && BrowserChromePreferences(activity).lineLook
+        fun active(owner: LineSheet) = current() && dialog === owner && owner.acceptingInput
+        var loading = false
+        fun load(track: Int, owner: LineSheet) {
+            if (loading || !active(owner) || track !in media.captions.indices) return
+            loading = true
+            page.request("b36-captions", media.request().put("index", track).put("findMoment", true)) { answer ->
+                loading = false
+                if (!active(owner)) return@request
+                val search = captionResults(answer) ?: return@request notice(R.string.browser_media_unavailable)
+                val review = answer?.opt("review") as? String ?: return@request notice(R.string.browser_media_unavailable)
+                lateinit var screen: Dialog
+                var chosen = false
+                screen = activity.captionSearchWindow(search) choose@{ seconds ->
+                    if (chosen || !current() || dialog !== screen || !screen.isShowing) return@choose
+                    chosen = true
+                    screen.dismiss()
+                    page.request("b36-caption-seek", media.request().put("review", review).put("seconds", seconds)) { result ->
+                        if (current() && result == null) notice(R.string.browser_media_unavailable)
+                    }
+                }
+                showDialog(screen)
+            }
+        }
+        body.addView(LineRows.row(activity, label, icon = Signs.drawable.line_icon_search) {
+            if (active(sheet)) {
+                if (media.captions.size == 1) load(0, sheet)
+                else {
+                    lateinit var chooser: LineSheet
+                    val rows = media.captions.mapIndexed { index, name ->
+                        LineRows.row(activity, name) { load(index, chooser) }
+                    }
+                    chooser = LineSheet(activity, label, LineRows.list(activity, rows))
+                    showDialog(chooser)
+                }
+            }
+        })
+    }
+
+    private fun captionResults(answer: JSONObject?): CaptionSearch? {
+        val cues = answer?.optJSONArray("cues") ?: return null
+        if (cues.length() !in 1..1000) return null
+        val review = answer.opt("review") as? String ?: return null
+        if (review.length !in 1..64) return null
+        val duration = (answer.opt("duration") as? Number)?.toDouble() ?: return null
+        return CaptionSearch.read(duration, List(cues.length()) { position ->
+            val value = cues.optJSONObject(position) ?: return null
+            val second = (value.opt("t") as? Number)?.toDouble() ?: return null
+            CaptionMoment(second, value.opt("text") as? String ?: return null)
+        })
     }
 
     private fun chooseCaptions(page: MediaSavePage, media: OwnerMedia) {

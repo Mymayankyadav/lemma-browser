@@ -487,9 +487,45 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       return;
     }
     if (operation === 'b36-captions') {
+      const wanted = command.findMoment === true;
+      const track = entry.tracks?.[command.index];
+      const address = track?.src;
+      const review = wanted ? Services.uuid.generateUUID().toString() : null;
+      entry.captionReview = null;
+      entry.captionRequest = review;
       const cues = await this.readCaptions(entry, command.index);
-      reply({ ok: Boolean(cues), cues });
+      if (!wanted) { reply({ ok: Boolean(cues), cues }); return; }
+      const node = entry.node;
+      if (!cues || entry.captionRequest !== review || !this.liveMedia(entry) || node.localName !== 'video' ||
+          command.source !== entry.source || !track?.isConnected || track.parentElement !== node ||
+          track.src !== address || entry.tracks?.[command.index] !== track ||
+          !Number.isFinite(node.duration) || node.duration <= 0 || !node.seekable.length) {
+        reply({ ok: false }); return;
+      }
+      // Only this owner-selected player and these exact cue times can be used once. Keep no cue text.
+      entry.captionReview = { track, address, review, positions: new Set(cues.map(cue => cue.t)) };
+      reply({ ok: true, cues, review, duration: node.duration });
       return;
+    }
+    if (operation === 'b36-caption-seek') {
+      const shown = entry.captionReview;
+      const { seconds } = command;
+      const node = entry.node;
+      if (!shown || command.review !== shown.review || command.source !== entry.source ||
+          !shown.positions.has(seconds) || !Number.isFinite(seconds) || seconds < 0 ||
+          !shown.track.isConnected || shown.track.parentElement !== node || shown.track.src !== shown.address ||
+          !Number.isFinite(node.duration) || seconds > node.duration || node.duration <= 0) {
+        reply({ ok: false }); return;
+      }
+      entry.captionReview = null;
+      for (let i = 0; i < node.seekable.length; ++i) {
+        if (node.seekable.start(i) <= seconds && seconds <= node.seekable.end(i)) {
+          try { node.currentTime = seconds; reply({ ok: true }); }
+          catch (_) { reply({ ok: false }); }
+          return;
+        }
+      }
+      reply({ ok: false }); return;
     }
     const previousLink = entry.links?.[command.index];
     const state = await this.inspectMedia(entry);
