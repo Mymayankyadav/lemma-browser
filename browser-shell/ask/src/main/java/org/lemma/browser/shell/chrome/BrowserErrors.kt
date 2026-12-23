@@ -36,7 +36,7 @@ internal enum class BrowserError(
     }
 }
 
-internal data class BrowserFailure(
+internal data class BrowserFailure @JvmOverloads constructor(
     val type: BrowserError,
     val address: String?,
     val code: Int? = null,

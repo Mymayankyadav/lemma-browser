@@ -71,7 +71,7 @@ internal class ReaderChrome(
     val resume: (() -> Unit) -> Unit,
 )
 
-internal class ReaderWindow(
+internal class ReaderWindow @JvmOverloads constructor(
     private val activity: Activity,
     private val privateMode: Boolean,
     private val runtime: GeckoRuntime,
@@ -82,7 +82,7 @@ internal class ReaderWindow(
     private val send: SendToReader?,
     private val listen: Boolean,
     private val notification: NarrationNotification,
-    private val chrome: ReaderChrome?,
+    private val chrome: ReaderChrome? = null,
     private val onDismiss: () -> Unit,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
