@@ -6,6 +6,9 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.pdf.PdfRenderer;
 import android.os.ParcelFileDescriptor;
+import android.net.Uri;
+import java.util.Collections;
+import org.lemma.browser.approvals.look.TutorNote;
 import android.test.InstrumentationTestCase;
 import android.util.Base64;
 
@@ -24,6 +27,22 @@ import org.lemma.browser.shell.pagetools.PrintPaper;
 @SuppressWarnings("deprecation")
 @TargetApi(35)
 public final class B69ArticlePrintTest extends InstrumentationTestCase {
+    public void testOnlyAReadOnlyContentFileCanStandAlone() {
+        Uri file = Uri.parse("content://fixture.invalid/limited/3");
+        TutorNote note = new TutorNote(Collections.emptyList(), null, file);
+        assertTrue(note.getPages().isEmpty());
+        assertNull(note.getWords());
+        assertEquals(file, note.getFile());
+        for (Uri invalid : new Uri[] {null, Uri.parse("file:///private.pdf"), Uri.parse("content:/no-provider")}) {
+            try {
+                new TutorNote(Collections.emptyList(), null, invalid);
+                fail("Missing or non-content file was accepted");
+            } catch (IllegalArgumentException expected) {
+                // A page-free note must carry a provider-backed file.
+            }
+        }
+    }
+
     public void testWordsPicturesAndNumberedEndLinks() throws Exception {
         Bitmap bitmap = Bitmap.createBitmap(120, 940, Bitmap.Config.ARGB_8888);
         ByteArrayOutputStream image = new ByteArrayOutputStream();
