@@ -87,6 +87,10 @@ abstract class PrepareReaderAssets extends DefaultTask {
     @PathSensitive(PathSensitivity.RELATIVE)
     abstract RegularFileProperty getPagePictureScript()
 
+    @InputFile
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract RegularFileProperty getPhoneFieldsScript()
+
     @OutputDirectory
     abstract DirectoryProperty getOutputDirectory()
 
@@ -119,6 +123,7 @@ abstract class PrepareReaderAssets extends DefaultTask {
         def connect = 'browser.runtime.connectNative("mozacReaderview")'
         if (script.count(connect) != 1) throw new GradleException('Reader source port changed')
         def wrapper = readerAssets.file('source-port.js').get().asFile.getText('UTF-8')
+        wrapper = wrapper.replace('/* PHONE_FIELDS */', phoneFieldsScript.get().asFile.getText('UTF-8'))
         wrapper = wrapper.replace('/* PAGE_PICTURE */', pagePictureScript.get().asFile.getText('UTF-8'))
         wrapper = wrapper.replace('/* DOCUMENT_PARTS */', hidePartScript.get().asFile.getText('UTF-8'))
         source.setText(script.replace(connect, "(\n${wrapper}\n)(${connect})"), 'UTF-8')
@@ -130,6 +135,7 @@ def prepareReaderAssets = tasks.register('prepareReaderAssets', PrepareReaderAss
     readerAssets.set(layout.projectDirectory.dir('pagetools/reader'))
     hidePartScript.set(layout.projectDirectory.file('../guard-extension/view/hide-part.js'))
     pagePictureScript.set(layout.projectDirectory.file('../guard-extension/view/page-shot.js'))
+    phoneFieldsScript.set(layout.projectDirectory.file('../guard-extension/view/phone-fields.js'))
     outputDirectory.set(layout.buildDirectory.dir('generated/assets/reader'))
 }
 // Hosts add their tab manifest and menu assets when they configure the shell.
