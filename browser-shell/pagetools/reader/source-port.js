@@ -3,6 +3,32 @@
 // disconnect on pagehide and creates a new port on pageshow.
 function readerSourcePort(native) {
   /* DOCUMENT_PARTS */
+  let styleSheet;
+  function clearStyle() {
+    styleSheet?.remove();
+    styleSheet = undefined;
+  }
+  function pageStyle(message) {
+    if (window.top !== window || message.url !== location.href ||
+        !['ORIGINAL','PAPER','DARK'].includes(message.tone) || typeof message.wider !== 'boolean') return;
+    clearStyle();
+    const rules = [];
+    // Change text and backgrounds only. Do not replace image sources, paint filters or media.
+    if (message.tone !== 'ORIGINAL') {
+      const dark = message.tone === 'DARK';
+      const ground = dark ? '#15191B' : '#F6EEDC';
+      const ink = dark ? '#E6E9E7' : '#3B3222';
+      const boxes = 'html,body,main,article,section,aside,header,footer,div,p,blockquote,ul,ol,li,dl,dd,dt,table,td,th,h1,h2,h3,h4,h5,h6,pre,code';
+      rules.push(boxes + '{background-color:' + ground + ' !important;color:' + ink + ' !important}');
+      rules.push(':is(span,b,strong,small,em,i,time,label,figcaption):not(svg *,math *){color:' + ink + ' !important}');
+      rules.push(':is(a,a *):not(svg,svg *,img,video,picture,canvas){color:' + (dark ? '#9DB8FF' : '#28528A') + ' !important}');
+    }
+    if (message.wider) rules.push('p,li,dd,dt,blockquote,article,main{line-height:1.7 !important}');
+    if (!rules.length) return;
+    styleSheet = document.createElement('style');
+    styleSheet.textContent = rules.join(' ');
+    (document.head || document.documentElement).appendChild(styleSheet);
+  }
   let parts;
   let retired = false;
   let forget;
@@ -93,6 +119,7 @@ function readerSourcePort(native) {
     retired = true;
     if (forget) forget();
     parts?.close();
+    clearStyle();
     native.disconnect();
   }
   return {
@@ -105,6 +132,7 @@ function readerSourcePort(native) {
         native.onMessage.addListener(message => {
           if (retired) return;
           if (message.action === 'close-port') disconnect();
+          else if (message.action === 'pageStyle') pageStyle(message);
           else if (message.action === 'hidePart') {
             if (!parts && message.part !== 'clear') parts = lineHiddenParts(native);
             parts?.receive(message);

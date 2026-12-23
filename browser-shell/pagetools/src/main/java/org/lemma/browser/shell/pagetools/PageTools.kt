@@ -226,6 +226,11 @@ internal class PageTools(
         !activity.isDestroyed && chromeVisible && selected === document && document.session.isOpen
 
     private fun refresh() {
+        selected?.let { document ->
+            if (document.loaded && isCurrent(document)) {
+                document.appearance.show(line, document.url, document.source.partPort, document.source::applyStyle)
+            }
+        }
         if (line || selected?.hiding?.active == true) selected?.hiding?.refresh()
         if (!privateMode && !closed && (line || reading != null)) {
             // Successful loads enqueue their visit on this UI turn. Attach only after that write.
@@ -345,15 +350,17 @@ internal class PageTools(
         // Several owner windows can share the same Gecko runtime. Background windows never select its zoom.
         if (!fromZoomControls && !activity.hasWindowFocus()) return
         val runtime = page?.runtime ?: return
-        applyPageZoom(runtime, activity, settings, page.url)
+        val percent = if (line) page.appearance.at(page.url).zoom else settings.zoom.at(page.url)
+        applyPageZoom(runtime, activity, settings, page.url, percent)
     }
 
     fun gestureSize(page: Document): Int? = if (line && !closed && page === selected &&
-        page.loaded && page.session.isOpen && activity.hasWindowFocus()) settings.zoom.at(page.url) else null
+        page.loaded && page.session.isOpen && activity.hasWindowFocus()) page.appearance.at(page.url).zoom else null
 
     fun resizeText(page: Document, percent: Int): Int? {
         if (gestureSize(page) == null) return null
-        val applied = settings.zoom.change(page.url, percent) ?: return null
+        val applied = SiteZoom.clamp(percent)
+        if (!page.appearance.choose(page.url, page.appearance.at(page.url).copy(zoom = applied))) return null
         applyZoom(page)
         return applied
     }
@@ -362,9 +369,13 @@ internal class PageTools(
         val url = page.url ?: return
         if (line) {
             val generation = page.generation
-            return show(activity.lineZoom(settings.zoom.at(url), desktop?.invoke()) { value ->
-                if (!isCurrent(page) || generation != page.generation || page.url != url) return@lineZoom false
-                settings.zoom.change(url, value) ?: return@lineZoom false
+            val source = page.source
+            val peer = source.partPort
+            val savedSite = siteKey(url)?.takeUnless { privateMode || page.session.settings.usePrivateMode }
+            return show(activity.lineZoom(page.appearance.at(url), desktop?.invoke(), savedSite, peer != null) { value ->
+                if (!line || !isCurrent(page) || generation != page.generation || page.url != url ||
+                    peer !== source.partPort || !page.appearance.choose(url, value)) return@lineZoom false
+                page.appearance.show(true, url, peer, source::applyStyle)
                 applyZoom(page, fromZoomControls = true)
                 true
             })
@@ -588,9 +599,11 @@ internal class PageTools(
         )
         val source = ReaderSource(session, runtime, privateMode, drain, { url }, ::changed)
         val hiding = HidePart(activity, this, privateMode) { line && isCurrent(this) && loaded }
+        val appearance = settings.documentStyle(session.settings.usePrivateMode)
         val readerReady = source.install()
 
         fun startNavigation(address: String) {
+            appearance.reset()
             generation++
             url = toolUrl(address)?.toASCIIString()
             loaded = false
