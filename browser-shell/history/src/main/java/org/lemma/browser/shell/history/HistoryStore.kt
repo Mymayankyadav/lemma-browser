@@ -255,28 +255,61 @@ class HistoryStore private constructor(private val database: HistoryDatabase, pr
             }
         }, finished)
 
-    /** A repeated external share keeps existing folder paths and never overwrites an owner's edited star. */
-    fun importSharedBookmarks(input: () -> InputStream?, finished: (Result<Int>) -> Unit) = transaction({
-        val folders = bookmarkFolders().associateBy { it.parentId to it.title }.toMutableMap()
-        val now = System.currentTimeMillis()
-        var added = 0
-        checkNotNull(input()).bufferedReader(Charsets.UTF_8).use { reader ->
-            NetscapeBookmarks.read(reader, ::historyAddress, object : NetscapeBookmarks.Receiver {
-                override fun folder(parentId: String, title: String): String {
-                    val name = title.trim().take(512)
-                    if (name.isEmpty()) return parentId
-                    return folders.getOrPut(parentId to name) { insertFolder(parentId, name) }.id
-                }
+    /** Parsing a shared file never writes a star or folder. */
+    fun previewSharedBookmarks(name: String, input: () -> InputStream?, finished: (Result<SharedBookmarkFile>) -> Unit) =
+        previewSharedBookmarks({ name }, input, finished)
 
-                override fun link(folderId: String, address: String, title: String, savedAt: Long?, openedAt: Long?) {
-                    if (bookmarkByAddress(address) == null) {
-                        bookmark(newBookmark(address, title, savedAt ?: now, folderId, openedAt))
-                        added++
-                    }
-                }
-            })
+    fun previewSharedBookmarks(name: () -> String, input: () -> InputStream?, finished: (Result<SharedBookmarkFile>) -> Unit) =
+        query({ SharedBookmarks.preview(name(), checkNotNull(input()) { "Could not open bookmarks file" }) }, finished)
+
+    /** Called only by the confirmed import action; this exact preview is applied in one transaction. */
+    fun importSharedBookmarks(preview: SharedBookmarkFile, finished: (Result<SharedBookmarkUndo>) -> Unit) = transaction({
+        val existing = bookmarkFolders().associateBy { it.parentId to it.title }.toMutableMap()
+        val resolved = mutableMapOf(BookmarkFolder.MOBILE_ID to BookmarkFolder.MOBILE_ID)
+        val addedFolders = mutableListOf<BookmarkFolder>()
+        val addedStars = mutableListOf<Bookmark>()
+        for (incoming in preview.folders) {
+            val parent = resolved.getValue(incoming.parent)
+            val key = parent to incoming.title
+            val folder = existing.getOrPut(key) {
+                insertFolder(parent, incoming.title).also(addedFolders::add)
+            }
+            resolved[incoming.id] = folder.id
         }
-        added
+        val now = System.currentTimeMillis()
+        for (incoming in preview.links) {
+            if (bookmarkByAddress(incoming.address) == null) {
+                val row = newBookmark(incoming.address, incoming.title, incoming.savedAt ?: now,
+                    resolved.getValue(incoming.folder), incoming.openedAt)
+                bookmark(row)
+                addedStars.add(row)
+            }
+        }
+        SharedBookmarkUndo(this@HistoryStore, addedStars.toList(), addedFolders.toList())
+    }, finished)
+
+    /** Compatibility for an existing explicit import caller. The shared-file entry uses preview first. */
+    fun importSharedBookmarks(input: () -> InputStream?, finished: (Result<Int>) -> Unit) =
+        previewSharedBookmarks("bookmarks", input) { preview ->
+            preview.fold(onSuccess = { file -> importSharedBookmarks(file) { result -> finished(result.map { it.count }) } },
+                onFailure = { finished(Result.failure(it)) })
+        }
+
+    fun undoSharedBookmarks(change: SharedBookmarkUndo, finished: (Result<Int>) -> Unit) = query({
+        require(change.owner === this@HistoryStore) { "This import belongs to another library" }
+        if (change.used) 0 else {
+            val removed = database.runInTransaction(Callable {
+                val count = change.stars.sumOf { star ->
+                    removeImportedBookmark(star.id, star.title, star.savedAt, star.folderId, star.lastOpenedAt, star.targetAddress)
+                }
+                change.folders.asReversed().forEach { folder ->
+                    removeEmptyImportedFolder(folder.id, folder.title, folder.parentId)
+                }
+                count
+            })
+            change.used = true
+            removed
+        }
     }, finished)
 
     fun exportBookmarks(output: () -> OutputStream?, finished: (Result<Unit>) -> Unit) =

@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <item type="id" name="line_shared_bookmarks" />
+    <string name="line_setup_bring">Bring them in</string>
+    <string name="line_setup_importing">Bringing your stars in…</string>
+    <string name="line_setup_too_large">This file is larger than 20 MB. Choose a smaller bookmarks file.</string>
+    <string name="line_setup_too_many">This file has more than 20,000 stars. Choose a smaller bookmarks file.</string>
+    <plurals name="line_setup_file_stars"><item quantity="one">%d star in this file</item><item quantity="other">%d stars in this file</item></plurals>
+    <plurals name="line_setup_removed"><item quantity="one">Removed %d imported star</item><item quantity="other">Removed %d imported stars</item></plurals>
     <string name="line_clear_fifteen">15 minutes</string>
     <string name="line_clear_hour">An hour</string>
     <string name="line_clear_today">Today</string>

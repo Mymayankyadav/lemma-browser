@@ -138,6 +138,12 @@ public interface HistoryDao {
     @Query("DELETE FROM bookmarks WHERE address IN (:ids)")
     void deleteBookmarksById(List<String> ids);
 
+    /** Undo owns only rows that still exactly match what this import added. */
+    @Query("DELETE FROM bookmarks WHERE address = :id AND title = :title AND savedAt = :savedAt "
+            + "AND folderId = :folderId AND lastOpenedAt IS :openedAt AND targetAddress IS :target")
+    int removeImportedBookmark(String id, String title, long savedAt, String folderId,
+                               @Nullable Long openedAt, @Nullable String target);
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     void restoreBookmarks(List<Bookmark> entries);
 
@@ -146,6 +152,11 @@ public interface HistoryDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM bookmark_folders WHERE id = :id)")
     boolean bookmarkFolderExists(String id);
+
+    @Query("DELETE FROM bookmark_folders WHERE id = :id AND title = :title AND parentId IS :parent "
+            + "AND NOT EXISTS(SELECT 1 FROM bookmarks WHERE folderId = :id) "
+            + "AND NOT EXISTS(SELECT 1 FROM bookmark_folders AS child WHERE child.parentId = :id)")
+    int removeEmptyImportedFolder(String id, String title, @Nullable String parent);
 
     @Insert void createBookmarkFolder(BookmarkFolder folder);
 
