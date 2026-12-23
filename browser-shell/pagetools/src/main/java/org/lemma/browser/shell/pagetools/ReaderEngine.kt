@@ -24,7 +24,7 @@ internal class ReaderSource(
     private var port: WebExtension.Port? = null
     private var closed = false
     private var readable = false
-    private var reading: ((String?, Int) -> Unit)? = null
+    private var reading: ((String?, Int, Boolean?) -> Unit)? = null
     private var requestId: String? = null
     val available get() = readable && matchingPort() != null
 
@@ -57,7 +57,7 @@ internal class ReaderSource(
                                     val percent = data.optInt("percent", -1)
                                     val words = data.opt("text") as? String
                                     if (percent in 0..100 && (words == null || words.length <= ARTICLE_LIMIT)) {
-                                        reading?.invoke(words, percent)
+                                        reading?.invoke(words, percent, data.opt("scrolled") as? Boolean)
                                     }
                                 }
                             }
@@ -78,7 +78,7 @@ internal class ReaderSource(
             GeckoResult.fromValue<Void>(null)
         }
 
-    fun watchReading(update: ((String?, Int) -> Unit)?) {
+    fun watchReading(update: ((String?, Int, Boolean?) -> Unit)?) {
         if (update === reading) return
         if (requestId != null) port?.postMessage(JSONObject().put("action", "forgetReading"))
         requestId = null

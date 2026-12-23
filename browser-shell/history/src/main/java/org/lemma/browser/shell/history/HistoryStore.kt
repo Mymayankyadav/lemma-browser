@@ -41,14 +41,17 @@ class HistoryStore private constructor(private val database: HistoryDatabase, pr
     }
 
     /** Holds no article text. A deletion wins even if a page remains open when its history is cleared. */
-    internal fun writeReading(address: String, words: Int, percent: Int, first: Long, last: Long, visit: String) {
+    internal fun writeReading(
+        address: String, words: Int, percent: Int, first: Long, last: Long, visit: String, scrolled: Boolean? = null,
+    ) {
         val safe = historyAddress(address) ?: return
         if (words <= 0 || percent !in 0..100 || last < first) return
         transaction({
             if (hasReadingVisit(visit, safe)) {
                 val previous = readingPosition(safe)
                 writePosition(ReadingPosition(safe, words, maxOf(percent, previous?.percent ?: 0),
-                    minOf(first, previous?.firstAt ?: first), maxOf(last, previous?.lastAt ?: last)))
+                    minOf(first, previous?.firstAt ?: first), maxOf(last, previous?.lastAt ?: last),
+                    mergedScroll(previous, scrolled)))
             }
         }) { }
     }

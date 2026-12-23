@@ -43,6 +43,27 @@ class LineReadingSummaryTest {
         assertFalse(missing.rows.getValue("a").neverScrolled)
     }
 
+    @Test fun theSavedPositionAloneCanSupplyAnExplicitScrollObservation() {
+        for (sawMore in listOf(true, false, null)) {
+            val result = lineReadingSummary(listOf(tab("saved")), false) { address ->
+                ReadingPosition(address, 1800, 20, now - 2_000, now, sawMore)
+            }
+            assertEquals(sawMore == false, result.rows.getValue("saved").neverScrolled)
+        }
+    }
+
+    @Test fun aShortPageThatFitsIsReadEvenWithoutAScroll() {
+        for (words in listOf(90, 160)) {
+            val summary = lineReadingSummary(listOf(tab("fit")), false) { address ->
+                ReadingPosition(address, words, 100, now - 2_000, now, false)
+            }
+            val row = summary.rows.getValue("fit")
+            assertEquals(ReadState.READ, row.progress)
+            assertFalse(row.neverScrolled)
+            assertNull(summary.totalMinutesLeft)
+        }
+    }
+
     @Test fun fullMinutesUseTheWholeArticleAndRemainingMinutesRoundOnlyOnce() {
         val row = lineReadingSummary(listOf(tab("a")), false) { position(it, 50, 401) }.rows.getValue("a")
         assertEquals(3, row.fullMinutes)

@@ -13,6 +13,7 @@ import org.lemma.browser.shell.history.HistoryDatabase
 import org.lemma.browser.shell.history.HistoryEntry
 import org.lemma.browser.shell.history.HistoryPrivacy
 import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.ReadingPosition
 import org.lemma.browser.shell.history.SiteRequest
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -136,6 +137,10 @@ object B33MigrationFixture {
                     assertTrue(history.recentRequests().isEmpty())
                     assertTrue(history.hiddenParts("book.invalid", "").isEmpty())
                     if (it == 1) {
+                        val address = "https://book.invalid/"
+                        history.writePosition(ReadingPosition(address, 300, 20, 100L, 102L))
+                        history.writePosition(ReadingPosition("https://top.invalid/", 300, 20, 100L, 102L, false))
+                        history.writePosition(ReadingPosition("https://moved.invalid/", 300, 20, 100L, 102L, true))
                         val archive = """<!DOCTYPE NETSCAPE-Bookmark-file-1>
                             <DL><DT><H3>Samples</H3><DL>
                             <DT><A HREF="https://sample.invalid/one">One</A>
@@ -160,6 +165,20 @@ object B33MigrationFixture {
                 } finally {
                     db.close()
                 }
+            }
+            val reopened = Room.databaseBuilder(context, HistoryDatabase::class.java, name)
+                .addMigrations(HistoryDatabase.MIGRATION_2_3).build()
+            try {
+                val dao = reopened.history()
+                val saved = dao.readingPositions().associateBy { position -> position.address }
+                assertEquals(3, saved.size)
+                assertNull(saved.getValue("https://book.invalid/").scrolled)
+                assertEquals(false, saved.getValue("https://top.invalid/").scrolled)
+                assertEquals(true, saved.getValue("https://moved.invalid/").scrolled)
+                dao.erasePositions(101L, 101L)
+                assertTrue(dao.readingPositions().isEmpty())
+            } finally {
+                reopened.close()
             }
         } finally {
             context.deleteDatabase(name)

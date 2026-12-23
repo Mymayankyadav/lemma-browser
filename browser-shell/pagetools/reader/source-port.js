@@ -17,13 +17,17 @@ function readerSourcePort(native) {
       if (!text || text.length > message.limit) return;
     } catch { return; }
     let previous = -1;
+    let scrolled = false;
     const report = () => {
       if (retired || document.hidden || message.url !== location.href) return;
       const root = document.scrollingElement || document.documentElement;
       const percent = Math.min(100, Math.max(0, Math.floor((root.scrollTop + root.clientHeight) * 100 / Math.max(1, root.scrollHeight))));
-      if (percent <= previous) return;
-      previous = percent;
-      const data = {type: 'reading', id: message.id, url: location.href, percent};
+      // A one-pixel move can reveal a line without changing the rounded percentage.
+      const moved = root.scrollTop > 0 && root.scrollHeight > root.clientHeight;
+      if (percent <= previous && (!moved || scrolled)) return;
+      previous = Math.max(previous, percent);
+      scrolled = scrolled || moved;
+      const data = {type: 'reading', id: message.id, url: location.href, percent: previous, scrolled};
       if (text) data.text = text;
       text = null;
       native.postMessage(data);
