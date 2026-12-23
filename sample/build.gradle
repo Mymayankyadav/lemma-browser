@@ -24,7 +24,6 @@ android {
     buildFeatures { compose true }
     // Device fixtures wait for actual focus and content transitions.
     testOptions { animationsDisabled = true }
-    sourceSets.androidTest.java.srcDir(rootProject.file('testing/src/androidTest/java'))
     sourceSets.androidTest.java.srcDir(rootProject.file('spikes/b1/androidTest'))
     sourceSets.androidTest.assets.srcDir(rootProject.file('spikes/b1/fixtures'))
     sourceSets.androidTest.assets.srcDir(rootProject.file('testing/companion/fixtures'))
@@ -88,7 +87,7 @@ androidComponents.finalizeDsl { sample ->
         ',org.lemma.browser.sample.B50SecurityFixture,org.lemma.browser.sample.B50SwitchDuringActionFixture,org.lemma.browser.sample.B50GroupFixture' +
         ',org.lemma.browser.sample.B52PersonalDriveFixture,org.lemma.browser.sample.B52SwitchFixture' +
         ',org.lemma.browser.sample.B60OneWindowFixture,org.lemma.browser.sample.B60SharedListFixture' +
-        ',org.lemma.browser.sample.B60DriveNamesFixture,org.lemma.browser.testing.LineTargetTest')
+        ',org.lemma.browser.sample.B60DriveNamesFixture,org.lemma.browser.sample.LineTargetTest')
 }
 
 if (providers.gradleProperty('b2Shell').isPresent()) {

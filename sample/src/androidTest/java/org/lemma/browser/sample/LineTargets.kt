@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-package org.lemma.browser.testing
+package org.lemma.browser.sample
 
 /** Phone measurements are dp at 320 dpi. Synthetic example text is independent of the owner's captures. */
 internal object LineTargets {

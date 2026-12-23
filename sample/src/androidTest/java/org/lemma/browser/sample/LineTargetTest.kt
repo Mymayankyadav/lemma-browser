@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-package org.lemma.browser.testing
+package org.lemma.browser.sample
 
 import android.content.Context
 import android.content.Intent
@@ -11,7 +11,6 @@ import android.view.ViewGroup
 import android.widget.TextView
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R
-import org.lemma.browser.sample.LinePartsActivity
 import kotlin.math.abs
 
 @Suppress("DEPRECATION")
