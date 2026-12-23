@@ -102,6 +102,12 @@ internal class PrivateWindow(
 
     override fun otherWindow(event: WindowEvent) {
         when (event) {
+            WindowEvent.LOCK_NOW -> main.postAtFrontOfQueue {
+                if (!closed) {
+                    lease.end()
+                    host.lock()
+                }
+            }
             WindowEvent.IN_FRONT -> lease.personalInFront(now())
             WindowEvent.SWITCHING -> if (lease.startPrivate(now())) startExpiry()
             WindowEvent.SWITCH_FAILED -> lease.switchFailed()

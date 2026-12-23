@@ -27,7 +27,7 @@ private const val GONE = IBinder.FIRST_CALL_TRANSACTION
 private const val TABS = IBinder.FIRST_CALL_TRANSACTION + 1
 
 /** What the window in front tells the hidden one about itself. */
-internal enum class WindowEvent { IN_FRONT, SWITCHING, SWITCH_FAILED, LEFT }
+internal enum class WindowEvent { IN_FRONT, SWITCHING, SWITCH_FAILED, LEFT, LOCK_NOW }
 
 /** The hidden window's side of the link. */
 internal interface LinkedWindow {
@@ -178,7 +178,7 @@ internal object WindowLinkHub {
                     EVENT -> {
                         val event = WindowEvent.entries.getOrNull(data.readInt()) ?: return false
                         if (data.dataAvail() != 0) return false
-                        if (event == WindowEvent.LEFT) titles = false
+                        if (event == WindowEvent.LEFT || event == WindowEvent.LOCK_NOW) titles = false
                         inUse(this) { owner.otherWindow(event) }
                     }
                     SHOW -> {

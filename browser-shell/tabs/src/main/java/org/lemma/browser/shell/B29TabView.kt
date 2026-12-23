@@ -83,6 +83,7 @@ import org.lemma.browser.shell.activity.SiteActivityHost
 import org.lemma.browser.shell.activity.SiteActivityTracker
 import org.lemma.browser.shell.activity.SiteNavigation
 import org.lemma.browser.shell.activity.SiteTabSource
+import org.lemma.browser.shell.ask.AddressBarInput
 import org.lemma.browser.shell.ask.addressBarInput
 import org.lemma.browser.shell.autofill.AndroidPasswordFilling
 import org.lemma.browser.shell.ask.companionEntry
@@ -101,6 +102,8 @@ import org.lemma.browser.shell.chrome.BrowserFailure
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.approvals.look.Assistant
 import org.lemma.browser.approvals.look.LineHost
+import org.lemma.browser.approvals.look.Way
+import org.lemma.browser.shell.omnibox.LineWays
 import org.lemma.browser.approvals.look.LineServices
 import org.lemma.browser.approvals.look.PageEvents
 import org.lemma.browser.approvals.look.PageRef
@@ -555,7 +558,7 @@ class ManualTabView private constructor(
             edit = ::openOmnibox,
             siteInfo = ::showSiteInformation,
             reloadStop = ::reloadOrStop,
-            back = { if (!backInTab()) leaveBrowser() },
+            back = { if (!backInTab()) exhaustedBack() },
             forward = { attached?.move(back = false) },
             history = ::showNavigationHistory,
             newTab = { openNewTab() },
@@ -1293,8 +1296,19 @@ class ManualTabView private constructor(
         }
         if (backInTab()) return true
         if (!chromePreferences.v12Look) return false
-        leaveBrowser()
+        exhaustedBack()
         return true
+    }
+
+    /** Internal launches may return to their host after the page, popups and overlays exhaust Back. */
+    var onLeavePersonal: (() -> Boolean)? = null
+
+    private fun exhaustedBack() {
+        if (chromePreferences.lineLook && !privateMode && !closed && !privateLocked && !switcherOpen &&
+            !omnibox.isShowing && popups.isEmpty() && !activity.isFinishing && !activity.isDestroyed &&
+            isShown && windowVisibility == VISIBLE && activity.hasWindowFocus() &&
+            onLeavePersonal?.invoke() == true) return
+        leaveBrowser()
     }
 
     private fun backInTab(): Boolean {
@@ -1424,14 +1438,16 @@ class ManualTabView private constructor(
     private fun rememberUndo(entry: ClosedTabs?, label: Int) {
         if (entry == null) return
         uiHandler.removeCallbacks(expireUndo)
+        if (privateMode && chromePreferences.lineLook) { undoWindow.clear(); return }
+        val base = if (chromePreferences.lineLook) 6_000L else UNDO_MILLIS
         val timeout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             activity.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
                 ?.getRecommendedTimeoutMillis(
-                    UNDO_MILLIS.toInt(),
+                    base.toInt(),
                     android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT or
                         android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS,
-                )?.toLong() ?: UNDO_MILLIS
-        } else UNDO_MILLIS
+                )?.toLong() ?: base
+        } else base
         undoWindow.offer(PendingClose(entry, label), timeout)
         uiHandler.postDelayed(expireUndo, timeout)
     }
@@ -1458,6 +1474,11 @@ class ManualTabView private constructor(
 
     private fun updateUndo() {
         val pending = undoWindow.visible(privateLocked)
+        if (switcherOpen && chromePreferences.lineLook) {
+            undoBar.visibility = GONE
+            switcher.lineUndo(pending?.entry)
+            return
+        }
         undoBar.visibility = if (pending != null && fullscreenPage == null && !pictureInPicture && !omnibox.isShowing) {
             undoMessage.setText(pending.label)
             VISIBLE
@@ -1657,6 +1678,8 @@ class ManualTabView private constructor(
         if (!privateMode || !switcherOpen || !canRenderThumbnails()) return
         activePages.forEach { (id, page) -> switcher.updatePreview(id, page.preview) }
     }
+
+    internal fun privatePageCount(): Int = if (privateMode) tabs.snapshot.tabs.size else 0
 
     internal fun setPrivateLocked(locked: Boolean, retainOwner: ManualPageFeatures? = null) {
         if (!privateMode || closed || privateLocked == locked) return
@@ -3320,7 +3343,7 @@ class ManualTabView private constructor(
     /** B60: closing Private tabs is final in the shared list. With the last one, the Personal list comes forward. */
     private fun closePrivate(ids: List<String>) {
         if (!change { tabs.closeTabs(ids) } || tabs.snapshot.tabs.isNotEmpty()) return
-        switchWindow(list = true)
+        if (windowPair != null) switchWindow(list = true)
         activity.finish()
     }
 
@@ -5139,8 +5162,59 @@ class ManualTabView private constructor(
 
         override fun newTab() = openNewTab()
 
+        private fun active() = !closed && switcherOpen && !privateLocked && chromePreferences.lineLook
+
+        override fun lockPrivateNow() {
+            if (active() && !privateMode && preferences.lockPrivateTabs) windowPair?.lockPrivateNow()
+        }
+
+        override fun addInGroup(id: String) {
+            if (!active() || !canOpenTab() || tabs.snapshot.groups.none { it.id == id }) return
+            val opened = this@ManualTabView.change {
+                tabs.open(nativeHome = true)
+                tabs.snapshot.selected?.let { tabs.addToGroup(listOf(it), id) }
+                tabs.setGroupCollapsed(id, false)
+            }
+            if (opened) closeSwitcher()
+        }
+
+        override fun places(): List<Way>? = if (!active() || privateMode) null
+            else services.ways?.invoke()?.let { LineWays.table(it, omniboxTabs()) }
+
+        override fun openPlace(way: Way) {
+            if (!active() || privateMode || services.ways == null) return
+            when (way.to) {
+                "web:tabs", "web:open-pages", "web:pages" -> switcher.onBackPressed()
+                "web:reading" -> openLibrary(LibraryPage.READING_LIST)
+                "web:history" -> openLibrary(LibraryPage.HISTORY)
+                "web:stars" -> openLibrary(LibraryPage.BOOKMARKS)
+                "web:downloads" -> openLibrary(LibraryPage.DOWNLOADS)
+                else -> if (way.to.startsWith("https://")) openAddress(way.to) else services.openWay?.invoke(way.to)
+            }
+        }
+
+        override fun openAddress(address: String) {
+            if (active() && webAddress(address) != null) openNewTab(address, checkInitialAttachment = true)
+        }
+
+        override fun submit(words: String) {
+            if (!active() || (!privateMode && services.ways != null && words.startsWith('/'))) return
+            when (val input = addressBarInput(words)) {
+                is AddressBarInput.Web -> openAddress(input.address)
+                is AddressBarInput.Ask -> chromePreferences.searchAddress(words)?.let(::openAddress)
+                else -> showNotice(R.string.invalid_address)
+            }
+        }
+
+        override fun searchStars(words: String, answer: (List<Pair<String, String>>) -> Unit) {
+            if (!active() || privateMode || words.isBlank()) return
+            history?.query({ bookmarks(words, 6) }) { result ->
+                if (active()) answer(result.getOrNull().orEmpty().map { it.title to it.address })
+            }
+        }
+
         override fun close(ids: List<String>, label: Int) {
-            if (privateMode && windowPair != null) closePrivate(ids)
+            if (privateMode && (windowPair != null || chromePreferences.lineLook)) closePrivate(ids)
             else change { rememberUndo(tabs.closeTabs(ids), label) }
         }
 
@@ -5151,7 +5225,7 @@ class ManualTabView private constructor(
         }
 
         override fun closeGroup(id: String) {
-            if (privateMode && windowPair != null) closePrivate(tabs.snapshot.tabs.filter { it.groupId == id }.map(ManualTab::id))
+            if (privateMode && (windowPair != null || chromePreferences.lineLook)) closePrivate(tabs.snapshot.tabs.filter { it.groupId == id }.map(ManualTab::id))
             else change { rememberUndo(tabs.closeGroup(id), R.string.switcher_group_closed) }
         }
 

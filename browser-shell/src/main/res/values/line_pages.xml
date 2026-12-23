@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_pages">Pages</string>
+    <string name="line_count_pages">%1$d pages</string>
+    <string name="line_one_page">1 page</string>
+    <string name="line_find_page">Find a page, or open one</string>
+    <string name="line_tiles">Tiles</string>
+    <string name="line_page_list">List</string>
+    <string name="line_empty_pages">Nothing is open</string>
+    <string name="line_empty_note">Every page you open gets a tile here.</string>
+    <string name="line_open_page">Open a page</string>
+    <string name="line_pages_close">“%1$s” is closed</string>
+    <string name="line_bring_back">Bring back</string>
+    <string name="line_closed_lately">Closed lately</string>
+    <string name="line_closed_private">A private page you close is gone. It never comes back.</string>
+    <string name="line_private_final">Closing a private page is final.</string>
+    <string name="line_private_locked">Locked</string>
+    <string name="line_unlock">Unlock</string>
+    <string name="line_pages_locked">%1$d private pages are locked.</string>
+    <string name="line_page_locked">One private page is locked.</string>
+    <string name="line_two_locked">Two private pages are locked.</string>
+    <string name="line_private_chosen">Private pages are chosen on the private side.</string>
+    <string name="line_choose_pages">Choose several</string>
+    <string name="line_choose_note">Then group, share, save or close them</string>
+    <string name="line_chosen">%1$d chosen</string>
+    <string name="line_choose_all">All</string>
+    <string name="line_close_chosen">Close %1$d</string>
+    <string name="line_group_chosen">Group them</string>
+    <string name="line_all_groups">All groups</string>
+    <string name="line_group_prompt">What should the group be called?</string>
+    <string name="line_group_name">Name</string>
+    <string name="line_group_input">Another name</string>
+    <string name="line_fold_group">Fold it up</string>
+    <string name="line_fold_note">It shows as one tile</string>
+    <string name="line_new_in_group">New page in this group</string>
+    <string name="line_share_group">Share the links</string>
+    <string name="line_split_group">Take the group apart</string>
+    <string name="line_split_note">The pages stay open</string>
+    <string name="line_close_group">Close all %1$d pages</string>
+    <string name="line_restore_note">Undo brings them back</string>
+    <string name="line_group_hint">Hold a page and drop it on another to make a group.</string>
+    <string name="line_forgotten">%1$d pages you forgot</string>
+    <string name="line_forgotten_one">1 page you forgot</string>
+    <string name="line_not_recent">Not opened for more than %1$d days</string>
+    <string name="line_keep_open">Keep them open</string>
+    <string name="line_look_pages">Look</string>
+    <string name="line_open_now">Open now</string>
+    <string name="line_nothing_matched">Nothing you had matches</string>
+    <string name="line_new_private_default">Open new pages in Private</string>
+    <string name="line_back_personal">Back to Personal</string>
+    <string name="line_private_explanation">You left the browser, so Lemma closed the loop. Moving between your own pages never locks them.</string>
+    <string name="line_lock_now">Lock Private now</string>
+    <string name="line_restore_personal">Undo brings the personal ones back</string>
+</resources>

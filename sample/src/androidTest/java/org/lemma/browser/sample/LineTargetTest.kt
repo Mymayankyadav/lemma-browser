@@ -297,4 +297,37 @@ class LineTargetTest : InstrumentationTestCase() {
         c.expect(!bar.assistantAnchor.performClick() && taps == 1, "private tap ignored") { taps }
         c.expect(bar.findViewById<View>(ids.pages).contentDescription == c.getString(R.string.line_close), "closing control") { bar.findViewById<View>(ids.pages).contentDescription }
     }
+
+    fun testPageRowSizesAndClosingTarget() = parts { activity ->
+        for (night in listOf(false, true)) {
+            val c = activity.display(390, night, 1f)
+            val page = LineTiles.Page("Example", "example.org", true, false, {}, {})
+            val tile = LineTiles.cell(c, page, false, null)
+            tile.view.fit(195)
+            c.expect(tile.view.height == c.lineDp(128), "height 128dp") { tile.view.height }
+            c.expect(tile.close.left == c.lineDp(146) && tile.close.top == c.lineDp(1), "cross at 146,1dp") { listOf(tile.close.left, tile.close.top) }
+            c.expect(tile.close.width == c.lineDp(48) && tile.close.height == c.lineDp(48), "cross 48x48dp") { listOf(tile.close.width, tile.close.height) }
+            tile.view.fit(390)
+            c.expect(tile.view.height == c.lineDp(128) && tile.close.left == c.lineDp(341), "expanded height 128dp cross left 341dp") { listOf(tile.view.height, tile.close.left) }
+            val last = LineTiles.cell(c, page, true, null)
+            last.view.fit(390)
+            c.expect(last.view.height == c.lineDp(88), "single last height 88dp") { last.view.height }
+            val head = LineTiles.head(c, "Group", LineTiles.Group.SEA, 2) {}
+            head.fit(390)
+            c.expect(head.height == c.lineDp(52), "group heading 52dp") { head.height }
+        }
+    }
+
+    fun testLockReplacesEveryLiveTitle() = parts { activity ->
+        val c = activity.display(390, false, 1f)
+        val cell = LineTiles.cell(c, LineTiles.Page("Private 1", "Private", false, true, {}, {}), false, null)
+        cell.showTitle("Synthetic heading")
+        c.expect(cell.close.contentDescription.contains("Synthetic heading"), "live title in close control") { cell.close.contentDescription }
+        cell.showTitle("Private 1")
+        for (view in cell.view.tree()) {
+            c.expect(!view.contentDescription.toString().contains("Synthetic heading"), "locked description masked") { view.contentDescription }
+            c.expect(!view.getTag(R.id.line_box).toString().contains("Synthetic heading"), "locked tag masked") { view.getTag(R.id.line_box) }
+            if (view is TextView) c.expect(!view.text.toString().contains("Synthetic heading"), "locked words masked") { view.text }
+        }
+    }
 }

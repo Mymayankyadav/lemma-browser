@@ -26,6 +26,7 @@ import org.lemma.browser.core.ProfileManager
 import org.lemma.browser.shell.features.BrowserSystemActivity
 import org.lemma.browser.shell.features.ManualPageFeatures
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.approvals.look.LineServices
 import org.lemma.browser.shell.omnibox.OneWindowHolder
 import org.lemma.browser.shell.profiles.HoldSource
 import org.lemma.browser.shell.profiles.PersonalHandoff
@@ -344,6 +345,11 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
             dropLaunch()
             return
         }
+        putPrivateAside()
+    }
+
+    private fun putPrivateAside() {
+        tray?.setPrivateCompanionVisible(false)
         together?.end()
         if (::lock.isInitialized) lock.leave(preferences.lockPrivateTabs)
         dropLaunch()
@@ -364,6 +370,7 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
                 it.setPrivateLocked(true, pendingSystemRequest?.takeIf { request -> request.retainsOwner }?.owner)
             }
             val unavailable = preferences.lockPrivateTabsUnavailableReason
+            lockScreen.pageCount = tray?.privatePageCount() ?: 0
             lockScreen.showLocked(unavailable, lock.isAuthenticating, lock.authenticationFailed)
             lockScreen.visibility = View.VISIBLE
             return
@@ -412,6 +419,9 @@ open class PrivateTabsActivity : Activity(), OneWindowHolder {
             onSystemOwnerReady = ::drainSystemResult,
         ).also {
             tray = it
+            if (onLeave != null && BrowserChromePreferences(this).lineLook) {
+                it.services = LineServices(putAside = ::putPrivateAside)
+            }
             root.addView(it, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         privateLaunchStartPage(launch?.action != MOVE_TABS, addresses)?.let(view::setPrivateStartPage)
