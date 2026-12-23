@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_print_keep">Print or keep</string>
+    <plurals name="line_print_pages">
+        <item quantity="one">%1$s, %2$d page</item>
+        <item quantity="other">%1$s, %2$d pages</item>
+    </plurals>
+    <string name="line_print_position">Page %1$d of %2$d</string>
+    <string name="line_print_text">Only the text, no menus</string>
+    <string name="line_print_pictures">Pictures</string>
+    <string name="line_print_links">The links as a list at the end</string>
+    <string name="line_print_paper">Paper</string>
+    <string name="line_print_a4">A4, upright</string>
+    <string name="line_print_a4_across">A4, across</string>
+    <string name="line_print_letter">Letter, upright</string>
+    <string name="line_print_letter_across">Letter, across</string>
+    <string name="line_print_save">Save as a PDF</string>
+</resources>

@@ -36,6 +36,94 @@ function readerSourcePort(native) {
     }
     native.postMessage({type: 'documentPart', id: message.id, allowed});
   }
+  // One explicit owner request. Never load a picture or read form contents to prepare a printout.
+  function printArticle(message) {
+    if (document.hidden || window.top !== window || !message.id || message.url !== location.href) return;
+    const answer = reading => {
+      if (!retired && !document.hidden && message.url === location.href) {
+        native.postMessage({type: 'printArticle', id: message.id, url: message.url, reading});
+      }
+    };
+    try {
+      const copy = document.cloneNode(true);
+      const forms = 'form,input,button,select,option,textarea,output,datalist,iframe,frame,object,embed,' +
+        'template,script,style,noscript,[contenteditable],[hidden],[aria-hidden="true"],' +
+        '[role~="form"],[role~="textbox"],[role~="searchbox"],[role~="combobox"],[role~="spinbutton"],' +
+        '[role~="slider"],[role~="listbox"],[role~="option"],[role~="checkbox"],[role~="radio"],' +
+        '[role~="radiogroup"],[role~="switch"],[role~="button"],[role~="scrollbar"],[role~="meter"],[role~="progressbar"]';
+      copy.querySelectorAll(forms).forEach(node => node.remove());
+      const extracted = new Readability(copy, {maxElemsToParse: 25000, serializer: element => element}).parse();
+      if (!extracted?.content || !extracted.textContent.trim()) return answer(null);
+
+      const loaded = new Map();
+      for (const image of document.images) {
+        if (image.complete && image.naturalWidth > 0 && image.naturalHeight > 0 && !image.closest(forms)) {
+          loaded.set(image.src, image);
+        }
+      }
+      const items = [];
+      const links = [];
+      let text = '';
+      let letters = 0;
+      let photos = 0;
+      let bytes = 0;
+      function flush() {
+        const words = text.replace(/\s+/gu, ' ').trim();
+        if (words) {
+          letters += words.length;
+          if (letters > 120000 || items.length >= 4096) throw new Error('Article too long');
+          items.push({words});
+        }
+        text = '';
+      }
+      function picture(node) {
+        const source = loaded.get(node.src);
+        if (!source || photos >= 24 || bytes >= 2000000) return;
+        try {
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, 960 / Math.max(source.naturalWidth, source.naturalHeight));
+          canvas.width = Math.max(1, Math.round(source.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(source.naturalHeight * scale));
+          const paint = canvas.getContext('2d');
+          paint.fillStyle = 'white';
+          paint.fillRect(0, 0, canvas.width, canvas.height);
+          paint.drawImage(source, 0, 0, canvas.width, canvas.height);
+          const encoded = canvas.toDataURL('image/jpeg', .82);
+          if (!encoded.startsWith('data:image/jpeg;base64,') || bytes + encoded.length > 2000000) return;
+          bytes += encoded.length;
+          photos++;
+          items.push({jpeg: encoded.substring(encoded.indexOf(',') + 1)});
+        } catch (_) { /* The browser can forbid copying a picture from another origin. */ }
+      }
+      function visit(node) {
+        if (node.nodeType === 3) {
+          text += node.textContent;
+          if (text.length > 160000) throw new Error('Paragraph too long');
+          return;
+        }
+        if (node.localName === 'img') { flush(); picture(node); return; }
+        const block = /^(?:article|blockquote|br|dd|div|dl|dt|h[1-6]|li|p|pre|section|table|tr)$/.test(node.localName);
+        if (block) flush();
+        if (node.localName === 'a' && links.length < 200) {
+          const words = node.textContent.replace(/\s+/gu, ' ').trim();
+          const href = node.getAttribute('href');
+          if (words && words.length <= 500 && href && href.length <= 4096) {
+            try {
+              const url = new URL(href, location.href);
+              if (/^https?:$/.test(url.protocol) && !url.username && !url.password && url.href.length <= 4096) {
+                links.push({words, address: url.href});
+              }
+            } catch (_) { /* A malformed target remains plain words. */ }
+          }
+        }
+        for (const child of node.childNodes) visit(child);
+        if (block) flush();
+      }
+      visit(extracted.content);
+      flush();
+      answer(letters ? {title: (extracted.title || '').slice(0, 300), items, links} : null);
+    } catch (_) { answer(null); }
+  }
   function documentStatus(message) {
     if (document.hidden || window.top !== window || !message.id || message.url !== location.href) return;
     // Never fetch a page to check its status. Accept only this top-level network navigation.
@@ -111,6 +199,7 @@ function readerSourcePort(native) {
           }
           else if (message.action === 'documentPart') documentPart(message);
           else if (message.action === 'documentStatus') documentStatus(message);
+          else if (message.action === 'printArticle') printArticle(message);
           else if (message.action === 'readPosition') reading(message);
           else if (message.action === 'forgetReading') { if (forget) forget(); }
           else receive(message);

@@ -39,6 +39,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.TranslationsController.RuntimeTranslation
+import java.io.InputStream
 import java.util.Locale
 
 /** Coordinates tools for the selected foreground document. Browser and lookup core expose no entry point. */
@@ -54,6 +55,8 @@ internal class PageTools(
 ) : AutoCloseable {
     private val line get() = BrowserChromePreferences(activity).lineLook
     var readerChrome: (() -> ReaderChrome?)? = null
+    var savePrintedPdf: ((GeckoSession, String, InputStream) -> Unit)? = null
+    private var printWindow: PrintWindow? = null
     var desktop: (() -> Pair<Boolean, () -> Unit>?)? = null
     private val settings = PageToolSettings(activity, privateMode)
     private val main = Handler(Looper.getMainLooper())
@@ -419,6 +422,31 @@ internal class PageTools(
 
     private fun showPrint(page: Document) {
         val generation = page.generation
+        val destination = savePrintedPdf
+        val url = page.url
+        if (line && !privateMode && destination != null && url != null && !page.session.settings.usePrivateMode) {
+            fun current() = isCurrent(page) && line && page.generation == generation && page.url == url &&
+                savePrintedPdf === destination && !page.session.settings.usePrivateMode
+            if (!current()) return
+            printWindow?.close()
+            lateinit var next: PrintWindow
+            next = PrintWindow(activity, readerChrome?.invoke(), toolUrl(url)?.host.orEmpty(), ::current,
+                original = { ready ->
+                    if (!current()) ready(null)
+                    else page.session.saveAsPdf().accept({ input -> activity.runOnUiThread { ready(input) } },
+                        { activity.runOnUiThread { ready(null) } })
+                },
+                send = { input, keep ->
+                    if (!current()) BrowserDownloads.discard(input)
+                    else if (keep) destination(page.session, url, input)
+                    else printDocument(page, input, ::current)
+                },
+                retired = { if (printWindow === next) printWindow = null },
+            )
+            printWindow = next
+            next.show(page.source, url)
+            return
+        }
         choices(R.string.page_print_or_pdf, listOf(
             R.string.page_print to { if (isCurrent(page) && page.generation == generation) printPage(page) },
             R.string.page_save_pdf to { if (isCurrent(page) && page.generation == generation) savePdf() },
@@ -437,25 +465,29 @@ internal class PageTools(
                     if (ownsPage()) notice(R.string.page_print_unavailable)
                     return@print
                 }
-                val previous = page.view.activityContextDelegate
-                try {
-                    page.view.activityContextDelegate = GeckoView.ActivityContextDelegate { activity }
-                    val result = page.view.printDelegate?.onPrintWithStatus(input)
-                    if (result == null) {
-                        BrowserDownloads.discard(input)
-                        notice(R.string.page_print_unavailable)
-                    } else result.accept({}, {
-                        BrowserDownloads.discard(input)
-                        activity.runOnUiThread { if (ownsPage()) notice(R.string.page_print_unavailable) }
-                    })
-                } catch (_: RuntimeException) {
-                    BrowserDownloads.discard(input)
-                    notice(R.string.page_print_unavailable)
-                } finally {
-                    page.view.activityContextDelegate = previous
-                }
+                printDocument(page, input, ::ownsPage)
             }
         }, { activity.runOnUiThread { if (ownsPage()) notice(R.string.page_print_unavailable) } })
+    }
+
+    private fun printDocument(page: Document, input: InputStream, ownsPage: () -> Boolean) {
+        val previous = page.view.activityContextDelegate
+        try {
+            page.view.activityContextDelegate = GeckoView.ActivityContextDelegate { activity }
+            val result = page.view.printDelegate?.onPrintWithStatus(input)
+            if (result == null) {
+                BrowserDownloads.discard(input)
+                notice(R.string.page_print_unavailable)
+            } else result.accept({}, {
+                BrowserDownloads.discard(input)
+                activity.runOnUiThread { if (ownsPage()) notice(R.string.page_print_unavailable) }
+            })
+        } catch (_: RuntimeException) {
+            BrowserDownloads.discard(input)
+            notice(R.string.page_print_unavailable)
+        } finally {
+            page.view.activityContextDelegate = previous
+        }
     }
 
     private fun showShare(page: Document) {
@@ -548,6 +580,7 @@ internal class PageTools(
     }
 
     private fun dismissDocumentTools() {
+        printWindow?.close()
         selected?.hiding?.cancel()
         dialog?.dismiss()
         popover?.dismiss()
