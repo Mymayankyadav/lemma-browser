@@ -31,4 +31,5 @@
     <string name="line_one_page">1 page open</string>
     <string name="line_close_title">Close %1$s</string>
     <string name="line_back">Back</string>
+    <string name="line_open_private">New private page</string>
 </resources>

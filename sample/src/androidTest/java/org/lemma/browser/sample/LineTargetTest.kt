@@ -110,6 +110,34 @@ class LineTargetTest : InstrumentationTestCase() {
         }
     }
 
+    fun testFirstPageWidgetsStayLocalAndShareTheRow() = parts { activity ->
+        for (night in listOf(false, true)) {
+            val c = activity.display(390, night, 1f)
+            val slot = LineWidgets(c)
+            var calls = 0
+            fun draw(count: Int) = { group: ViewGroup ->
+                calls++
+                repeat(count) { group.addView(TextView(c).apply { text = "Example" }, -1, c.lineDp(120)) }
+            }
+            c.expect(!slot.bind(true, false, null), "no provider, no widget row") { slot.childCount }
+            c.expect(!slot.bind(true, true, draw(1)), "no private widget row") { slot.childCount }
+            c.expect(!slot.bind(false, false, draw(1)), "no extra tab widget row") { slot.childCount }
+            c.expect(calls == 0, "zero provider calls") { calls }
+            c.expect(!slot.bind(true, false, draw(0)), "empty widget row omitted") { slot.childCount }
+            for (count in 1..2) {
+                c.expect(slot.bind(true, false, draw(count)), "visible widget row with $count items") { slot.childCount }
+                slot.fit(390)
+                val items = (0 until slot.childCount).map(slot::getChildAt)
+                c.expect(items.size == count && items.all { it.width == c.lineDp(390 / count) },
+                    "$count widgets of ${390 / count}dp") { items.cellSizes() }
+                c.expect(items.sumOf { it.width } == slot.width && items.all { it.top == 0 },
+                    "one row spanning ${slot.width}px") { items.cellSizes() }
+            }
+            c.expect(!slot.bind(true, true, draw(1)) && slot.childCount == 0 && calls == 3,
+                "private clears widgets with three prior personal draws") { "calls=$calls children=${slot.childCount}" }
+        }
+    }
+
     fun testBarAndSheetAt320Dpi() = parts { activity ->
         for (night in listOf(false, true)) {
             val c = activity.display(390, night, 1f)

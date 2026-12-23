@@ -235,7 +235,10 @@ class ManualTabView private constructor(
     override var services: LineServices = LineServices()
         set(value) {
             field = value
-            if (chromePreferences.lineLook && !closed) updateToolbar()
+            if (chromePreferences.lineLook && !closed) {
+                updateToolbar()
+                if (homePage.isInitialized() && homePage.value.isAttachedToWindow) homePage.value.refresh()
+            }
         }
     override var assistant: Assistant? = null
         get() = field.takeUnless { privateMode }
@@ -543,11 +546,26 @@ class ManualTabView private constructor(
     )
     private var newTabHooks = if (privateMode) NewTabHooks(privateTabLock = privateLock) else NewTabHooks()
     private val navigationRules = HostNavigationPolicy(resources.getString(R.string.browser_rule_unavailable))
+    private fun isFirstPage(): Boolean = !privateMode && attached?.tabId == tabs.snapshot.tabs.firstOrNull()?.id
+
     private val homePage = lazy {
         NewTabPage(activity, privateMode, history, ::openOmnibox, ::openHomeLink,
             onPrivateTabs = if (privateMode) ::openTabSwitcher else null,
             onPersonalTabs = if (privateMode) ({ if (!privateLocked && !closed) leavePrivate() }) else null,
             onPrivateSearch = ::openPrivateSearch,
+            lineActions = org.lemma.browser.shell.newtab.LineHomeActions(
+                first = ::isFirstPage,
+                count = { tabs.snapshot.tabs.size + (windowPair?.others?.tabs?.size ?: 0) },
+                pages = ::openTabSwitcher,
+                reading = { openLibrary(LibraryPage.READING_LIST) },
+                history = { openLibrary(LibraryPage.HISTORY) },
+                profile = {
+                    if (chromePreferences.profileRoutingEnabled()) attached?.switchProfile()
+                    else if (privateMode) leavePrivate()
+                    else if (openPrivate != null) PrivateTabsActivity.openNewTab(activity)
+                },
+                canSwitch = { privateMode || (openPrivate != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) },
+            ),
         ).apply {
             setHooks(newTabHooks)
         }
@@ -575,6 +593,11 @@ class ManualTabView private constructor(
             swipeTab = ::swipeTab,
             openTray = { openTabSwitcher() },
             close = ::leaveBrowser,
+            destination = { route ->
+                if (route != "web" && !privateMode && !closed) workspaceDestination?.invoke(route) ?: leaveBrowser()
+            },
+            newPrivate = if (!privateMode && openPrivate != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                ({ PrivateTabsActivity.openNewTab(activity) }) else null,
         ),
     )
     private val omnibox = OmniboxOverlay(
@@ -623,6 +646,34 @@ class ManualTabView private constructor(
         if (privateMode || switcherOpen) return null
         val page = attached ?: return null
         return SelectedTab(page.tabId ?: return null, page.actionAddress ?: return null)
+    }
+
+    /** The embedding app must confirm both its own lock state and permission to display a local picture. */
+    var canShowPersonalPreview: (() -> Boolean)? = null
+
+    /** UI thread, existing page-list picture only. The caller owns the copy and discards it on dismissal. */
+    fun personalPreview(id: String): Bitmap? {
+        if (Looper.myLooper() != Looper.getMainLooper() || privateMode || !chromePreferences.lineLook) return null
+        val allowed = try { canShowPersonalPreview?.invoke() == true } catch (_: RuntimeException) { false }
+        if (!allowed) return null
+        val page = attached ?: return null
+        val view = page.browser?.view ?: return null
+        val secure = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+        val locked = activity.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != false
+        return PersonalPreview(
+            line = chromePreferences.lineLook,
+            personal = !privateMode && page.profile.kind == TabProfileKind.PERSONAL && !page.switchingProfile,
+            active = page.tabId == id && tabs.snapshot.selected == id && activePages[id] === page &&
+                !page.released && page.painted && !page.isLoading && page.failure == null &&
+                !page.navigation.atNativeHome && !tabs.switchPending && heldForSwitch == null,
+            visible = isAttachedToWindow && isShown && windowVisibility == VISIBLE && view.isShown &&
+                activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed &&
+                !switcherOpen && !omnibox.isShowing && popups.isEmpty() && !pictureInPicture && barCovers.isEmpty(),
+            capturable = canRenderThumbnails() && !secure,
+            unlocked = !locked && !privateLocked && allowed,
+        ).copy({ page.preview?.takeUnless { it.isRecycled } }) { image ->
+            try { image.copy(Bitmap.Config.ARGB_8888, false) } catch (_: RuntimeException) { null }
+        }
     }
 
     /** A paused video can have metadata before Gecko creates an active MediaSession. */
@@ -3446,6 +3497,8 @@ class ManualTabView private constructor(
                 siteStatus = page?.siteStatus ?: R.string.browser_site_info_title,
                 offline = page?.failure?.type == BrowserError.OFFLINE,
                 group = lineGroup(),
+                firstPage = page?.navigation?.atNativeHome == true && isFirstPage(),
+                newPage = page?.navigation?.atNativeHome == true,
                 backHistory = page?.navigation?.canMove(back = true) == true,
                 forward = page?.navigation?.canMove(back = false) == true,
                 tabCount = tabs.snapshot.tabs.size + (windowPair?.others?.tabs?.size ?: 0),
@@ -3526,6 +3579,8 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        canShowPersonalPreview = null
+        onLeavePersonal = null
         if (privateMode) windowPair?.others?.viewer = null else windowPair?.close()
         siteActivity?.close()
         siteActivity = null
@@ -4456,6 +4511,7 @@ class ManualTabView private constructor(
         fun setRetainedForUndo(retained: Boolean) {
             if (retainedForUndo == retained) return
             retainedForUndo = retained
+            if (retained && chromePreferences.lineLook && !privateMode) invalidatePreview()
             if (retained) lineClosed() else notifiedClosed = false
             if (retained) tabId?.let { siteActivity?.tracker?.closeTab(it) }
             media.setRetained(retained)

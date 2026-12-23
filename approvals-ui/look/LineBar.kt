@@ -56,6 +56,7 @@ class LineBar(context: Context) : LinearLayout(context) {
         val attach: (() -> Unit)? = null,
         val copy: (() -> Unit)? = null,
         val profile: (() -> Unit)? = null,
+        val newPrivate: (() -> Unit)? = null,
         val pageList: (() -> Unit)? = null,
         val menu: (() -> Unit)? = null,
         val typed: (String) -> Unit = {},
@@ -339,6 +340,12 @@ class LineBar(context: Context) : LinearLayout(context) {
         if (draft) {
             row.addView(send(false), LayoutParams(WRAP_CONTENT, context.lineDp(48)))
             return
+        }
+        if (!model.private) model.newPrivate?.let { action ->
+            add(context.lineIconButton(context.getString(R.string.line_open_private), R.drawable.line_icon_eyeoff,
+                tint = LineWords.onPrivateLight, fill = LineFill.privateLight, onTap = action).apply {
+                id = model.ids?.profile ?: NO_ID
+            })
         }
         if (!large) model.profile?.let { profile ->
             val private = model.private

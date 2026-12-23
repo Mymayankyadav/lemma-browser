@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_home_today">Today</string>
+    <string name="line_home_tutor">Tutor</string>
+    <string name="line_home_life">Life</string>
+    <string name="line_home_web">Web</string>
+    <string name="line_home_search">Search or address</string>
+    <string name="line_carry_on_reading">Carry on reading</string>
+    <string name="line_nothing_yet">Nothing yet</string>
+    <string name="line_last_read">The page you read last stands here</string>
+    <string name="line_frequent_places">Places you go often stand here. Add them yourself too.</string>
+    <string name="line_change_places">Your places</string>
+    <string name="line_change">Change</string>
+    <string name="line_add">Add</string>
+    <string name="line_personal_page">A personal page</string>
+    <string name="line_home_private_page">A private page</string>
+    <string name="line_personal_intro">Your sign-ins work here, and it goes into your history.</string>
+    <string name="line_places_you_go">Places you go</string>
+    <string name="line_home_make_private">Make this page private</string>
+    <string name="line_signed_out">Signed out, nothing kept</string>
+    <string name="line_start_signed_out">You start signed out everywhere.</string>
+    <string name="line_private_intro">Nothing is kept: no history, no cookies, no memory for %1$s.</string>
+    <string name="line_private_locks">It locks when you leave the browser or the screen goes off.</string>
+    <string name="line_private_files">Files you download stay on this phone.</string>
+    <string name="line_private_network">Sites and your network can still see the visit.</string>
+    <string name="line_home_make_personal">Make this page personal</string>
+    <string name="line_your_sign_ins">Uses your sign-ins</string>
+    <string name="line_home_reading">Reading list</string>
+    <string name="line_places_also">Also on that page</string>
+    <string name="line_go_often">You go there often</string>
+    <string name="line_home_tasks">What %1$s is doing</string>
+    <string name="line_add_place">Add a place</string>
+    <string name="line_take_place_away">Take %1$s away</string>
+</resources>

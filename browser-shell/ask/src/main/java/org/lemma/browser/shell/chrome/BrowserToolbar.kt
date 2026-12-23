@@ -98,6 +98,8 @@ internal data class ToolbarState(
     val failed: Boolean = false,
     val offline: Boolean = false,
     val group: LineGroupBar.Group? = null,
+    val firstPage: Boolean = false,
+    val newPage: Boolean = false,
 )
 
 internal fun lineStatusSign(state: ToolbarState): Int? = when {
@@ -132,6 +134,8 @@ internal class BrowserToolbar(
         val openTray: () -> Unit,
         /** B42: the v12 focus bar's Close leaves the browser. */
         val close: () -> Unit = {},
+        val destination: ((String) -> Unit)? = null,
+        val newPrivate: (() -> Unit)? = null,
     )
 
     private val colors = ChromeColors(context, privateMode)
@@ -156,6 +160,7 @@ internal class BrowserToolbar(
     private var lineNote: LineNote? = null
     private var lineWait: TextView? = null
     private var lineGroup: LineGroupBar? = null
+    private var destinations: LineDestinations? = null
     private var linePresentation: Pair<ToolbarState, Assistant?>? = null
     val focusTarget get() = lineControls?.findViewById<View>(R.id.browser_omnibox) ?: address
     var covered = false
@@ -450,6 +455,12 @@ internal class BrowserToolbar(
             topMargin = dp(8)
             bottomMargin = dp(20)
         })
+        destinations = actions.destination?.takeUnless { privateMode }?.let { navigate ->
+            LineDestinations(context, navigate).also {
+                it.visibility = View.GONE
+                bottom.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+        }
     }
 
     private fun renderLine(state: ToolbarState) {
@@ -458,10 +469,20 @@ internal class BrowserToolbar(
         val current = state.copy(progress = 0) to app
         if (linePresentation != current) {
             linePresentation = current
-            val sign = lineStatusSign(state)
+            val first = state.firstPage && !privateMode
+            destinations?.visibility = if (first) View.VISIBLE else View.GONE
+            (controls.parent as? View)?.let { holder ->
+                val margins = holder.layoutParams as LinearLayout.LayoutParams
+                margins.bottomMargin = dp(if (first) 4 else 20)
+                holder.layoutParams = margins
+            }
+            val sign = if (state.newPage) null else lineStatusSign(state)
             val domain = state.address?.let(::browserDisplayAddress)?.first?.removePrefix("www.")
             controls.bind(LineBar.Model(
                 label = domain.orEmpty(), sign = sign, assistant = app, private = privateMode,
+                hint = if (state.newPage && !first && !privateMode && !context.lineLarge)
+                    context.getText(R.string.line_home_search) else null,
+                newPrivate = if (first) actions.newPrivate else null,
                 pages = state.tabCount, popup = state.popup, editOutside = actions.edit, siteInfo = actions.siteInfo,
                 held = { actions.history(true) },
                 ids = LineBar.Ids(R.id.browser_ask, R.id.browser_omnibox, R.id.browser_tabs, R.id.browser_menu,
@@ -473,8 +494,9 @@ internal class BrowserToolbar(
                         entry?.open?.invoke("")
                     }
                 }),
-                profile = profileSwitch?.takeIf { it.isEnabled }?.let { target -> { target.performClick(); Unit } },
-                pageList = actions.tabs, menu = { actions.menu(controls) }, submit = {},
+                profile = profileSwitch?.takeIf { it.isEnabled && !first }?.let { target -> { target.performClick(); Unit } },
+                pageList = if (first) null else actions.tabs,
+                menu = if (first) null else ({ actions.menu(controls) }), submit = {},
             ))
             lineGroup?.show(state.group)
         }
