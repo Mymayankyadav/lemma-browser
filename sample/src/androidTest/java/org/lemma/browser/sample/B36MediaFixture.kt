@@ -186,6 +186,52 @@ object B36MediaFixture {
         }
     }
 
+    @JvmStatic
+    fun searchCaptions(activity: MainActivity, instrumentation: Instrumentation) {
+        Bf4PasskeyTlsFixture().use { tls ->
+            val page = tls.registerMediaResource("b36/direct-ask.html")
+            tls.registerMediaResource("b36/direct.mp4")
+            tls.registerMediaResource("b36/captions.vtt")
+            val ready = CompletableFuture<Unit>()
+            val browser = activity.tray
+            instrumentation.runOnMainSync {
+                val view = descendants(browser).filterIsInstance<GeckoView>().single { it.isShown }
+                val session = checkNotNull(view.session)
+                tls.attachCertificate(session, page, "B36 direct Ask", ready)
+                session.loadUri(page.toASCIIString())
+            }
+            ready.get(25, TimeUnit.SECONDS)
+            val menu = MenuContext(MenuTarget.PAGE, isPrivate = false, url = page.toASCIIString())
+            await("the owner video menu on the loaded page") {
+                var offered = false
+                instrumentation.runOnMainSync {
+                    offered = browser.selectedPersonalTab()?.address == menu.url &&
+                        browser.menuRegistry.isAvailable("media.page-options", menu)
+                }
+                offered
+            }
+            instrumentation.runOnMainSync { check(browser.menuRegistry.perform("media.page-options", menu)) }
+            click(instrumentation, activity.getString(ShellR.string.line_find_moment))
+            await("the two spoken sentences") {
+                has(instrumentation, "Synthetic lecture caption") && has(instrumentation, "Second fixture cue")
+            }
+            val query = android.os.Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "SECOND")
+            }
+            val field = visibleNodes(instrumentation).single { it.isEditable }
+            check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, query))
+            await("only the matching sentence and time") {
+                !has(instrumentation, "Synthetic lecture caption") && has(instrumentation, "Second fixture cue") &&
+                    has(instrumentation, "00:02")
+            }
+            check(titleIs(activity, instrumentation, "B36 direct Ask"))
+            click(instrumentation, "Second fixture cue")
+            await("the video seeked event at two seconds") {
+                titleIs(activity, instrumentation, "B36 direct Ask at two seconds")
+            }
+        }
+    }
+
     private fun verifyCapture(activity: MainActivity, instrumentation: Instrumentation, first: URI) {
         val directory = File(activity.noBackupFilesDir, "media-capture-inbox")
         val previous = directory.listFiles().orEmpty().toSet()

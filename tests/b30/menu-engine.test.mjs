@@ -1109,3 +1109,77 @@ test('oversized responses and private redirect downgrades are cancelled before t
   channel.listener.onStartRequest(channel);
   assert.equal(channel.cancelled, -1);
 });
+
+async function captionPlayer() {
+  const e = engine();
+  const cue = (startTime, textContent) => ({startTime, getCueAsHTML: () => ({textContent})});
+  const other = {...e.node, currentTime: 31, id: 'other'};
+  const track = {
+    parentElement: e.node, isConnected: true, kind: 'captions', label: 'English', srclang: 'en',
+    readyState: 2, src: 'https://fixture.invalid/captions.vtt',
+    track: {mode: 'disabled', cues: [cue(0.25, 'First sentence'), cue(2, 'Second sentence')]},
+  };
+  e.node.querySelectorAll = selector => selector === 'track[src]' ? [track] : [];
+  e.document.querySelectorAll = selector => selector === '*' ? [other, e.node] : [];
+  const [list] = await e.media('b36-list');
+  assert.equal(list.media.length, 2);
+  assert.equal(list.media[0].captions.length, 0);
+  const entry = list.media[1];
+  const target = {id: entry.id, source: entry.source, index: 0};
+  const [display] = await e.media('b36-captions', {...target, findMoment: true});
+  assert.equal(display.ok, true);
+  assert.equal(track.track.mode, 'disabled');
+  assert.equal(display.duration, 60);
+  assert.deepEqual(Array.from(display.cues, item => item.t), [0.25, 2]);
+  const seek = async (seconds, overrides = {}) => {
+    const [answer] = await e.media('b36-caption-seek', {...target, review: display.review, seconds, ...overrides});
+    return answer.ok;
+  };
+  return {...e, other, target, seek, track};
+}
+
+test('a caption tap seeks the chosen player once, without playing or touching the other video', async () => {
+  const e = await captionPlayer();
+  assert.equal(e.node.currentTime, 12);
+  assert.equal(await e.seek(2, {review: 'unrelated'}), false);
+  assert.equal(await e.seek(2, {source: 'https://fixture.invalid/other.mp4'}), false);
+  assert.equal(await e.seek(3), false);
+  assert.equal(await e.seek(-1), false);
+  assert.equal(e.node.currentTime, 12);
+  assert.equal(await e.seek(0.25), true);
+  assert.equal(await e.seek(2), false);
+  assert.equal(e.node.currentTime, 0.25);
+  assert.equal(e.other.currentTime, 31);
+  assert.equal(e.node.paused, true);
+  assert.deepEqual(e.calls, []);
+});
+
+test('a caption time cannot outlive its document, track, owner selection or seekable range', async () => {
+  for (const change of [
+    e => { e.track.src = 'https://fixture.invalid/other.vtt'; },
+    e => { e.track.parentElement = e.other; },
+    e => { e.node.currentSrc = 'https://fixture.invalid/other.mp4'; },
+    e => { e.node.seekable = {length: 2, start: i => i ? 4 : 0, end: i => i ? 10 : 1}; },
+    e => { e.node.duration = 1; },
+    e => { e.document.URL = 'https://fixture.invalid/moved'; },
+    e => { e.document.nodePrincipal.originAttributes.privateBrowsingId = 1; },
+    e => e.media('b36-list'),
+    e => e.media('b36-release'),
+    e => e.media('b36-captions', e.target),
+  ]) {
+    const e = await captionPlayer();
+    await change(e);
+    assert.equal(await e.seek(2), false);
+    assert.equal(e.node.currentTime, 12);
+    assert.equal(e.other.currentTime, 31);
+  }
+});
+
+test('only the internal Personal media channel carries an owner caption selection', async () => {
+  const site = startBridge(mediaBridge, {media: true});
+  const port = site.ports[0];
+  await port.receive({operation: 'b36-caption-seek', request: 1});
+  await port.receive({operation: 'b36-unknown', request: 2});
+  assert.deepEqual(site.commands, ['b36-caption-seek']);
+  assert.equal(startBridge(mediaBridge, {media: true, privateMode: true}).ports.length, 0);
+});
