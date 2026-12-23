@@ -243,6 +243,31 @@ class LibrarySqliteTest(unittest.TestCase):
         self.assertEqual(0, self.db.execute("SELECT count(*) FROM history_visits").fetchone()[0])
         self.assertEqual(1, self.db.execute("SELECT count(*) FROM bookmarks").fetchone()[0])
 
+    def test_reading_batch_undo_only_removes_an_unchanged_addition(self):
+        rows = [("plain", "Plain", 100, None, None),
+                ("title", "Owner changed this", 100, None, None),
+                ("time", "Time", 101, None, None),
+                ("read", "Read", 100, 200, None),
+                ("copy", "Copy", 100, None, "content://fixture/copy"),
+                ("older", "Older", 1, None, None)]
+        self.db.executemany("INSERT INTO reading_list VALUES (?, ?, ?, ?, ?)", rows)
+        for address, title in [("plain", "Plain"), ("title", "Title"), ("time", "Time"),
+                               ("read", "Read"), ("copy", "Copy"), ("older", "Older")]:
+            count = self.db.execute(query("removeUnchangedReadingAddition"),
+                                    {"address": address, "title": title, "savedAt": 100}).rowcount
+            self.assertEqual(1 if address == "plain" else 0, count)
+        self.assertEqual(["copy", "older", "read", "time", "title"],
+                         [row["address"] for row in self.db.execute("SELECT address FROM reading_list ORDER BY address")])
+        self.assertEqual(0, self.db.execute(query("removeUnchangedReadingAddition"),
+                                          {"address": "plain", "title": "Plain", "savedAt": 100}).rowcount)
+
+    def test_saved_reading_copies_requires_a_uri_and_keeps_newest_order(self):
+        self.db.executemany("INSERT INTO reading_list VALUES (?, ?, ?, ?, ?)",
+                            [("first", "First", 1, None, "content://fixture/first"),
+                             ("missing", "Missing", 2, None, None),
+                             ("last", "Last", 3, 4, "content://fixture/last")])
+        self.assertEqual(["last", "first"], [row["address"] for row in self.db.execute(query("savedReadingCopies"))])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
