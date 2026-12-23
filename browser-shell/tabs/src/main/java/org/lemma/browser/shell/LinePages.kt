@@ -65,6 +65,10 @@ internal class LinePages(
     private var boundCount = -1
     private var previousCount = 0
     private val cells = mutableMapOf<String, LineTiles.Cell>()
+    private val awayRows = linkedMapOf<String, View>()
+    private val awayButtons = mutableMapOf<String, View>()
+    private val awayMotion = LineTiles.Away(this, cards)
+    private var changingAway = false
     private var previous = emptyMap<String, Rect>()
     private fun text(id: Int, vararg args: Any) = activity.getString(id, *args)
     private fun horizontal() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -133,6 +137,9 @@ internal class LinePages(
 
     fun release() {
         stopped = true
+        awayMotion.finish()
+        awayRows.clear()
+        awayButtons.clear()
         copies?.close()
         copies = null
         savedHits = emptyList()
@@ -167,6 +174,7 @@ internal class LinePages(
 
     private fun changeMode(next: Mode) {
         if (stopped) return
+        if (!changingAway) awayMotion.finish()
         if (mode == Mode.CHOOSE && next != Mode.CHOOSE) selected.clear()
         if (next == Mode.LIST || next == Mode.GRID) normal = next
         if (mode == Mode.SORT && next != mode) sorting = null
@@ -179,20 +187,22 @@ internal class LinePages(
 
     fun drawPages() {
         if (stopped) return
-        if (cards.isTracking || dialog != null) { dirty = true; return }
+        if (cards.isTracking || dialog != null || (awayMotion.running && !changingAway)) { dirty = true; return }
         dirty = false
         selected.retainAll(tabs.snapshot.tabs.map { it.id }.toSet())
         if (mode == Mode.GROUP && tabs.snapshot.groups.none { it.id == groupId }) mode = normal
         if (total != boundCount && !bar.expanded) bindBar()
         remote.values.forEach { it(null) }
         remote.clear()
-        previous = if (mode == Mode.GRID && total != previousCount) cells.mapNotNull { (ref, cell) ->
+        previous = if (!changingAway && mode == Mode.GRID && total != previousCount) cells.mapNotNull { (ref, cell) ->
             val child = cell.view
             val parent = child.parent as? View ?: return@mapNotNull null
             if (!child.isLaidOut) return@mapNotNull null
             ref to Rect(child.left, parent.top + child.top, child.right, parent.top + child.bottom)
         }.toMap() else emptyMap()
         cells.clear()
+        awayRows.clear()
+        awayButtons.clear()
         cards.cards.clear()
         cards.canUseGestures = mode == Mode.GRID || mode == Mode.LIST || mode == Mode.GROUP
         cards.canGroup = mode == Mode.GRID && preferences.tabGroupsEnabled
@@ -222,7 +232,7 @@ internal class LinePages(
             val live = cells.toMap()
             val bounds = previous
             cards.post {
-                if (!stopped && previous === bounds && mode == Mode.GRID) {
+                if (!stopped && !awayMotion.running && previous === bounds && mode == Mode.GRID) {
                     live.forEach { (ref, cell) -> cell.moved(bounds[ref], returning) }
                 }
             }
@@ -268,6 +278,7 @@ internal class LinePages(
                 host.openTask(task)
             }
         }.apply {
+            awayRows["task"] = this
             minimumHeight = context.lineDp(if (compact) 64 else 142)
             background = context.lineShape(LineFill.marigold, 16)
             setPaddingRelative(context.lineDp(12), context.lineDp(6), context.lineDp(12), context.lineDp(6))
@@ -332,6 +343,7 @@ internal class LinePages(
                 val count = own.count { it.groupId == group.id }
                 val head = LineTiles.head(activity, group.name, checkNotNull(colour), count) { openGroup(group) }
                 head.id = R.id.tab_switcher_group
+                awayRows["g:${group.id}"] = head
                 head.setOnLongClickListener { groupMenu(group); true }
                 content.addView(head)
                 cards.cards.add(TabSwitcherGestures.Card(head, group.id, null, groupId = group.id))
@@ -415,6 +427,7 @@ internal class LinePages(
                     val head = LineTiles.head(activity, group.name, LineTiles.Group.stored(group.colour.name),
                         own.count { it.groupId == group.id }, compact = true) { openGroup(group) }
                     head.id = R.id.tab_switcher_group
+                    awayRows["g:${group.id}"] = head
                     head.setOnLongClickListener { groupMenu(group); true }
                     content.addView(head, across().apply {
                         setMargins(activity.lineDp(14), if (content.childCount == 0) 0 else activity.lineDp(8), activity.lineDp(14), 0)
@@ -427,6 +440,7 @@ internal class LinePages(
                 }
                 val row = LineTiles.sidePage(activity, host.presentation(tab).title,
                     tab.id == tabs.snapshot.selected, privateMode) { host.open(tab.id) }
+                awayRows["t:${tab.id}"] = row
                 row.id = R.id.tab_switcher_tab
                 row.tag = tab.id
                 row.setOnLongClickListener { tileMenu(tab); true }
@@ -474,6 +488,7 @@ internal class LinePages(
     }
 
     private fun card(tab: ManualTab, view: View, cross: View) {
+        awayRows["t:${tab.id}"] = view
         view.id = R.id.tab_switcher_tab
         view.tag = tab.id
         cross.id = R.id.tab_switcher_close_tab
@@ -493,6 +508,7 @@ internal class LinePages(
             { if (order.mayOpen(tile.key.ref)) host.openShared(tile.key) }, { host.closeShared(tile.key) },
             personalSign = !secret, privateWindow = privateMode), odd, null)
         cell.view.tag = tile.key.ref
+        awayRows["s:${tile.key.ref}"] = cell.view
         remote[tile.key] = { label -> cell.showTitle(label?.takeUnless { tile.locked } ?: fallback) }
         return cell
     }
@@ -502,6 +518,7 @@ internal class LinePages(
         val fallback = text(if (secret) R.string.b60_private_tile_number else R.string.b60_personal_tile_number, tile.number)
         val name = activity.lineWords(fallback, LineTypes.row, ink)
         val item = horizontal()
+        awayRows["s:${tile.key.ref}"] = item
         val cross = activity.lineIconButton(fallback, Signs.drawable.line_icon_close, tint = ink) { host.closeShared(tile.key) }
         item.addView(activity.lineIcon(if (secret) Signs.drawable.line_icon_eyeoff else Signs.drawable.line_icon_user,
             24, ink))
@@ -713,7 +730,7 @@ internal class LinePages(
             inset(LineRows.row(activity, shown.title, shown.host, face = face, tint = ink) {
                 if (!selected.add(tab.id)) selected.remove(tab.id)
                 drawPages()
-            }.apply { isSelected = mark })
+            }.apply { isSelected = mark; awayRows["t:${tab.id}"] = this })
         }
         others.forEach(::sharedListRow)
         val chosen = own.filter { it.id in selected }
@@ -1113,7 +1130,7 @@ internal class LinePages(
         val bands = TabGroupsPage(activity)
         for (group in snapshot.groupsByUse()) {
             val members = snapshot.tabs.filter { it.groupId == group.id }
-            bands.band(group, members, groupDetail(group, members.size), { host.presentation(it).title },
+            awayRows["g:${group.id}"] = bands.band(group, members, groupDetail(group, members.size), { host.presentation(it).title },
                 { openGroup(group) }, { groupMenu(group) }, { host.open(it.id) })
         }
         content.addView(bands, across())
@@ -1124,10 +1141,10 @@ internal class LinePages(
             val group = record.value
             val pages = snapshot.parked.filter { it.value.groupId == group.id }.map { it.value }
             fun restore() = bringBack(pages, group)
+            val open = LineButtons.button(activity, text(R.string.line_tray_open), LineButtons.Style.SECOND) { restore() }
+            awayButtons["g:${group.id}"] = open
             inset(LineRows.row(activity, group.name, groupDetail(group, pages.size), Signs.drawable.line_icon_folder,
-                end = LineButtons.button(activity, text(R.string.line_tray_open), LineButtons.Style.SECOND) { restore() }) {
-                restore()
-            })
+                end = open) { restore() }.also { awayRows["p:g:${group.id}"] = it })
         }
         val singles = snapshot.parked.filterNot { it.value.groupId in hidden }
         if (singles.isNotEmpty()) {
@@ -1143,47 +1160,78 @@ internal class LinePages(
         } else if (snapshot.parkedGroups.isEmpty()) note(text(R.string.line_tray_empty))
     }
 
-    private fun notice(label: String, button: String? = null, action: () -> Unit = {}) {
-        if (stopped || privateMode) return
+    private fun notice(label: String, button: String? = null, retainForAction: Boolean = false, action: () -> Unit = {}): View? {
+        if (stopped || privateMode) return null
         undo.removeAllViews()
         val row = horizontal()
         row.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         row.setPaddingRelative(insets, 0, insets, 0)
         row.minimumHeight = context.lineDp(52)
         row.addView(activity.lineWords(label, LineType(17f, 22f)), space())
+        var used = false
         if (button != null) row.addView(LineButtons.button(activity, button, LineButtons.Style.NOTE) {
-            if (!stopped && row.parent === undo) {
-                undo.removeView(row)
+            if (!used && !stopped && row.parent === undo) {
+                used = true
+                if (!retainForAction) undo.removeView(row)
                 action()
             }
         })
         undo.addView(row, across())
         undo.postDelayed({ if (row.parent === undo) undo.removeView(row) }, 6_000)
+        return row
     }
+
+    private fun awayKeys(pages: List<ManualTab>, group: TabGroup?) = buildSet {
+        pages.forEach { add("t:${it.id}") }
+        pages.mapNotNull { it.groupId }.forEach { add("g:$it") }
+        group?.let { add("g:${it.id}") }
+    }
+
+    private fun afterAway() { if (dirty && !stopped) post { drawPages() } }
 
     private fun putAway(pages: List<ManualTab>, group: TabGroup? = null) {
         if (stopped || privateMode) return
         val label = group?.name ?: pages.singleOrNull()?.let { host.presentation(it).title }
-        var moved = false
-        host.change { moved = tabs.putAway(pages.map { it.id }.toSet(), group?.id) }
-        if (!moved) return
-        if (forgottenState().ids.isEmpty()) rememberSince(null)
-        if (mode == Mode.FORGOTTEN && forgottenState().ids.isEmpty()) changeMode(normal)
-        if (mode == Mode.CHOOSE || mode == Mode.GROUP) changeMode(normal) else drawPages()
-        val words = if (label != null) text(R.string.line_tray_moved, label)
-            else text(R.string.line_tray_moved_count, counted(pages.size))
-        notice(words, text(R.string.line_bring_back)) { bringBack(pages, group) }
+        changingAway = true
+        awayMotion.begin(awayRows.toMap(), awayKeys(pages, group), false, message = undo.getChildAt(0))
+        try {
+            var moved = false
+            host.change { moved = tabs.putAway(pages.map { it.id }.toSet(), group?.id) }
+            if (!moved) { awayMotion.finish(); return }
+            if (forgottenState().ids.isEmpty()) rememberSince(null)
+            if (mode == Mode.FORGOTTEN && forgottenState().ids.isEmpty()) changeMode(normal)
+            if (mode == Mode.CHOOSE || mode == Mode.GROUP) changeMode(normal) else drawPages()
+            val words = if (label != null) text(R.string.line_tray_moved, label)
+                else text(R.string.line_tray_moved_count, counted(pages.size))
+            val message = notice(words, text(R.string.line_bring_back), retainForAction = true) { bringBack(pages, group) }
+            awayMotion.play(awayRows.toMap(), message, ::afterAway)
+        } finally { changingAway = false }
     }
 
     private fun bringBack(pages: List<ManualTab>, group: TabGroup? = null) {
         if (stopped || privateMode) return
         val label = group?.name ?: pages.singleOrNull()?.let { host.presentation(it).title } ?: title(pages.size)
-        var restored = false
-        host.change { restored = tabs.bringBack(pages.map { it.id }.toSet(), group?.id) }
-        if (restored) {
-            drawPages()
-            notice(text(R.string.line_tray_restored, label))
-        } else notice(text(R.string.line_tray_limit))
+        val message = undo.getChildAt(0)
+        val button = group?.let { awayButtons["g:${it.id}"] }
+            ?: (message as? android.view.ViewGroup)?.let { it.getChildAt(it.childCount - 1) }
+        val before = awayRows.toMutableMap()
+        group?.let { before.remove("p:g:${it.id}")?.let { row -> before["g:${group.id}"] = row } }
+        changingAway = true
+        awayMotion.begin(before, awayKeys(pages, group), true, button, message)
+        try {
+            var restored = false
+            host.change { restored = tabs.bringBack(pages.map { it.id }.toSet(), group?.id) }
+            if (restored) {
+                drawPages()
+                awayMotion.play(awayRows.toMap(), message) {
+                    if (!stopped) notice(text(R.string.line_tray_restored, label))
+                    afterAway()
+                }
+            } else {
+                awayMotion.finish()
+                notice(text(R.string.line_tray_limit))
+            }
+        } finally { changingAway = false }
     }
 
     private fun announceGrouping(edit: TabGroupEdit?) {

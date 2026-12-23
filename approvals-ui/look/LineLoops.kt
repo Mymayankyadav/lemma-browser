@@ -294,6 +294,10 @@ class LineLoopsDrawable(
     private val nextColour: Int,
 ) : Drawable() {
     private val path = Path().also { loops.draw(AndroidPen(it)) }
+    private val measure = PathMeasure(path, false)
+    private val drawnPath = Path()
+    internal var drawn = 1f
+        set(value) { field = value.coerceIn(0f, 1f); invalidateSelf() }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = loops.line
@@ -307,7 +311,11 @@ class LineLoopsDrawable(
         val saved = canvas.save()
         canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
         canvas.scale(density, density)
-        canvas.drawPath(path, stroke)
+        if (drawn >= 1f) canvas.drawPath(path, stroke) else {
+            drawnPath.rewind()
+            measure.getSegment(0f, measure.length * drawn, drawnPath, true)
+            canvas.drawPath(drawnPath, stroke)
+        }
         for (dot in loops.dots()) {
             fill.color = when (dot.kind) {
                 LineDot.Kind.DONE -> doneColour
