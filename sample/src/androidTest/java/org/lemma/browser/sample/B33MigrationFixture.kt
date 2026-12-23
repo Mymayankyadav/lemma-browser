@@ -36,7 +36,7 @@ object B33MigrationFixture {
                 database.openHelper.writableDatabase.query("SELECT identity_hash FROM room_master_table WHERE id = 42")
                     .use { rows ->
                         assertTrue(rows.moveToFirst())
-                        assertEquals("230b68fafd2dddafd1ae5ff1071dda6f", rows.getString(0))
+                        assertEquals("f8ea98176a8f6af4d5c798532b8c486f", rows.getString(0))
                     }
                 assertLibraryData(database)
             } finally {
