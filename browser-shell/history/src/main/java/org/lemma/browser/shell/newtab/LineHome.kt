@@ -193,7 +193,7 @@ internal class LineHome(
                 val cell = if (index >= items) View(activity) else column().apply {
                     gravity = Gravity.CENTER_HORIZONTAL
                     val change = !editing && actual.isNotEmpty() && actions.first()
-                    val label = shortcut?.name ?: words(if (change) R.string.line_change else R.string.line_add)
+                    val label = shortcut?.name ?: words(if (change) R.string.line_home_change else R.string.line_add)
                     val diameter = if (actions.first()) 56 else 60
                     val disc = activity.lineWords(if (shortcut != null) label.take(1) else "+",
                         LineType(26f, 32f, 600, serif = true))

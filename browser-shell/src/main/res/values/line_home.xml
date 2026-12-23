@@ -11,7 +11,7 @@
     <string name="line_last_read">The page you read last stands here</string>
     <string name="line_frequent_places">Places you go often stand here. Add them yourself too.</string>
     <string name="line_change_places">Your places</string>
-    <string name="line_change">Change</string>
+    <string name="line_home_change">Change</string>
     <string name="line_add">Add</string>
     <string name="line_personal_page">A personal page</string>
     <string name="line_home_private_page">A private page</string>

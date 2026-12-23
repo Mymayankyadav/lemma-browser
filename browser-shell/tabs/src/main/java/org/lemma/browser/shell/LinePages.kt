@@ -62,8 +62,8 @@ internal class LinePages(
     private fun across() = LayoutParams(MATCH_PARENT, WRAP_CONTENT)
     private fun space() = LayoutParams(0, WRAP_CONTENT, 1f)
     private fun title(count: Int) = when (count) {
-        0 -> text(R.string.line_pages)
-        1 -> text(R.string.line_one_page)
+        0 -> text(R.string.line_list_pages)
+        1 -> text(R.string.line_list_one_page)
         else -> text(R.string.line_count_pages, count)
     }
 
@@ -246,7 +246,7 @@ internal class LinePages(
         }
         if (tabs.snapshot.tabs.size < MAX_TABS) actions.addView(activity.lineIconButton(text(R.string.line_open_page),
             Signs.drawable.line_icon_plus, tint = ink, onTap = host::newTab).apply { id = R.id.tab_switcher_add })
-        actions.addView(activity.lineIconButton(text(R.string.line_pages), Signs.drawable.line_icon_more,
+        actions.addView(activity.lineIconButton(text(R.string.line_list_pages), Signs.drawable.line_icon_more,
             tint = ink, onTap = ::pageMenu))
         val own = lineTabOrder(tabs.snapshot)
         val shared = others
@@ -609,7 +609,7 @@ internal class LinePages(
         next.show()
     }
 
-    private fun pageMenu() = sheet(text(R.string.line_pages)) {
+    private fun pageMenu() = sheet(text(R.string.line_list_pages)) {
         if (tabs.snapshot.tabs.isNotEmpty()) item(text(R.string.line_choose_pages), Signs.drawable.line_icon_check,
             text(R.string.line_choose_note)) { changeMode(Mode.CHOOSE) }
         if (preferences.tabGroupsEnabled && tabs.snapshot.groups.isNotEmpty()) {

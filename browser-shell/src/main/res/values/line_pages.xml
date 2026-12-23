@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
-    <string name="line_pages">Pages</string>
+    <string name="line_list_pages">Pages</string>
     <string name="line_count_pages">%1$d pages</string>
-    <string name="line_one_page">1 page</string>
+    <string name="line_list_one_page">1 page</string>
     <string name="line_find_page">Find a page, or open one</string>
     <string name="line_tiles">Tiles</string>
     <string name="line_page_list">List</string>

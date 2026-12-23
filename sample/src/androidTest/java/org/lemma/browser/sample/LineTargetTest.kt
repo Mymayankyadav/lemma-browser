@@ -382,11 +382,11 @@ class LineTargetTest : InstrumentationTestCase() {
         val c = activity.display(390, false, 1f)
         val cell = LineTiles.cell(c, LineTiles.Page("Private 1", "Private", false, true, {}, {}), false, null)
         cell.showTitle("Synthetic heading")
-        c.expect(cell.close.contentDescription.contains("Synthetic heading"), "live title in close control") { cell.close.contentDescription }
+        c.expect(cell.close.contentDescription?.contains("Synthetic heading") == true, "live title in close control") { cell.close.contentDescription }
         cell.showTitle("Private 1")
         for (view in cell.view.tree()) {
-            c.expect(!view.contentDescription.toString().contains("Synthetic heading"), "locked description masked") { view.contentDescription }
-            c.expect(!view.getTag(R.id.line_box).toString().contains("Synthetic heading"), "locked tag masked") { view.getTag(R.id.line_box) }
+            c.expect(!view.contentDescription?.toString().orEmpty().contains("Synthetic heading"), "locked description masked") { view.contentDescription }
+            c.expect(!view.getTag(R.id.line_box)?.toString().orEmpty().contains("Synthetic heading"), "locked tag masked") { view.getTag(R.id.line_box) }
             if (view is TextView) c.expect(!view.text.toString().contains("Synthetic heading"), "locked words masked") { view.text }
         }
     }
