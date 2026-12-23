@@ -6,6 +6,7 @@ import android.widget.LinearLayout
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.BlockedCount
 import org.lemma.browser.shell.history.readingSite
 import org.lemma.browser.shell.history.siteReadCount
 import org.lemma.browser.shell.menuDelegate
@@ -28,15 +29,30 @@ internal enum class KeptOut { TRACKER, ADVERT, COOKIE }
 internal fun keptOutKind(antiTracking: Int): KeptOut =
     if (antiTracking and ContentBlocking.AntiTracking.AD != 0) KeptOut.ADVERT else KeptOut.TRACKER
 
-internal class PageCounts(private val remember: ((Long, String) -> Unit)?) {
+internal class PageCounts(private val remember: ((List<BlockedCount>) -> Unit)?) {
     private val counts = IntArray(KeptOut.entries.size)
+    private val pending = linkedMapOf<Pair<Long, String>, Long>()
     operator fun get(kind: KeptOut) = counts[kind.ordinal]
     val total get() = counts.sum()
-    fun clear() = counts.fill(0)
+    fun clear() {
+        flush()
+        counts.fill(0)
+    }
+
+    fun awaitingWrite(days: LongRange) = pending.entries.sumOf { (key, count) -> if (key.first in days) count else 0L }
+
+    fun flush() {
+        if (remember == null || pending.isEmpty()) return
+        remember(pending.map { (key, count) -> BlockedCount(key.first, key.second, count) })
+        pending.clear()
+    }
 
     fun kept(kind: KeptOut, day: Long = LocalDate.now().toEpochDay()) {
         counts[kind.ordinal]++
-        remember?.invoke(day, kind.name)
+        if (remember != null) {
+            val key = day to kind.name
+            pending[key] = (pending[key] ?: 0L) + 1
+        }
     }
 }
 
@@ -117,7 +133,8 @@ internal class ShieldPage(
             val weekly = LineRows.row(this, getString(R.string.line_site_week), end = amount,
                 style = LineRows.Style.SETTINGS).apply { visibility = android.view.View.GONE }
             body.addView(weekly)
-            history.query({ blockedCounts(week.first, week.last).sumOf { it.number } }) { result ->
+            val waiting = counts.awaitingWrite(week)
+            history.query({ waiting + blockedCounts(week.first, week.last).sumOf { it.number } }) { result ->
                 if (sheet.isShowing && backend.matches(site)) result.getOrNull()?.let {
                     amount.text = it.toString()
                     weekly.visibility = android.view.View.VISIBLE

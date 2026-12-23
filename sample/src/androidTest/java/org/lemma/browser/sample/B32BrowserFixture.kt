@@ -104,15 +104,20 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_DEVICES, true, GeckoPreferenceController.PREF_BRANCH_USER) }
             geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_PERMISSION, true, GeckoPreferenceController.PREF_BRANCH_USER) }
             onMain {
-                preferences.update(key) { it.set(site, PermissionState.ON).set(denied, PermissionState.OFF) }
+                preferences.update(key) { it.set(site, PermissionState.ASK).set(denied, PermissionState.OFF) }
                 checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)
                     .loadUri("${fixture.origin}/b32/camera?reset")
             }
             awaitTitle("B32 camera fixture")
             click("Request fixture camera")
+            requireNode("Site permission")
+            click("Allow")
             awaitTitle("B32 camera granted")
             val loads = fixture.captureLoads
-            onMain { activity.tray.showBrowserSettings() }
+            onMain {
+                preferences.update(key) { it.set(site, PermissionState.ON) }
+                activity.tray.showBrowserSettings()
+            }
             searchSettings("Camera")
             click("Camera", scroll = true)
             requireNode("Lately asked for", scroll = true)

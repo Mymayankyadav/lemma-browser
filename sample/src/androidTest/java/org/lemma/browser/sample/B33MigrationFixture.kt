@@ -23,6 +23,7 @@ object B33MigrationFixture {
     private const val LEGACY_ADDRESS = "https://garden.example.invalid/legacy"
 
     @JvmStatic fun run(context: Context) {
+        checkSiteActivityPrivacy(context)
         upgradeFilledV2(context)
         val name = "b33-library-v1-${UUID.randomUUID()}.db"
         try {
@@ -55,6 +56,42 @@ object B33MigrationFixture {
     }
 
     /** A populated prior export, including details absent from the v1 fixture. */
+    private fun checkSiteActivityPrivacy(context: Context) {
+        val database = Room.inMemoryDatabaseBuilder(context, HistoryDatabase::class.java).build()
+        try {
+            val dao = database.history()
+            val a = "https://first.invalid"
+            val b = "https://second.invalid"
+            fun row(site: String, permission: String, asked: Long, used: Long? = null) =
+                SiteRequest(site, permission, asked, "ON", used, 0)
+            dao.insertRequest(row(a, "CAMERA", 101))
+            dao.insertRequest(row(a, "CAMERA", 102))
+            val store = HistoryStore.fromDatabase(database)
+            // Read through the same serialized queue as the upgrade cleanup.
+            await<List<HistoryEntry>> { store.historyInRange(1, 200, it) }
+            assertEquals(102L, dao.recentRequests().single().askedAt)
+            dao.writeRequest(row(a, "CAMERA", 103))
+            dao.writeRequest(row(a, "CAMERA", 99))
+            assertEquals(103L, dao.recentRequests().single().askedAt)
+            dao.writeRequest(row(a, "LOCATION", 54, 107))
+            dao.writeRequest(row(a, "MICROPHONE", 120))
+            dao.writeRequest(row(b, "CAMERA", 52, 102))
+            assertEquals(0, await<Int> { store.clearHistory(103, 107, it) })
+            assertEquals(listOf(120L, 52L), dao.recentRequests().map { it.askedAt })
+            dao.visit(HistoryEntry("first", "$a/page", "One", 120))
+            dao.visit(HistoryEntry("next", "$a:443/again", "Two", 121))
+            dao.visit(HistoryEntry("second", "$b/other", "Other", 122))
+            assertEquals(1, await<List<HistoryEntry>> { store.deleteVisits(listOf("first"), it) }.size)
+            assertEquals(setOf(a, b), dao.recentRequests().map { it.site }.toSet())
+            assertEquals(1, await<List<HistoryEntry>> { store.deleteVisits(listOf("next"), it) }.size)
+            assertEquals(b, dao.recentRequests().single().site)
+            assertEquals(1, await<Int> { store.clearHistory(Long.MIN_VALUE, Long.MAX_VALUE, it) })
+            assertTrue(dao.recentRequests().isEmpty())
+        } finally {
+            database.close()
+        }
+    }
+
     private fun upgradeFilledV2(context: Context) {
         val name = "history-v2-${UUID.randomUUID()}.db"
         try {

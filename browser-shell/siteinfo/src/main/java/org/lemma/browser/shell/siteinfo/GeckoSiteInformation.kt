@@ -134,6 +134,11 @@ internal class GeckoSiteInformation(
             previousProgress?.onPageStart(session, url)
         }
 
+        override fun onPageStop(session: GeckoSession, success: Boolean) {
+            shield?.counts?.flush()
+            previousProgress?.onPageStop(session, success)
+        }
+
         override fun onSecurityChange(session: GeckoSession, securityInfo: SecurityInformation) {
             security = securityInfo
             presentation?.refreshConnection()
@@ -167,12 +172,6 @@ internal class GeckoSiteInformation(
         override fun onContentPermissionRequest(session: GeckoSession, permission: ContentPermission): GeckoResult<Int>? {
             if (takingBack) return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
             if (permission.permission == PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION) {
-                if (activityLog != null) {
-                    val requesting = BrowserOrigin.parse(permission.uri)
-                    if (requesting != null && matches(requesting) && permission.thirdPartyOrigin == null) {
-                        activityLog.record(requesting, SitePermission.NOTIFICATIONS, PermissionState.ASK)
-                    }
-                }
                 return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
             }
             val fallback = surfacePermissions
@@ -185,7 +184,9 @@ internal class GeckoSiteInformation(
             }
             val generation = documentGeneration
             val epoch = rightsEpoch
-            val answer = when (val state = effectiveRequestState(origin, kind)) {
+            val state = effectiveRequestState(origin, kind)
+            val reused = kind.sitePermission == SitePermission.AUTOPLAY && autoplayApproval != null
+            val answer = when (state) {
                 PermissionState.ON, PermissionState.OFF -> GeckoResult.fromValue(state.toGeckoPermissionValue())
                 PermissionState.ASK -> {
                     if (kind.sitePermission == SitePermission.AUTOPLAY) {
@@ -201,7 +202,7 @@ internal class GeckoSiteInformation(
                     }
                 }
             }
-            if (activityLog != null) answer?.accept({ value ->
+            if (activityLog != null && logOwnerQuestion(state, reused)) answer?.accept({ value ->
                 if (generation == documentGeneration && matches(origin)) {
                     activityLog.record(origin, kind.sitePermission, value?.let(::geckoPermissionState) ?: PermissionState.ASK)
                 }
@@ -223,12 +224,14 @@ internal class GeckoSiteInformation(
             val origin = BrowserOrigin.parse(uri)
             val topOrigin = currentOrigin
             val generation = documentGeneration
+            val askForCamera = video != null && logOwnerQuestion(configuredState(topOrigin, SitePermission.CAMERA))
+            val askForMic = audio != null && logOwnerQuestion(configuredState(topOrigin, SitePermission.MICROPHONE))
             fun mediaAnswer(camera: Boolean, microphone: Boolean) {
                 if (activityLog == null || topOrigin == null || topOrigin != origin ||
                     generation != documentGeneration || !matches(topOrigin)) return
                 fun response(on: Boolean) = if (on) PermissionState.ON else PermissionState.OFF
-                if (video != null) activityLog.record(topOrigin, SitePermission.CAMERA, response(camera))
-                if (audio != null) activityLog.record(topOrigin, SitePermission.MICROPHONE, response(microphone))
+                if (askForCamera) activityLog.record(topOrigin, SitePermission.CAMERA, response(camera))
+                if (askForMic) activityLog.record(topOrigin, SitePermission.MICROPHONE, response(microphone))
             }
             val guardedCallback = object : PermissionDelegate.MediaCallback {
                 private fun valid() = !closed && isForeground() && topOrigin == currentOrigin &&
@@ -262,7 +265,6 @@ internal class GeckoSiteInformation(
             if (PermissionState.OFF in states || states.isEmpty() || (video != null && camera == null) ||
                 (audio != null && microphone == null) || origin == null || !isForeground()
             ) {
-                if (PermissionState.OFF in states) mediaAnswer(false, false)
                 callback.reject()
             } else if (states.all { it == PermissionState.ON } && matches(origin) && activity.hasWindowFocus()) {
                 guardedCallback.grant(camera, microphone)
@@ -325,7 +327,7 @@ internal class GeckoSiteInformation(
                     }
                     ?: GeckoResult.deny()
             }
-            if (activityLog != null && origin == BrowserOrigin.parse(permission.uri)) {
+            if (activityLog != null && logOwnerQuestion(state) && origin == BrowserOrigin.parse(permission.uri)) {
                 response.accept({ result ->
                     if (generation == documentGeneration && matches(origin)) activityLog.record(origin,
                         SitePermission.CLIPBOARD, if (result == AllowOrDeny.ALLOW) PermissionState.ON else PermissionState.OFF)
@@ -905,8 +907,10 @@ internal class GeckoSiteInformation(
     ): GeckoResult<PromptDelegate.PromptResponse> {
         val origin = currentOrigin
         val result = GeckoResult<PromptDelegate.PromptResponse>()
+        val decision = configuredState(origin, SitePermission.POP_UPS)
         fun complete(allow: Boolean) {
-            if (activityLog != null && origin != null && matches(origin) && !popup.isComplete) {
+            if (activityLog != null && origin != null && logOwnerQuestion(decision) &&
+                matches(origin) && !popup.isComplete) {
                 activityLog.record(origin, SitePermission.POP_UPS, if (allow) PermissionState.ON else PermissionState.OFF)
             }
             result.complete(if (popup.isComplete) null else confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY))
@@ -915,7 +919,7 @@ internal class GeckoSiteInformation(
             complete(false)
             return result
         }
-        when (configuredState(origin, SitePermission.POP_UPS)) {
+        when (decision) {
             PermissionState.ON -> complete(activity.hasWindowFocus())
             PermissionState.OFF -> complete(false)
             PermissionState.ASK -> if (popup is PromptDelegate.PopupPrompt && BrowserChromePreferences(activity).lineLook) {

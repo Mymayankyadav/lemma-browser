@@ -19,6 +19,10 @@ import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Locale
 
+/** Native defaults and the second callback of a shared autoplay question are not fresh requests. */
+internal fun logOwnerQuestion(state: PermissionState, reused: Boolean = false) =
+    state == PermissionState.ASK && !reused
+
 internal class SitePermissionLog(
     private val write: (SiteRequest) -> Unit,
     private val used: (SiteRequest, Long, Int) -> Unit,
