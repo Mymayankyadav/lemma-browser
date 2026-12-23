@@ -33,6 +33,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.TimePicker
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate
@@ -58,6 +60,55 @@ import java.util.Locale
 internal class BrowserPrompts(private val activity: Activity, private val owner: OwnerInteraction) : PromptDelegate {
     private val captureFiles = mutableListOf<File>()
     private val selectedFiles = mutableListOf<Uri>()
+
+    var currentSite: () -> String? = { null }
+
+    override fun onAlertPrompt(session: GeckoSession, prompt: PromptDelegate.AlertPrompt): GeckoResult<PromptResponse>? {
+        if (!BrowserChromePreferences(activity).lineLook) return null
+        val host = currentSite() ?: return GeckoResult.fromValue(prompt.dismiss())
+        return question(prompt) { request, result ->
+            LineQuestions.sheet(activity, request, activity.getString(R.string.line_says, host),
+                activity.getString(R.string.line_quote, prompt.message.orEmpty().take(2048)),
+                android.R.string.ok, { result.complete(if (prompt.isComplete) null else prompt.dismiss()) })
+        }
+    }
+
+    override fun onBeforeUnloadPrompt(session: GeckoSession,
+        prompt: PromptDelegate.BeforeUnloadPrompt): GeckoResult<PromptResponse>? {
+        if (!BrowserChromePreferences(activity).lineLook) return null
+        return question(prompt) { request, result ->
+            fun answer(decision: AllowOrDeny) {
+                result.complete(if (prompt.isComplete) null else prompt.confirm(decision))
+            }
+            LineQuestions.sheet(activity, request, activity.getString(R.string.line_leave_question),
+                activity.getString(R.string.line_leave_body), R.string.line_stay, { answer(AllowOrDeny.DENY) },
+                R.string.line_leave, { answer(AllowOrDeny.ALLOW) })
+        }
+    }
+
+    private fun question(prompt: BasePrompt,
+        build: (OwnerInteraction.Request, GeckoResult<PromptResponse>) -> android.app.Dialog,
+    ): GeckoResult<PromptResponse> {
+        val result = GeckoResult<PromptResponse>()
+        val origin = currentSite()
+        var active: OwnerInteraction.Request? = null
+        var retired = false
+        prompt.delegate = object : PromptDelegate.PromptInstanceDelegate {
+            override fun onPromptDismiss(prompt: BasePrompt) {
+                retired = true
+                active?.cancel()
+            }
+        }
+        LineQuestions.ask(activity, owner, {
+            result.complete(if (retired || prompt.isComplete) null else if (prompt is PromptDelegate.BeforeUnloadPrompt)
+                prompt.confirm(AllowOrDeny.DENY) else prompt.dismiss())
+        }) { request ->
+            if (retired || prompt.isComplete || origin != currentSite()) return@ask null
+            active = request
+            build(request, result)
+        }
+        return result
+    }
 
     override fun onAuthPrompt(session: GeckoSession, prompt: AuthPrompt): GeckoResult<PromptResponse> {
         val options = prompt.authOptions

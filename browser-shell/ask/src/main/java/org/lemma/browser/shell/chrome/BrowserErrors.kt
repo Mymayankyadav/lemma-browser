@@ -42,6 +42,8 @@ internal data class BrowserFailure(
     val code: Int? = null,
     val reason: String? = null,
     val crashed: Boolean = false,
+    val memory: Boolean = false,
+    val nearby: String? = null,
 ) {
     fun titleResource(v12: Boolean): Int = when {
         v12 && crashed -> R.string.b47h_crashed_title

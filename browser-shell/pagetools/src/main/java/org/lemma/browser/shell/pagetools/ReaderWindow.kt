@@ -15,6 +15,9 @@ import android.widget.PopupWindow
 import android.widget.TextView
 import org.json.JSONObject
 import org.lemma.browser.shell.R
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.retireWithSession
 import org.lemma.browser.shell.sessionPortDrain
 import org.lemma.browser.shell.chrome.V12ButtonKind
@@ -78,6 +81,7 @@ internal class ReaderWindow(
     private val ui = Handler(Looper.getMainLooper())
     private val drain = sessionPortDrain()
     /** B43 VP03: frame v9-b10 when the v12 look is on (read when the reader opens). */
+    private val line = BrowserChromePreferences(activity).lineLook
     private val v12 = activity.toolV12()
     private val palette = V12Tokens.palette(activity)
     private val viewer = GeckoView(activity).apply {
@@ -163,10 +167,54 @@ internal class ReaderWindow(
         v12Text(palette.tertiary, 12f)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
+    private val position = if (line) android.widget.SeekBar(activity).apply {
+        contentDescription = activity.getString(R.string.line_audio_position)
+        progressTintList = android.content.res.ColorStateList.valueOf(LineFill.marigold.of(activity))
+        thumbTintList = progressTintList
+        progressBackgroundTintList = android.content.res.ColorStateList.valueOf(LineFill.track.of(activity))
+        setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, user: Boolean) = Unit
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar) { narration?.selectSentence(bar.progress) }
+        })
+    } else null
+
     private val player = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
-        if (v12) {
+        if (line) {
+            background = activity.lineShape(LineFill.raised, 28)
+            val inset = activity.lineDp(16)
+            setPadding(inset, activity.lineDp(8), inset, inset)
+            playerStatus.setTextColor(LineWords.white.of(activity))
+            playerStatus.textSize = 18f
+            playerStatus.typeface = activity.lineWords("", LineTypes.section).typeface
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(playerStatus, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(activity.lineIconButton(activity.getString(R.string.line_audio_close),
+                    Signs.drawable.line_icon_close, tint = LineWords.white) { closePlayer() })
+            })
+            addView(checkNotNull(position), MATCH_PARENT, activity.lineDp(48))
+            speed.setTextColor(LineWords.white.of(activity))
+            speed.textSize = 17f
+            speed.background = activity.lineShape(null, 24, LineWords.white)
+            back.contentDescription = activity.getString(R.string.line_prev_sentence)
+            forward.contentDescription = activity.getString(R.string.line_next_sentence)
+            back.setOnClickListener { narration?.let { it.selectSentence(it.sentenceIndex - 1) } }
+            forward.setOnClickListener { narration?.let { it.selectSentence(it.sentenceIndex + 1) } }
+            back.lineControl(Signs.drawable.line_icon_undo)
+            forward.lineControl(Signs.drawable.line_icon_redo)
+            play.lineControl(Signs.drawable.line_icon_play, true)
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(speed, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                for (view in listOf(back, play, forward)) {
+                    val size = if (view === play) 56 else 48
+                    addView(view, activity.lineDp(size), activity.lineDp(size))
+                }
+            })
+        } else if (v12) {
             // Frame `.player`: the surface over a hairline, 10 12 at the edges, the controls 18 apart.
             setBackgroundColor(palette.surface)
             elevation = activity.dp(8).toFloat()
@@ -202,6 +250,34 @@ internal class ReaderWindow(
     private var v12Bar: View? = null
     private val dialog = activity.toolScreen(privateMode, LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
+        if (line) {
+            setBackgroundColor(LineFill.paper.of(activity))
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(activity.lineDp(12), activity.lineDp(4), activity.lineDp(12), 0)
+                addView(activity.lineIconButton(activity.getString(R.string.page_reader_close),
+                    Signs.drawable.line_icon_close, onTap = { close() }))
+                addView(View(activity), LinearLayout.LayoutParams(0, 0, 1f))
+                addView(activity.lineIconButton(activity.getString(R.string.page_listen),
+                    Signs.drawable.line_icon_ear) { if (listenButton.isEnabled) startListening() })
+                val settings = activity.lineIconButton(activity.getString(R.string.page_reader_appearance),
+                    Signs.drawable.line_icon_sun) { showAppearance() }
+                addView(settings)
+                v12Bar = settings
+                sendButton?.let { button ->
+                    addView(activity.lineIconButton(activity.getString(R.string.page_reader_send),
+                        Signs.drawable.line_icon_book) { if (button.isEnabled) button.performClick() })
+                }
+            })
+            status.setTextColor(LineWords.paperQuiet.of(activity))
+            status.textSize = 17f
+            addView(status, MATCH_PARENT, WRAP_CONTENT)
+            addView(viewer, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(player, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                setMargins(activity.lineDp(12), activity.lineDp(8), activity.lineDp(12), activity.lineDp(20))
+            })
+            return@apply
+        }
         if (v12) {
             // Frame v9-b10 `.rtop`: back, "Reader view", Aa and Send to Reader in one 56 bar over a hairline.
             addView(LinearLayout(activity).apply {
@@ -452,8 +528,26 @@ internal class ReaderWindow(
 
     private fun sendStyle() {
         port?.postMessage(JSONObject().put("type", "style")
+            .put("line", line).put("night", line && activity.lineNight)
             .put("theme", style.theme.name.lowercase(Locale.ROOT)).put("size", style.sizeValue)
             .put("spacing", style.spacing.name.lowercase(Locale.ROOT)))
+    }
+
+    private fun closePlayer() {
+        narration?.close()
+        narration = null
+        player.visibility = View.GONE
+        port?.postMessage(JSONObject().put("type", "highlight").put("start", -1).put("end", -1))
+    }
+
+    private fun ImageButton.lineControl(drawable: Int, main: Boolean = false) {
+        setImageResource(drawable)
+        val ink = if (main) LineWords.onGold else LineWords.white
+        imageTintList = android.content.res.ColorStateList.valueOf(ink.of(activity))
+        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        val pad = activity.lineDp(if (main) 15 else 12)
+        setPadding(pad, pad, pad, pad)
+        background = if (main) activity.lineShape(LineFill.marigold, 28) else null
     }
 
     private fun startListening() {
@@ -488,7 +582,26 @@ internal class ReaderWindow(
                 else -> R.string.page_listen_paused
             }
         }
-        if (v12) {
+        if (line) {
+            status.visibility = View.GONE
+            playerStatus.setText(words)
+            position?.apply {
+                max = narration.lastSentence
+                progress = narration.sentenceIndex
+                isEnabled = ready && max > 0
+                setOnKeyListener { _, key, event ->
+                    val direction = when (key) {
+                        android.view.KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                        android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                        else -> 0
+                    }
+                    if (direction != 0 && event.action == android.view.KeyEvent.ACTION_DOWN)
+                        narration.selectSentence(narration.sentenceIndex + direction)
+                    direction != 0
+                }
+            }
+            play.setImageResource(if (narration.playing) Signs.drawable.line_icon_pause else Signs.drawable.line_icon_play)
+        } else if (v12) {
             // Frame v9-b10 names the state under the title in the player, so the line over the article goes.
             status.visibility = View.GONE
             playerStatus.setText(words)

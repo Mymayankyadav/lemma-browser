@@ -42,6 +42,10 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as CoreR
+import org.lemma.browser.shell.companion.companionSpeechAvailable
+import org.lemma.browser.shell.companion.launchCompanionSpeech
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.ask.AddressBarInput
 import org.lemma.browser.shell.ask.CompanionEntry
@@ -81,6 +85,7 @@ internal class OmniboxOverlay(
     private val askActions: View? = null,
     private val onQueryChanged: (String) -> Unit = {},
     private val reloadPage: (() -> Unit)? = null,
+    private val openBrowserList: ((String) -> Unit)? = null,
 ) : AutoCloseable {
     private val ui = Handler(Looper.getMainLooper())
     private val engine = SuggestionEngine(
@@ -115,6 +120,11 @@ internal class OmniboxOverlay(
     private var searchPreferencesObserver: AutoCloseable? = null
     // B43 · BB83: the v12 look of the sheet, applied each time it is placed and redrawn when the look changes while open.
     private var v12 = false
+    private var line: LineBar? = null
+    private var lineScopes: View? = null
+    private var lineWays: LineWays.Found? = null
+    private var copied = false
+    private val activeField get() = line?.editor ?: field
     private var lookObserver: AutoCloseable? = null
     private val platformStyles = mutableMapOf<TextView, PlatformStyle>()
 
@@ -256,8 +266,15 @@ internal class OmniboxOverlay(
         }
         lookObserver = preferences.observeChromeChanges {
             val update = {
-                if (!closed && isShowing && preferences.v12Look != v12) {
+                if (!closed && isShowing && (preferences.v12Look != v12 || preferences.lineLook != (line != null))) {
+                    val text = typedText()
                     placeSheet()
+                    val current = line
+                    if (current != null) current.openEditor(text) else {
+                        setField(text, text.length)
+                        field.requestFocus()
+                        showKeyboard()
+                    }
                     updateControls()
                     refresh(typedText(), allowInline = false)
                 }
@@ -306,12 +323,20 @@ internal class OmniboxOverlay(
         chipScope = SuggestionScope.ALL
         untouched = true
         placeSheet()
-        pasteAvailable = clipboard?.hasOmniboxPasteText() == true
-        clip = clipboard?.readOmniboxClipboard()
+        pasteAvailable = line == null && clipboard?.hasOmniboxPasteText() == true
+        clip = if (line == null) clipboard?.readOmniboxClipboard() else null
         updateControls()
         view.visibility = View.VISIBLE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) backRegistration = registerBack()
         val initial = currentAddress.orEmpty()
+        line?.let { bar ->
+            val words = currentAddress?.let(preferences::searchTerms) ?: initial
+            bar.openEditor(words)
+            bar.editor.selectAll()
+            refresh(words, allowInline = false)
+            view.requestApplyInsets()
+            return
+        }
         setField(initial, 0, initial.length)
         field.requestFocus()
         field.setSelection(0, initial.length)
@@ -328,6 +353,8 @@ internal class OmniboxOverlay(
         keyboardGeneration++
         hideKeyboard()
         view.visibility = View.GONE
+        line?.closeEditor()
+        lineWays = null
         engine.cancel()
         field.clearFocus()
         field.error = null
@@ -340,6 +367,10 @@ internal class OmniboxOverlay(
         rows.removeAllViews()
         onQueryChanged("")
         onDismiss()
+        if (copied) {
+            copied = false
+            view.lineHost()?.note(activity.getText(R.string.line_address_copied))
+        }
         returnFocus?.takeIf(View::isShown)?.requestFocus()
         returnFocus = null
         return true
@@ -428,8 +459,159 @@ internal class OmniboxOverlay(
         head.removeAllViews()
         fieldBlock.removeAllViews()
         fieldWrap.removeAllViews()
-        if (v12) placeV12(top) else placePlatform(top)
+        line = null
+        lineScopes = null
+        lineWays = null
+        fieldBlock.setPadding(0, 0, 0, 0)
+        results.placeRows = null
+        results.setPadding(0, 0, 0, 0)
+        if (preferences.lineLook) placeLine(top)
+        else if (v12) placeV12(top) else placePlatform(top)
         sheet.place(position)
+    }
+
+    private fun placeLine(top: Boolean) {
+        val ground = if (privateMode) LineFill.privateGround else LineFill.ground
+        val bar = LineBar(activity)
+        line = bar
+        head.visibility = View.GONE
+        sheet.setBackgroundColor(ground.of(activity))
+        sheet.elevation = 0f
+        sheet.clipToOutline = false
+        view.setBackgroundColor(ground.of(activity))
+        sheet.layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT,
+            if (top) Gravity.TOP else Gravity.BOTTOM)
+        fieldBlock.setPadding(dp(12), 0, dp(12), dp(10))
+        fieldBlock.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        scrollContent.addView(rows)
+        if (!privateMode) {
+            val lineChips = LinearLayout(activity)
+            fun rebuildScopes(): Unit = with(lineChips) {
+                removeAllViews()
+                setPadding(dp(14), 0, dp(14), 0)
+                for ((scope, label) in listOf(SuggestionScope.ALL to R.string.line_everything,
+                    SuggestionScope.TABS to R.string.line_open_pages, SuggestionScope.BOOKMARKS to R.string.line_stars,
+                    SuggestionScope.HISTORY to R.string.line_history)) {
+                    val chip = LineButtons.button(activity, activity.getText(label),
+                        if (scope == chipScope) LineButtons.Style.CHOSEN else LineButtons.Style.CHIP) {
+                        chipScope = scope
+                        lineChips.post { if (line === bar) rebuildScopes() }
+                        refresh(typedText(), allowInline = false)
+                    }
+                    chip.id = chips.getValue(scope).id
+                    addView(chip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
+                }
+            }
+            rebuildScopes()
+            lineScopes = scrollRow(R.id.omnibox_scopes, lineChips).also { scrollContent.addView(it) }
+        }
+        results.fromBottom = !top
+        results.setPadding(0, 0, 0, dp(12))
+        val mic: (() -> Unit)? = if (privateMode || !companionSpeechAvailable(activity)) null else ({
+            launchCompanionSpeech(activity) { spoken ->
+                if (isShowing && line === bar && !closed && !privateMode) bar.insertSpeech(spoken)
+            }
+        })
+        bar.bind(LineBar.Model(
+            ids = LineBar.Ids(R.id.browser_ask, R.id.browser_omnibox, R.id.browser_tabs, R.id.browser_menu,
+                R.id.browser_site_chip, R.id.b49_profile_switch),
+            private = privateMode, assistant = if (privateMode) null else view.lineHost()?.assistant,
+            assistantTap = if (privateMode) null else ({
+                val host = view.lineHost()
+                val text = bar.editor.text.toString()
+                val show = host?.onAssistant
+                if (show != null || companion != null) {
+                    dismiss()
+                    if (show != null) show() else companion?.open?.invoke(text)
+                }
+            }),
+            microphone = mic, copy = if (currentAddress == null) null else ::copyLink,
+            typed = { value ->
+                if (isShowing && line === bar) {
+                    untouched = false
+                    refresh(value, allowInline = false)
+                }
+            },
+            editing = { open -> if (!open && line === bar && isShowing) dismiss() },
+            dismissOnSubmit = false, submit = { enterLine(it) },
+        ))
+        bar.editor.id = R.id.browser_address
+        bar.assistantAnchor.id = R.id.browser_ask
+    }
+
+    private fun showWays(raw: String): Boolean {
+        val bar = line ?: return false
+        lineWays = null
+        results.placeRows = null
+        val host = view.lineHost()
+        val places = LineWays.provider(raw, privateMode, host?.services?.ways)
+        if (places == null) {
+            lineScopes?.visibility = View.VISIBLE
+            bar.submission(null, true)
+            return false
+        }
+        engine.cancel()
+        val table = LineWays.table(places(), personalTabs())
+        val found = checkNotNull(LineWays.find(table, raw))
+        lineWays = found
+        if (found.rows.isNotEmpty()) results.placeRows = rows
+        lineScopes?.visibility = View.GONE
+        bar.submission(activity.getText(R.string.line_open), found.opens != null)
+        LinePlaces(activity, rows, ::openPlace) { text ->
+            bar.editor.setText(text)
+            bar.editor.setSelection(text.length)
+        }.render(table, raw, found)
+        return true
+    }
+
+    private fun openPlace(way: Way) {
+        if (privateMode || !isShowing || line == null || view.lineHost()?.services?.ways == null) return
+        val target = way.to
+        when {
+            target.startsWith("web:") -> openBrowserList?.let { launch -> openHook { launch(target) } }
+            target.startsWith("https://") -> {
+                val url = webAddress(target)?.toASCIIString() ?: return
+                val browser = view.lineHost() ?: return
+                openHook { browser.open(url) }
+            }
+            target.startsWith("/") && !target.startsWith("//") -> view.lineHost()?.services?.openWay?.let { launch ->
+                openHook { launch(target) }
+            }
+        }
+    }
+
+    private fun enterLine(raw: String) {
+        lineWays?.let { found ->
+            found.opens?.let(::openPlace)
+            return
+        }
+        if (LineWays.provider(raw, privateMode, view.lineHost()?.services?.ways) != null) {
+            refresh(raw, allowInline = false)
+            return
+        }
+        val query = if (privateMode) OmniboxQuery(raw, SuggestionScope.ALL, false) else omniboxQuery(raw, chipScope)
+        submit(submitOmnibox(query, groups = sections))
+    }
+
+    private fun renderLine(updated: List<SuggestionSection>) {
+        if (lineWays != null || !isShowing) return
+        for (section in updated.drop(sections.size)) {
+            val sectionView = verticalLayout()
+            for (item in section.rows.asReversed()) {
+                val icon = when (section.group) {
+                    SuggestionGroup.TABS -> CoreR.drawable.line_icon_layers
+                    SuggestionGroup.LIBRARY -> CoreR.drawable.line_icon_clock
+                    else -> CoreR.drawable.line_icon_search
+                }
+                sectionView.addView(LineRows.row(activity, item.title, item.subtitle, icon,
+                    onTap = { activate(item.action) }), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    marginStart = dp(20)
+                    marginEnd = dp(20)
+                })
+            }
+            rows.addView(sectionView, 0)
+        }
+        sections = updated
     }
 
     private fun placePlatform(top: Boolean) {
@@ -587,7 +769,24 @@ internal class OmniboxOverlay(
 
     private fun refresh(raw: String, allowInline: Boolean) {
         val generation = ++revision
-        field.error = null
+        activeField.error = null
+        if (line != null) {
+            sections = emptyList()
+            rows.removeAllViews()
+            results.resetPosition()
+            if (showWays(raw)) return
+            if (privateMode) {
+                engine.cancel()
+                if (raw.isNotBlank() && !untouched) {
+                    val title = activity.getString(R.string.line_search_web, raw)
+                    val row = LineRows.row(activity, title, icon = CoreR.drawable.line_icon_search,
+                        tint = LineWords.privateWords, fill = LineFill.privateRaised,
+                        onTap = { activate(SuggestionAction.Search(raw)) })
+                    rows.addView(row)
+                }
+                return
+            }
+        }
         val query = omniboxQuery(raw, chipScope)
         chips.forEach { (scope, button) ->
             button.isSelected = scope == query.scope
@@ -595,7 +794,7 @@ internal class OmniboxOverlay(
                 button.stateDescription = if (button.isSelected) activity.getString(R.string.omnibox_scope_selected) else null
             }
         }
-        if (v12) styleChips(v12Palette())
+        if (v12 && line == null) styleChips(v12Palette())
         // B18's explicit Ask controls still classify their own draft. Scoped lookups keep text in their scope.
         val askText = if (query.scope == SuggestionScope.ASK && query.scopedByPrefix) raw else query.text
         onQueryChanged(askText.takeIf { !v12 && !privateMode && query.scope in setOf(SuggestionScope.ALL, SuggestionScope.ASK) }.orEmpty())
@@ -605,8 +804,9 @@ internal class OmniboxOverlay(
         val lookup = if (untouched) query.copy(text = "") else query
         val policy = SuggestionPolicy(privateMode, activity.omniboxOnline(), preferences.searchSuggestionsEnabled)
         engine.query(lookup, policy, providers()) { updated ->
+            if (generation != revision || !isShowing) return@query
             render(updated)
-            if (allowInline && completion == null) field.post {
+            if (line == null && allowInline && completion == null) field.post {
                 if (generation == revision) maybeComplete(raw, query)
             }
         }
@@ -647,6 +847,7 @@ internal class OmniboxOverlay(
     }
 
     private fun render(updated: List<SuggestionSection>) {
+        if (line != null) return renderLine(updated)
         if (v12) return renderV12(updated)
         for (section in updated.drop(sections.size)) {
             val content = verticalLayout()
@@ -755,7 +956,7 @@ internal class OmniboxOverlay(
 
     private fun submit(submission: OmniboxSubmission) = when (submission) {
         is OmniboxSubmission.Open -> activate(submission.action)
-        OmniboxSubmission.Invalid -> { field.error = activity.getString(R.string.invalid_address) }
+        OmniboxSubmission.Invalid -> { activeField.error = activity.getString(R.string.invalid_address) }
         OmniboxSubmission.Ignore -> Unit
     }
 
@@ -768,10 +969,10 @@ internal class OmniboxOverlay(
             }
             is SuggestionAction.Search -> {
                 if (addressBarInput(action.query) == AddressBarInput.Invalid) {
-                    field.error = activity.getString(R.string.invalid_address)
+                    activeField.error = activity.getString(R.string.invalid_address)
                 } else {
                     preferences.searchAddress(action.query)?.let(::openAddress)
-                        ?: run { field.error = activity.getString(R.string.omnibox_search_engine_unavailable) }
+                        ?: run { activeField.error = activity.getString(R.string.omnibox_search_engine_unavailable) }
                 }
             }
             is SuggestionAction.Ask -> openAsk?.takeIf { !privateMode && addressBarInput(action.question) is AddressBarInput.Ask }
@@ -783,7 +984,7 @@ internal class OmniboxOverlay(
 
     private fun openAddress(address: String) {
         val target = webAddress(address)?.toASCIIString()
-        if (target == null) field.error = activity.getString(R.string.invalid_address)
+        if (target == null) activeField.error = activity.getString(R.string.invalid_address)
         else {
             dismiss()
             navigate(target)
@@ -813,7 +1014,7 @@ internal class OmniboxOverlay(
         return true
     }
 
-    private fun typedText(): String = completion?.let { it.text.take(it.suffixStart) } ?: field.text.toString()
+    private fun typedText(): String = line?.editor?.text?.toString() ?: completion?.let { it.text.take(it.suffixStart) } ?: field.text.toString()
 
     private fun setField(value: String, start: Int, end: Int = start) {
         changingField = true
@@ -851,13 +1052,16 @@ internal class OmniboxOverlay(
         try {
             manager.setPrimaryClip(payload)
         } catch (_: SecurityException) {
-            field.error = activity.getString(R.string.omnibox_copy_failed)
+            activeField.error = activity.getString(R.string.omnibox_copy_failed)
             return
         }
         pasteAvailable = true
         clip = if (privateMode) null else OmniboxClipboard.Text(address)
         updateControls()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(activity, R.string.omnibox_link_copied, Toast.LENGTH_SHORT).show()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            if (line != null) copied = true
+            else Toast.makeText(activity, R.string.omnibox_link_copied, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun scopeButton(scope: SuggestionScope, id: Int, label: Int) = button(id, label) {

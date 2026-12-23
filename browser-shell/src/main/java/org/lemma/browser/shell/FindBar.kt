@@ -22,6 +22,15 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.TextView
 import org.lemma.browser.core.BrowserPage
+import org.lemma.browser.approvals.look.LineFill
+import org.lemma.browser.approvals.look.LineType
+import org.lemma.browser.approvals.look.LineWords
+import org.lemma.browser.approvals.look.lineBox
+import org.lemma.browser.approvals.look.lineDp
+import org.lemma.browser.approvals.look.lineLarge
+import org.lemma.browser.approvals.look.lineShape
+import org.lemma.browser.approvals.look.lineWords
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
 import org.lemma.browser.shell.chrome.V12Sheet
@@ -76,6 +85,7 @@ internal class FindBar(
     private val v12Row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
     private val hairline = View(activity).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
     private var v12: Boolean? = null
+    private var line = false
     private var lookObserver: AutoCloseable? = null
     private var shown: FindStatus = FindStatus.Clear
 
@@ -148,7 +158,10 @@ internal class FindBar(
             FindStatus.Found -> resources.getString(R.string.find_found)
             is FindStatus.Count -> resources.getString(R.string.find_count, value.current, value.total)
         }
-        if (v12 == true && value is FindStatus.Count) {
+        if (line && value is FindStatus.Count) {
+            status.text = resources.getString(R.string.line_find_count, value.current, value.total)
+            status.contentDescription = full
+        } else if (v12 == true && value is FindStatus.Count) {
             status.text = resources.getString(R.string.b47g_find_count_short, value.current, value.total)
             // TalkBack still hears "1 of 5 matches".
             status.contentDescription = full
@@ -204,14 +217,33 @@ internal class FindBar(
      * count, Previous and Next as chevrons, Find options and Close in 48 dp slots, and a hairline under the row.
      */
     private fun applyLook(on: Boolean) {
-        if (v12 == on) return
+        val wasLine = line
+        line = preferences.lineLook
+        if (v12 == on && line == wasLine) return
         val wasV12 = v12 == true
         v12 = on
         val focused = search.hasFocus()
         listOf(search, status, previous, next, more, closeButton, searchIcon, buttons, v12Row, hairline).forEach { view ->
             (view.parent as? ViewGroup)?.removeView(view)
         }
-        if (on) {
+        if (wasLine) {
+            v12Row.background = null
+            v12Row.minimumHeight = 0
+            searchIcon.imageTintList = null
+            searchIcon.setOnClickListener(null)
+            searchIcon.isClickable = false
+            searchIcon.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            previous.contentDescription = resources.getString(R.string.find_previous)
+            next.contentDescription = resources.getString(R.string.find_next)
+            closeButton.contentDescription = resources.getString(R.string.close_find)
+            for (button in listOf(previous, next, closeButton)) {
+                button.setPadding(0, 0, 0, 0)
+                button.imageTintList = null
+            }
+        }
+        if (line) {
+            lineRow()
+        } else if (on) {
             val palette = V12Tokens.palette(context)
             setBackgroundColor(if (V12Sheet.night(context)) palette.surface else palette.page)
             searchIcon.setImageDrawable(V12IconDrawable(context, V12Icon.SEARCH, palette.accent, context.v12Px(16)))
@@ -271,6 +303,63 @@ internal class FindBar(
         }
         show(shown)
         if (focused) search.requestFocus()
+    }
+
+    private fun lineRow() {
+        val ink = LineWords.barWords.of(context)
+        val colour = ColorStateList.valueOf(ink)
+        fun style(view: TextView, style: LineType) {
+            val text = context.lineWords("", style, LineWords.barWords)
+            view.typeface = text.typeface
+            view.setTextSize(TypedValue.COMPLEX_UNIT_PX, text.textSize)
+            view.setTextColor(ink)
+            view.includeFontPadding = false
+        }
+        setBackgroundColor(LineFill.ground.of(context))
+        v12Row.minimumHeight = context.lineDp(60)
+        v12Row.background = context.lineShape(LineFill.bar, 30)
+        v12Row.setPadding(context.lineDp(12), 0, context.lineDp(4), 0)
+        searchIcon.setImageResource(Signs.drawable.line_icon_search)
+        searchIcon.imageTintList = colour
+        searchIcon.scaleType = ImageView.ScaleType.FIT_CENTER
+        v12Row.addView(searchIcon, LayoutParams(context.lineDp(20), context.lineDp(20)).apply {
+            marginEnd = context.lineDp(8)
+        })
+        search.background = null
+        style(search, LineType(18f, 24f))
+        search.setHintTextColor(ink)
+        search.setPadding(0, 0, 0, 0)
+        search.minHeight = context.lineDp(48)
+        search.isSaveEnabled = false
+        v12Row.addView(search, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        style(status, LineType(17f, 24f, 620))
+        status.maxLines = if (context.lineLarge) 3 else 1
+        status.maxWidth = context.lineDp(if (context.lineLarge) 100 else 72)
+        status.ellipsize = TextUtils.TruncateAt.END
+        v12Row.addView(status)
+        val buttons = listOf(
+            Triple(previous, Signs.drawable.line_icon_up, R.string.line_previous),
+            Triple(next, Signs.drawable.line_icon_down, R.string.line_next),
+            Triple(closeButton, Signs.drawable.line_icon_close, R.string.line_stop_finding),
+        )
+        for ((button, sign, label) in buttons) {
+            button.rotation = 0f
+            button.background = null
+            button.imageTintList = colour
+            button.setImageResource(sign)
+            button.scaleType = ImageView.ScaleType.FIT_CENTER
+            button.contentDescription = resources.getString(label)
+            button.lineBox(button.contentDescription)
+            val inset = context.lineDp(12)
+            button.setPadding(inset, inset, inset, inset)
+            v12Row.addView(button, LayoutParams(context.lineDp(48), context.lineDp(48)))
+        }
+        addView(v12Row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            marginStart = context.lineDp(12)
+            marginEnd = context.lineDp(12)
+            topMargin = context.lineDp(8)
+            bottomMargin = context.lineDp(20)
+        })
     }
 
     private fun icon(drawable: Int, label: Int, action: (View) -> Unit) = ImageButton(context).apply {

@@ -91,8 +91,22 @@ internal class OmniboxSheet(
 /** When results grow upward, keep the previously visible items at the same scroll position. */
 internal class OmniboxResults(context: Context) : ScrollView(context) {
     var fromBottom = true
+    var placeRows: ViewGroup? = null
     private var reset = true
     private var previousViewportHeight = 0
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val rows = placeRows ?: return
+        if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.AT_MOST) return
+        val limit = measuredHeight - paddingTop - paddingBottom
+        if (rows.measuredHeight <= limit || limit <= 0) return
+        val heights = IntArray(rows.childCount) { i ->
+            rows.getChildAt(if (fromBottom) rows.childCount - i - 1 else i).measuredHeight
+        }
+        val clipped = placeListHeight(limit, heights)
+        setMeasuredDimension(measuredWidth, clipped + paddingTop + paddingBottom)
+    }
 
     fun resetPosition() {
         reset = true
@@ -100,12 +114,24 @@ internal class OmniboxResults(context: Context) : ScrollView(context) {
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val oldDistance = if (reset) 0 else (getChildAt(0).height - previousViewportHeight - scrollY).coerceAtLeast(0)
+        val oldDistance = if (reset) 0 else (getChildAt(0).height + paddingBottom - previousViewportHeight - scrollY).coerceAtLeast(0)
         super.onLayout(changed, left, top, right, bottom)
-        if (fromBottom) scrollTo(0, (getChildAt(0).height - height - oldDistance).coerceAtLeast(0))
+        if (fromBottom) scrollTo(0, (getChildAt(0).height + paddingBottom - height - oldDistance).coerceAtLeast(0))
         previousViewportHeight = height
         reset = false
     }
+}
+
+/** Keep the best result whole when possible. Half of the farthest row hints that more are available. */
+internal fun placeListHeight(available: Int, heights: IntArray): Int {
+    var full = 0
+    var half = 0
+    for (height in heights) {
+        if (full > 0 && full + height / 2 <= available) half = full + height / 2
+        full += height
+        if (full > available) return if (half > 0) half else available
+    }
+    return full
 }
 
 // B46C: unlike a horizontal strip, the v12 action chips fit whole on every line.

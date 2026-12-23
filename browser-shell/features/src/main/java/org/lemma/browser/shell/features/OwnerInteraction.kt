@@ -16,23 +16,30 @@ internal class OwnerInteraction(private val secureDialogs: Boolean, private val 
         return Request(cancelled).also { current = it }
     }
 
-    fun cancel() = current?.cancel()
+    fun cancel() {
+        LineQuestions.cancel(this)
+        current?.cancel()
+    }
 
     inner class Request(private val cancelled: () -> Unit) {
         private var dialog: Dialog? = null
         val pending: Boolean get() = current === this
 
-        fun show(next: Dialog) {
-            if (!pending) return
+        fun show(next: Dialog, dismissed: (() -> Unit)? = null) {
+            if (!pending) { dismissed?.invoke(); return }
             hide()
             dialog = next
-            next.setOnDismissListener { if (dialog === next) cancel() }
+            next.setOnDismissListener {
+                if (dialog === next) cancel()
+                dismissed?.invoke()
+            }
             // Dialogs have separate windows with their own screen-capture flags.
             if (secureDialogs) next.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             try {
                 next.show()
             } catch (_: WindowManager.BadTokenException) {
                 cancel()
+                dismissed?.invoke()
             }
         }
 

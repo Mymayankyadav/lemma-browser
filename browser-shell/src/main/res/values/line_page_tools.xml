@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_make_personal">Make it personal?</string>
+    <string name="line_make_private">Make it private?</string>
+    <string name="line_label_private">Private</string>
+    <string name="line_label_personal">Personal</string>
+    <string name="line_reopen_personal">This page closes and opens again with your sign-ins. Anything you typed on it is lost.</string>
+    <string name="line_reopen_private">This page closes and opens again signed out. Anything you typed on it is lost.</string>
+    <string name="line_same_position">It keeps its place among your pages</string>
+    <string name="line_other_pages">Your other pages stay as they are</string>
+    <string name="line_keeps_history">What is already in your history stays there</string>
+    <string name="line_starts_history">It starts a line in your history</string>
+    <string name="line_to_personal">Switch to Personal</string>
+    <string name="line_to_private">Switch to Private</string>
+    <string name="line_share_page">Share this page</string>
+    <string name="line_qr_detail">Another phone can open this page from here.</string>
+    <string name="line_copy_link">Copy the link</string>
+    <string name="line_send_other">Send with another app</string>
+    <string name="line_as_pdf">As a PDF</string>
+    <string name="line_text_colours">Text and colours</string>
+    <string name="line_computer">The computer version of this site</string>
+    <string name="line_translated_from">From %1$s</string>
+    <string name="line_original">Original</string>
+    <string name="line_audio_position">Position in prepared sentences</string>
+    <string name="line_audio_close">Stop reading aloud</string>
+    <string name="line_prev_sentence">Back one sentence</string>
+    <string name="line_next_sentence">On one sentence</string>
+</resources>

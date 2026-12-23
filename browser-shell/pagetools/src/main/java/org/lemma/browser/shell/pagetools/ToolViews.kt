@@ -97,12 +97,16 @@ internal fun Activity.toolScreen(privateMode: Boolean, content: View): Dialog =
         content.requestApplyInsets()
     }
 
-internal fun Activity.qrScreen(privateMode: Boolean, url: String): Dialog? {
+internal fun pageQrBitmap(url: String): Bitmap? {
     val matrix = runCatching { pageQr(url) }.getOrNull() ?: return null
     val pixels = IntArray(matrix.width * matrix.height) { index ->
         if (matrix[index % matrix.width, index / matrix.width]) Color.BLACK else Color.WHITE
     }
-    val bitmap = Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+    return Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+}
+
+internal fun Activity.qrScreen(privateMode: Boolean, url: String): Dialog? {
+    val bitmap = pageQrBitmap(url) ?: return null
     val v12 = toolV12()
     val palette = V12Tokens.palette(this)
     val heading = TextView(this).apply {

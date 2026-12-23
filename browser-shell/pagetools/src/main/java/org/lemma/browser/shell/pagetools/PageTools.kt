@@ -22,6 +22,7 @@ import mozilla.components.concept.engine.manifest.WebAppManifest
 import org.json.JSONObject
 import org.lemma.browser.shell.PortDrain
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.V12Tokens
@@ -49,6 +50,8 @@ internal class PageTools(
     private val notice: (Int) -> Unit,
     private val sendToReader: () -> SendToReader?,
 ) : AutoCloseable {
+    private val line get() = BrowserChromePreferences(activity).lineLook
+    var desktop: (() -> Pair<Boolean, () -> Unit>?)? = null
     private val settings = PageToolSettings(activity, privateMode)
     private val main = Handler(Looper.getMainLooper())
     private val preferenceRefresh = Runnable { if (!closed) refresh() }
@@ -197,7 +200,7 @@ internal class PageTools(
         !activity.isDestroyed && chromeVisible && selected === document && document.session.isOpen
 
     private fun refresh() {
-        translateLook.apply(activity.toolV12())
+        translateLook.apply(activity.toolV12(), line)
         val page = available()
         applyZoom(selected)
         readerIcon.visibility = if (page?.source?.available == true && settings.suggestReader) View.VISIBLE else View.GONE
@@ -211,9 +214,14 @@ internal class PageTools(
             translateMessage.text = when {
                 translation.busy -> activity.getString(R.string.page_translating)
                 translation.failed -> activity.getString(R.string.page_translation_unavailable)
+                line && translation.translated -> activity.getString(R.string.line_translated_from, languageName(pair.from))
                 else -> activity.getString(R.string.page_translate_pair, languageName(pair.from), languageName(pair.to))
             }
-            translateButton.setText(if (translation.translated) R.string.page_translation_restore else R.string.page_translate)
+            translateButton.setText(when {
+                !translation.translated -> R.string.page_translate
+                line -> R.string.line_original
+                else -> R.string.page_translation_restore
+            })
             translateButton.isEnabled = !translation.busy
         }
         page?.translation?.maybeTranslateAutomatically()
@@ -230,6 +238,19 @@ internal class PageTools(
 
     private fun showTranslationOptions(page: Document) {
         if (!isCurrent(page) || page.translation.pair == null) return
+        if (line) {
+            val pair = page.translation.pair ?: return
+            val generation = page.generation
+            fun current() = isCurrent(page) && page.generation == generation && page.translation.pair == pair
+            return show(activity.lineTranslationOptions(languageName(pair.from), page.translation.always, page.translation.never,
+                { if (current()) page.translation.setAlways(it) },
+                { value ->
+                    if (current()) {
+                        if (value) explicitOffer = null
+                        page.translation.setNever(value)
+                    }
+                }))
+        }
         val v12 = activity.toolV12()
         val palette = V12Tokens.palette(activity)
         val content = activity.toolColumn()
@@ -297,6 +318,15 @@ internal class PageTools(
 
     private fun showZoom(page: Document) {
         val url = page.url ?: return
+        if (line) {
+            val generation = page.generation
+            return show(activity.lineZoom(settings.zoom.at(url), desktop?.invoke()) { value ->
+                if (!isCurrent(page) || generation != page.generation || page.url != url) return@lineZoom false
+                settings.zoom.change(url, value) ?: return@lineZoom false
+                applyZoom(page, fromZoomControls = true)
+                true
+            })
+        }
         val v12 = activity.toolV12()
         val palette = V12Tokens.palette(activity)
         val content = activity.toolColumn()
@@ -390,6 +420,11 @@ internal class PageTools(
         val url = page.url ?: return
         val generation = page.generation
         fun valid() = isCurrent(page) && page.generation == generation
+        if (line) {
+            val pdf: (() -> Unit)? = if (privateMode || !page.loaded) null else ({ if (valid()) showPrint(page) })
+            return show(activity.lineShare(url, !privateMode,
+                { if (valid()) copyLink(url) }, { if (valid()) shareLink(url) }, pdf))
+        }
         choices(R.string.page_share, listOf(
             R.string.page_share_android to { if (valid()) shareLink(url) },
             R.string.page_copy_link to { if (valid()) copyLink(url) },

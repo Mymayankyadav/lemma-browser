@@ -60,6 +60,11 @@ internal class BrowserMenuSheet(
     private val v12: Boolean = BrowserChromePreferences(activity).v12Look,
 ) {
     var onDismiss: (() -> Unit)? = null
+    var loading = false
+    var following = false
+    var siteInfo: String? = null
+    private val line = if (BrowserChromePreferences(activity).lineLook && header.title != R.string.browser_search_image)
+        LineActionSheet(activity, secure, header) { onDismiss?.invoke() } else null
 
     /** B44 (#88): copies the page address for the wide Menu's Copy link tile; null when the page has none. */
     var copyLink: (() -> Unit)? = null
@@ -177,17 +182,20 @@ internal class BrowserMenuSheet(
     }
 
     fun show(): Boolean = try {
-        dialog.show()
-        sizeToWindow()
+        if (line == null) {
+            dialog.show()
+            sizeToWindow()
+        } else line.show()
         true
     } catch (_: WindowManager.BadTokenException) {
         false
     }
 
-    fun dismiss() = dialog.dismiss()
+    fun dismiss() = line?.dismiss() ?: dialog.dismiss()
 
     fun setBookmarked(saved: Boolean) {
         bookmarkState.loaded(saved)
+        line?.bookmarked(saved)
         bookmark?.apply {
             isEnabled = true
             alpha = 1f
@@ -212,6 +220,10 @@ internal class BrowserMenuSheet(
         canGoForward: Boolean,
         clicked: (MenuAction) -> Unit,
     ) {
+        if (line != null) {
+            line.bind(actions, canGoForward, loading, following, siteInfo, clicked)
+            return
+        }
         if (pageOverflow) {
             val offered = V12BrowserOverflow.actions(actions)
             val more = V12BrowserOverflow.moreActions(actions)
@@ -827,7 +839,16 @@ internal val v12ClaudeMenuIds = setOf(MenuIds.AskAboutPage, MenuIds.AskAboutLink
 internal fun v12MenuIcon(id: String): V12Icon? = v12MenuIcon(id, null)
 
 internal fun v12MenuIcon(id: String, destination: TabProfileKind?): V12Icon? = when (id) {
-    MenuIds.Forward -> V12Icon.ARROW_RIGHT
+    MenuIds.Forward, MenuIds.OpenHere -> V12Icon.ARROW_RIGHT
+    MenuIds.MediaFullscreen -> V12Icon.DESKTOP
+    MenuIds.FillForm -> V12Icon.EDIT
+    MenuIds.PutAside -> V12Icon.MINI
+    MenuIds.Follow -> V12Icon.BOOKMARK
+    MenuIds.ResearchPage -> V12Icon.SEARCH
+    MenuIds.Picture -> V12Icon.CAMERA
+    MenuIds.HidePart -> V12Icon.PREVIEW
+    MenuIds.OpenFile -> V12Icon.EXTERNAL
+    MenuIds.TimeOnSites -> V12Icon.HISTORY
     MenuIds.Bookmark, MenuIds.Bookmarks -> V12Icon.STAR
     MenuIds.DownloadPage, MenuIds.Downloads, MenuIds.DownloadLink, MenuIds.DownloadImage, MenuIds.Print,
     MenuIds.PageSaveOptions, MenuIds.MediaSaveOptions, MenuIds.MediaSaveMoment -> V12Icon.DOWNLOAD

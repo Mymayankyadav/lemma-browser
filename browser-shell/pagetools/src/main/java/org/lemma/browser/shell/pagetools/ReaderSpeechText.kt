@@ -72,6 +72,14 @@ internal class ListenCursor(private val sentenceCount: Int) {
     }
 
     fun pause() { playing = false }
+    /** The first sentence beyond the prepared audio can be selected while it is being synthesized. */
+    val currentSentence get() = (point()?.sentence ?: renderedCount).coerceAtMost(lastSentence)
+    val lastSentence get() = minOf(renderedCount, (sentenceCount - 1).coerceAtLeast(0))
+
+    fun selectSentence(index: Int) {
+        moveTo(startOf(index.coerceIn(0, lastSentence)))
+    }
+
     fun seek(seconds: Int) { moveTo(positionMillis + seconds * 1000L) }
 
     fun moveTo(millis: Long) {

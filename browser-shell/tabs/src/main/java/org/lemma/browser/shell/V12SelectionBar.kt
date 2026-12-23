@@ -16,6 +16,8 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.lemma.browser.shell.chrome.V12Sheet
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.v12Px
 import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
@@ -29,7 +31,9 @@ internal fun HorizontalScrollView.v12SelectionBar(
     available: Int,
     perform: (MenuAction) -> Unit,
 ): View? {
-    if (!BrowserChromePreferences(context).v12Look) return null
+    val preferences = BrowserChromePreferences(context)
+    if (!preferences.v12Look) return null
+    if (preferences.lineLook) return lineSelection(actions, available, perform)
     val colors = V12SelectionBar.colors(V12Sheet.night(context))
     background = GradientDrawable().apply {
         setColor(colors.fill)
@@ -103,4 +107,62 @@ internal fun TextView.v12InverseCell(accent: Boolean = false) {
     setPadding(context.v12Px(12), context.v12Px(8), context.v12Px(12), context.v12Px(8))
     background = RippleDrawable(ColorStateList.valueOf((colors.text and 0x00FFFFFF) or 0x1F000000), null,
         ColorDrawable(Color.WHITE))
+}
+
+private fun HorizontalScrollView.lineSelection(
+    actions: List<MenuAction>, available: Int, perform: (MenuAction) -> Unit,
+): View {
+    background = context.lineShape(LineFill.sea, 22)
+    clipToOutline = true
+    val row = LinearLayout(context).apply {
+        layoutParams = FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    val ordered = listOf(MenuIds.SelectionExplain, MenuIds.MakeCard, MenuIds.Highlight,
+        MenuIds.SelectionCopy, MenuIds.SelectionTranslate)
+    val direct = ordered.mapNotNull { id -> actions.find { it.id == id } }
+    val overflow = actions.filterNot { it.id in ordered }
+    fun render(more: Boolean) {
+        row.removeAllViews()
+        val items = if (more || direct.isEmpty()) overflow else direct
+        val toggle = overflow.isNotEmpty() && direct.isNotEmpty()
+        val count = (items.size + if (toggle) 1 else 0).coerceAtLeast(1)
+        val cell = maxOf(available / count, context.lineDp(if (context.lineLarge) 98 else 60))
+        fun add(label: String, sign: Int, primary: Boolean, tap: () -> Unit) {
+            val ink = if (primary) LineWords.onGold else LineWords.white
+            val choice = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                minimumWidth = cell
+                minimumHeight = context.lineDp(62)
+                if (primary) background = context.lineShape(LineFill.marigold, 18)
+                addView(context.lineIcon(sign, if (primary) 24 else 22, ink))
+                addView(context.lineWords(label, LineType(16f, 20f, 600), ink).apply { gravity = Gravity.CENTER })
+                lineBox(label)
+                setOnClickListener { tap() }
+            }
+            row.addView(choice)
+        }
+        if (more) add(context.getString(Signs.string.line_back), Signs.drawable.line_icon_back, false) { render(false) }
+        for (action in items) {
+            val (name, sign) = when (action.id) {
+                MenuIds.SelectionExplain -> R.string.line_explain to Signs.drawable.line_icon_chat
+                MenuIds.MakeCard -> R.string.line_card to Signs.drawable.line_icon_cards
+                MenuIds.Highlight -> R.string.line_note to Signs.drawable.line_icon_pencil
+                MenuIds.SelectionCopy -> R.string.line_context_copy to Signs.drawable.line_icon_copy
+                MenuIds.SelectionTranslate -> R.string.line_menu_page_translate to Signs.drawable.line_icon_translate
+                MenuIds.SelectionShare -> R.string.line_share to Signs.drawable.line_icon_share
+                else -> 0 to Signs.drawable.line_icon_more
+            }
+            add(if (name == 0) action.label else context.getString(name), sign, action.id == MenuIds.SelectionExplain) {
+                perform(action)
+            }
+        }
+        if (!more && toggle) add(context.getString(R.string.line_menu_more_tools), Signs.drawable.line_icon_more, false) {
+            render(true)
+        }
+        scrollTo(0, 0)
+    }
+    render(false)
+    return row
 }

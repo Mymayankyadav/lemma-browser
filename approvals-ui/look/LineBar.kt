@@ -169,7 +169,7 @@ class LineBar(context: Context) : LinearLayout(context) {
         if (expanded) return
         if (initial != null) {
             binding = true
-            editor.setText(initial)
+            editor.lineText(initial, LineType(18f, 28f), ink.of(context), context.fonts())
             binding = false
         }
         expanded = true
@@ -268,6 +268,12 @@ class LineBar(context: Context) : LinearLayout(context) {
         val fill = when { bubble -> app?.colour; app != null && app != Assistant.OTHER -> app.near; open -> disc; else -> null }
         return assistantAnchor.apply {
             removeAllViews()
+            setOnClickListener(null)
+            setOnLongClickListener(null)
+            isClickable = false
+            isLongClickable = false
+            contentDescription = null
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
             lineBox(title)
             val box = if (open) 48 else 40
             val size = when { open -> 30; app != null -> 24; context.lineLarge -> 34; else -> 29 }

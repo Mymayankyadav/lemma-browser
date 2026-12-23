@@ -2,6 +2,7 @@
 package org.lemma.browser.shell
 
 import org.lemma.browser.shell.profiles.TabProfileKind
+import org.lemma.browser.core.R as Signs
 
 /** Kotlin `by` does not forward Java interface default methods. Preserve every engine callback. */
 internal fun <T : Any> menuDelegate(type: Class<T>, original: T, overrides: T): T {
@@ -321,6 +322,17 @@ data class MenuAction(
 
 /** Stable IDs for the slots reserved by the browser menu. */
 object MenuIds {
+    const val OpenHere = "line.open-here"
+    const val MediaFullscreen = "line.media-fullscreen"
+    const val FillForm = "line.fillform"
+    const val PutAside = "line.putaside"
+    const val Follow = "line.follow"
+    const val ResearchPage = "line.researchpage"
+    const val Picture = "line.picture"
+    const val HidePart = "line.hidepart"
+    const val OpenFile = "line.openfile"
+    const val TimeOnSites = "line.timeonsites"
+
     const val Forward = "page.forward"
     const val Bookmark = "page.bookmark"
     const val DownloadPage = "page.download"
@@ -719,5 +731,50 @@ internal object V12BrowserOverflow {
     private fun ordered(ids: List<String>, offered: List<MenuAction>): List<MenuAction> {
         val byId = offered.filterNot { it.group == MenuGroup.WITH_CLAUDE }.associateBy(MenuAction::id)
         return ids.mapNotNull(byId::get)
+    }
+}
+
+/** The page menu is a projection of existing capabilities. Only More has no provider of its own. */
+internal object LineMenu {
+    enum class Section { BUTTON, NEW, ROW, MORE }
+    data class Item(val id: String, val section: Section, val label: Int, val icon: Int)
+
+    private val items = listOf(
+        Item(MenuIds.Forward, Section.BUTTON, R.string.line_menu_forward, Signs.drawable.line_icon_next),
+        Item(MenuIds.Reload, Section.BUTTON, R.string.line_menu_reload, Signs.drawable.line_icon_reload),
+        Item(MenuIds.Bookmark, Section.BUTTON, R.string.line_menu_bookmark, Signs.drawable.line_icon_star),
+        Item(MenuIds.DownloadPage, Section.BUTTON, R.string.line_menu_download_page, Signs.drawable.line_icon_down2),
+        Item(MenuIds.NewTab, Section.NEW, R.string.line_menu_new_tab, Signs.drawable.line_icon_plus),
+        Item(MenuIds.NewPrivateTab, Section.NEW, R.string.line_menu_new_private_tab, Signs.drawable.line_icon_eyeoff),
+        Item(MenuIds.FindInPage, Section.ROW, R.string.line_menu_find_in_page, Signs.drawable.line_icon_search),
+        Item(MenuIds.ReaderView, Section.ROW, R.string.line_menu_reader_view, Signs.drawable.line_icon_book),
+        Item(MenuIds.DrawToAsk, Section.ROW, R.string.line_menu_draw_to_ask, Signs.drawable.line_icon_pencil),
+        Item(MenuIds.FillForm, Section.ROW, R.string.line_menu_fill_form, Signs.drawable.line_icon_point),
+        Item(MenuIds.PutAside, Section.ROW, R.string.line_menu_put_aside, Signs.drawable.line_icon_aside),
+        Item(MenuIds.SharePage, Section.ROW, R.string.line_menu_share_page, Signs.drawable.line_icon_share),
+        Item(MenuIds.History, Section.ROW, R.string.line_menu_history, Signs.drawable.line_icon_clock),
+        Item(MenuIds.SiteInformation, Section.ROW, R.string.line_menu_site_information, Signs.drawable.line_icon_lock),
+        Item(MenuIds.MoreTools, Section.ROW, R.string.line_menu_more_tools, Signs.drawable.line_icon_more),
+        Item(MenuIds.OpenPageInMiniBrowser, Section.MORE, R.string.line_menu_open_page_in_mini_browser, Signs.drawable.line_icon_mini),
+        Item(MenuIds.PageListen, Section.MORE, R.string.line_menu_page_listen, Signs.drawable.line_icon_ear),
+        Item(MenuIds.PageTranslate, Section.MORE, R.string.line_menu_page_translate, Signs.drawable.line_icon_translate),
+        Item(MenuIds.Zoom, Section.MORE, R.string.line_menu_zoom, Signs.drawable.line_icon_type),
+        Item(MenuIds.Follow, Section.MORE, R.string.line_menu_follow, Signs.drawable.line_icon_bell),
+        Item(MenuIds.ResearchPage, Section.MORE, R.string.line_menu_research_page, Signs.drawable.line_icon_spark),
+        Item(MenuIds.Picture, Section.MORE, R.string.line_menu_picture, Signs.drawable.line_icon_crop),
+        Item(MenuIds.HidePart, Section.MORE, R.string.line_menu_hide_part, Signs.drawable.line_icon_eyeoff),
+        Item(MenuIds.Print, Section.MORE, R.string.line_menu_print, Signs.drawable.line_icon_print),
+        Item(MenuIds.AddToHomeScreen, Section.MORE, R.string.line_menu_add_to_home_screen, Signs.drawable.line_icon_homeplus),
+        Item(MenuIds.PinnedAnswers, Section.MORE, R.string.line_menu_pinned_answers, Signs.drawable.line_icon_pin),
+        Item(MenuIds.OpenFile, Section.MORE, R.string.line_menu_open_file, Signs.drawable.line_icon_file),
+        Item(MenuIds.TimeOnSites, Section.MORE, R.string.line_menu_time_on_sites, Signs.drawable.line_icon_chart),
+        Item(MenuIds.BrowsingMemories, Section.MORE, R.string.line_menu_browsing_memories, Signs.drawable.line_icon_eye),
+        Item(MenuIds.Settings, Section.MORE, R.string.line_menu_settings, Signs.drawable.line_icon_tune),
+        Item(MenuIds.QuickDelete, Section.MORE, R.string.line_menu_quick_delete, Signs.drawable.line_icon_trash),
+    )
+
+    fun rows(offered: Set<String>): List<Item> {
+        val more = items.any { it.section == Section.MORE && it.id in offered }
+        return items.filter { if (it.id == MenuIds.MoreTools) more else it.id in offered }
     }
 }

@@ -120,10 +120,20 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         return true
     }
 
+    var hasPins = false
+        private set
+
+    fun readPinCount() {
+        if (!closed) pins.run({ list().isNotEmpty() }) { result ->
+            if (!closed) hasPins = result.getOrDefault(false)
+        }
+    }
+
     fun showPins() {
         pins.run(PinnedAnswers::list) { result ->
             if (closed || activity.isFinishing) return@run
             val answers = result.getOrElse { pinError(); return@run }
+            hasPins = answers.isNotEmpty()
             pinList?.dismiss()
             pinned?.dismiss()
             pinsPage?.dismiss()
@@ -165,7 +175,9 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
             onUnpin = { answer ->
                 pins.run({ setPinned(answer, false); list() }) { result ->
                     if (closed || pinsPage !== page) return@run
-                    page?.render(result.getOrElse { pinError(); return@run })
+                    val remaining = result.getOrElse { pinError(); return@run }
+                    hasPins = remaining.isNotEmpty()
+                    page?.render(remaining)
                 }
             },
             onDismiss = { if (pinsPage === page) pinsPage = null },
@@ -201,6 +213,9 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
         pins.run({ setPinned(answer, desired) }) { result ->
             if (closed) return@run
             val pinned = result.getOrElse { pinError(); return@run }
+            if (BrowserChromePreferences(activity).lineLook) {
+                if (pinned) hasPins = true else readPinCount()
+            }
             if (version == shown && panel.visibility == View.VISIBLE) showAnswerPanel(answer, pinned, shown)
         }
     }

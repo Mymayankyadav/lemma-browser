@@ -137,6 +137,15 @@ class LineSheet(
         }
     }
 
+    fun replaceTitle(words: CharSequence) {
+        heading.lineText(words, if (assistant) LineTypes.assistant else LineTypes.sheet,
+            LineWords.words.of(context), context.fonts())
+        heading.lineBox(words)
+        sheet.lineBox(words)
+        scroll.scrollTo(0, 0)
+        heading.requestFocus()
+    }
+
     override fun onStart() {
         super.onStart()
         leaving = false

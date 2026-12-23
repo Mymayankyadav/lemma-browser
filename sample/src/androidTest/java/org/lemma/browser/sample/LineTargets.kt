@@ -22,4 +22,7 @@ internal object LineTargets {
     val sheetRow = Box("Example", 20f, 0f, 350f, 62f)
     val sheetTitle = Box("Example", 78f, 19.5f, 292f, 23f,
         0xff12312f.toInt(), 0xfff2f6ec.toInt(), 18, 23, 600)
+    val moreRow = Box("Example", 20f, 0f, 350f, 54f)
+    val moreTitle = Box("Example", 78f, 15.5f, 292f, 23f,
+        0xff12312f.toInt(), 0xfff2f6ec.toInt(), 18, 23, 600)
 }

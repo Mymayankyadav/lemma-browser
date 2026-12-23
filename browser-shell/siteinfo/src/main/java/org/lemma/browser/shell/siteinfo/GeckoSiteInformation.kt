@@ -8,6 +8,8 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.widget.Toast
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.features.LineQuestions
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.features.OwnerInteraction
 import org.lemma.browser.shell.settings.BrowserOrigin
 import org.lemma.browser.shell.settings.BrowserPreferenceChange
@@ -740,7 +742,17 @@ internal class GeckoSiteInformation(
         when (configuredState(origin, SitePermission.POP_UPS)) {
             PermissionState.ON -> complete(activity.hasWindowFocus())
             PermissionState.OFF -> complete(false)
-            PermissionState.ASK -> prompt(origin, SitePermission.POP_UPS.label, ::complete)
+            PermissionState.ASK -> if (popup is PromptDelegate.PopupPrompt && BrowserChromePreferences(activity).lineLook) {
+                val generation = documentGeneration
+                fun current() = generation == documentGeneration && matches(origin) && !popup.isComplete &&
+                    configuredState(origin, SitePermission.POP_UPS) == PermissionState.ASK
+                LineQuestions.ask(activity, owner, { complete(false) }) { request ->
+                    if (!current()) return@ask null
+                    LineQuestions.sheet(activity, request, activity.getString(R.string.line_popup),
+                        activity.getString(R.string.line_popup_body, origin.host),
+                        R.string.line_popup_fine, { complete(false) }, R.string.line_popup_show, { complete(current()) })
+                }
+            } else prompt(origin, SitePermission.POP_UPS.label, ::complete)
         }
         return result
     }

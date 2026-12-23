@@ -125,6 +125,17 @@ internal class AndroidNarration(
         cursor.moveTo(0)
     }
 
+    val sentenceIndex get() = cursor.currentSentence
+    val lastSentence get() = cursor.lastSentence
+
+    fun selectSentence(index: Int) {
+        if (closed || state != State.READY) return
+        rememberPosition()
+        releasePlayer()
+        cursor.selectSentence(index)
+        prepareAudio()
+    }
+
     fun move(seconds: Int) {
         if (closed || state != State.READY) return
         rememberPosition()

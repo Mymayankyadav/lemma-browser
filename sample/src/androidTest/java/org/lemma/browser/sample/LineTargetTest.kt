@@ -210,4 +210,39 @@ class LineTargetTest : InstrumentationTestCase() {
         bar.openEditor()
         check(bar.editor.text.toString() == draft)
     }
+
+    fun testPageMenuTilesAndSecondSheetRows() = parts { activity ->
+        for (night in listOf(false, true)) {
+            val c = activity.display(390, night, 1f)
+            val tile = LineButtons.tile(c, "Forward", R.drawable.line_icon_next) {}
+            tile.fit(82)
+            check(tile.height == c.lineDp(80))
+            val row = LineRows.row(c, "Example", icon = R.drawable.line_icon_translate,
+                style = LineRows.Style.SECOND, onTap = {})
+            row.fit(350)
+            checkBox(row, row, LineTargets.moreRow, 20, 0)
+            checkBox(row, row.tree().filterIsInstance<TextView>().single(), LineTargets.moreTitle, 20, 0)
+        }
+    }
+
+    fun testAddressIdsAndPrivateRebinding() = parts { activity ->
+        val c = activity.display(390, false, 1f)
+        val ids = LineBar.Ids(View.generateViewId(), View.generateViewId(), View.generateViewId(),
+            View.generateViewId(), View.generateViewId(), View.generateViewId())
+        val bar = LineBar(c)
+        var taps = 0
+        bar.bind(LineBar.Model(ids = ids, label = "test.example", assistantTap = { taps++ },
+            sign = R.drawable.line_icon_lock, siteInfo = {}, pageList = {}, menu = {}, profile = {}, submit = {}))
+        bar.fit(366)
+        for (id in listOf(ids.address, ids.site, ids.pages, ids.profile, ids.menu, ids.logo)) {
+            check(bar.findViewById<View>(id).isClickable)
+        }
+        bar.assistantAnchor.performClick()
+        check(taps == 1)
+        bar.bind(LineBar.Model(ids = ids, private = true, popup = true, pageList = {}, submit = {}))
+        bar.fit(366)
+        check(!bar.assistantAnchor.isClickable && !bar.assistantAnchor.isLongClickable)
+        check(!bar.assistantAnchor.performClick() && taps == 1)
+        check(bar.findViewById<View>(ids.pages).contentDescription == c.getString(R.string.line_close))
+    }
 }
