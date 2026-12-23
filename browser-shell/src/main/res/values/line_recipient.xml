@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_who_title">Who should answer?</string>
+    <string name="line_who_detail">It answers everywhere except in Private.</string>
+    <string name="line_who_claude">Claude app</string>
+    <string name="line_who_codex">Codex</string>
+    <string name="line_who_paste">You paste it there</string>
+    <string name="line_who_copy">Copy prompt</string>
+    <string name="line_who_copy_for">Copy prompt for %1$s</string>
+    <string name="line_who_unavailable">Can’t connect an assistant here</string>
+    <string name="line_who_request">Watch my Lemma browser with code %1$s.</string>
+    <string name="line_who_copied">Prompt copied</string>
+    <string name="line_who_failed">Couldn’t copy the prompt. Try again.</string>
+</resources>

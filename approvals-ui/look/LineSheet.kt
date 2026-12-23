@@ -77,6 +77,7 @@ class LineSheet(
     }
     private val clock = LineClock(backdrop)
     private var leaving = false
+    val acceptingInput: Boolean get() = isShowing && !leaving
 
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)

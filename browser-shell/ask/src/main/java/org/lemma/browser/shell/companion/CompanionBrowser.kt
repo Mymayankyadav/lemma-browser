@@ -93,7 +93,10 @@ class CompanionBrowser private constructor(
     private val ruleEngine = RuleEngine(RuleDefaults.bundled())
     private val access = CompanionAccess(ruleEngine::requestable, host.askOffForSite)
     private val v12Look get() = BrowserChromePreferences(activity).v12Look
+    private val lineLook get() = BrowserChromePreferences(activity).lineLook
     private val composerV12 get() = v12Look
+    private var whoSheet: org.lemma.browser.approvals.look.LineSheet? = null
+    private val openAssistant: () -> Unit = { tapAssistant() }
     private val pins = PinnedAnswers(activity.applicationContext)
     private val handOffs = CompanionHandOffStore(activity.applicationContext)
     private val pinningHandOffs = mutableSetOf<PendingHandOff>()
@@ -148,7 +151,7 @@ class CompanionBrowser private constructor(
         ?.getTag(R.id.companion_omnibox) as? OmniboxOverlay
     private val groupStore = if (omnibox != null && host.groupForTab == null) PersonalTabStore.personal(activity, "") else null
     private val toolbarAsk = browser.findViewById<View>(R.id.browser_ask)
-    private val askEntry = CompanionEntry(host.transport != null, ::open) {
+    private val askEntry = CompanionEntry(host.transport != null, ::open, ::chooseAssistant) {
         syncPage()
         if (v12Look) ownerCanListen() && access.refusal(tab) == null
         else access.refusal(tab) != CaptureRefusal.NEVER_ASK
@@ -270,13 +273,14 @@ class CompanionBrowser private constructor(
         }
         if (toolbarAsk != null) {
             toolbarAsk.companionEntry = askEntry
-            toolbarAsk.setOnLongClickListener { drawOnPage(); true }
+            if (!lineLook) toolbarAsk.setOnLongClickListener { drawOnPage(); true }
         } else (address?.parent as? LinearLayout)?.let { toolbar ->
             toolbar.addView(entry, toolbar.indexOfChild(address) + 1)
             toolbar.addView(marksRail)
         }
         if (omnibox != null) omnibox.setCompanion(askEntry)
         else browser.findViewById<View>(R.id.ask_actions)?.companionEntry = askEntry
+        if (lineLook && browser.onAssistant == null) browser.onAssistant = openAssistant
         if (browser.menuHost.askAbout == null) browser.menuHost.askAbout = menuHandler
         browser.menuRegistry.register(MenuIds.DrawToAsk, visible = { !it.isPrivate && access.captureRefusal(tab) == null }) { context ->
             if (openFrom(context, defaultContext = false)) drawAfterMenuDismiss()
@@ -332,6 +336,67 @@ class CompanionBrowser private constructor(
         bubble = collapsed
         enforceVisibility()
         refreshHeader()
+    }
+
+    private fun clearRecipient() {
+        if (browser.onAssistant === openAssistant && browser.assistant != null) browser.assistant = null
+    }
+
+    private fun refreshRecipient(now: Instant) {
+        if (browser.onAssistant == null) browser.onAssistant = openAssistant
+        if (browser.onAssistant !== openAssistant) return
+        val page = tab
+        val assistant = lineRecipient(
+            page?.group?.let { threads[it]?.presence?.current(now) }, now,
+            personal = gecko?.session?.settings?.usePrivateMode == false,
+            visible = ownerCanListen() && page != null && page == selectedPage(),
+            eligible = access.refusal(page) == null && !closed,
+        )
+        if (browser.assistant != assistant) browser.assistant = assistant
+    }
+
+    private fun tapAssistant() {
+        if (closed || !ownerCanListen()) return
+        syncPage(refreshGroups = true)
+        refreshRecipient(Instant.now())
+        if (browser.assistant == null) chooseAssistant() else open()
+    }
+
+    private fun chooseAssistant() {
+        if (closed || !lineLook || !ownerCanListen() || whoSheet != null) return
+        syncPage(refreshGroups = true)
+        if (gecko?.session?.settings?.usePrivateMode == true) return
+        val page = tab
+        val transport = host.transport
+        val stamp = generation
+        var waiting = false
+        lateinit var sheet: org.lemma.browser.approvals.look.LineSheet
+        fun active() = !closed && generation == stamp && ownerCanListen() && whoSheet === sheet &&
+            sheet.acceptingInput && lineLook && page != null && tab == page && selectedPage() == page &&
+            gecko?.session?.settings?.usePrivateMode == false && access.refusal(page) == null
+        fun finish(offer: CompanionAttachOffer?) {
+            if (!active() || page == null) return
+            val copied = offer != null && offer.expiresAt > Instant.now() &&
+                CompanionWire.validCode(offer.code) && activity.copyConnectPrompt(offer.code)
+            if (copied) thread(page).attachOffer = offer
+            sheet.dismiss()
+            browser.note(activity.getText(if (copied) R.string.line_who_copied else R.string.line_who_failed))
+        }
+        sheet = activity.lineChoice(transport != null && page != null && access.refusal(page) == null, toolbarAsk) {
+            if (!waiting && active() && page != null && transport != null) {
+                waiting = true
+                val offer = thread(page).attachOffer?.takeIf { it.expiresAt > Instant.now() }
+                if (offer != null) finish(offer)
+                else runCatching { transport.offerAttachCode(page.group) }
+                    .onFailure { finish(null) }
+                    .onSuccess { request ->
+                        request.whenCompleteAsync({ value, error -> finish(value.takeIf { error == null }) }, main)
+                    }
+            }
+        }
+        whoSheet = sheet
+        sheet.setOnDismissListener { if (whoSheet === sheet) whoSheet = null }
+        sheet.show()
     }
 
     fun open(question: String = "") = openWith(question, defaultContext = true)
@@ -515,6 +580,7 @@ class CompanionBrowser private constructor(
         val previous = tab
         if (next == previous) return
         tab = next
+        whoSheet?.dismiss()
         if (previous != null && (previous.group != next?.group || access.refusal(next) != null)) stopGroup(previous.group)
         generation++
         sending = false
@@ -1325,6 +1391,8 @@ class CompanionBrowser private constructor(
             runCatching { host.transport?.ownerVisibility(visible) }
         }
         if (!visible) {
+            whoSheet?.dismiss()
+            clearRecipient()
             if (alternate != null && ownerInForeground()) return
             val cancelOffer = bubble || activity.isInPictureInPictureMode || activity.isFinishing || deviceLocked()
             threads.keys.toList().forEach { stopGroup(it, cancelOffer) }
@@ -1349,12 +1417,15 @@ class CompanionBrowser private constructor(
         activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
     private fun deactivateAll() {
+        whoSheet?.dismiss()
+        clearRecipient()
         lastVisibility = false
         runCatching { host.transport?.ownerVisibility(false) }
         threads.keys.toList().forEach(::stopGroup)
     }
 
     private fun stopGroup(group: String, cancelOffer: Boolean = true) {
+        if (group == tab?.group) clearRecipient()
         if (group == pageMarks?.tab?.group) pageMarks?.stop()
         val thread = threads[group] ?: return
         val active = thread.presence.deactivate(Instant.now())
@@ -1917,8 +1988,9 @@ class CompanionBrowser private constructor(
     }
 
     private fun refreshHeader() {
-        if (!expanded) return
         val now = Instant.now()
+        if (lineLook) refreshRecipient(now)
+        if (!expanded) return
         if (refreshDriveTask(now)) return
         val page = tab
         val refusal = access.refusal(page)
@@ -2008,6 +2080,7 @@ class CompanionBrowser private constructor(
         toolbarAsk?.companionEntry = null
         omnibox?.setCompanion(null)
         browser.findViewById<View>(R.id.ask_actions)?.companionEntry = null
+        if (browser.onAssistant === openAssistant) browser.onAssistant = null
         if (browser.menuHost.askAbout === menuHandler) browser.menuHost.askAbout = null
         browser.menuRegistry.unregister(MenuIds.DrawToAsk)
         for (session in sessions.values) session.bridge.close()

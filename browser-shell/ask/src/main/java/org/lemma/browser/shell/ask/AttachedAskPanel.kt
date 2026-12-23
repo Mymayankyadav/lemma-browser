@@ -55,7 +55,11 @@ internal class AttachedAskPanel(activity: Activity, openSource: (String) -> Unit
 
     fun attach(chat: AskChatTransport?, provider: String = "Claude") {
         if (closed) return
-        sourceProvider = if (provider.equals("ChatGPT", ignoreCase = true)) "ChatGPT" else "Claude"
+        sourceProvider = when {
+            provider.equals("ChatGPT", ignoreCase = true) -> "ChatGPT"
+            provider.equals("Claude", ignoreCase = true) || !BrowserChromePreferences(activity).lineLook -> "Claude"
+            else -> activity.getString(org.lemma.browser.core.R.string.line_unnamed)
+        }
         val previous = attachment
         if (chat === previous?.chat && (chat == null || previous?.answers != null)) return
         val current = chat?.let(::Attachment)

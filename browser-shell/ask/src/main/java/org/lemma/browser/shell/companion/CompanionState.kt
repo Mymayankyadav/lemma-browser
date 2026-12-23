@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.companion
 
+import org.lemma.browser.approvals.look.Assistant
 import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.agent.watch.WatchInputState
 import org.lemma.browser.rules.Origin
@@ -117,6 +118,7 @@ data class CompanionAttachment @JvmOverloads constructor(
     val version: Long,
     val expiresAt: Instant,
     val mode: ViewSessionMode = ViewSessionMode.NONE,
+    val assistant: Assistant = Assistant.OTHER,
 ) {
     internal fun sameViewSession(other: CompanionAttachment?): Boolean =
         other != null && sessionId == other.sessionId && version == other.version && mode == other.mode

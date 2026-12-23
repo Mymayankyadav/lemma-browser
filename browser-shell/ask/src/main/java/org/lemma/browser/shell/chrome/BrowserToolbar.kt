@@ -494,6 +494,10 @@ internal class BrowserToolbar(
                         entry?.open?.invoke("")
                     }
                 }),
+                assistantHold = if (privateMode) null else ({
+                    (controls.assistantAnchor.companionEntry ?: ask.companionEntry)?.choose?.invoke()
+                    Unit
+                }),
                 profile = profileSwitch?.takeIf { it.isEnabled && !first }?.let { target -> { target.performClick(); Unit } },
                 pageList = if (first) null else actions.tabs,
                 menu = if (first) null else ({ actions.menu(controls) }), submit = {},
@@ -519,6 +523,9 @@ internal class BrowserToolbar(
                         if (press != null) press()
                         else (source.assistantAnchor.companionEntry ?: ask.companionEntry)?.open?.invoke("")
                     }
+                }),
+                assistantHold = if (privateMode) null else ({
+                    leave { (source.assistantAnchor.companionEntry ?: ask.companionEntry)?.choose?.invoke() }
                 }),
                 profile = profileSwitch?.takeIf { it.isEnabled }?.let { button ->
                     { leave { button.performClick() } }

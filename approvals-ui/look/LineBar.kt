@@ -68,7 +68,7 @@ class LineBar(context: Context) : LinearLayout(context) {
     private val clock = LineClock(this)
     private val progressClock = LineClock(this)
     private val row = context.row()
-    val assistantAnchor = FrameLayout(context)
+    val assistantAnchor: FrameLayout = AssistantAnchor(context)
     private var loading: LineRoundDrawable? = null
     private var progress: Float? = null
     private var lastRowWidth = 0
@@ -472,5 +472,50 @@ class LineBar(context: Context) : LinearLayout(context) {
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         loading?.draw(canvas)
+    }
+}
+
+/** Dispatch through the same actions as TalkBack, without also firing the platform long press. */
+private class AssistantAnchor(context: Context) : FrameLayout(context) {
+    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private var x0 = 0f
+    private var y0 = 0f
+    private val hold = Runnable {
+        if (isPressed && isEnabled && isShown && isAttachedToWindow && isLongClickable) {
+            isPressed = false
+            performLongClick()
+        }
+    }
+
+    private fun release() {
+        removeCallbacks(hold)
+        isPressed = false
+    }
+
+    override fun onDetachedFromWindow() {
+        release()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (!isLongClickable || !isEnabled) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                release()
+                x0 = event.x
+                y0 = event.y
+                isPressed = true
+                postDelayed(hold, 380L)
+            }
+            android.view.MotionEvent.ACTION_MOVE ->
+                if (kotlin.math.abs(event.x - x0) > slop || kotlin.math.abs(event.y - y0) > slop) release()
+            android.view.MotionEvent.ACTION_UP -> {
+                val click = isPressed
+                release()
+                if (click) performClick()
+            }
+            else -> release()
+        }
+        return true
     }
 }
