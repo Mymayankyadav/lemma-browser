@@ -6,7 +6,6 @@ import org.json.JSONObject
 
 internal enum class PrintPaper(val width: Int, val height: Int) {
     A4(595, 842), A4_ACROSS(842, 595), LETTER(612, 792), LETTER_ACROSS(792, 612);
-    fun next() = entries[(ordinal + 1) % entries.size]
 }
 
 internal data class PrintOptions(

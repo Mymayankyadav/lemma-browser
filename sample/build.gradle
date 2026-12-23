@@ -91,6 +91,7 @@ androidComponents.finalizeDsl { sample ->
         ',org.lemma.browser.sample.B60DriveNamesFixture,org.lemma.browser.sample.LineTargetTest,org.lemma.browser.sample.B59CardsFixture' +
         ',org.lemma.browser.sample.B69MemoryOriginTest,org.lemma.browser.sample.B69BookmarkImportTest' +
         ',org.lemma.browser.sample.B69ReadingListBatchTest,org.lemma.browser.sample.B69AwayMotionTest' +
+        ',org.lemma.browser.sample.B69ArticlePrintTest' +
         ',org.lemma.browser.sample.B69HiddenPartTest,org.lemma.browser.sample.B69VoiceChoiceTest')
 }
 

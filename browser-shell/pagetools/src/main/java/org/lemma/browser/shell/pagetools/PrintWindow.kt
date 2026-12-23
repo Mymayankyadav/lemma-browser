@@ -70,7 +70,7 @@ internal class PrintWindow(
     private fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private fun full() = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
 
-    private val root = column().apply {
+    private val root: LinearLayout = column().apply {
         val body = column().apply {
             addView(LinearLayout(activity).apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -103,7 +103,7 @@ internal class PrintWindow(
             if (live()) { close(); chrome?.resume?.invoke(action) }
         }?.let { addView(it, full().apply { setMargins(dp(12), 0, dp(12), dp(10)) }) }
     }
-    private val dialog = activity.toolScreen(false, root).apply {
+    private val dialog: android.app.Dialog = activity.toolScreen(false, root).apply {
         root.setBackgroundColor(LineFill.ground.of(activity))
         setOnDismissListener { close() }
     }
@@ -119,7 +119,7 @@ internal class PrintWindow(
         if (request == null) ready(null) else main.postDelayed(fallback, 8000)
     }
 
-    private fun live() = !closed && dialog.isShowing && current()
+    private fun live(): Boolean = !closed && dialog.isShowing && current()
 
     private fun ready(reading: PrintArticle?) {
         main.removeCallbacks(fallback)
