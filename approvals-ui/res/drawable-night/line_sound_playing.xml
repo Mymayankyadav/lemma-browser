@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- SPDX-License-Identifier: MPL-2.0
-     Sound is playing, at night.
-     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="50dp" android:height="40dp" android:viewportWidth="50" android:viewportHeight="40">
     <path android:fillColor="#FFA9B6FF"

@@ -10,6 +10,7 @@
     <string name="line_start">Start</string>
     <string name="line_send">Send</string>
     <string name="line_stop">Stop</string>
+    <string name="line_stop_task">Stop, %1$s</string>
     <string name="line_change">%1$s, change</string>
     <string name="line_mic">Say it</string>
     <string name="line_clip">Add a photo or file</string>

@@ -13,7 +13,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Where a line goes. The app gives it an Android path, a test writes it down. All numbers are dp. */
 interface LinePen {
     fun moveTo(x: Float, y: Float)
     fun lineTo(x: Float, y: Float)
@@ -21,32 +20,19 @@ interface LinePen {
     fun close()
 }
 
-/** One dot on a drawing. */
 data class LineDot(val x: Float, val y: Float, val radius: Float, val kind: Kind) {
     enum class Kind { DONE, NOW, TO_COME, YOURS }
 }
 
-/**
- * The drawings that code makes: one line with loops, and dots on it. A closed loop with a dot is done, the large dot is
- * now, a small dot is still to come. Sizes and places are those of the targets; the companion has one entry for each use.
- */
 data class LineLoops(
-    /** Loops and dots together. */
     val all: Int,
-    /** Closed loops, from the left. */
     val done: Int,
-    /** From one dot to the next. */
     val spacing: Float,
     val height: Float,
-    /** Width of the line. */
     val line: Float,
-    /** Radius of a small dot. The dot for "now" is 1.9 times as large. */
     val dot: Float,
-    /** Whether the first dot that is not done is the one of now. */
     val now: Boolean = true,
-    /** Room left of the first loop and right of the last one. */
     val side: Float = 3f,
-    /** Whether the last part is his own to do: a white dot in a broken ring, 549. */
     val lastIsYours: Boolean = false,
 ) {
     init { require(all >= 1 && done in 0..all) }
@@ -62,7 +48,6 @@ data class LineLoops(
         }
     }
 
-    /** The closed line around the done loops. It crosses itself once between two loops. */
     fun draw(pen: LinePen) {
         if (done == 0) return
         val y = height / 2
@@ -97,58 +82,40 @@ data class LineLoops(
     private fun x(i: Int) = spacing / 2 + side + spacing * i
 
     companion object {
-        /** The white dot of the part that is his, and the ring around it: radius, width, dash and gap as parts of the spacing. */
         const val YOURS_RADIUS = 9.5f
 
-        /** A task at work: 519 to 529, and the docked page of 449. Up to six steps; for more use [LineShare]. */
         fun steps(done: Int, all: Int) = LineLoops(all, done, 19f, 46f, 2.7f, 2.4f)
 
-        /** The pen: one loop for each box of the form, 83 to 90. */
         fun pen(done: Int, all: Int) = LineLoops(all, done, 17f, 36f, 2.7f, 2.4f)
 
-        /** How far you read the page on the first page, 420. Always eight. */
         fun read(done: Int) = LineLoops(8, done, 19f, 32f, 2.7f, 2.6f)
 
-        /** How far you read a page of the reading list, 443. A short page has fewer dots: see [dotsFor]. */
         fun readSmall(done: Int, all: Int) = LineLoops(all, done, 15f, 26f, 2.3f, 2.2f)
 
-        /** The dots of a page in the reading list: 2 for a page of up to three minutes, one more for each two minutes, 5 at most. */
         fun dotsFor(minutes: Int) = (1 + minutes / 2).coerceIn(2, 5)
 
-        /** The head of one group, 506: one dot for each page, closed if it is read, at most six. */
         fun pages(read: Int, all: Int) = LineLoops(all.coerceIn(1, 6), read.coerceIn(0, all.coerceIn(1, 6)), 26f, 46f, 3.2f, 3f)
 
-        /** A group that is read every week, 509: all loops closed. */
         fun everyWeek(pages: Int) = LineLoops(pages.coerceIn(1, 5), pages.coerceIn(1, 5), 25f, 46f, 3.2f, 3f, now = false)
 
-        /** The same group while it is being read, 510 and `group-watch`. */
         fun reading(done: Int, all: Int) = LineLoops(all.coerceIn(1, 5), done.coerceIn(0, all.coerceIn(1, 5)), 23f, 44f, 3f, 2.8f)
 
-        /** A longer search, 465. Always eight: the share of the pages that are read. */
         fun search(done: Int) = LineLoops(8, done, 43f, 52f, 4f, 4f)
 
-        /** A task on a tablet, 560. */
         fun wide(done: Int, all: Int) = LineLoops(all, done, 34f, 54f, 4f, 3.6f)
 
-        /** An order that is placed, 539: all closed. */
         fun ordered() = LineLoops(5, 5, 30f, 46f, 4f, 3.4f, now = false)
 
-        /** Ready for you, 549: every part is closed but the last, which is his. */
         fun ready(all: Int = 5) = LineLoops(all, all - 1, 62f, 92f, 5.5f, 5.5f, now = false, side = 15f, lastIsYours = true)
 
-        /** The head of a group in All pages, 487: one loop for each page that is not open, at most four. */
         fun group(pages: Int) = LineLoops(pages.coerceIn(1, 4), pages.coerceIn(1, 4), 18f, 36f, 2.6f, 2.3f, now = false)
 
-        /** The head of a band in All groups, 503. */
         fun band(pages: Int) = LineLoops(pages.coerceIn(1, 4), pages.coerceIn(1, 4), 21f, 38f, 2.9f, 2.6f, now = false)
 
-        /** The list on a tablet, 485. */
         fun side(pages: Int) = LineLoops(pages.coerceIn(1, 4), pages.coerceIn(1, 4), 17f, 32f, 2.5f, 2.2f, now = false)
 
-        /** The strip of a group above the bar, `bar-group`. */
         fun strip(pages: Int) = LineLoops(pages.coerceIn(1, 3), pages.coerceIn(1, 3), 14f, 28f, 2.3f, 2.3f, now = false)
 
-        /** Claude's pages in the same four places: the closed loops are the steps that are done. */
         fun LineLoops.ofTask(done: Int, all: Int) = copy(all = all.coerceIn(1, 4), done = done.coerceIn(0, all.coerceIn(1, 4)))
 
         internal fun circle(pen: LinePen, x: Float, y: Float, r: Float) {
@@ -163,7 +130,6 @@ data class LineLoops(
     }
 }
 
-/** More than six steps: one loop of 26 that fills up, the rest of it dotted (`work-many`). */
 data class LineShare(val done: Int, val all: Int) {
     init { require(all >= 1 && done in 0..all) }
 
@@ -171,22 +137,17 @@ data class LineShare(val done: Int, val all: Int) {
     val radius: Float get() = 10f
     val line: Float get() = 2.7f
 
-    /** The part that is drawn as a line, clockwise from the top, in degrees. */
     val sweep: Float get() = 360f * done / all
 
-    /** The dot in the middle, in the colour of now. */
     val dot: Float get() = 3.6f
 
-    /** The dotted rest: round dots 5.7 apart on the same circle. */
     val gap: Float get() = 5.7f
 }
 
-/** The line that runs around the inside of the bar while a page loads, from the middle of its left end, clockwise. */
 data class LineRound(val width: Float, val height: Float = 60f) {
     val inset: Float get() = 6.5f
     val line: Float get() = 2.5f
 
-    /** The gold dot at its head. */
     val head: Float get() = 5f
 
     val length: Float get() = 2 * (width - 2 * inset - 2 * radius) + (2 * Math.PI * radius).toFloat()
@@ -208,7 +169,6 @@ data class LineRound(val width: Float, val height: Float = 60f) {
         pen.close()
     }
 
-    /** Where the head is when [part] (0 to 1) of the page is here. */
     fun headAt(part: Float): Pair<Float, Float> {
         val r = radius
         var rest = part.coerceIn(0f, 1f) * length
@@ -230,10 +190,6 @@ data class LineRound(val width: Float, val height: Float = 60f) {
     }
 }
 
-/**
- * Pages in rows of five, 457: one line, never two, runs round every page that is back.
- * A page that is missing stays a dot. At most ten; the caller passes the first ten.
- */
 class LineGrid(private val back: List<Boolean>) {
     private val columns = 5
     private val spacing = 44f
@@ -252,16 +208,11 @@ class LineGrid(private val back: List<Boolean>) {
 
     private fun closed(i: Int) = i >= 0 && back.getOrElse(i) { false }
 
-    /** Whether the line goes through the middle between page [i] and the one beside it, or runs back round its own dot. */
     private fun beside(i: Int, right: Int): Boolean {
         val column = i % columns + right
         return column in 0 until columns && closed(i + right)
     }
 
-    /**
-     * The places where the line changes the row. Chosen so that it stays one line (or as few as a gap allows) and changes
-     * the row as often as it can; the place it leaves out is the one nearest to the middle.
-     */
     private val changes: Set<Int> = run {
         val places = (0 until back.size - columns).filter { closed(it) && closed(it + columns) }
         val sets = (0 until (1 shl places.size)).map { mask -> places.filterIndexed { n, _ -> (mask shr n) and 1 == 1 }.toSet() }
@@ -271,7 +222,6 @@ class LineGrid(private val back: List<Boolean>) {
     private fun below(i: Int, down: Int) = below(i, down, changes)
     private fun below(i: Int, down: Int, changes: Set<Int>) = (if (down > 0) i else i - columns) in changes
 
-    /** How many closed lines the quarters make. */
     private fun lines(changes: Set<Int>): Int {
         val parent = IntArray(back.size * 4) { it }
         fun root(q: Int): Int = if (parent[q] == q) q else root(parent[q]).also { parent[q] = it }
@@ -286,7 +236,6 @@ class LineGrid(private val back: List<Boolean>) {
         return back.indices.filter { back[it] }.flatMap { i -> (0..3).map { root(i * 4 + it) } }.toSet().size
     }
 
-    /** Four quarters for each page. A quarter goes to the crossing if the line changes there, else round the dot. */
     fun draw(pen: LinePen) {
         val far = spacing / 2
         val round = spacing * .4f
@@ -305,7 +254,6 @@ class LineGrid(private val back: List<Boolean>) {
     }
 }
 
-/** Draws [LineGrid]: line and dots in one colour, a missing page in the other. */
 class LineGridDrawable(private val grid: LineGrid, private val density: Float, private val colour: Int, private val missing: Int) : Drawable() {
     private val path = Path().also { grid.draw(AndroidPen(it)) }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -337,7 +285,6 @@ class LineGridDrawable(private val grid: LineGrid, private val density: Float, p
     override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-/** Draws [LineLoops] with the colours of its place. All colours are ARGB; [density] is dp to pixels. */
 class LineLoopsDrawable(
     private val loops: LineLoops,
     private val density: Float,
@@ -388,7 +335,6 @@ class LineLoopsDrawable(
     override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-/** Draws [LineShare]: the done part as a line, the rest as dots, the dot of now in the middle. */
 class LineShareDrawable(
     private val share: LineShare,
     private val density: Float,
@@ -429,14 +375,12 @@ class LineShareDrawable(
     override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-/** Draws [LineRound] up to [part]. */
 class LineRoundDrawable(
     private val round: LineRound,
     private val density: Float,
     lineColour: Int,
     headColour: Int,
 ) : Drawable() {
-    /** 0 to 1. */
     var part: Float = 0f
         set(value) { field = value.coerceIn(0f, 1f); invalidateSelf() }
 

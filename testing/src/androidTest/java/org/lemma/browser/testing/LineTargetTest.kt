@@ -159,15 +159,43 @@ class LineTargetTest : InstrumentationTestCase() {
     fun testButtonNeverDisappearsAndStopIsAlwaysThere() = matrix { c, width ->
         var stopped = 0
         val bar = LineBar(c)
-        val parked = LineBar.Aside(91) {
+        val parked = LineBar.Aside(91, "Example") {
             c.lineIconButton("Stop", R.drawable.line_icon_stop) { stopped++ }
         }
         bar.bind(LineBar.Model(microphone = {}, copy = {}, aside = parked, assistantTap = {}, submit = {}))
         bar.openEditor("Example")
         val cells = checkRow(bar, width)
         if (width == 296) check(cells.none { it.contentDescription == "Copy this page’s address" })
-        cells.single { it.contentDescription == "Stop" }.performClick()
+        cells.single { it.contentDescription == if (width == 296) "Stop, Example" else "Stop" }.performClick()
         check(stopped == 1)
+    }
+
+    fun testOnlyThe320WideOpenBarWithTextUsesStopAlone() = parts { activity ->
+        for (night in listOf(false, true)) for (width in listOf(320, 360, 393, 412)) {
+            val c = activity.display(width, night, 1f)
+            var stopCount = 0
+            var faceBesideBar = true
+            val bar = LineBar(c)
+            val parked = LineBar.Aside(91, "Example task") { compact ->
+                c.lineIconButton(if (compact) "Stop" else "Example task", R.drawable.line_icon_stop) { stopCount++ }
+            }
+            bar.bind(LineBar.Model(aside = parked, assistantTap = {}, microphone = {}, copy = {},
+                editing = { faceBesideBar = !it }, submit = {}))
+            bar.openEditor()
+            val empty = checkRow(bar, width - 24)
+            check(!faceBesideBar && empty[1].width == c.lineDp(91))
+            check(empty.none { it.contentDescription == "Clear" || it.contentDescription == "Go" })
+            bar.editor.setText("Example")
+            val parkedCell = checkRow(bar, width - 24)[1]
+            check(parkedCell.width == c.lineDp(if (width == 320) 48 else 91))
+            check(parkedCell.contentDescription == if (width == 320) "Stop, Example task" else "Example task")
+            parkedCell.performClick()
+            check(stopCount == 1)
+            bar.editor.text.clear()
+            check(checkRow(bar, width - 24)[1].width == c.lineDp(91))
+            bar.closeEditor()
+            check(faceBesideBar)
+        }
     }
 
     fun testClosedKeepsHisWords() = matrix { c, width ->

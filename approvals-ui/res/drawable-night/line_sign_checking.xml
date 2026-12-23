@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- SPDX-License-Identifier: MPL-2.0
-     One more page is being checked, at night.
-     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="28dp" android:height="28dp" android:viewportWidth="28" android:viewportHeight="28">
     <path android:strokeColor="#FFF2F6EC" android:strokeWidth="2.4"

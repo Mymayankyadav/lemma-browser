@@ -23,10 +23,24 @@ import org.lemma.browser.core.R
 class LineBar(context: Context) : LinearLayout(context) {
     enum class Mode { ADDRESS, SEARCH, TASK, BUBBLE }
 
-    class Aside(val widthDp: Int, val create: (compact: Boolean) -> View)
+    class Aside(
+        val widthDp: Int,
+        val taskName: CharSequence? = null,
+        val create: (compact: Boolean) -> View,
+    )
+
+    data class Ids(
+        val logo: Int, val address: Int, val pages: Int, val menu: Int,
+        val site: Int, val profile: Int,
+    )
 
     class Model(
         val mode: Mode = Mode.ADDRESS,
+        val ids: Ids? = null,
+        val editOutside: (() -> Unit)? = null,
+        val siteInfo: (() -> Unit)? = null,
+        val popup: Boolean = false,
+        val dismissOnSubmit: Boolean = true,
         val label: CharSequence = "",
         val hint: CharSequence? = null,
         val sign: Int? = null,
@@ -53,10 +67,21 @@ class LineBar(context: Context) : LinearLayout(context) {
     private val clock = LineClock(this)
     private val progressClock = LineClock(this)
     private val row = context.row()
+    val assistantAnchor = FrameLayout(context)
     private var loading: LineRoundDrawable? = null
     private var progress: Float? = null
     private var lastRowWidth = 0
     private var binding = false
+    private var submitLabel: CharSequence? = null
+    private var submitAvailable = true
+
+    fun submission(label: CharSequence?, enabled: Boolean) {
+        if (submitLabel == label && submitAvailable == enabled) return
+        submitLabel = label
+        submitAvailable = enabled
+        if (expanded) rebuildRow()
+    }
+
     var expanded = false
         private set
     private val bubble get() = model.mode == Mode.BUBBLE
@@ -187,9 +212,9 @@ class LineBar(context: Context) : LinearLayout(context) {
 
     private fun submit() {
         val value = editor.text.toString()
-        if (value.isBlank()) return
+        if (!submitAvailable || value.isBlank()) return
         model.submit(value)
-        closeEditor()
+        if (model.dismissOnSubmit) closeEditor()
     }
 
     private fun render() {
@@ -241,7 +266,8 @@ class LineBar(context: Context) : LinearLayout(context) {
         }
         val accent = when { bubble -> app?.mark; app != null -> app.nearMark; else -> mark } ?: mark
         val fill = when { bubble -> app?.colour; app != null && app != Assistant.OTHER -> app.near; open -> disc; else -> null }
-        return FrameLayout(context).apply {
+        return assistantAnchor.apply {
+            removeAllViews()
             lineBox(title)
             val box = if (open) 48 else 40
             val size = when { open -> 30; app != null -> 24; context.lineLarge -> 34; else -> 29 }
@@ -262,15 +288,26 @@ class LineBar(context: Context) : LinearLayout(context) {
     private fun closed() {
         val large = context.lineLarge
         fun add(view: View) = row.addView(view, LayoutParams(context.lineDp(48), context.lineDp(56)))
-        add(logo(false))
+        add(logo(false).apply { id = model.ids?.logo ?: NO_ID })
         val draft = retains && editor.text.isNotEmpty()
         val text = if (draft) editor.text.toString() else model.label.ifEmpty { hint }
         val label = context.row().apply {
+            id = model.ids?.address ?: NO_ID
             lineBox(text)
+            if (app != null && model.sign == null) setPadding(context.lineDp(6), 0, 0, 0)
             model.sign?.takeIf { !draft }?.let { resource ->
                 val icon = context.lineIcon(resource, if (large) 22 else 17, ink).lineBox("icon of $text")
                 (icon.layoutParams as LayoutParams).marginEnd = context.lineDp(7)
                 addView(icon)
+                if (model.siteInfo != null) {
+                    icon.id = model.ids?.site ?: NO_ID
+                    icon.contentDescription = text
+                    icon.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+                    icon.tap(ink) { model.siteInfo?.invoke() }
+                    post {
+                        touchDelegate = android.view.TouchDelegate(android.graphics.Rect(0, 0, context.lineDp(48), height), icon)
+                    }
+                }
             }
             val type = if (large) LineType(24f, 30f) else LineType(17f, 22f)
             val colour = when {
@@ -283,7 +320,7 @@ class LineBar(context: Context) : LinearLayout(context) {
                 isSingleLine = true
                 ellipsize = if (!draft && model.label.isNotEmpty()) TextUtils.TruncateAt.START else TextUtils.TruncateAt.END
             }, weight())
-            tap(ink) { openEditor() }
+            tap(ink) { model.editOutside?.invoke() ?: openEditor() }
             if (model.held != null) setOnLongClickListener { model.held?.invoke(); true }
         }
         row.addView(label, weight().apply { height = context.lineDp(56) })
@@ -297,6 +334,7 @@ class LineBar(context: Context) : LinearLayout(context) {
             val colour = if (private) LineWords.onPrivateLight else LineWords.badgeWords
             val title = context.getString(if (private) R.string.line_private else R.string.line_personal)
             add(FrameLayout(context).apply {
+                id = model.ids?.profile ?: NO_ID
                 contentDescription = title
                 lineBox(title)
                 val icon = context.lineIcon(sign, 21, colour).apply {
@@ -309,9 +347,15 @@ class LineBar(context: Context) : LinearLayout(context) {
             })
         }
         model.pageList?.let { pageList ->
+            if (model.popup) {
+                add(context.lineIconButton(context.getString(R.string.line_close), R.drawable.line_icon_close,
+                    tint = ink, onTap = pageList).apply { id = model.ids?.pages ?: NO_ID })
+                return@let
+            }
             val title = if (model.pages == 1) context.getString(R.string.line_one_page)
                 else context.getString(R.string.line_pages, model.pages)
             add(FrameLayout(context).apply {
+                id = model.ids?.pages ?: NO_ID
                 lineBox(title)
                 contentDescription = title
                 val type = if (large) LineType(20f, 24f, 680) else LineType(16f, 20f, 680)
@@ -326,13 +370,13 @@ class LineBar(context: Context) : LinearLayout(context) {
             })
         }
         model.menu?.let { add(context.lineIconButton(context.getString(R.string.line_menu), R.drawable.line_icon_more,
-            if (large) 28 else 23, ink, onTap = it)) }
+            if (large) 28 else 23, ink, onTap = it).apply { id = model.ids?.menu ?: NO_ID }) }
         model.attach?.let { add(context.lineIconButton(context.getString(R.string.line_clip), R.drawable.line_icon_clip,
             tint = ink, onTap = it)) }
     }
 
     private fun send(round: Boolean): View {
-        val label = context.getString(when (model.mode) {
+        val label = submitLabel ?: context.getString(when (model.mode) {
             Mode.BUBBLE -> R.string.line_send
             Mode.TASK -> R.string.line_start
             else -> R.string.line_go
@@ -354,9 +398,9 @@ class LineBar(context: Context) : LinearLayout(context) {
         val mic = model.microphone.takeUnless { model.private }
         val copy = model.mode == Mode.ADDRESS
         val extra = if (copy) model.copy else model.attach
-        val clear = model.mode == Mode.ADDRESS || model.mode == Mode.SEARCH
+        val clear = editor.text.isNotEmpty() && (model.mode == Mode.ADDRESS || model.mode == Mode.SEARCH)
         val aside = model.aside
-        val submit = if (editor.text.isNotEmpty() || bubble) send(false) else null
+        val submit = if (submitAvailable && (editor.text.isNotEmpty() || bubble)) send(false) else null
         submit?.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.makeMeasureSpec(unit, MeasureSpec.EXACTLY))
         val measured = if (bubble) unit else submit?.measuredWidth ?: 0
         val fit = LineBarLayout.fit(lastRowWidth - context.lineDp(2 * edge), unit, gap, measured,
@@ -364,8 +408,14 @@ class LineBar(context: Context) : LinearLayout(context) {
         fun cell(view: View, width: Int = unit) {
             row.addView(view, LayoutParams(width, unit).apply { if (row.childCount > 0) marginStart = gap })
         }
-        cell(logo(true))
-        if (aside != null) cell(aside.create(fit.asideWidth < context.lineDp(aside.widthDp)), fit.asideWidth)
+        cell(logo(true).apply { id = model.ids?.logo ?: NO_ID })
+        if (aside != null) {
+            val compact = resources.configuration.screenWidthDp == 320 && expanded && editor.text.isNotEmpty() &&
+                aside.widthDp == 91 && aside.taskName != null
+            val control = aside.create(compact)
+            if (compact) control.contentDescription = context.getString(R.string.line_stop_task, aside.taskName)
+            cell(control, if (compact) unit else context.lineDp(aside.widthDp))
+        }
         row.addView(View(context), weight().apply { height = 0 })
         if (mic != null) cell(context.lineIconButton(context.getString(R.string.line_mic), R.drawable.line_icon_mic,
             24, ink, disc, mic))
