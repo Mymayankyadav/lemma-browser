@@ -42,8 +42,9 @@ sourceSets {
             'SecureFill.kt', 'SecureFillRun.kt', 'approval/**',
             'classify/ClassifiedDrivePolicy.kt', 'classify/ClassifiedStepRunner.kt', 'classify/DriveClassifier.kt',
             'classify/ReviewReferences.kt', 'classify/ProviderOrigins.kt',
-            'visual/PointInput.kt', 'visual/RegionCheck.kt',
+            'visual/PointInput.kt', 'visual/RegionCheck.kt', 'visual/PictureTries.kt',
             'org/lemma/browser/agent/visual/PointInputTest.kt', 'org/lemma/browser/agent/visual/RegionCheckTest.kt',
+            'org/lemma/browser/agent/visual/PictureTriesTest.kt',
             'keys/KeyInput.kt', 'settle/PageSettle.kt', 'frames/FrameMaps.kt',
             'org/lemma/browser/agent/frames/FrameMapsTest.kt',
             'collect/CollectionDraft.kt', 'collect/Collector.kt', 'watch/WatchAccess.kt', 'watch/WatchDispatch.kt',
@@ -371,6 +372,14 @@ def mediaInfoTest = tasks.register('mediaInfoTest', Exec) {
     timeout.set(browserFixtureTimeout)
 }
 
+def b66PictureTest = tasks.register('b66PictureTest', Exec) {
+    group = 'verification'
+    description = 'Checks that a proof that ran out names its reason, and that only debug fixtures can hold one.'
+    workingDir rootProject.projectDir
+    commandLine 'node', '--test', 'tests/pagemap/b66-picture.test.mjs'
+    timeout.set(browserFixtureTimeout)
+}
+
 def b40Checks = [
     b40DrivePresentationTest: 'org.lemma.browser.approvals.B40DrivePresentationCheck',
     b48PresentationTest: 'org.lemma.browser.approvals.B48PresentationCheck',
@@ -404,6 +413,7 @@ def b48ScreenshotChecks = [
 def b48PointChecks = [
     b48PointInputTest: 'org.lemma.browser.agent.visual.PointInputTest',
     b48RegionCheckTest: 'org.lemma.browser.agent.visual.RegionCheckTest',
+    b66PictureTriesTest: 'org.lemma.browser.agent.visual.PictureTriesTest',
     b48ProviderOriginsTest: 'org.lemma.browser.agent.classify.ProviderOriginsTest',
 ].collect { taskName, fixture ->
     tasks.register(taskName, JavaExec) {
@@ -430,6 +440,7 @@ def b48KeyChecks = [
 tasks.named('check') {
     dependsOn(b48ScreenshotChecks)
     dependsOn(b48PointChecks)
+    dependsOn(b66PictureTest)
     dependsOn(b48KeyChecks)
     dependsOn(fixtureServerTest, networkGuardTest, guardLoopbackFixtureTest, guardRuleTest, lookupGuardTest,
         recipeRuntimeTest, paymentFixtureTest, paymentLinksTest, secureFillPageMapAssetsTest,

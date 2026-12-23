@@ -11,6 +11,8 @@ import org.json.JSONException
 import org.json.JSONObject
 import org.lemma.browser.agent.frames.FrameMaps
 import org.lemma.browser.agent.tabs.PersonalDriveTabs
+import org.lemma.browser.agent.visual.PictureTake
+import org.lemma.browser.agent.visual.PictureTries
 import org.lemma.browser.securefill.SecureCodeReceipt
 import org.lemma.browser.securefill.SecureReconnectProof
 import org.lemma.browser.securefill.SecureRendererTracker
@@ -372,22 +374,24 @@ class PageMapper(
     /**
      * B48 Part B · a fresh, full-resolution capture of the view with every mask rectangle painted solid, for the
      * point step's region check. It is compared and recycled by the caller and never published or retained.
+     * This is one try. The caller decides whether a lost one is taken again.
      */
-    internal fun freshCover(view: GeckoView, canCapture: () -> Boolean): CompletableFuture<Pair<Bitmap, ScreenshotMask>?> {
+    internal fun freshCover(view: GeckoView, canCapture: () -> Boolean): CompletableFuture<PictureTake<Pair<Bitmap, ScreenshotMask>>> {
         val active = port ?: run {
             Log.w("B48", "fresh cover dropped: no active port")
-            return CompletableFuture.completedFuture(null)
+            return CompletableFuture.completedFuture(PictureTake.of(null))
         }
         var verified: ScreenshotMask? = null
-        return capture(active, view, JSONObject()) { mask, source, _ ->
+        return captureOnce(active, view, JSONObject()) { mask, source, _ ->
             if (!canCapture()) null else mask.cover(source)?.also { verified = mask }
-        }.thenApply { bitmap ->
+        }.thenApply { taken ->
+            val bitmap = taken.picture
             val mask = verified
             if (bitmap == null || mask == null || !canCapture() || port !== active) {
                 Log.w("B48", "fresh cover dropped: image=${bitmap != null}, mask=${mask != null}, authority=${canCapture()}, port=${port === active}")
                 bitmap?.recycle()
-                null
-            } else bitmap to mask
+                if (taken.lost != null) PictureTake.lost(taken.lost) else PictureTake.of(null)
+            } else PictureTake.of(bitmap to mask)
         }
     }
 
@@ -579,42 +583,70 @@ class PageMapper(
     internal fun crop(view: GeckoView, target: ElementRef, rect: TargetRect, request: RequestApprovalLease? = null): CompletableFuture<Bitmap?> {
         val active = port ?: return CompletableFuture.completedFuture(null)
         val coordinates = JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom))
-        val crop = JSONObject().put("ref", target.ref).put("snapshot", target.snapshotId).put("rect", coordinates)
-        val options = JSONObject().put("crop", crop).put("requestCrop", request != null)
-        return capture(active, view, options, retries = if (request != null) 2 else 0) { mask, bitmap, proof ->
-            mask.crop(bitmap, rect)?.let { image ->
-                if (request == null || request.bindPreviewCrop(proof)) image else {
-                    image.recycle()
-                    null
-                }
-            }
-        }
+        return crop(active, view, target, coordinates, rect, request) { true }
     }
 
+    /** B66 · The picture on a permission card. [wanted] ends its tries as soon as nobody waits for it. */
+    internal fun cardCrop(view: GeckoView, target: ElementRef, rect: TargetRect, wanted: () -> Boolean): CompletableFuture<Bitmap?> {
+        val active = port ?: return CompletableFuture.completedFuture(null)
+        return crop(active, view, target, JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom)), rect, null, wanted)
+    }
+
+    private fun crop(
+        active: WebExtension.Port, view: GeckoView, target: ElementRef, coordinates: JSONArray, rect: TargetRect,
+        request: RequestApprovalLease?, wanted: () -> Boolean,
+    ): CompletableFuture<Bitmap?> {
+        val crop = JSONObject().put("ref", target.ref).put("snapshot", target.snapshotId).put("rect", coordinates)
+        val options = JSONObject().put("crop", crop).put("requestCrop", request != null)
+        return PictureTries.take(PictureTries.EXTRA, { currentView(active, view) && wanted() }, { true }) {
+            captureOnce(active, view, options) { mask, bitmap, proof ->
+                mask.crop(bitmap, rect)?.let { image ->
+                    if (request == null || request.bindPreviewCrop(proof)) image else {
+                        image.recycle()
+                        null
+                    }
+                }
+            }
+        }.thenApply { it.picture }
+    }
+
+    private fun currentView(active: WebExtension.Port, view: GeckoView) =
+        !closed && port === active && view.session === session && view.isShown
+
+    /** A picture for a read keeps its one try. */
     private fun capture(
         active: WebExtension.Port,
         view: GeckoView,
-        options: JSONObject = JSONObject(),
-        retries: Int = 0,
+        options: JSONObject,
         transform: (ScreenshotMask, Bitmap, String) -> Bitmap? = { mask, bitmap, _ -> mask.blur(bitmap) },
-    ): CompletableFuture<Bitmap?> {
-        var invalidated = false
-        fun current() = !closed && port === active && view.session === session && view.isShown
+    ): CompletableFuture<Bitmap?> = captureOnce(active, view, options, transform).thenApply { it.picture }
+
+    private fun captureOnce(
+        active: WebExtension.Port,
+        view: GeckoView,
+        options: JSONObject,
+        transform: (ScreenshotMask, Bitmap, String) -> Bitmap?,
+    ): CompletableFuture<PictureTake<Bitmap>> {
+        var lost: String? = null
+        fun current() = currentView(active, view)
         return send(active, "capture-begin", options).thenCompose { before ->
             val plan = before.optJSONObject("data")
             val mask = plan?.let(ScreenshotMask::parse)
             val id = plan?.optString("id").orEmpty()
             if (mask == null || !id.matches(Regex("[0-9-]{7,43}")) || !current()) {
-                Log.w("B48", "capture-begin dropped: plan=${plan != null}, mask=${mask != null}, id=${id.matches(Regex("[0-9-]{7,43}"))}, current=${current()}, reason=${before.optString("captureReason", "unreported")}")
+                val reason = PictureTries.word(before.optString("captureReason"))
+                // The page waits for two frames before it answers. Its proof can run out in that time as well.
+                if (plan == null && reason == PictureTries.EXPIRED) lost = reason
+                Log.w("B48", "capture-begin dropped: plan=${plan != null}, mask=${mask != null}, id=${id.matches(Regex("[0-9-]{7,43}"))}, current=${current()}, reason=$reason")
                 return@thenCompose CompletableFuture.completedFuture(null)
             }
             paintedFrame(active, view, mask).thenCompose { bitmap ->
                 send(active, "capture-end", JSONObject().put("id", id)).thenApply { after ->
-                    invalidated = after.opt("data") == false
+                    if (after.opt("data") == false) lost = PictureTries.word(after.optString("captureReason"))
                     if (bitmap != null && current() && after.optBoolean("data")) {
                         transform(mask, bitmap, id).also { if (it == null) Log.w("B48", "capture transform returned no image") }
                     } else {
-                        Log.w("B48", "capture-end dropped: pixels=${bitmap != null}, current=${current()}, proof=${after.optBoolean("data")}")
+                        Log.w("B48", "capture-end dropped: pixels=${bitmap != null}, current=${current()}, proof=${after.optBoolean("data")}, reason=${lost ?: "none"}")
                         null
                     }
                 }.whenComplete { _, _ -> bitmap?.recycle() }
@@ -622,10 +654,7 @@ class PageMapper(
         }.exceptionally {
             Log.w("B48", "capture dropped: page-map operation or transform failed")
             null
-        }.thenCompose { image ->
-            if (invalidated && retries > 0 && current()) capture(active, view, options, retries - 1, transform)
-            else CompletableFuture.completedFuture(image)
-        }
+        }.thenApply { image -> lost?.let { PictureTake.lost(it) } ?: PictureTake.of(image) }
     }
 
     private fun paintedFrame(active: WebExtension.Port, view: GeckoView, mask: ScreenshotMask): CompletableFuture<Bitmap?> {

@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.view.WindowInsets
 import android.widget.FrameLayout
+import android.widget.ImageView
 import org.json.JSONObject
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveGeckoView
@@ -66,6 +67,7 @@ internal object B48HardSitesFixture {
         taskTabs: Boolean = false, private val gate: (() -> CompletableFuture<GuardLease>)? = null,
         personalHandoff: ((String, GeckoSession, URI?) -> Unit)? = null,
         onTabSession: (String, GeckoSession) -> Unit = { _, _ -> },
+        private val ask: Boolean = false,
     ) : AutoCloseable {
         private val scheduler = AndroidDriveScheduler()
         val extension: WebExtension
@@ -101,6 +103,7 @@ internal object B48HardSitesFixture {
                         frame != null -> StepPermission.Block
                         context.target?.sensitive == true ->
                             StepPermission.YourTurn("Enter sensitive information yourself", "Sensitive information stays in the browser.")
+                        ask -> StepPermission.Ask()
                         else -> StepPermission.Allow
                     }
                 }
@@ -182,6 +185,13 @@ internal object B48HardSitesFixture {
 
         fun modeLabels(): List<String> = b50Labels(chrome)
         fun chooseMode(label: String) { b50Button(chrome, label).performClick() }
+
+        /** B66 · the permission card: whether it shows its picture, and whether a choice can be made. */
+        fun cardPicture(): Boolean = b50Views(chrome).any {
+            it is ImageView && it.isShown && it.drawable != null && it.contentDescription?.startsWith("Preview of ") == true
+        }
+        fun cardChoice(label: String): Boolean =
+            b50Views(chrome).filterIsInstance<Button>().any { it.isShown && it.text.toString() == label && it.isEnabled }
 
         fun at(name: String) { step = name }
 

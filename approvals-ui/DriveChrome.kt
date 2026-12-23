@@ -1519,7 +1519,7 @@ class DriveChrome(
                             image.setImageBitmap(bitmap)
                             image.visibility = VISIBLE
                         } else {
-                            content.addView(label("Element preview unavailable", LemmaTokens.Type.caption, palette.textSecondary),
+                            content.addView(label("Element preview unavailable. You can only block this step.", LemmaTokens.Type.caption, palette.textSecondary),
                                 content.indexOfChild(image) + 1)
                         }
                     }
