@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.pagetools
 
 import android.content.Context
+import org.lemma.browser.shell.history.AppearanceClear
 import org.mozilla.geckoview.GeckoRuntime
 
 /** SharedPreferences contract for Settings › Browser. Model entries are "language=bytes" or "source:target=bytes". */
@@ -49,8 +50,8 @@ internal class PageToolSettings(context: Context, private val privateMode: Boole
     )
 
     fun documentStyle(sessionPrivate: Boolean) = DocumentStyle(privateMode || sessionPrivate, zoom::at,
-        read = { site -> prefs.all["linePageStyle:$site"] as? String },
-        write = { site, value -> prefs.edit().putString("linePageStyle:$site", value).apply() },
+        read = { site -> prefs.all[AppearanceClear.STYLE + site] as? String },
+        write = { site, value -> prefs.edit().putString(AppearanceClear.STYLE + site, value).apply() },
     )
 
     fun values(key: String): Set<String> =
