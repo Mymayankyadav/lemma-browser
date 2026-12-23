@@ -16,7 +16,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
-import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.omnibox.LinePlaces
 import org.lemma.browser.shell.omnibox.LineWays
 import org.lemma.browser.shell.profiles.TabProfileKind
@@ -620,14 +619,6 @@ internal class LinePages(
             Signs.drawable.line_icon_undo, text(R.string.line_private_final)) { changeMode(Mode.CLOSED) }
         if (!privateMode && preferences.lockPrivateTabs && others.any { !it.locked }) {
             item(text(R.string.line_lock_now), Signs.drawable.line_icon_eyeoff) { host.lockPrivateNow() }
-        }
-        if (!privateMode && host.privateAvailable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val prefs = BrowserChromePreferences(activity)
-            val label = text(R.string.line_new_private_default)
-            val toggle = LineButtons.toggle(activity, label, prefs.privateByDefault) { enabled ->
-                if (!stopped) prefs.privateByDefault = enabled
-            }
-            column.addView(LineRows.row(activity, label, icon = Signs.drawable.line_icon_tune, end = toggle))
         }
         if (host.privateAvailable || privateMode) item(text(if (privateMode) R.string.switcher_personal else R.string.switcher_private),
             if (privateMode) Signs.drawable.line_icon_user else Signs.drawable.line_icon_eyeoff) { host.switchProfile() }

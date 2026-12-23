@@ -47,7 +47,6 @@
     <string name="line_look_pages">Look</string>
     <string name="line_open_now">Open now</string>
     <string name="line_nothing_matched">Nothing you had matches</string>
-    <string name="line_new_private_default">Open new pages in Private</string>
     <string name="line_back_personal">Back to Personal</string>
     <string name="line_private_explanation">You left the browser, so Lemma closed the loop. Moving between your own pages never locks them.</string>
     <string name="line_lock_now">Lock Private now</string>

@@ -11,6 +11,9 @@ import android.view.ViewGroup
 import android.widget.TextView
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R
+import org.lemma.browser.shell.settings.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.settings.ToolbarShortcut
 import kotlin.math.abs
 
 @Suppress("DEPRECATION")
@@ -107,6 +110,35 @@ class LineTargetTest : InstrumentationTestCase() {
                 view.currentTextColor)
         } else if (expected != null) {
             context.checkColour(expected, (view.background as GradientDrawable).color!!.defaultColor)
+        }
+    }
+
+    fun testEachAvailableSettingOccursOnce() = parts { activity ->
+        val link = BrowserSettingsLink({ "Sample" }, {})
+        val options = BrowserSettingsHost(
+            toolbarShortcuts = ToolbarShortcut.entries.toSet(), newTabShortcutsAvailable = true,
+            linkTargets = LemmaLinkTarget.entries.toSet(), tabSettings = TabSetting.entries.toSet(),
+            safeBrowsing = SafeBrowsingStatus.Available("Sample"), deleteBrowsingData = link,
+            deleteDataOnExitAvailable = true, reader = ReaderSettings(), translations = TranslationSettings(link),
+            downloads = DownloadsSettings(askWhereToSaveAvailable = true, pdfViewers = PdfViewer.entries.toSet()),
+            qrCodes = link, defaultChatChoices = AskChat.entries.toSet(), askSharingAvailable = true,
+            askScreenshotsAvailable = true, watchFilters = link, browserSafety = link, siteAccess = link,
+            mediaSaveRules = link, backgroundPlayAvailable = true, pictureInPictureAvailable = true,
+        )
+        val prefs = BrowserChromePreferences(activity)
+        val prior = prefs.v12Look
+        try {
+            for (look in listOf(false, true)) {
+                prefs.v12Look = look
+                for (host in listOf(options, options.copy(privateMode = true), BrowserSettingsHost())) {
+                    val gap = LineSettingsWalk.verify(activity, host)
+                    activity.expect(gap == null, "one searchable row per catalog entry") {
+                        "v12=$look private=${host.privateMode} issue=$gap"
+                    }
+                }
+            }
+        } finally {
+            prefs.v12Look = prior
         }
     }
 

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.settings
 
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.v12RoundedButton
@@ -47,6 +50,7 @@ internal class SettingsEditors(
     private val showFailure: (String) -> Unit,
 ) {
     private var dialog: Dialog? = null
+    private val line = BrowserChromePreferences(activity).lineLook
     private val v12 get() = v12DialogsOn(activity)
     private val palette get() = V12Tokens.palette(activity)
 
@@ -78,7 +82,7 @@ internal class SettingsEditors(
     }
 
     private fun confirmAutoplayReload(apply: () -> Unit) {
-        if (v12) {
+        if (v12 && !line) {
             close()
             val body = activity.settingsColumn().apply {
                 val inset = activity.settingsDp(16)
@@ -127,6 +131,14 @@ internal class SettingsEditors(
     private fun chooseEditor(title: String, choices: List<Choice>, remove: (() -> Unit)?, page: Boolean) {
         val body = activity.settingsColumn()
         for (choice in choices) {
+            if (line) {
+                val mark = if (choice.checked) activity.lineIcon(Signs.drawable.line_icon_check, 24) else null
+                body.addView(LineRows.row(activity, choice.label, end = mark, onTap = {
+                    close()
+                    choice.select()
+                }).apply { isSelected = choice.checked })
+                continue
+            }
             body.addView(RadioButton(v12DialogContext(activity)).apply {
                 text = choice.label
                 isChecked = choice.checked
@@ -162,7 +174,8 @@ internal class SettingsEditors(
     @Suppress("DEPRECATION")
     fun entry(title: String, label: Int, initial: String, error: Int, uri: Boolean = true, submit: (String) -> Boolean) {
         val body = activity.settingsColumn()
-        val entry = EditText(v12DialogContext(activity)).apply {
+        val field = if (line) LineButtons.field(activity, text(label)) else EditText(v12DialogContext(activity))
+        val entry = field.apply {
             id = View.generateViewId()
             setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or if (uri) InputType.TYPE_TEXT_VARIATION_URI else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -179,11 +192,14 @@ internal class SettingsEditors(
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         body.addView(invalid, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val window = show(title, body, text(R.string.b32_settings_save))
+        lateinit var window: Dialog
         val apply = {
             if (submit(entry.text.toString())) window.dismiss() else invalid.visibility = View.VISIBLE
         }
-        window.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { apply() }
+        window = if (line) show(title, body, text(R.string.b32_settings_save)) { apply() }
+        else show(title, body, text(R.string.b32_settings_save)).also {
+            (it as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { apply() }
+        }
         entry.setOnEditorActionListener { _, actionId, _ ->
             if (actionId != EditorInfo.IME_ACTION_DONE) false else {
                 apply()
@@ -224,7 +240,8 @@ internal class SettingsEditors(
         body.addView(value, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         body.addView(slider, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         body.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        show(title, body, text(R.string.b32_settings_save), page = true) { _ ->
+        show(title, body, text(R.string.b32_settings_save), page = true) { window ->
+            if (line) window.dismiss()
             save(BrowserPreferences.TextSizePercent, 50 + slider.progress * 10, title)
         }
     }
@@ -260,12 +277,13 @@ internal class SettingsEditors(
         val key = BrowserPreferences.permissionExceptions(permission)
         fun populate(native: Map<BrowserOrigin, PermissionState>) {
             body.removeAllViews()
-            body.addView(actionButton(text(R.string.b32_settings_permission_default), defaultLabel) {
+            body.addView(actionButton(text(if (line) R.string.line_site_default else R.string.b32_settings_permission_default), defaultLabel) {
                 close()
                 changeDefault()
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             val sectionTitle = text(R.string.b32_settings_permission_exceptions, title)
-            body.addView(if (v12) v12GroupHeading(activity, palette, sectionTitle) else activity.settingsHeading(sectionTitle, 16f).apply {
+            body.addView(if (line) activity.lineWords(sectionTitle, LineTypes.section)
+            else if (v12) v12GroupHeading(activity, palette, sectionTitle) else activity.settingsHeading(sectionTitle, 16f).apply {
                 setPaddingRelative(0, activity.settingsDp(12), 0, activity.settingsDp(4))
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             val exceptions = native + preferences[key].entries
@@ -365,6 +383,7 @@ internal class SettingsEditors(
     }
 
     private fun actionButton(label: String, state: String? = null, action: () -> Unit): View {
+        if (line) return LineRows.row(activity, label, state, style = LineRows.Style.SETTINGS, onTap = action)
         val accessible = if (state == null) label else text(R.string.b32_settings_summary_accessible, label, state)
         if (!v12) return activity.settingsButton(accessible, action)
         return V12Row(activity, palette, null, label).apply {
@@ -393,9 +412,24 @@ internal class SettingsEditors(
         body: LinearLayout,
         positive: String? = null,
         page: Boolean = false,
-        commit: ((AlertDialog) -> Unit)? = null,
-    ): AlertDialog {
+        commit: ((Dialog) -> Unit)? = null,
+    ): Dialog {
         close()
+        if (line) {
+            lateinit var sheet: LineSheet
+            val buttons = positive?.let {
+                val ok = LineButtons.button(activity, it) { commit?.invoke(sheet) }
+                val cancel = LineButtons.button(activity, text(android.R.string.cancel), LineButtons.Style.SECOND) {
+                    sheet.dismiss()
+                }
+                LineButtons.pair(activity, ok, cancel)
+            }
+            sheet = LineSheet(activity, title, body, footer = buttons)
+            dialog = sheet
+            sheet.setOnDismissListener { if (dialog === sheet) dialog = null }
+            sheet.show()
+            return sheet
+        }
         val fullPage = v12 && page
         val heading = if (fullPage) detailBar(title) else activity.settingsHeading(title, 20f).apply {
             if (v12) v12Text(palette.text, 18f, 600)
@@ -451,7 +485,9 @@ internal class SettingsEditors(
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
     }
 
-    private fun editorText(label: String, size: Float) = activity.settingsText(label, size).apply {
+    private fun editorText(label: String, size: Float) =
+        if (line) activity.lineWords(label, if (size < 16f) LineTypes.second else LineTypes.row)
+        else activity.settingsText(label, size).apply {
         if (v12DialogsOn(activity)) v12Text(V12Tokens.palette(activity).text, size)
     }
 

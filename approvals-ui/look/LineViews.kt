@@ -93,3 +93,8 @@ internal fun Context.row() = LinearLayout(this).apply { gravity = Gravity.CENTER
 internal fun View.inset(x: Int, y: Int) = setPadding(context.lineDp(x), context.lineDp(y), context.lineDp(x), context.lineDp(y))
 internal fun weight() = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
 internal fun full() = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+
+/** Keep the semantics of platform controls such as switches while sharing the browser type scale. */
+fun TextView.lineAppearance(type: LineType, tint: LineColour = LineWords.words) {
+    lineText(text, type, tint.of(context), context.fonts())
+}
