@@ -1120,6 +1120,16 @@ class ManualTabView private constructor(
         ).also { viewportArea.addView(it, FrameParams(MATCH_PARENT, MATCH_PARENT)) }
     }
 
+    private fun syncRestoreLook() {
+        if (privateMode) return
+        if (chromePreferences.lineLook) {
+            if (personalExit == null) offerAfterCrash()
+        } else if (personalExit != null || tabs.snapshot.parked.isNotEmpty() || tabs.snapshot.parkedGroups.isNotEmpty()) {
+            stopRestoreTracking()
+            syncViews()
+        }
+    }
+
     private fun removeRestorePanel() {
         restorePanel?.let { viewportArea.removeView(it) }
         restorePanel = null
@@ -1182,18 +1192,15 @@ class ManualTabView private constructor(
         super.onAttachedToWindow()
         siteActivity?.sample()
         if (closed) return
+        // A tray may have been detached from its preference observer while the owner changed looks.
+        syncRestoreLook()
         if (chromePreferences.lineLook && !privateMode) post { bindLineTask() }
         updatePlacement()
         monitorConnection()
         preferenceObserver = chromePreferences.observeChromeChanges {
             monitorConnection()
             if (!chromePreferences.lineLook) trailOpener.clear()
-            if (!privateMode && !chromePreferences.lineLook && personalExit != null) {
-                stopRestoreTracking()
-                syncViews()
-            } else if (!privateMode && chromePreferences.lineLook && personalExit == null) {
-                offerAfterCrash()
-            }
+            syncRestoreLook()
             updatePlacement()
             if (!privateMode) bindLineTask()
         }
@@ -1603,6 +1610,12 @@ class ManualTabView private constructor(
 
     private fun syncViews() {
         if (closed || privateLocked || heldForSwitch != null) return
+        // Initial attachment, a look change and newly available places all pass here.
+        try {
+            tabs.reopenWhenOff()
+        } catch (_: IOException) {
+            showNotice(R.string.tab_save_failed)
+        }
         val snapshot = tabs.snapshot
         if (restorePanel?.recovery?.current(snapshot) == false) removeRestorePanel()
         snapshot.tabs.forEach { tab -> profileForTab(tab.id) }

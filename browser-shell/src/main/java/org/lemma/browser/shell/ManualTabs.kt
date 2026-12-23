@@ -366,6 +366,32 @@ internal class ManualTabs(
         return true
     }
 
+    /** The old tray has no Put away surface. Reopen only the rows it can display, without
+     * choosing, touching or starting any of the returning tabs. No parked rows means no write. */
+    fun reopenWhenOff(): Boolean {
+        val before = snapshot
+        if (!retainLastTab || switchPending || before.parked.isEmpty() && before.parkedGroups.isEmpty() || lineLook()) {
+            return false
+        }
+        val available = (MAX_TABS - before.tabs.size).coerceAtLeast(0)
+        val hidden = before.parked.mapTo(mutableSetOf()) { it.value.id }
+        val ordered = before.allPages()
+        val returning = ordered.asSequence().filter { it.id in hidden }.take(available).toList()
+        val activeGroups = (before.tabs + returning).mapNotNull(ManualTab::groupId).toSet()
+        val occupied = before.parked.mapNotNull { it.value.groupId }.toSet()
+        val parkedGroups = before.parkedGroups.filter { it.value.id in occupied && it.value.id !in activeGroups }
+        if (returning.isEmpty() && parkedGroups.size == before.parkedGroups.size) return false
+        hidden.removeAll(returning.map(ManualTab::id).toSet())
+        val hiddenGroups = parkedGroups.mapTo(mutableSetOf()) { it.value.id }
+        commit(before.copy(
+            tabs = pinnedFirst(ordered.filterNot { it.id in hidden }),
+            parked = before.parked.filter { it.value.id in hidden },
+            groups = before.allGroups().filterNot { it.id in hiddenGroups },
+            parkedGroups = parkedGroups,
+        ))
+        return true
+    }
+
     /** Do not activate restored browser sessions until the owner actually opens a page. */
     fun bringBack(ids: Set<String>, groupId: String? = null): Boolean {
         if (!retainLastTab || !lineLook() || switchPending) return false
@@ -522,7 +548,9 @@ internal class ManualTabs(
                 ?: remaining.lastOrNull()?.id
         }
         val affectedGroups = removed.mapNotNull { it.value.groupId }.toSet() + listOfNotNull(group?.id)
-        val liveGroups = remaining.mapNotNull(ManualTab::groupId).toSet()
+        // An overflow member still owns its group after the last visible member closes.
+        val liveGroups = remaining.mapNotNull(ManualTab::groupId).toSet() +
+            snapshot.parked.mapNotNull { it.value.groupId }
         // Keep the original row's group in the same store while recovery may still need it.
         val groups = if (switchRecovery != null) snapshot.groups else
             snapshot.groups.filter { it.id !in affectedGroups || it.id in liveGroups }
