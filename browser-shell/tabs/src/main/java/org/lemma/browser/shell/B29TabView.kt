@@ -632,7 +632,10 @@ class ManualTabView private constructor(
             history = { back -> sideFocus == null && showNavigationHistory(back) },
             split = ::toggleTwoPages,
             newTab = { openNewTab() },
-            share = { focusedAction(SideAction.SHARE) { attached?.actionAddress?.let(::share) } },
+            share = { focusedAction(SideAction.SHARE) {
+            if (chromePreferences.lineLook) addressButton(MenuIds.SharePage, run = true)
+            else attached?.actionAddress?.let(::share)
+        } },
             bookmark = {
                 val focused = sideFocus
                 if (focused == null) bookmarkPage()
@@ -1541,10 +1544,19 @@ class ManualTabView private constructor(
         val id = window.controller.selectedTab?.id ?: return
         if (!acceptsSide(window, id)) return
         if (!window.controller.pairing && dockedPages && viewportArea.width < dp(746)) {
+            // Closing a 312dp sidebar changes the usable width at the next layout.
+            val observer = viewportArea.viewTreeObserver
+            observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    val current = if (observer.isAlive) observer else viewportArea.viewTreeObserver
+                    current.removeOnPreDrawListener(this)
+                    if (!switcherOpen && id == window.controller.selectedTab?.id && acceptsSide(window, id)) {
+                        window.chooseBeside(this@ManualTabView)
+                    }
+                    return true
+                }
+            })
             closeSwitcher()
-            viewportArea.postOnAnimation {
-                if (id == window.controller.selectedTab?.id && acceptsSide(window, id)) window.chooseBeside(this)
-            }
         } else window.chooseBeside(this)
     }
 
@@ -2280,7 +2292,13 @@ class ManualTabView private constructor(
                             LineRecovery.SAVED -> if (!privateMode) openLibrary(LibraryPage.READING_LIST, savedFirst = true)
                             LineRecovery.EDIT -> openOmnibox()
                             LineRecovery.FRONT -> siteFront(failure.address)?.let(::navigate)
-                            LineRecovery.ARCHIVE -> archiveAddress(failure.address, !privateMode)?.let(::navigate)
+                            LineRecovery.ARCHIVE -> if (chromePreferences.lineLook && failure.missing &&
+                                    failure.type == BrowserError.NETWORK && !privateMode &&
+                                    !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus() &&
+                                    isAttachedToWindow && isShown && windowVisibility == VISIBLE && !pictureInPicture &&
+                                    !omnibox.isShowing && !pageListCoversPage) {
+                                    archiveAddress(failure.address, personal = true)?.let(::navigate)
+                                }
                             LineRecovery.VISIT -> if (!privateMode) failure.nearby?.let { navigate("https://$it/") }
                         }
                     }
@@ -5114,7 +5132,11 @@ class ManualTabView private constructor(
                 },
                 loadError = { failedAddress, error ->
                     val target = failedAddress?.let { geckoWebAddress(it)?.toASCIIString() } ?: displayAddress
-                    showFailure(BrowserFailure(BrowserError.fromGecko(error, offline()), target, error.code))
+                    val type = BrowserError.fromGecko(error, offline())
+                    val facts = if (chromePreferences.lineLook && type == BrowserError.CERTIFICATE) {
+                        org.lemma.browser.shell.chrome.CertificateFacts.from(error.certificate)
+                    } else null
+                    showFailure(BrowserFailure(type, target, error.code, certificate = facts))
                 },
             )
             siteInformation = GeckoSiteInformation(activity, session, browserPreferences, features::unselect) {

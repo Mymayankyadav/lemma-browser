@@ -114,7 +114,20 @@ internal fun lineErrorPage(activity: Activity, failure: BrowserFailure, personal
     val danger = failure.type == BrowserError.SAFE_BROWSING
     val title = getString(error.title)
     val host = failure.address?.let(::webAddress)?.host ?: getString(R.string.line_site)
-    val message = getString(error.words, host, failure.nearby.orEmpty())
+    val certificate = failure.type == BrowserError.CERTIFICATE
+    val facts = failure.certificate?.takeIf { certificate }
+    fun date(value: Long) = android.text.format.DateFormat.getLongDateFormat(activity).format(java.util.Date(value))
+    val message = buildList {
+        facts?.let {
+            it.subject?.let { name -> add(getString(R.string.line_cert_names, name)) }
+            when (it.timing(System.currentTimeMillis())) {
+                CertificateFacts.Timing.EXPIRED -> add(getString(R.string.line_cert_ended, date(checkNotNull(it.until))))
+                CertificateFacts.Timing.FUTURE -> add(getString(R.string.line_cert_future, date(checkNotNull(it.from))))
+                CertificateFacts.Timing.UNKNOWN -> Unit
+            }
+        }
+        add(getString(error.words, host, failure.nearby.orEmpty()))
+    }.joinToString(" ")
     val column = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         gravity = if (danger) Gravity.BOTTOM else Gravity.CENTER_VERTICAL
@@ -132,6 +145,21 @@ internal fun lineErrorPage(activity: Activity, failure: BrowserFailure, personal
     }, if (danger) 18 else 20)
     add(lineWords(message, if (danger) LineType(20f, 27f) else LineType(18f, 24f, 460),
         if (danger) LineWords.white else LineWords.quiet).apply { id = R.id.browser_error_reason }, if (danger) 10 else 8)
+    if (certificate) {
+        val details = lineWords(buildList {
+            add(getString(R.string.line_cert_site, host))
+            facts?.issuer?.let { add(getString(R.string.line_cert_issuer, it)) }
+            facts?.until?.let { add(getString(R.string.line_cert_until, date(it))) }
+            failure.code?.let { add(getString(R.string.line_cert_code, it)) }
+            if (facts == null) add(getString(R.string.line_cert_unknown))
+        }.joinToString("\n"), LineType(18f, 24f), LineWords.quiet).apply {
+            visibility = View.GONE
+        }
+        add(LineButtons.button(activity, getString(R.string.browser_details), LineButtons.Style.NOTE) {
+            details.visibility = if (details.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }, 8, WRAP_CONTENT)
+        add(details, 4)
+    }
     if (danger && explain != null) {
         val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val why = lineWords(getString(R.string.line_why_danger), LineType(18f, 24f, 600), LineWords.white).apply {

@@ -139,7 +139,7 @@ tasks.register('b31ReaderViewTest', Exec) {
     description = 'Checks the isolated reader with the pinned component’s packaged parser.'
     dependsOn prepareReaderAssets
     workingDir rootProject.projectDir
-    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs', 'tests/b31/reader-viewer-close.test.mjs', 'tests/b31/hide-part.test.mjs'
+    commandLine 'node', '--test', 'tests/b31/reader-view.test.mjs', 'tests/b31/reader-viewer-close.test.mjs', 'tests/b31/hide-part.test.mjs', 'tests/b31/reader-minutes.test.mjs'
     doFirst {
         environment 'B31_READER_COMPONENT_ASSETS', prepareReaderAssets.get().outputDirectory.dir('extensions/lemma-reader').get().asFile
     }

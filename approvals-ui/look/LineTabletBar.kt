@@ -17,6 +17,7 @@ class LineTabletBar(context: Context) : LinearLayout(context) {
         val canReload: Boolean, val canBookmark: Boolean, val loading: Boolean = false,
         val backId: Int = View.NO_ID, val forwardId: Int = View.NO_ID, val reloadId: Int = View.NO_ID,
         val bookmarkId: Int = View.NO_ID, val forwardHistory: (() -> Unit)? = null,
+        val split: (() -> Unit)? = null, val splitActive: Boolean = false,
     )
 
     val assistantAnchor = FrameLayout(context)

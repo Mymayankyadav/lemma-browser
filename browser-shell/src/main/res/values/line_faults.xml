@@ -34,4 +34,12 @@
     <string name="line_too_slow_detail">%1$s did not answer in time. Your connection may be weak.</string>
     <string name="line_network">This page did not load</string>
     <string name="line_network_detail">%1$s did not answer. Try again, or look at the address.</string>
+    <string name="line_cert_names">The certificate names %1$s.</string>
+    <string name="line_cert_ended">It expired on %1$s.</string>
+    <string name="line_cert_future">It is valid only from %1$s.</string>
+    <string name="line_cert_site">Site requested · %1$s</string>
+    <string name="line_cert_issuer">Issuer shown · %1$s</string>
+    <string name="line_cert_until">Expiry date · %1$s</string>
+    <string name="line_cert_code">Browser error · %1$d</string>
+    <string name="line_cert_unknown">The browser gave no certificate details.</string>
 </resources>

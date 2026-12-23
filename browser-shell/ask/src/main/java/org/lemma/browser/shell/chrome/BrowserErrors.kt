@@ -45,6 +45,7 @@ internal data class BrowserFailure @JvmOverloads constructor(
     val memory: Boolean = false,
     val nearby: String? = null,
     val missing: Boolean = false,
+    val certificate: CertificateFacts? = null,
 ) {
     fun titleResource(v12: Boolean): Int = when {
         v12 && crashed -> R.string.b47h_crashed_title

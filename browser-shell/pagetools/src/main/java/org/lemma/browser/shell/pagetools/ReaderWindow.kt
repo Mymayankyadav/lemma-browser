@@ -618,6 +618,7 @@ internal class ReaderWindow @JvmOverloads constructor(
     private fun sendStyle() {
         port?.postMessage(JSONObject().put("type", "style")
             .put("line", line).put("night", line && activity.lineNight)
+            .apply { if (line) put("left", activity.getString(R.string.line_minutes_left)) }
             .put("theme", style.theme.name.lowercase(Locale.ROOT)).put("size", style.sizeValue)
             .put("spacing", style.spacing.name.lowercase(Locale.ROOT)))
     }

@@ -448,7 +448,10 @@ internal class MiniTabBinding(
 
 /** Bug #78: the failure the mini window shows after Gecko reports a top-level load error. */
 internal fun miniLoadFailure(uri: String?, error: WebRequestError): BrowserFailure =
-    BrowserFailure(BrowserError.fromGecko(error, offline = false), uri, error.code)
+    BrowserFailure(BrowserError.fromGecko(error, offline = false), uri, error.code,
+        certificate = if (error.category == WebRequestError.ERROR_CATEGORY_SECURITY) {
+            org.lemma.browser.shell.chrome.CertificateFacts.from(error.certificate)
+        } else null)
 
 /** A retry or a new web address clears the failure; the full shell's blank error document keeps it. */
 internal fun miniFailureAfterPageStart(current: BrowserFailure?, url: String): BrowserFailure? =

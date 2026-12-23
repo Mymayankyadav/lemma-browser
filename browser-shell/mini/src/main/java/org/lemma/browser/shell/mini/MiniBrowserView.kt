@@ -856,7 +856,13 @@ class MiniBrowserView(
         errorPage = failure?.let { shown ->
             val page = if (colors.line) miniLineErrorPage(activity, shown,
                 retry = { if (isInteractive() && selected?.failure == shown) selected?.retry() },
-                openFull = { if (selected?.failure == shown) perform(MiniAction.FULL_SCREEN) })
+                openFull = { if (selected?.failure == shown) perform(MiniAction.FULL_SCREEN) },
+                back = {
+                    val tab = selected
+                    if (isInteractive() && tab != null && tab.failure == shown) {
+                        if (tab.page.canGoBack == true) tab.session.goBack(true) else perform(MiniAction.CLOSE)
+                    }
+                })
             else browserErrorPage(activity, shown) { selected?.retry() }
             shown to page.also {
                 pageArea.addView(page, 1, LayoutParams(MATCH_PARENT, MATCH_PARENT))
