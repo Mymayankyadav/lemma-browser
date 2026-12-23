@@ -105,8 +105,16 @@ internal fun Activity.lineShare(
 }
 
 internal fun Activity.lineZoom(
-    initial: Int, desktop: Pair<Boolean, () -> Unit>?, adjust: (Int) -> Boolean,
+    opening: PageTextStyle, desktop: Pair<Boolean, () -> Unit>?, site: String?, canOverlay: Boolean,
+    adjust: (PageTextStyle) -> Boolean,
 ): LineSheet {
+    val initial = opening.zoom
+    var choice = opening
+    fun applyChoice(next: PageTextStyle): Boolean {
+        if (!adjust(next)) return false
+        choice = next
+        return true
+    }
     val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val sheet = LineSheet(this, getString(R.string.line_text_colours), column)
     val percent = lineWords(getString(R.string.page_zoom_percent, initial), LineType(19f, 24f, 620)).apply {
@@ -116,10 +124,57 @@ internal fun Activity.lineZoom(
     val slider = LineButtons.slider(this, getString(R.string.page_zoom),
         (SiteZoom.MAX - SiteZoom.MIN) / SiteZoom.STEP, (initial - SiteZoom.MIN) / SiteZoom.STEP) { value ->
         val zoom = SiteZoom.MIN + value * SiteZoom.STEP
-        if (adjust(zoom)) percent.text = getString(R.string.page_zoom_percent, zoom)
+        if (applyChoice(choice.copy(zoom = zoom))) percent.text = getString(R.string.page_zoom_percent, zoom)
     }
     column.addView(slider)
     column.addView(percent, MATCH_PARENT, WRAP_CONTENT)
+    fun option(words: String, selected: Boolean, clicked: (Boolean) -> Unit) {
+        val toggle = LineButtons.toggle(this, words, selected, clicked)
+        column.addView(LineRows.row(this, words, end = toggle))
+    }
+    if (canOverlay) {
+        val tones = LinearLayout(this).apply {
+            setPadding(0, lineDp(12), 0, lineDp(8))
+            isBaselineAligned = false
+        }
+        fun mark() {
+            for (i in 0 until tones.childCount) {
+                val item = tones.getChildAt(i)
+                item.isSelected = choice.tone.ordinal == i
+                (item.background as android.graphics.drawable.GradientDrawable).setStroke(
+                    lineDp(3), if (item.isSelected) LineWords.words.of(this) else Color.TRANSPARENT)
+            }
+        }
+        fun tone(mode: PageTone, label: Int, icon: Int, ground: Int, ink: Int) {
+            val words = getString(label)
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                contentDescription = words
+                minimumHeight = lineDp(78)
+                background = lineShape(null, 20).apply { setColor(ground) }
+                addView(lineIcon(icon, 24, null).apply { setColorFilter(ink) })
+                addView(lineWords(words, LineType(17f, 22f, 600)).apply {
+                    setTextColor(ink)
+                    gravity = Gravity.CENTER
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+                setOnClickListener {
+                    if (applyChoice(choice.copy(tone = mode))) mark()
+                }
+            }
+            tones.addView(tile, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply {
+                if (mode != PageTone.ORIGINAL) marginStart = lineDp(8)
+            })
+        }
+        tone(PageTone.ORIGINAL, R.string.line_page_original, Signs.drawable.line_icon_sun,
+            LineFill.sheet.of(this), LineWords.words.of(this))
+        tone(PageTone.PAPER, R.string.line_page_paper, Signs.drawable.line_icon_book, 0xfff6eedc.toInt(), 0xff3b3222.toInt())
+        tone(PageTone.DARK, R.string.line_page_dark, Signs.drawable.line_icon_moon, 0xff15191b.toInt(), 0xffe6e9e7.toInt())
+        mark()
+        column.addView(tones, MATCH_PARENT, WRAP_CONTENT)
+        option(getString(R.string.line_page_spacing), choice.wider) { applyChoice(choice.copy(wider = it)) }
+    }
     if (desktop != null) {
         val label = getString(R.string.line_computer)
         var decided = false
@@ -131,6 +186,9 @@ internal fun Activity.lineZoom(
             }
         }
         column.addView(LineRows.row(this, label, end = switch))
+    }
+    if (site != null) option(getString(R.string.line_page_remember, site), choice.always) {
+        applyChoice(choice.copy(always = it))
     }
     return sheet
 }

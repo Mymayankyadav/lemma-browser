@@ -169,6 +169,14 @@ internal class ReaderSource(
         return AutoCloseable { if (print === request) print = null }
     }
 
+    fun applyStyle(peer: Any, style: PageTextStyle): Boolean {
+        val selected = matchingPort()?.takeIf { it === peer && !closed } ?: return false
+        val address = currentUrl() ?: return false
+        selected.postMessage(JSONObject().put("action", "pageStyle").put("url", address)
+            .put("tone", style.tone.name).put("wider", style.wider))
+        return true
+    }
+
     fun inspectStatus(address: String, report: (Boolean) -> Unit) {
         if (closed || address != currentUrl()) return
         status = Status(address, report)

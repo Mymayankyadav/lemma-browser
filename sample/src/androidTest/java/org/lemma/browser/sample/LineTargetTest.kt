@@ -524,6 +524,46 @@ class LineTargetTest : InstrumentationTestCase() {
         }
     }
 
+    fun testTabletSecondPageControlIsOnlyOnThePersonalBar() = parts { activity ->
+        for (alongside in listOf(false, true)) {
+            val width = if (alongside) 868 else 840
+            val c = activity.display(width, false, 1f)
+            val ids = LineBar.Ids(1101, 1102, 1103, 1104, 1105, 1106)
+            val bar = LineTabletBar(c)
+            val open = c.getString(R.string.line_two_pages)
+            val leave = c.getString(R.string.line_one_again)
+            var taps = 0
+            fun bind(active: Boolean, privateMode: Boolean) {
+                val navigation = LineTabletBar.Navigation({}, {}, {}, {}, true, true, true, true,
+                    split = { taps++ }, splitActive = active)
+                bar.bind(LineBar.Model(ids = ids, label = "example.org", private = privateMode, pages = 2,
+                    profile = {}, pageList = {}, menu = {}, submit = {}), navigation, alongside)
+                bar.fit(width)
+            }
+            fun controls() = bar.tree().filter { it.contentDescription == open || it.contentDescription == leave }
+            for (active in listOf(false, true)) {
+                bind(active, false)
+                val expected = if (active) leave else open
+                val control = controls().singleOrNull()
+                    ?: error(c.diagnostic("one $expected control", controls().cellSizes()))
+                c.expect(control.isSelected == active && control.contentDescription == expected, expected) {
+                    listOf(control.contentDescription, control.isSelected)
+                }
+                c.expect(control.width == c.lineDp(48) && control.height == c.lineDp(48), "48dp target") {
+                    controls().cellSizes()
+                }
+                val field = bar.findViewById<View>(ids.address)
+                val menu = bar.findViewById<View>(ids.menu)
+                c.expect(field.width > 0 && field.right <= control.left && control.right <= menu.left,
+                    "second page control between field and menu") { listOf(field, control, menu).cellSizes() }
+                control.performClick()
+                c.expect(taps == if (active) 2 else 1, "one tap per change") { taps }
+            }
+            bind(true, true)
+            c.expect(controls().isEmpty() && taps == 2, "no split control in Private") { controls().cellSizes() }
+        }
+    }
+
     fun testConversationKeepsItsEditorWhenItMovesBesideThePage() = parts { activity ->
         val bar = LineBar(activity)
         bar.bind(LineBar.Model(mode = LineBar.Mode.BUBBLE, assistant = Assistant.CLAUDE, submit = {}))
