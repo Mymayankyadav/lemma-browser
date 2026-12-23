@@ -78,7 +78,7 @@ internal fun browserDisplayAddress(address: String): Pair<String, String>? {
     return host to path
 }
 
-internal data class ToolbarState(
+internal data class ToolbarState @JvmOverloads constructor(
     val address: String?,
     val searchTerms: String?,
     val siteStatus: Int,
@@ -148,7 +148,7 @@ internal class BrowserToolbar(
     private val privateMode: Boolean,
     private val actions: Actions,
 ) {
-    data class Actions(
+    data class Actions @JvmOverloads constructor(
         val edit: () -> Unit,
         val siteInfo: () -> Unit,
         val reloadStop: () -> Unit,

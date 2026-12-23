@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.memory
 
-import org.lemma.browser.shell.history.HistoryEntry
-
 /** Personal, on-device provenance. It is deliberately separate from the owner-kept summary. */
 internal data class MemoryOrigin(
     val recordedAt: Long,
@@ -31,15 +29,8 @@ internal data class MemoryOrigin(
         return copy(pageCount = pages.size, title = single?.title, address = single?.address, visits = remaining)
     }
 
-    companion object {
-        fun from(visits: List<HistoryEntry>, now: Long): MemoryOrigin {
-            require(visits.isNotEmpty())
-            val pages = visits.distinctBy(HistoryEntry::address)
-            val single = pages.singleOrNull()
-            return MemoryOrigin(now, pages.size, single?.title, single?.address,
-                visits.distinctBy(HistoryEntry::id).map { MemorySourceVisit(it.id, it.visitedAt, it.title, it.address) })
-        }
-    }
+    /** [MemorySignals] adds `from`, which reads the history. This file stays free of its database. */
+    companion object
 }
 
 internal data class MemorySourceVisit @JvmOverloads constructor(

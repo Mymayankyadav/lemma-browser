@@ -9,6 +9,14 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.util.Locale
 
+internal fun MemoryOrigin.Companion.from(visits: List<HistoryEntry>, now: Long): MemoryOrigin {
+    require(visits.isNotEmpty())
+    val pages = visits.distinctBy(HistoryEntry::address)
+    val single = pages.singleOrNull()
+    return MemoryOrigin(now, pages.size, single?.title, single?.address,
+        visits.distinctBy(HistoryEntry::id).map { MemorySourceVisit(it.id, it.visitedAt, it.title, it.address) })
+}
+
 internal object MemorySignals {
     val weekMillis: Long = Duration.ofDays(7).toMillis()
 
