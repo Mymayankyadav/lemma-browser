@@ -210,7 +210,7 @@ internal class MemoryPages(
         }
 
         private fun sourceLine(origin: MemoryOrigin?): String? {
-            if (origin == null) return null
+            if (origin == null || !origin.hasSource) return null
             val today = java.time.LocalDate.now()
             val first = java.time.Instant.ofEpochMilli(origin.visits.minOfOrNull { it.at } ?: origin.recordedAt)
                 .atZone(java.time.ZoneId.systemDefault()).toLocalDate()

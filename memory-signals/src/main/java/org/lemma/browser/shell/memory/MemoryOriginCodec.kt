@@ -11,6 +11,7 @@ internal object MemoryOriginCodec {
             .put("title", origin.title).put("address", origin.address)
             .put("visits", JSONArray(origin.visits.map { visit ->
                 JSONObject().put("id", visit.id).put("at", visit.at)
+                    .put("title", visit.title).put("address", visit.address)
             }))
     })
 
@@ -21,7 +22,8 @@ internal object MemoryOriginCodec {
                 val row = rows.getJSONObject(index)
                 val visits = row.getJSONArray("visits")
                 val sources = (0 until visits.length()).map {
-                    visits.getJSONObject(it).let { visit -> MemorySourceVisit(visit.getString("id"), visit.getLong("at")) }
+                    visits.getJSONObject(it).let { visit -> MemorySourceVisit(visit.getString("id"), visit.getLong("at"),
+                        visit.optionalString("title"), visit.optionalString("address")) }
                 }
                 put(row.getString("id"), MemoryOrigin(row.getLong("recordedAt"), row.getInt("pages"),
                     row.optionalString("title"), row.optionalString("address"), sources))

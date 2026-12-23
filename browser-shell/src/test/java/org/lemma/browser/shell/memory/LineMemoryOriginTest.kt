@@ -89,7 +89,7 @@ class LineMemoryOriginTest {
         assertTrue(MemoryInbox(file).state().kept.isEmpty())
     }
 
-    @Test fun sourceDeletionAlsoRetiresHiddenRejectedAndRemovedUndoRows() {
+    @Test fun sourceDeletionRetiresRejectedUndoAndSanitizesRemovedUndo() {
         val inbox = inbox()
         add(inbox, "reject", now)
         add(inbox, "remove", now)
@@ -99,9 +99,10 @@ class LineMemoryOriginTest {
         assertTrue(inbox.state().origins.isEmpty())
         assertEquals(0, inbox.clearSourceVisits(setOf("visit-reject", "visit-remove")))
         assertFalse(inbox.undo(rejected))
-        assertFalse(inbox.undo(removed))
+        assertTrue(inbox.undo(removed))
         assertTrue(inbox.state().pending.isEmpty())
-        assertTrue(inbox.state().kept.isEmpty())
+        assertEquals("Kept locally", inbox.state().kept.single().text)
+        assertStripped(inbox.state().origins.getValue("remove"))
     }
 
     @Test fun ordinaryUndoRestoresItsLocalSourceWithoutSharingIt() {
@@ -142,6 +143,121 @@ class LineMemoryOriginTest {
         assertEquals(listOf(note("legacy")), inbox.state().pending)
         assertEquals(0, inbox.countNotes(now - 1, now))
         assertEquals(1, inbox.countNotes(Long.MIN_VALUE, Long.MAX_VALUE))
+    }
+
+    @Test fun historyOnlyClearingKeepsOwnerWordsAndTheirNoteDateWithoutASource() {
+        val inbox = inbox()
+        add(inbox, "kept", now, sourceAt = now - 100)
+        assertTrue(inbox.keep("kept", "Words I chose to keep", null))
+        assertEquals(1, inbox.clearSourceHistory(now - 100, now - 100))
+        assertEquals("Words I chose to keep", inbox.state().kept.single().text)
+        assertStripped(inbox.state().origins.getValue("kept"))
+        assertEquals(now, inbox.state().origins.getValue("kept").recordedAt)
+        assertEquals(1, inbox.countNotes(now, now))
+        assertFalse("kept" in inbox.state().dismissed)
+    }
+
+    @Test fun selectedNotesRowDeletesTheKeptNoteAfterHistoryRemovesItsSource() {
+        val inbox = inbox()
+        add(inbox, "kept", now)
+        assertTrue(inbox.keep("kept", "Words I chose to keep", null))
+        assertEquals(1, inbox.clearSourceHistory(now, now))
+        assertEquals(1, inbox.clearNotes(now, now))
+        assertTrue(inbox.state().kept.isEmpty())
+        assertTrue(inbox.state().origins.isEmpty())
+        assertTrue("kept" in inbox.state().dismissed)
+    }
+
+    @Test fun deletingOneOfTwoSourcePagesKeepsOnlyTheOtherSource() {
+        val inbox = inbox()
+        val first = HistoryEntry("first", "https://first.example/", "First page", now - 2)
+        val second = HistoryEntry("second", "https://second.example/", "Second page", now - 1)
+        val origin = MemoryOrigin.from(listOf(first, second), now)
+        inbox.propose(MemoryProposals(listOf(note("two")), mapOf("two" to origin)), inbox.proposalRevision())
+        assertTrue(inbox.keep("two", "My two-page note", null))
+        assertEquals(1, inbox.clearSourceVisits(setOf("first")))
+        val remaining = inbox.state().origins.getValue("two")
+        assertEquals("My two-page note", inbox.state().kept.single().text)
+        assertEquals(1, remaining.pageCount)
+        assertEquals("Second page", remaining.title)
+        assertEquals("https://second.example/", remaining.address)
+        assertEquals(listOf("second"), remaining.visits.map { it.id })
+        assertTrue(remaining.hasSource)
+        assertFalse(remaining.toString().contains("first.example"))
+        assertFalse(remaining.toString().contains("First page"))
+    }
+
+    @Test fun clearingOneVisitKeepsTheOtherVisitToTheSamePage() {
+        val inbox = inbox()
+        val origin = MemoryOrigin.from(listOf(visit("early", "https://same.example/", now - 100),
+            visit("later", "https://same.example/", now - 1)), now)
+        inbox.propose(MemoryProposals(listOf(note("same")), mapOf("same" to origin)), inbox.proposalRevision())
+        assertTrue(inbox.keep("same", "Same-page note", null))
+        assertEquals(1, inbox.clearSourceHistory(now - 100, now - 100))
+        assertEquals(listOf("later"), inbox.state().origins.getValue("same").visits.map { it.id })
+        assertEquals("https://same.example/", inbox.state().origins.getValue("same").address)
+        assertEquals(1, inbox.clearSourceVisits(setOf("later")))
+        assertStripped(inbox.state().origins.getValue("same"))
+        assertEquals("Same-page note", inbox.state().kept.single().text)
+    }
+
+    @Test fun undoOfAnUncommittedKeepUsesOwnerWordsWithoutErasedSources() {
+        val inbox = inbox()
+        add(inbox, "kept", now)
+        val change = inbox.keepForUndo("kept", "Edited owner words")!!
+        assertEquals(1, inbox.clearSourceHistory(now, now))
+        assertStripped(change.origin!!)
+        assertTrue(inbox.undo(change))
+        assertEquals("Edited owner words", inbox.state().pending.single().text)
+        assertStripped(inbox.state().origins.getValue("kept"))
+        var delivered = 0
+        assertTrue(inbox.commit(change, KeptMemorySink { delivered++; true }))
+        assertEquals(0, delivered)
+    }
+
+    @Test fun explicitNotesClearAlsoRetiresASourceStrippedRemovedUndo() {
+        val inbox = inbox()
+        add(inbox, "kept", now)
+        assertTrue(inbox.keep("kept", "Owner note", null))
+        val removed = inbox.removeForUndo("kept")!!
+        assertEquals(0, inbox.clearSourceVisits(setOf("visit-kept")))
+        assertStripped(removed.origin!!)
+        assertEquals(0, inbox.clearNotes(now, now))
+        assertFalse(inbox.undo(removed))
+        assertTrue(inbox.state().kept.isEmpty())
+    }
+
+    @Test fun oldMultiPageSourcesRetainKnownVisitIdentityWithoutInventingACaption() {
+        val inbox = inbox()
+        val origin = MemoryOrigin(now, 2, null, null,
+            listOf(MemorySourceVisit("first", now - 2), MemorySourceVisit("second", now - 1)))
+        inbox.propose(MemoryProposals(listOf(note("old")), mapOf("old" to origin)), inbox.proposalRevision())
+        assertTrue(inbox.keep("old", "Older note", null))
+        inbox.clearSourceVisits(setOf("first"))
+        val remaining = inbox.state().origins.getValue("old")
+        assertEquals(listOf("second"), remaining.visits.map { it.id })
+        assertEquals("Older note", inbox.state().kept.single().text)
+        assertFalse(remaining.hasSource)
+        assertNull(remaining.title)
+        assertNull(remaining.address)
+    }
+
+    @Test fun disabledSuggestionCategoryDoesNotDeleteAnOwnersKeptWords() {
+        val inbox = inbox()
+        add(inbox, "kept", now)
+        assertTrue(inbox.keep("kept", "Owner note", null))
+        inbox.choose(emptySet())
+        inbox.clearSourceHistory(Long.MIN_VALUE, Long.MAX_VALUE)
+        assertEquals("Owner note", inbox.state().kept.single().text)
+        assertStripped(inbox.state().origins.getValue("kept"))
+    }
+
+    private fun assertStripped(origin: MemoryOrigin) {
+        assertFalse(origin.hasSource)
+        assertEquals(0, origin.pageCount)
+        assertNull(origin.title)
+        assertNull(origin.address)
+        assertTrue(origin.visits.isEmpty())
     }
 
     private fun inbox() = MemoryInbox(Snapshot()).also { it.choose(setOf(category)) }

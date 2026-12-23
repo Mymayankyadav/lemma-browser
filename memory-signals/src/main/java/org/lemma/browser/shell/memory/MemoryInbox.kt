@@ -21,11 +21,12 @@ internal interface MemoryStateFile {
 internal sealed interface MemoryChange {
     val memory: BrowsingMemory
     val index: Int
-    val origin: MemoryOrigin?
+    // Source removal updates the same token the UI already holds; it must remain undoable.
+    var origin: MemoryOrigin?
 
-    data class Kept(override val memory: BrowsingMemory, override val index: Int, val saved: BrowsingMemory, override val origin: MemoryOrigin? = null) : MemoryChange
-    data class Rejected(override val memory: BrowsingMemory, override val index: Int, val edited: Boolean, override val origin: MemoryOrigin? = null) : MemoryChange
-    data class Removed(override val memory: BrowsingMemory, override val index: Int, override val origin: MemoryOrigin? = null) : MemoryChange
+    data class Kept(override val memory: BrowsingMemory, override val index: Int, val saved: BrowsingMemory, override var origin: MemoryOrigin? = null) : MemoryChange
+    data class Rejected(override val memory: BrowsingMemory, override val index: Int, val edited: Boolean, override var origin: MemoryOrigin? = null) : MemoryChange
+    data class Removed(override val memory: BrowsingMemory, override val index: Int, override var origin: MemoryOrigin? = null) : MemoryChange
 }
 
 /** The job and the owner use one executor; history deletion also holds this same monitor. */
@@ -199,9 +200,43 @@ internal class MemoryInbox(private val stateFile: MemoryStateFile) : MemorySink 
     @Synchronized fun clearNotes(since: Long, until: Long): Int = erase { noteInRange(it, since, until) }
 
     @Synchronized fun clearSourceHistory(since: Long, until: Long): Int =
-        erase { it?.touches(since, until) == true }
+        stripSources { it.at in since..until }
 
-    @Synchronized fun clearSourceVisits(ids: Set<String>): Int = erase { it?.touches(ids) == true }
+    @Synchronized fun clearSourceVisits(ids: Set<String>): Int = stripSources { it.id in ids }
+
+    private fun stripSources(matches: (MemorySourceVisit) -> Boolean): Int {
+        // A source read captured before even an empty clear cannot propose a note afterwards.
+        revision++
+        val before = state()
+        val affected = activeIds(before).filter { before.origins[it]?.visits?.any(matches) == true }.toSet()
+        val kept = (before.kept + before.uncommittedKeeps).map(BrowsingMemory::id).toSet()
+        val discarded = (affected - kept).toMutableSet()
+        val origins = before.origins.toMutableMap()
+        for (id in affected) {
+            if (id in kept) origins[id] = origins.getValue(id).withoutSources(matches)
+            else origins.remove(id)
+        }
+        val undoSources = mutableListOf<Pair<MemoryChange, MemoryOrigin>>()
+        for (change in undoable.values) {
+            val origin = change.origin ?: continue
+            if (origin.visits.none(matches)) continue
+            if (change is MemoryChange.Rejected) discarded.add(change.memory.id)
+            else undoSources.add(change to origin.withoutSources(matches))
+        }
+        if (affected.isEmpty() && discarded.isEmpty() && undoSources.isEmpty()) return 0
+        save(before.copy(
+            pending = before.pending.filterNot { it.id in discarded },
+            uncommittedKeeps = before.uncommittedKeeps.filterNot { it.id in discarded },
+            editedDrafts = before.editedDrafts - discarded,
+            dismissed = before.dismissed + discarded,
+            origins = origins - discarded,
+        ))
+        discarded.forEach(undoable::remove)
+        // Preserve identity so the existing Undo button restores the owner's words, with only
+        // the remaining source details. Commit and explicit note deletion retain their guards.
+        for ((change, origin) in undoSources) change.origin = origin
+        return affected.size
+    }
 
     private fun erase(matches: (MemoryOrigin?) -> Boolean): Int {
         // A captured history read must not propose anything after a deletion, even if no row matched.
