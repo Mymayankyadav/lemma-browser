@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     The bar, down.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="86dp" android:height="66dp" android:viewportWidth="86" android:viewportHeight="66">
+    <path android:strokeColor="#FF12312F" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M19 10H67A7 7 0 0 1 74 17V17A7 7 0 0 1 67 24H19A7 7 0 0 1 12 17V17A7 7 0 0 1 19 10Z" />
+    <path android:strokeColor="#FF12312F" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M43 32v22M35 46l8 8 8 -8" />
+    <path android:fillColor="#FFFFB21A" android:strokeColor="#FF12312F" android:strokeWidth="2.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M49 32A6 6 0 1 1 37 32A6 6 0 1 1 49 32Z" />
+</vector>

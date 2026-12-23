@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     Sound is playing.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="50dp" android:height="40dp" android:viewportWidth="50" android:viewportHeight="40">
+    <path android:fillColor="#FF2F3FA8"
+        android:pathData="M4.5 15H4.5A2.5 2.5 0 0 1 7 17.5V22.5A2.5 2.5 0 0 1 4.5 25H4.5A2.5 2.5 0 0 1 2 22.5V17.5A2.5 2.5 0 0 1 4.5 15Z" />
+    <path android:fillColor="#FF2F3FA8"
+        android:pathData="M12.5 8H12.5A2.5 2.5 0 0 1 15 10.5V29.5A2.5 2.5 0 0 1 12.5 32H12.5A2.5 2.5 0 0 1 10 29.5V10.5A2.5 2.5 0 0 1 12.5 8Z" />
+    <path android:fillColor="#FF2F3FA8"
+        android:pathData="M20.5 2H20.5A2.5 2.5 0 0 1 23 4.5V35.5A2.5 2.5 0 0 1 20.5 38H20.5A2.5 2.5 0 0 1 18 35.5V4.5A2.5 2.5 0 0 1 20.5 2Z" />
+    <path android:fillColor="#FF2F3FA8"
+        android:pathData="M28.5 10H28.5A2.5 2.5 0 0 1 31 12.5V27.5A2.5 2.5 0 0 1 28.5 30H28.5A2.5 2.5 0 0 1 26 27.5V12.5A2.5 2.5 0 0 1 28.5 10Z" />
+    <path android:fillColor="#FF2F3FA8"
+        android:pathData="M36.5 5H36.5A2.5 2.5 0 0 1 39 7.5V32.5A2.5 2.5 0 0 1 36.5 35H36.5A2.5 2.5 0 0 1 34 32.5V7.5A2.5 2.5 0 0 1 36.5 5Z" />
+    <path android:fillColor="#FF2F3FA8"
+        android:pathData="M44.5 13H44.5A2.5 2.5 0 0 1 47 15.5V24.5A2.5 2.5 0 0 1 44.5 27H44.5A2.5 2.5 0 0 1 42 24.5V15.5A2.5 2.5 0 0 1 44.5 13Z" />
+</vector>

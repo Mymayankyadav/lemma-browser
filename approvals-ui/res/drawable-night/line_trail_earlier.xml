@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     An earlier page of the trail, at night.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="26dp" android:height="26dp" android:viewportWidth="26" android:viewportHeight="26">
+    <path android:fillColor="#FF5F8A80"
+        android:pathData="M18 13A5 5 0 1 1 8 13A5 5 0 1 1 18 13Z" />
+</vector>

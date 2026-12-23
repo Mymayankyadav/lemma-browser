@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     It can't prove who it is.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="225dp" android:height="81dp" android:viewportWidth="150" android:viewportHeight="54">
+    <path android:strokeColor="#FF12312F" android:strokeWidth="3.4" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M12 27a21 21 0 1 0 30 -19M90 14l26 26M116 14L90 40" />
+    <path android:strokeColor="#FF12312F" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M27 27h0.01" />
+</vector>

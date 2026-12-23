@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     The corner that makes the small window larger, at night.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="26dp" android:height="26dp" android:viewportWidth="26" android:viewportHeight="26">
+    <path android:fillColor="#FF000000" android:strokeColor="#FFF2F6EC" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M22 6L6 22M22 14L14 22" />
+</vector>

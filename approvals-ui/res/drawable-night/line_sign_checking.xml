@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     One more page is being checked, at night.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp" android:height="28dp" android:viewportWidth="28" android:viewportHeight="28">
+    <path android:strokeColor="#FFF2F6EC" android:strokeWidth="2.4"
+        android:pathData="M26 14A12 12 0 0 1 25.339 17.926M22.485 22.485A12 12 0 0 1 19.242 24.795M14 26A12 12 0 0 1 10.074 25.339M5.515 22.485A12 12 0 0 1 3.205 19.242M2 14A12 12 0 0 1 2.661 10.074M5.515 5.515A12 12 0 0 1 8.758 3.205M14 2A12 12 0 0 1 17.926 2.661M22.485 5.515A12 12 0 0 1 24.795 8.758" />
+    <path android:fillColor="#FFFFB21A"
+        android:pathData="M20.5 14A6.5 6.5 0 1 1 7.5 14A6.5 6.5 0 1 1 20.5 14Z" />
+</vector>

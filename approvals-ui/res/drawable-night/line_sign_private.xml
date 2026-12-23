@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     Private is locked, at night.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp" android:height="120dp" android:viewportWidth="120" android:viewportHeight="120">
+    <path android:strokeColor="#FFCDB8F2" android:strokeWidth="5" android:strokeLineCap="round"
+        android:pathData="M60 24C84 24 96 42 96 60S84 96 60 96 24 78 24 60 36 24 60 24" />
+    <path android:fillColor="#FFCDB8F2"
+        android:pathData="M68 60A8 8 0 1 1 52 60A8 8 0 1 1 68 60Z" />
+</vector>

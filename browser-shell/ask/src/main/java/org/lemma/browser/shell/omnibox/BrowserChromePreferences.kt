@@ -31,12 +31,14 @@ class BrowserChromePreferences internal constructor(
     private val launchLook: Boolean? = null,
     private val launchPrivateByDefault: Boolean? = null,
     private val launchOneWindow: Boolean? = null,
+    private val launchLineLook: Boolean? = null,
 ) {
     constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE),
         (context as? PrivateTabsActivity)?.launchLook,
         (context as? PrivateTabsActivity)?.launchPrivateByDefault,
         (context as? OneWindowHolder)?.oneWindow,
+        (context as? PrivateTabsActivity)?.launchLineLook,
     )
 
     var addressBarPosition: AddressBarPosition
@@ -71,6 +73,11 @@ class BrowserChromePreferences internal constructor(
     var v12Look: Boolean
         get() = launchLook ?: store.getBoolean(KEY_V12_LOOK, false)
         set(enabled) { store.edit().putBoolean(KEY_V12_LOOK, enabled).apply() }
+
+    /** Explicit per-host opt-in. A v12 or beta host alone keeps its existing chrome. */
+    var lineLook: Boolean
+        get() = v12Look && (launchLineLook ?: store.getBoolean(KEY_LINE_LOOK, false))
+        set(enabled) { store.edit().putBoolean(KEY_LINE_LOOK, enabled).apply() }
 
     /** B49 is explicitly opted into by an embedding host; legacy tabs and chrome remain the default. */
     var privateByDefault: Boolean
@@ -114,7 +121,7 @@ class BrowserChromePreferences internal constructor(
     internal fun observeChromeChanges(onChanged: () -> Unit): AutoCloseable {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == KEY_ADDRESS_BAR_POSITION || key == KEY_TOOLBAR_SHORTCUT || key == KEY_SEARCH_ENGINE ||
-                key == KEY_CUSTOM_SEARCH_URL || key == KEY_V12_LOOK || key == KEY_B49_PRIVATE_BY_DEFAULT
+                key == KEY_CUSTOM_SEARCH_URL || key == KEY_V12_LOOK || key == KEY_LINE_LOOK || key == KEY_B49_PRIVATE_BY_DEFAULT
             ) onChanged()
         }
         store.registerOnSharedPreferenceChangeListener(listener)
@@ -128,6 +135,7 @@ class BrowserChromePreferences internal constructor(
         const val KEY_SEARCH_SUGGESTIONS = "search_suggestions"
         const val KEY_SEARCH_ENGINE = "search_engine"
         const val KEY_CUSTOM_SEARCH_URL = "custom_search_url"
+        const val KEY_LINE_LOOK = "line_look"
         const val KEY_V12_LOOK = "v12_look"
         const val KEY_B49_PRIVATE_BY_DEFAULT = "b49_private_by_default"
         const val KEY_ONE_WINDOW = "b60_one_window"

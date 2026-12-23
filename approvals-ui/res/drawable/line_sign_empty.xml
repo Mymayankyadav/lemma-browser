@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     Nothing here yet.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="150dp" android:height="54dp" android:viewportWidth="150" android:viewportHeight="54">
+    <path android:strokeColor="#FF8FA79B" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M12 27h0.01M42 27h0.01M72 27h0.01M102 27h0.01M132 27h0.01" />
+</vector>

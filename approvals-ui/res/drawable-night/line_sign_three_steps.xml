@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     Three steps, the second one now, at night.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="138dp" android:height="64dp" android:viewportWidth="138" android:viewportHeight="64">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="4.6" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M42.6 32A17.6 17.6 0 1 0 7.4 32A17.6 17.6 0 1 0 42.6 32Z" />
+    <path android:fillColor="#FFFFB21A"
+        android:pathData="M29.2 32A4.2 4.2 0 1 1 20.8 32A4.2 4.2 0 1 1 29.2 32Z" />
+    <path android:fillColor="#FFFFB21A"
+        android:pathData="M76.98 32A7.98 7.98 0 1 1 61.02 32A7.98 7.98 0 1 1 76.98 32Z" />
+    <path android:fillColor="#FFC9D0F6"
+        android:pathData="M117.2 32A4.2 4.2 0 1 1 108.8 32A4.2 4.2 0 1 1 117.2 32Z" />
+</vector>

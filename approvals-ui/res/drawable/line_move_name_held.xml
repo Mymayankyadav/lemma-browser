@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     The name, held down.
+     Generated from the visual plan of the browser (tools/export.py). Change the drawing there, not here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="86dp" android:height="66dp" android:viewportWidth="86" android:viewportHeight="66">
+    <path android:strokeColor="#FF12312F" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M20 25H66A8 8 0 0 1 74 33V33A8 8 0 0 1 66 41H20A8 8 0 0 1 12 33V33A8 8 0 0 1 20 25Z" />
+    <path android:strokeColor="#FF12312F" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M60 33A17 17 0 0 1 59.532 36.963M57.301 42.191A17 17 0 0 1 54.765 45.272M50.062 48.464A17 17 0 0 1 46.262 49.684M40.581 49.827A17 17 0 0 1 36.724 48.799M31.867 45.848A17 17 0 0 1 29.179 42.898M26.689 37.789A17 17 0 0 1 26.022 33.855M26.689 28.211A17 17 0 0 1 28.255 24.54M31.867 20.152A17 17 0 0 1 35.169 17.911M40.581 16.173A17 17 0 0 1 44.57 16.073M50.062 17.536A17 17 0 0 1 53.473 19.609M57.301 23.809A17 17 0 0 1 59.05 27.396" />
+    <path android:fillColor="#FFFFB21A" android:strokeColor="#FF12312F" android:strokeWidth="2.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M49 33A6 6 0 1 1 37 33A6 6 0 1 1 49 33Z" />
+</vector>
