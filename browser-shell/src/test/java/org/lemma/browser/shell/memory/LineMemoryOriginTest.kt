@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.memory
 
-import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 import org.lemma.browser.shell.history.HistoryEntry
@@ -30,8 +29,7 @@ class LineMemoryOriginTest {
         assertEquals("My lesson note", sent.single().text)
         assertFalse(sent.toString().contains(address))
         assertFalse(sent.toString().contains("Fixture lesson"))
-        assertEquals(proposed.origins, MemoryOriginCodec.read(JSONArray(MemoryOriginCodec.write(proposed.origins).toString())))
-        assertTrue(MemoryOriginCodec.read(null).isEmpty())
+        // The identical JSON round-trip and old-snapshot checks run with Android JSON in B69MemoryOriginTest.
     }
 
     @Test fun multiplePagesKeepTheirCountAndVisitIdentityWithoutDuplicatingAddresses() {
