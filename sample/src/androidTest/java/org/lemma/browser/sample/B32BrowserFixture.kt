@@ -110,8 +110,8 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             }
             awaitTitle("B32 camera fixture")
             click("Request fixture camera")
-            requireNode("Site permission")
-            click("Allow")
+            requireNode("May it use your camera?")
+            click("Yes, only now")
             awaitTitle("B32 camera granted")
             val loads = fixture.captureLoads
             onMain {
@@ -137,6 +137,50 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_PERMISSION) }
             } finally {
                 geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_DEVICES) }
+            }
+        }
+    }
+
+    @ExperimentalGeckoViewApi
+    fun verifyPageCameraLifetime() = B32SiteFixture().use { fixture ->
+        B32SiteFixture().use { away ->
+            val preferences = BrowserPreferences.from(activity)
+            val key = BrowserPreferences.permissionExceptions(SitePermission.CAMERA)
+            val previous = preferences[key]
+            val site = checkNotNull(BrowserOrigin.parse(fixture.origin))
+            val session = onMain { checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session) }
+            fun open(suffix: String) {
+                onMain { session.loadUri("${fixture.origin}/b32/camera?$suffix") }
+                awaitTitle("B32 camera fixture")
+                click("Request fixture camera")
+            }
+            try {
+                geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_DEVICES, true, GeckoPreferenceController.PREF_BRANCH_USER) }
+                geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_PERMISSION, true, GeckoPreferenceController.PREF_BRANCH_USER) }
+                onMain { preferences.update(key) { it.set(site, PermissionState.ASK) } }
+                open("first")
+                click("Yes, only now")
+                awaitTitle("B32 camera granted")
+                open("second")
+                requireNode("May it use your camera?")
+                click("While this page is open")
+                awaitTitle("B32 camera granted")
+                open("same-site")
+                awaitTitle("B32 camera granted")
+                assertEquals(PermissionState.ASK, preferences[key].entries[site])
+                onMain { session.loadUri("${away.origin}/b32/languages") }
+                awaitTitle("B32 language fixture")
+                open("returned")
+                requireNode("May it use your camera?")
+                click("No, and don’t ask again")
+                awaitTitle("B32 camera NotAllowedError")
+                assertEquals(PermissionState.OFF, preferences[key].entries[site])
+                open("still-denied")
+                awaitTitle("B32 camera NotAllowedError")
+            } finally {
+                onMain { preferences.set(key, previous) }
+                try { geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_PERMISSION) } }
+                finally { geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_DEVICES) } }
             }
         }
     }

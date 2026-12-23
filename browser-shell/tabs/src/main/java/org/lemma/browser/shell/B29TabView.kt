@@ -4988,7 +4988,10 @@ class ManualTabView private constructor(
             if (retainedForUndo == retained) return
             retainedForUndo = retained
             if (retained && chromePreferences.lineLook && !privateMode) invalidatePreview()
-            if (retained) lineClosed() else notifiedClosed = false
+            if (retained) {
+                siteInformation?.endPageAccess(stopCapture = true)
+                lineClosed()
+            } else notifiedClosed = false
             if (retained) tabId?.let { siteActivity?.tracker?.closeTab(it) }
             media.setRetained(retained)
             browserSettings?.apply()
