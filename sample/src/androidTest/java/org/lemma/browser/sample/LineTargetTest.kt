@@ -437,4 +437,57 @@ class LineTargetTest : InstrumentationTestCase() {
             if (view is TextView) c.expect(!view.text.toString().contains("Synthetic heading"), "locked words masked") { view.text }
         }
     }
+
+    fun testTabletAddressStaysOneLineAndKeepsItsTargets() = parts { activity ->
+        for (night in listOf(false, true)) for (scale in listOf(1f, 2f)) {
+            val c = activity.display(1180, night, scale)
+            val ids = LineBar.Ids(1001, 1002, 1003, 1004, 1005, 1006)
+            var called = 0
+            val bar = LineTabletBar(c)
+            val model = LineBar.Model(ids = ids, label = "example.org/a/long/address/that/stays/on/one/line",
+                sign = R.drawable.line_icon_lock, assistant = Assistant.CLAUDE, pages = 10,
+                assistantTap = { called++ }, profile = {}, pageList = {}, menu = {}, submit = {})
+            val navigation = LineTabletBar.Navigation({}, {}, {}, {}, true, true, true, true)
+            bar.bind(model, navigation, false)
+            bar.fit(1180)
+            val field = bar.findViewById<ViewGroup>(ids.address)
+            c.expect(bar.height == c.lineDp(72), "wide address height 72dp") { bar.height }
+            c.expect(field.left == c.lineDp(230) && field.width == c.lineDp(720), "wide field at230 width720") { listOf(field.left, field.width) }
+            c.expect(field.tree().filterIsInstance<TextView>().all { it.lineCount == 1 }, "one address line") {
+                field.tree().filterIsInstance<TextView>().map { it.lineCount }
+            }
+            for (id in listOf(ids.logo, ids.pages, ids.profile, ids.menu)) {
+                val target = bar.findViewById<View>(id)
+                c.expect(target.width == c.lineDp(48) && target.height == c.lineDp(48), "48dp target$id") { listOf(target.width, target.height) }
+            }
+            bar.assistantAnchor.performClick()
+            c.expect(called == 1, "one native assistant tap") { called }
+            bar.bind(model, navigation, true)
+            bar.fit(868)
+            val alongside = bar.findViewById<View>(ids.address)
+            c.expect(alongside.left == c.lineDp(170) && alongside.width == c.lineDp(528), "docked address at170 width528") { listOf(alongside.left, alongside.width) }
+            bar.bind(LineBar.Model(private = true, submit = {}), navigation, false)
+            bar.assistantAnchor.performClick()
+            c.expect(called == 1 && !bar.assistantAnchor.isClickable, "private rebinding withdraws assistant action") { called }
+        }
+    }
+
+    fun testConversationKeepsItsEditorWhenItMovesBesideThePage() = parts { activity ->
+        val bar = LineBar(activity)
+        bar.bind(LineBar.Model(mode = LineBar.Mode.BUBBLE, assistant = Assistant.CLAUDE, submit = {}))
+        val editor = bar.editor
+        editor.setText("A draft retained across a fold")
+        editor.setSelection(4, 9)
+        val sheet = LineSheet(activity, "Conversation", bar, assistant = true, viewportHeight = activity.lineDp(400))
+        try {
+            sheet.show()
+            sheet.tabletSide(activity.lineDp(390), activity.lineDp(748), activity.lineDp(72))
+            sheet.tabletSide(null)
+            activity.expect(bar.editor === editor && editor.text.toString() == "A draft retained across a fold",
+                "same editor and draft") { editor.text }
+            activity.expect(editor.selectionStart == 4 && editor.selectionEnd == 9, "same selected words") {
+                listOf(editor.selectionStart, editor.selectionEnd)
+            }
+        } finally { sheet.dismiss() }
+    }
 }

@@ -31,6 +31,7 @@ class LineSheet @JvmOverloads constructor(
     private val backdrop = FrameLayout(context)
     private val scrim = View(context)
     private val heading = context.lineWords(title, if (assistant) LineTypes.assistant else LineTypes.sheet, balanced = true)
+    private val handle = View(context).apply { background = context.lineShape(LineFill.handle, 3); alpha = .32f }
     private val scroll = ScrollView(context).apply {
         if (viewportHeight == null) addView(content, MATCH_PARENT, WRAP_CONTENT)
     }
@@ -42,6 +43,7 @@ class LineSheet @JvmOverloads constructor(
         private var start = 0f
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            if (alongside) return false
             // A composer owns the rest of the viewport and scrolls its own conversation.
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 bodyGesture = viewportHeight != null && event.y >= content.top
@@ -86,6 +88,8 @@ class LineSheet @JvmOverloads constructor(
     }
     private val clock = LineClock(backdrop)
     private var leaving = false
+    private var alongside = false
+    private var headingRow: LinearLayout? = null
     val acceptingInput: Boolean get() = isShowing && !leaving
 
     init {
@@ -111,13 +115,11 @@ class LineSheet @JvmOverloads constructor(
                 if (!wide) cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
             }
             clipToOutline = true
-            if (!wide) {
-                val handle = View(context).apply { background = context.lineShape(LineFill.handle, 3); alpha = .32f }
-                addView(handle, LinearLayout.LayoutParams(context.lineDp(44), context.lineDp(5)).apply {
-                    topMargin = context.lineDp(8)
-                    gravity = Gravity.CENTER_HORIZONTAL
-                })
-            }
+            handle.visibility = if (wide) View.GONE else View.VISIBLE
+            addView(handle, LinearLayout.LayoutParams(context.lineDp(44), context.lineDp(5)).apply {
+                topMargin = context.lineDp(8)
+                gravity = Gravity.CENTER_HORIZONTAL
+            })
             val header = context.row().apply {
                 setPadding(context.lineDp(20), context.lineDp(if (wide) 16 else 3), context.lineDp(10), context.lineDp(8))
                 addView(context.column().apply {
@@ -127,6 +129,7 @@ class LineSheet @JvmOverloads constructor(
                 addView(context.lineIconButton(context.getString(R.string.line_close), R.drawable.line_icon_close,
                     if (assistant) 24 else 25) { dismiss() })
             }
+            headingRow = header
             addView(header, full())
             if (viewportHeight != null) {
                 addView(content, LinearLayout.LayoutParams(MATCH_PARENT, viewportHeight, 1f))
@@ -148,6 +151,40 @@ class LineSheet @JvmOverloads constructor(
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setWindowAnimations(0)
             setLayout(MATCH_PARENT, MATCH_PARENT)
+        }
+    }
+
+    /** Reuses the open conversation and its editor when the available window becomes wide or narrow. */
+    fun tabletSide(width: Int?, height: Int = MATCH_PARENT, top: Int = 0) {
+        val side = width != null
+        if (!side && !alongside) return
+        alongside = side
+        val wide = context.resources.configuration.screenWidthDp >= 700
+        backdrop.setPadding(0, if (side) 0 else context.lineDp(44), 0,
+            if (!side && wide) context.lineDp(16) else 0)
+        scrim.visibility = if (side) View.GONE else View.VISIBLE
+        handle.visibility = if (side || wide) View.GONE else View.VISIBLE
+        val radius = context.lineDp(30).toFloat()
+        sheet.background = context.lineShape(if (side) LineFill.band else LineFill.sheet, if (side) 0 else 30).apply {
+            if (!side && !wide) cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+        }
+        headingRow?.setPadding(context.lineDp(if (side) 24 else 20),
+            context.lineDp(if (side) 22 else if (wide) 16 else 3),
+            context.lineDp(if (side) 12 else 10), context.lineDp(if (side) 12 else 8))
+        val normalWidth = when {
+            wide -> context.lineDp(440)
+            context.resources.configuration.screenWidthDp > 560 -> context.lineDp(560)
+            else -> MATCH_PARENT
+        }
+        sheet.layoutParams = FrameLayout.LayoutParams(if (side) MATCH_PARENT else normalWidth,
+            if (side) MATCH_PARENT else WRAP_CONTENT,
+            if (side) Gravity.TOP or Gravity.END else Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        window?.apply {
+            if (side) addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+            else clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+            setGravity(if (side) Gravity.TOP or Gravity.END else Gravity.CENTER)
+            attributes = attributes.apply { y = if (side) top else 0 }
+            setLayout(width ?: MATCH_PARENT, if (side) height else MATCH_PARENT)
         }
     }
 

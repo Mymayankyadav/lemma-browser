@@ -157,12 +157,20 @@ internal class BrowserToolbar(
     /** B42: true while the v12 chrome is drawn ([org.lemma.browser.shell.omnibox.BrowserChromePreferences.v12Look]). */
     private var line = false
     private var lineControls: LineBar? = null
+    private var lineTablet: LineTabletBar? = null
     private var lineNote: LineNote? = null
     private var lineWait: TextView? = null
     private var lineGroup: LineGroupBar? = null
     private var destinations: LineDestinations? = null
     private var linePresentation: Pair<ToolbarState, Assistant?>? = null
-    val focusTarget get() = lineControls?.findViewById<View>(R.id.browser_omnibox) ?: address
+    var topAvailable = true
+        set(value) {
+            if (field == value) return
+            field = value
+            if (line) updateCollapse(collapsed, false)
+        }
+    val focusTarget get() = lineTablet?.findViewById<View>(R.id.browser_omnibox)
+        ?: lineControls?.findViewById<View>(R.id.browser_omnibox) ?: address
     var covered = false
         set(value) {
             if (field == value) return
@@ -351,6 +359,7 @@ internal class BrowserToolbar(
         this.shortcut = shortcut
         val nextPalette = if (privateMode) V12Tokens.privatePalette(context) else V12Tokens.palette(context)
         if (layout != layoutKey || this.line != line || (v12 && palette != nextPalette)) {
+            val retainedLine = lineControls.takeIf { this.line && line }
             if (this.v12 || v12) resetV12Collapse()
             layoutKey = layout
             palette = nextPalette
@@ -366,7 +375,8 @@ internal class BrowserToolbar(
             this.v12 = v12
             this.line = line && v12
             linePresentation = null
-            lineControls = null
+            lineControls = retainedLine
+            lineTablet = null
             lineWait = null
             lineNote = null
             lineGroup = null
@@ -375,7 +385,7 @@ internal class BrowserToolbar(
             close.visibility = View.VISIBLE
             tabs.visibility = View.VISIBLE
             if (this.line) {
-                placeLine()
+                placeLine(wide)
             } else if (v12) {
                 placeV12(V12ChromeLayout.of(wide, position == AddressBarPosition.TOP, profileSwitch != null))
             } else if (wide) {
@@ -427,7 +437,7 @@ internal class BrowserToolbar(
         if (layout.omniboxAtTop) host.addView(progress, progressParams())
     }
 
-    private fun placeLine() {
+    private fun placeLine(wide: Boolean) {
         val ground = if (privateMode) LineFill.privateGround else LineFill.ground
         bottom.setBackgroundColor(ground.of(context))
         val group = LineGroupBar(context)
@@ -444,8 +454,16 @@ internal class BrowserToolbar(
         val note = LineNote(context)
         lineNote = note
         bottom.addView(note, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val controls = LineBar(context)
-        if (!privateMode && context is Activity) CompanionBrowser.mountDefaultOnAttach(controls.assistantAnchor, context)
+        if (wide) {
+            val tablet = LineTabletBar(context)
+            lineTablet = tablet
+            if (!privateMode && context is Activity) CompanionBrowser.mountDefaultOnAttach(tablet.assistantAnchor, context)
+            top.addView(tablet, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        val controls = lineControls ?: LineBar(context).also {
+            if (!privateMode && context is Activity) CompanionBrowser.mountDefaultOnAttach(it.assistantAnchor, context)
+        }
+        controls.detach()
         lineControls = controls
         val holder = LineToolbarGestures(context, actions.swipeTab, actions.openTray) { bottom.lineHost()?.services }
         holder.addView(controls, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -478,7 +496,7 @@ internal class BrowserToolbar(
             }
             val sign = if (state.newPage) null else lineStatusSign(state)
             val domain = state.address?.let(::browserDisplayAddress)?.first?.removePrefix("www.")
-            controls.bind(LineBar.Model(
+            val model = LineBar.Model(
                 label = domain.orEmpty(), sign = sign, assistant = app, private = privateMode,
                 hint = if (state.newPage && !first && !privateMode && !context.lineLarge)
                     context.getText(R.string.line_home_search) else null,
@@ -490,19 +508,32 @@ internal class BrowserToolbar(
                 assistantTap = if (privateMode) null else ({
                     val press = bottom.lineHost()?.onAssistant
                     if (press != null) press() else {
-                        val entry = controls.assistantAnchor.companionEntry ?: ask.companionEntry
+                        val entry = lineTablet?.assistantAnchor?.companionEntry ?: controls.assistantAnchor.companionEntry ?: ask.companionEntry
                         entry?.open?.invoke("")
                     }
                 }),
                 assistantHold = if (privateMode) null else ({
-                    (controls.assistantAnchor.companionEntry ?: ask.companionEntry)?.choose?.invoke()
+                    (lineTablet?.assistantAnchor?.companionEntry ?: controls.assistantAnchor.companionEntry ?: ask.companionEntry)?.choose?.invoke()
                     Unit
                 }),
                 profile = profileSwitch?.takeIf { it.isEnabled && !first }?.let { target -> { target.performClick(); Unit } },
                 pageList = if (first) null else actions.tabs,
-                menu = if (first) null else ({ actions.menu(controls) }), submit = {},
+                menu = if (first) null else ({ actions.menu(lineTablet ?: controls) }), submit = {},
+            )
+            lineTablet?.bind(model, LineTabletBar.Navigation(
+                back = actions.back, forward = actions.forward, reload = actions.reloadStop, bookmark = actions.bookmark,
+                canBack = state.backHistory, canForward = state.forward, canReload = state.canReload,
+                canBookmark = state.canBookmark, loading = state.loading,
+                backId = R.id.browser_back, forwardId = R.id.browser_forward, reloadId = R.id.browser_reload_stop,
+                bookmarkId = R.id.browser_bookmark,
+                forwardHistory = { actions.history(false); Unit },
+            ), state.trayOpen)
+            controls.bind(if (lineTablet == null) model else LineBar.Model(
+                mode = LineBar.Mode.SEARCH, private = privateMode, assistant = app,
+                assistantTap = model.assistantTap, assistantHold = model.assistantHold,
+                editOutside = actions.edit, submit = {},
             ))
-            lineGroup?.show(state.group)
+            lineGroup?.show(state.group.takeIf { lineTablet == null })
         }
         controls.loading(if (state.loading) state.progress / 100f else null)
     }
@@ -814,7 +845,7 @@ internal class BrowserToolbar(
     fun updateCollapse(hide: Boolean, animate: Boolean) {
         collapsed = hide
         if (line) {
-            top.visibility = View.GONE
+            top.visibility = if (lineTablet != null && topAvailable) View.VISIBLE else View.GONE
             val talkBack = context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
                 ?.isTouchExplorationEnabled == true
             val hidden = covered || (hide && !talkBack)

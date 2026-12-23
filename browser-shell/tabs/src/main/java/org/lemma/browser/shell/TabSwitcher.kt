@@ -104,10 +104,18 @@ internal class TabSwitcher(
         fun searchStars(words: String, answer: (List<Pair<String, String>>) -> Unit) = Unit
         fun addInGroup(id: String) = Unit
         fun lockPrivateNow() = Unit
+        fun destination(route: String) = Unit
     }
 
     private val style = TabSwitcherStyle(context, privateMode)
     private var pages: LinePages? = null
+    private var tabletList = false
+
+    fun tablet(enabled: Boolean) {
+        if (tabletList == enabled) return
+        tabletList = enabled
+        pages?.tablet(enabled)
+    }
 
     fun lineUndo(entry: ClosedTabs?) { pages?.undo(entry) }
 
@@ -261,6 +269,7 @@ internal class TabSwitcher(
                 pages = it
                 addView(it, LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }
+            current.tablet(tabletList)
             current.drawPages()
             return
         }
