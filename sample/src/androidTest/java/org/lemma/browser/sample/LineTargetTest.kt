@@ -15,6 +15,33 @@ import kotlin.math.abs
 
 @Suppress("DEPRECATION")
 class LineTargetTest : InstrumentationTestCase() {
+    private fun Context.diagnostic(wanted: String, found: Any?): String {
+        val config = resources.configuration
+        return "width=${config.screenWidthDp}dp textSize=${config.fontScale}x night=$lineNight " +
+            "density=${config.densityDpi}dpi wanted=$wanted found=$found"
+    }
+
+    private inline fun Context.expect(ok: Boolean, wanted: String, found: () -> Any?) {
+        check(ok) { diagnostic(wanted, found()) }
+    }
+
+    private fun LineBar.measurements(): String {
+        val controls = getChildAt(1)
+        val available = editor.width - editor.compoundPaddingLeft - editor.compoundPaddingRight
+        val metrics = editor.paint.fontMetricsInt
+        return "bar=${width}x${height}px editor=${editor.width}x${editor.height}px " +
+            "textSize=${editor.textSize}px lineHeight=${editor.lineHeight}px lines=${editor.lineCount} " +
+            "hintWidth=${editor.paint.measureText(editor.hint.toString())}px available=${available}px " +
+            "padding=${editor.paddingTop}+${editor.paddingBottom}px minHeight=${editor.minHeight}px " +
+            "font=${metrics.ascent}..${metrics.descent}px includeFontPadding=${editor.includeFontPadding} " +
+            "fallbackSpacing=${if (android.os.Build.VERSION.SDK_INT >= 28) editor.isFallbackLineSpacing else false} " +
+            "controls=${controls.width}x${controls.height}px"
+    }
+
+    private fun List<View>.cellSizes() = joinToString { cell ->
+        "${cell.contentDescription}@${cell.left},${cell.top} ${cell.width}x${cell.height}px"
+    }
+
     private fun parts(test: (LinePartsActivity) -> Unit) {
         val intent = Intent(instrumentation.targetContext, LinePartsActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -22,7 +49,7 @@ class LineTargetTest : InstrumentationTestCase() {
         var result: Result<Unit>? = null
         try {
             instrumentation.runOnMainSync { result = runCatching { test(activity) } }
-            checkNotNull(result).getOrThrow()
+            checkNotNull(result) { activity.diagnostic("instrumentation result", null) }.getOrThrow()
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
         }
@@ -36,17 +63,22 @@ class LineTargetTest : InstrumentationTestCase() {
         }
     }
 
+    private fun View.label(): TextView {
+        val labels = tree().filterIsInstance<TextView>()
+        context.expect(labels.size == 1, "one label") { labels.map { it.text } }
+        return labels.single()
+    }
+
     private fun View.fit(width: Int) {
         measure(View.MeasureSpec.makeMeasureSpec(context.lineDp(width), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         layout(0, 0, measuredWidth, measuredHeight)
     }
 
-    private fun checkColour(expected: Int, actual: Int) {
+    private fun Context.checkColour(expected: Int, actual: Int) {
         for (shift in intArrayOf(0, 8, 16, 24)) {
-            check(abs((expected ushr shift and 255) - (actual ushr shift and 255)) <= 2) {
-                "Expected colour ${expected.toUInt().toString(16)}, got ${actual.toUInt().toString(16)}"
-            }
+            expect(abs((expected ushr shift and 255) - (actual ushr shift and 255)) <= 2,
+                "colour ${expected.toUInt().toString(16)}, channel $shift ±2") { actual.toUInt().toString(16) }
         }
     }
 
@@ -55,24 +87,26 @@ class LineTargetTest : InstrumentationTestCase() {
         val rect = Rect(0, 0, view.width, view.height)
         if (view !== root) root.offsetDescendantRectToMyCoords(view, rect)
         rect.offset(context.lineDp(dx), context.lineDp(dy))
-        fun near(measured: Int, expected: Float) = check(abs(measured - context.lineDp(expected)) <= context.lineDp(1)) {
-            "${box.name}: $rect expected $box"
-        }
-        check(view.getTag(R.id.line_box) == box.name)
+        fun near(measured: Int, expected: Float) = context.expect(
+            abs(measured - context.lineDp(expected)) <= context.lineDp(1),
+            "${box.name} ${expected}dp (${context.lineDp(expected)}px) ±1dp for $box",
+        ) { "${measured}px bounds=$rect" }
+        context.expect(view.getTag(R.id.line_box) == box.name, "box ${box.name}") { view.getTag(R.id.line_box) }
         near(rect.left, box.x)
         near(rect.top, box.y)
         near(rect.width(), box.width)
         near(rect.height(), box.height)
         val expected = if (context.lineNight) box.night else box.day
         if (view is TextView) {
-            check(view.text.toString() == box.name)
+            context.expect(view.text.toString() == box.name, "text ${box.name}") { view.text }
             val type = view.getTag(R.id.line_type) as LineType
-            check(type.weight == box.weight && type.size == box.size!!.toFloat() &&
-                type.lineHeight == box.line!!.toFloat())
+            context.expect(type.weight == box.weight && type.size == box.size!!.toFloat() &&
+                type.lineHeight == box.line!!.toFloat(), "type for $box") { type }
             near(view.layout.getLineBottom(0) - view.layout.getLineTop(0), type.lineHeight)
-            checkColour(checkNotNull(expected), view.currentTextColor)
+            context.checkColour(checkNotNull(expected) { context.diagnostic("text colour for $box", null) },
+                view.currentTextColor)
         } else if (expected != null) {
-            checkColour(expected, (view.background as GradientDrawable).color!!.defaultColor)
+            context.checkColour(expected, (view.background as GradientDrawable).color!!.defaultColor)
         }
     }
 
@@ -84,17 +118,20 @@ class LineTargetTest : InstrumentationTestCase() {
                 assistantTap = {}, profile = {}, pageList = {}, menu = {}, submit = {}))
             bar.fit(366)
             val controls = bar.tree().filter { it.isClickable }
-            check(controls.size == 5)
+            c.expect(controls.size == 5, "5 controls") { "${controls.size} ${controls.cellSizes()}" }
             (listOf(bar) + controls).zip(LineTargets.page).forEach { (view, box) ->
                 checkBox(bar, view, box, 12, 764)
             }
             val row = LineRows.row(c, "Example", icon = R.drawable.line_icon_book, onTap = {})
             row.fit(350)
             checkBox(row, row, LineTargets.sheetRow, 20, 0)
-            checkBox(row, row.tree().filterIsInstance<TextView>().single(), LineTargets.sheetTitle, 20, 0)
-            check(LineButtons.button(c, "Save", onTap = {}).apply { fit(350) }.height == c.lineDp(52))
-            check(LineButtons.field(c, "Example").apply { fit(350) }.height == c.lineDp(58))
-            check(LineButtons.toggle(c, "Example", false) {}.apply { fit(58) }.height == c.lineDp(48))
+            checkBox(row, row.label(), LineTargets.sheetTitle, 20, 0)
+            val button = LineButtons.button(c, "Save", onTap = {}).apply { fit(350) }
+            val field = LineButtons.field(c, "Example").apply { fit(350) }
+            val toggle = LineButtons.toggle(c, "Example", false) {}.apply { fit(58) }
+            c.expect(button.height == c.lineDp(52), "button 52dp") { "${button.height}px" }
+            c.expect(field.height == c.lineDp(58), "field 58dp") { "${field.height}px" }
+            c.expect(toggle.height == c.lineDp(48), "toggle 48dp") { "${toggle.height}px" }
         }
     }
 
@@ -109,15 +146,19 @@ class LineTargetTest : InstrumentationTestCase() {
         val c = bar.context
         val row = bar.getChildAt(1) as ViewGroup
         val cells = (0 until row.childCount).map(row::getChildAt).filter { it.height != 0 }
-        check(cells.isNotEmpty())
-        check(cells.first().left == row.paddingLeft && cells.last().right == row.width - row.paddingRight)
+        c.expect(cells.isNotEmpty(), "nonempty row") { bar.measurements() }
+        c.expect(cells.first().left == row.paddingLeft && cells.last().right == row.width - row.paddingRight,
+            "row edges ${row.paddingLeft}..${row.width - row.paddingRight}px") { cells.cellSizes() }
         for (part in cells) {
-            check(part.height == c.lineDp(48) && part.width >= c.lineDp(48))
-            check(part.top == cells.first().top)
-            check(part.left >= 0 && part.right <= row.width && part.bottom <= row.height)
+            c.expect(part.height == c.lineDp(48) && part.width >= c.lineDp(48),
+                "height 48dp and width ≥48dp") { cells.cellSizes() }
+            c.expect(part.top == cells.first().top, "top ${cells.first().top}px") { cells.cellSizes() }
+            c.expect(part.left >= 0 && part.right <= row.width && part.bottom <= row.height,
+                "inside ${row.width}x${row.height}px") { cells.cellSizes() }
         }
         val gaps = cells.zipWithNext { left, right -> right.left - left.right }
-        check(gaps.all { it >= c.lineDp(6) } && gaps.count { it > c.lineDp(6) } <= 1)
+        c.expect(gaps.all { it >= c.lineDp(6) } && gaps.count { it > c.lineDp(6) } <= 1,
+            "6dp gaps with at most one larger") { "gaps=$gaps px ${cells.cellSizes()}" }
         return cells
     }
 
@@ -126,13 +167,15 @@ class LineTargetTest : InstrumentationTestCase() {
         bar.bind(LineBar.Model(microphone = {}, copy = {}, assistantTap = {}, submit = {}))
         bar.openEditor()
         checkRow(bar, width)
-        if (!c.lineLarge) check(abs(bar.height - c.lineDp(100)) <= c.lineDp(1))
+        if (!c.lineLarge) c.expect(abs(bar.height - c.lineDp(100)) <= c.lineDp(1),
+            "open empty bar 100dp (${c.lineDp(100)}px) ±1dp") { bar.measurements() }
         bar.editor.setText("1\n2\n3\n4\n5\n6")
         checkRow(bar, width)
         val height = bar.height
         bar.editor.append("\n7")
         checkRow(bar, width)
-        check(bar.height == height && bar.editor.lineCount >= 7)
+        c.expect(bar.height == height && bar.editor.lineCount >= 7,
+            "height capped at ${height}px for ≥7 lines") { bar.measurements() }
     }
 
     fun testMicrophoneStaysClearStaysCopyGoes() = matrix { c, width ->
@@ -140,19 +183,20 @@ class LineTargetTest : InstrumentationTestCase() {
         bar.bind(LineBar.Model(microphone = {}, copy = {}, assistantTap = {}, submit = {}))
         bar.openEditor("Example")
         val cells = checkRow(bar, width)
-        check(cells.any { it.contentDescription == "Clear" })
-        check(cells.any { it.contentDescription == "Say it" })
+        c.expect(cells.any { it.contentDescription == "Clear" }, "Clear") { cells.cellSizes() }
+        c.expect(cells.any { it.contentDescription == "Say it" }, "Say it") { cells.cellSizes() }
         bar.editor.setSelection(3)
         bar.insertSpeech("more")
-        check(bar.editor.text.toString() == "Exa more mple")
+        c.expect(bar.editor.text.toString() == "Exa more mple", "Exa more mple") { bar.editor.text }
         bar.closeEditor()
-        check(bar.editor.length() == 0)
+        c.expect(bar.editor.length() == 0, "empty editor") { bar.editor.length() }
         bar.bind(LineBar.Model(private = true, microphone = {}, submit = {}))
         bar.openEditor("Example")
-        check(checkRow(bar, width).none { it.contentDescription == "Say it" })
+        val privateCells = checkRow(bar, width)
+        c.expect(privateCells.none { it.contentDescription == "Say it" }, "no private microphone") { privateCells.cellSizes() }
         bar.insertSpeech("more")
-        check(bar.editor.text.toString() == "Example")
-        checkColour(0xff241736.toInt(), (bar.background as GradientDrawable).color!!.defaultColor)
+        c.expect(bar.editor.text.toString() == "Example", "Example") { bar.editor.text }
+        c.checkColour(0xff241736.toInt(), (bar.background as GradientDrawable).color!!.defaultColor)
     }
 
     fun testButtonNeverDisappearsAndStopIsAlwaysThere() = matrix { c, width ->
@@ -164,9 +208,12 @@ class LineTargetTest : InstrumentationTestCase() {
         bar.bind(LineBar.Model(microphone = {}, copy = {}, aside = parked, assistantTap = {}, submit = {}))
         bar.openEditor("Example")
         val cells = checkRow(bar, width)
-        if (width == 296) check(cells.none { it.contentDescription == "Copy this page’s address" })
-        cells.single { it.contentDescription == if (width == 296) "Stop, Example" else "Stop" }.performClick()
-        check(stopped == 1)
+        if (width == 296) c.expect(cells.none { it.contentDescription == "Copy this page’s address" }, "no copy action") { cells.cellSizes() }
+        val expectedStop = if (width == 296) "Stop, Example" else "Stop"
+        val stops = cells.filter { it.contentDescription == expectedStop }
+        c.expect(stops.size == 1, "one $expectedStop") { cells.cellSizes() }
+        stops.single().performClick()
+        c.expect(stopped == 1, "one Stop action") { stopped }
     }
 
     fun testOnlyThe320WideOpenBarWithTextUsesStopAlone() = parts { activity ->
@@ -182,18 +229,20 @@ class LineTargetTest : InstrumentationTestCase() {
                 editing = { faceBesideBar = !it }, submit = {}))
             bar.openEditor()
             val empty = checkRow(bar, width - 24)
-            check(!faceBesideBar && empty[1].width == c.lineDp(91))
-            check(empty.none { it.contentDescription == "Clear" || it.contentDescription == "Go" })
+            c.expect(!faceBesideBar && empty[1].width == c.lineDp(91), "face inside bar, width 91dp") { "beside=$faceBesideBar ${empty.cellSizes()}" }
+            c.expect(empty.none { it.contentDescription == "Clear" || it.contentDescription == "Go" }, "no Clear or Go") { empty.cellSizes() }
             bar.editor.setText("Example")
             val parkedCell = checkRow(bar, width - 24)[1]
-            check(parkedCell.width == c.lineDp(if (width == 320) 48 else 91))
-            check(parkedCell.contentDescription == if (width == 320) "Stop, Example task" else "Example task")
+            c.expect(parkedCell.width == c.lineDp(if (width == 320) 48 else 91), "parked width ${if (width == 320) 48 else 91}dp") { "${parkedCell.width}px" }
+            val wanted = if (width == 320) "Stop, Example task" else "Example task"
+            c.expect(parkedCell.contentDescription == wanted, wanted) { parkedCell.contentDescription }
             parkedCell.performClick()
-            check(stopCount == 1)
+            c.expect(stopCount == 1, "one Stop action") { stopCount }
             bar.editor.text.clear()
-            check(checkRow(bar, width - 24)[1].width == c.lineDp(91))
+            val cleared = checkRow(bar, width - 24)
+            c.expect(cleared[1].width == c.lineDp(91), "restored width 91dp") { cleared.cellSizes() }
             bar.closeEditor()
-            check(faceBesideBar)
+            c.expect(faceBesideBar, "face beside bar") { faceBesideBar }
         }
     }
 
@@ -206,9 +255,12 @@ class LineTargetTest : InstrumentationTestCase() {
         checkRow(bar, width)
         bar.closeEditor()
         bar.fit(width)
-        check(bar.tree().filterIsInstance<TextView>().any { it.text.toString() == draft && it.lineCount == 1 })
+        val labels = bar.tree().filterIsInstance<TextView>()
+        c.expect(labels.any { it.text.toString() == draft && it.lineCount == 1 }, "one line of draft text") {
+            labels.map { "length=${it.length()} lines=${it.lineCount}" }
+        }
         bar.openEditor()
-        check(bar.editor.text.toString() == draft)
+        c.expect(bar.editor.text.toString() == draft, "draft length ${draft.length} restored verbatim") { bar.editor.text }
     }
 
     fun testPageMenuTilesAndSecondSheetRows() = parts { activity ->
@@ -216,12 +268,12 @@ class LineTargetTest : InstrumentationTestCase() {
             val c = activity.display(390, night, 1f)
             val tile = LineButtons.tile(c, "Forward", R.drawable.line_icon_next) {}
             tile.fit(82)
-            check(tile.height == c.lineDp(80))
+            c.expect(tile.height == c.lineDp(80), "tile 80dp") { "${tile.height}px" }
             val row = LineRows.row(c, "Example", icon = R.drawable.line_icon_translate,
                 style = LineRows.Style.SECOND, onTap = {})
             row.fit(350)
             checkBox(row, row, LineTargets.moreRow, 20, 0)
-            checkBox(row, row.tree().filterIsInstance<TextView>().single(), LineTargets.moreTitle, 20, 0)
+            checkBox(row, row.label(), LineTargets.moreTitle, 20, 0)
         }
     }
 
@@ -235,14 +287,14 @@ class LineTargetTest : InstrumentationTestCase() {
             sign = R.drawable.line_icon_lock, siteInfo = {}, pageList = {}, menu = {}, profile = {}, submit = {}))
         bar.fit(366)
         for (id in listOf(ids.address, ids.site, ids.pages, ids.profile, ids.menu, ids.logo)) {
-            check(bar.findViewById<View>(id).isClickable)
+            c.expect(bar.findViewById<View>(id).isClickable, "clickable id $id") { bar.findViewById<View>(id).isClickable }
         }
         bar.assistantAnchor.performClick()
-        check(taps == 1)
+        c.expect(taps == 1, "one tap") { taps }
         bar.bind(LineBar.Model(ids = ids, private = true, popup = true, pageList = {}, submit = {}))
         bar.fit(366)
-        check(!bar.assistantAnchor.isClickable && !bar.assistantAnchor.isLongClickable)
-        check(!bar.assistantAnchor.performClick() && taps == 1)
-        check(bar.findViewById<View>(ids.pages).contentDescription == c.getString(R.string.line_close))
+        c.expect(!bar.assistantAnchor.isClickable && !bar.assistantAnchor.isLongClickable, "private anchor disabled") { "tap=${bar.assistantAnchor.isClickable} hold=${bar.assistantAnchor.isLongClickable}" }
+        c.expect(!bar.assistantAnchor.performClick() && taps == 1, "private tap ignored") { taps }
+        c.expect(bar.findViewById<View>(ids.pages).contentDescription == c.getString(R.string.line_close), "closing control") { bar.findViewById<View>(ids.pages).contentDescription }
     }
 }

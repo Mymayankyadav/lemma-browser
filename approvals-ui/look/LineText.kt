@@ -42,8 +42,14 @@ fun TextView.lineText(words: CharSequence, type: LineType, colour: Int, fonts: L
     setTextColor(colour)
     includeFontPadding = false
     if (Build.VERSION.SDK_INT >= 28) isFallbackLineSpacing = false
-    val high = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, type.lineHeight, resources.displayMetrics).roundToInt()
-    text = SpannableString(words).apply { setSpan(SharedLineHeight(high), 0, length, Spanned.SPAN_INCLUSIVE_INCLUSIVE) }
+    text = lineContent(words, lineHeightPixels(type))
+}
+
+internal fun TextView.lineHeightPixels(type: LineType): Int =
+    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, type.lineHeight, resources.displayMetrics).roundToInt()
+
+internal fun lineContent(words: CharSequence, height: Int) = SpannableString(words).apply {
+    setSpan(SharedLineHeight(height), 0, length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
 }
 
 class LineFonts(private val context: Context, private val sans: Int, private val serif: Int, private val serifItalic: Int) {

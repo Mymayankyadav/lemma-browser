@@ -98,6 +98,8 @@ class LineBar(context: Context) : LinearLayout(context) {
         else -> R.string.line_search
     })
 
+    private val editorType = LineType(18f, 28f)
+
     val editor: EditText = object : EditText(context) {
         override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) closeEditor()
@@ -145,10 +147,14 @@ class LineBar(context: Context) : LinearLayout(context) {
         require(value.mode != Mode.BUBBLE || value.assistant != null && !value.private)
         model = value
         binding = true
-        editor.lineText(initial, LineType(18f, 28f), ink.of(context), context.fonts())
-        editor.setTag(R.id.line_type, LineType(18f, 28f))
+        editor.lineText(initial, editorType, ink.of(context), context.fonts())
+        editor.setTag(R.id.line_type, editorType)
         editor.lineBox(initial.ifEmpty { hint })
-        editor.hint = hint
+        // Android lays out a hint independently. An empty Editable has no glyph run on which
+        // to apply its line-height span, so reserve one scaled line and style the actual hint.
+        val line = editor.lineHeightPixels(editorType)
+        editor.minHeight = editor.paddingTop + line + editor.paddingBottom
+        editor.hint = lineContent(hint, line)
         editor.setHintTextColor((when { model.private -> LineWords.privateMark; bubble -> LineWords.bubbleHint
             else -> LineWords.barHint }).of(context))
         editor.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
@@ -169,7 +175,7 @@ class LineBar(context: Context) : LinearLayout(context) {
         if (expanded) return
         if (initial != null) {
             binding = true
-            editor.lineText(initial, LineType(18f, 28f), ink.of(context), context.fonts())
+            editor.lineText(initial, editorType, ink.of(context), context.fonts())
             binding = false
         }
         expanded = true
