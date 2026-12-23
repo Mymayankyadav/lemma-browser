@@ -101,6 +101,9 @@ internal data class ToolbarState(
     val group: LineGroupBar.Group? = null,
     val firstPage: Boolean = false,
     val newPage: Boolean = false,
+    val canSplit: Boolean = false,
+    val splitActive: Boolean = false,
+    val secondary: Boolean = false,
 )
 
 internal fun lineStatusSign(state: ToolbarState): Int? = when {
@@ -168,6 +171,7 @@ internal class BrowserToolbar(
         val canReadAloud: () -> Boolean = { false },
         val drawToAsk: (() -> Unit)? = null,
         val canDrawToAsk: () -> Boolean = { false },
+        val split: (() -> Unit)? = null,
     )
 
     private val colors = ChromeColors(context, privateMode)
@@ -555,7 +559,7 @@ internal class BrowserToolbar(
                 margins.bottomMargin = dp(if (first) 4 else 20)
                 holder.layoutParams = margins
             }
-            val sign = if (state.newPage) null else lineStatusSign(state)
+            val sign = if (state.newPage || state.secondary) null else lineStatusSign(state)
             val domain = state.address?.let(::browserDisplayAddress)?.first?.removePrefix("www.")
             val model = LineBar.Model(
                 label = domain.orEmpty(), sign = sign, assistant = app, private = privateMode,
@@ -567,18 +571,18 @@ internal class BrowserToolbar(
                 held = { actions.history(true) },
                 ids = LineBar.Ids(R.id.browser_ask, R.id.browser_omnibox, R.id.browser_tabs, R.id.browser_menu,
                     R.id.browser_site_chip, R.id.b49_profile_switch),
-                assistantTap = if (privateMode) null else ({
+                assistantTap = if (privateMode || state.secondary) null else ({
                     val press = bottom.lineHost()?.onAssistant
                     if (press != null) press() else {
                         val entry = lineTablet?.assistantAnchor?.companionEntry ?: controls.assistantAnchor.companionEntry ?: ask.companionEntry
                         entry?.open?.invoke("")
                     }
                 }),
-                assistantHold = if (privateMode) null else ({
+                assistantHold = if (privateMode || state.secondary) null else ({
                     (lineTablet?.assistantAnchor?.companionEntry ?: controls.assistantAnchor.companionEntry ?: ask.companionEntry)?.choose?.invoke()
                     Unit
                 }),
-                profile = profileSwitch?.takeIf { it.isEnabled && !first }?.let { target -> { target.performClick(); Unit } },
+                profile = profileSwitch?.takeIf { it.isEnabled && !first && !state.secondary }?.let { target -> { target.performClick(); Unit } },
                 pageList = if (first) null else actions.tabs,
                 menu = if (first) null else ({ actions.menu(lineTablet ?: controls) }), submit = {},
             )
@@ -589,6 +593,8 @@ internal class BrowserToolbar(
                 backId = R.id.browser_back, forwardId = R.id.browser_forward, reloadId = R.id.browser_reload_stop,
                 bookmarkId = R.id.browser_bookmark,
                 forwardHistory = { actions.history(false); Unit },
+                split = actions.split?.takeIf { state.canSplit && !privateMode },
+                splitActive = state.splitActive,
             ), state.trayOpen)
             controls.bind(if (lineTablet == null) model else LineBar.Model(
                 mode = LineBar.Mode.SEARCH, private = privateMode, assistant = app,

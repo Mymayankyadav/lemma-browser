@@ -58,6 +58,8 @@ internal class MiniTabBinding(
     private var inlineVideo: TabInlineVideo? = fullMedia?.inlineVideo
     private var closed = false
 
+    var canGoForward = false
+        private set
     var page = initial.copy(address = checkedAddress(initial.address))
         private set
     /** The last top-level load that failed, until the next web page starts (bug #78: the mini page stayed blank). */
@@ -156,6 +158,10 @@ internal class MiniTabBinding(
 
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
                 originalNavigation?.onCanGoForward(session, canGoForward)
+                if (this@MiniTabBinding.canGoForward != canGoForward) {
+                    this@MiniTabBinding.canGoForward = canGoForward
+                    onChanged()
+                }
             }
 
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {

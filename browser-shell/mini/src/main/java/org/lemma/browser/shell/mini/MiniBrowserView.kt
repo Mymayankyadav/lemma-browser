@@ -86,6 +86,8 @@ class MiniBrowserView(
         if (controller.hasWindowBadge(id)) TabBadge(context.getString(R.string.mini_window_badge)) else null
     }
     private var tabSwitcher: ManualTabView? = null
+    private var alongsideOwner: ManualTabView? = null
+    private var lastPairArea: MiniBounds? = null
     private var badgeTabIds = emptySet<String>()
     private var selectedId: String? = null
     private val selected get() = selectedId?.let(bindings::get)
@@ -194,6 +196,7 @@ class MiniBrowserView(
     private val visiblePageBounds = Rect()
     private val checkPageVisibility = ViewTreeObserver.OnPreDrawListener {
         updatePageVisibility()
+        updatePair()
         true
     }
     private val findSlot = FrameLayout(activity)
@@ -311,6 +314,76 @@ class MiniBrowserView(
             detach = { bindTabSwitcher(null) },
         )
         tabSwitcher = tabs
+        bindSideBySide(tabs)
+    }
+
+    /** Only an existing visible Personal window in this Activity may share its toolbar. */
+    fun bindSideBySide(owner: ManualTabView?) {
+        if (owner === alongsideOwner || (owner != null && (closed || !colors.line || owner.context !== activity))) return
+        val previous = alongsideOwner
+        alongsideOwner = null
+        lastPairArea = null
+        if (controller.pairing && !closed) controller.show(MiniState.FLOAT)
+        previous?.clearSideOwner(this)
+        if (owner != null && owner.connectSideOwner(this)) alongsideOwner = owner
+        updatePair()
+    }
+
+    private fun updatePair() {
+        val owner = alongsideOwner ?: return
+        val tab = controller.selectedTab
+        val current = tab?.takeIf {
+            !closed && !inPip && chromePreferences.lineLook && !locked && !controller.snapshot.closed &&
+                it.session === geckoView.session && it.session.isOpen && geckoTabSessionKind(it.session) == TabSessionKind.PERSONAL
+        }
+        val area = current?.let { owner.pairArea(this, it.id) }
+        if (controller.pairing && lastPairArea != area) {
+            lastPairArea = area
+            controller.resizePair(area)
+        }
+        val visible = current != null && controller.paired && controller.snapshot.visible && area != null
+        val reserved = if (visible) checkNotNull(area).right - controller.snapshot.layout.workspaceBounds.right else 0f
+        val focused = visible && controller.snapshot.focus == MiniFocus.BROWSER
+        owner.placeBeside(this, if (visible) current?.id else null, (reserved * density).roundToInt(),
+            canPair = current != null && controller.snapshot.visible && (visible || owner.acceptsSide(this, current.id)),
+            focused = if (focused) selected?.let { SidePage(it.page, it.canGoForward, it.failure != null) } else null)
+    }
+
+    internal fun chooseBeside(owner: ManualTabView) {
+        if (owner !== alongsideOwner || !isInteractive() || inPip || !chromePreferences.lineLook) return
+        if (controller.pairing) {
+            controller.show(MiniState.BUBBLE)
+            updatePair()
+            return
+        }
+        val tab = controller.selectedTab ?: return
+        if (!owner.acceptsSide(this, tab.id) || tab.session !== geckoView.session || !tab.session.isOpen ||
+            geckoTabSessionKind(tab.session) != TabSessionKind.PERSONAL) return
+        val area = owner.pairArea(this, tab.id) ?: return
+        if (controller.pairWithPage(tab.id, area)) {
+            lastPairArea = area
+            updatePair()
+        }
+    }
+
+    internal fun focusOtherPage() {
+        if (controller.paired) controller.setFocus(MiniFocus.WORKSPACE)
+        updatePair()
+    }
+
+    internal fun sideAction(action: SideAction) {
+        if (!controller.paired || controller.snapshot.focus != MiniFocus.BROWSER || !isInteractivePage()) return
+        val tab = selected ?: return
+        if (tab.session !== geckoView.session || !tab.session.isOpen || geckoTabSessionKind(tab.session) != TabSessionKind.PERSONAL) return
+        controller.onOwnerInput()
+        when (action) {
+            SideAction.EDIT -> openAddress()
+            SideAction.BACK -> if (tab.page.canGoBack != false) tab.session.goBack(true)
+            SideAction.FORWARD -> if (tab.canGoForward) tab.session.goForward(true)
+            SideAction.RELOAD -> if (tab.page.loading) tab.session.stop() else tab.retry()
+            SideAction.MENU -> showMenu()
+            SideAction.SHARE -> share()
+        }
     }
 
     fun setObscured(obscured: Boolean) = controller.setObscured(obscured)
@@ -448,7 +521,13 @@ class MiniBrowserView(
         }
         if (event.actionMasked == MotionEvent.ACTION_DOWN && !controller.snapshot.layout.dockCollapsed) {
             val inside = card.contains(event.x, event.y) || floatCompanion.contains(event.x, event.y)
-            controller.setFocus(if (inside) MiniFocus.BROWSER else MiniFocus.WORKSPACE)
+            val work = controller.snapshot.layout.workspaceBounds
+            val page = event.x / density in work.left..work.right && event.y / density in work.top..work.bottom
+            // Toolbar input must still address the last page touched.
+            if (!controller.paired || inside || page) {
+                controller.setFocus(if (inside) MiniFocus.BROWSER else MiniFocus.WORKSPACE)
+                updatePair()
+            }
         }
         return super.dispatchTouchEvent(event)
     }
@@ -795,7 +874,11 @@ class MiniBrowserView(
             }
             close.visibility = VISIBLE
             menu.visibility = VISIBLE
-            menu.setImageResource(if (floating) Signs.drawable.line_icon_more else Signs.drawable.line_icon_split)
+            menu.setImageResource(when {
+                floating -> Signs.drawable.line_icon_more
+                controller.paired -> Signs.drawable.line_icon_mini
+                else -> Signs.drawable.line_icon_split
+            })
             menu.imageTintList = android.content.res.ColorStateList.valueOf(colors.chromeInk)
             menu.contentDescription = context.getString(if (floating) R.string.line_mini_menu else R.string.line_mini_float)
             menu.setOnClickListener {
@@ -883,6 +966,19 @@ class MiniBrowserView(
             dividerGrip.background = context.lineShape(LineFill.handleDark, 3)
         }
         if (divider.visibility == GONE || bounds == null) return
+        if (controller.paired) {
+            val grip = context.miniPx(PAIR_GRIP)
+            val boundary = context.miniPx(bounds.left) - grip
+            dividerTrack.visibility = VISIBLE
+            dividerTrack.setBackgroundColor(LineFill.raised.of(activity))
+            place(dividerTrack, boundary, context.miniPx(bounds.top), grip, context.miniPx(bounds.height))
+            val touch = context.miniPx(TARGET)
+            place(divider, boundary - (touch - grip) / 2, context.miniPx(bounds.top), touch, context.miniPx(bounds.height))
+            if (dividerGrip.layoutParams.height != context.miniPx(52)) {
+                dividerGrip.layoutParams = LayoutParams(context.miniPx(6), context.miniPx(52), Gravity.CENTER)
+            }
+            return
+        }
         val side = snapshot.state == MiniState.DOCK_SIDE
         val size = context.miniPx(TARGET)
         val splitX = if (side) context.miniPx(bounds.left) else width / 2
@@ -944,7 +1040,10 @@ class MiniBrowserView(
         if (!isInteractive()) return
         animateNextPlacement = action in moveActions
         try {
+            val companion = controller.selectedTab?.takeIf { action == MiniAction.CLOSE && controller.paired }
+            if (companion != null && alongsideOwner?.closeSidePage(this, companion.id) == true) return
             controller.perform(action)?.let(host::openInFull)
+            updatePair()
         } finally {
             animateNextPlacement = false
         }
@@ -1354,7 +1453,7 @@ class MiniBrowserView(
     }
 
     private fun fractionAt(event: MotionEvent): Float = if (controller.snapshot.state == MiniState.DOCK_SIDE) {
-        1f - event.x / width.coerceAtLeast(1)
+        if (controller.paired) controller.pairShare(event.x / density) else 1f - event.x / width.coerceAtLeast(1)
     } else 1f - event.y / height.coerceAtLeast(1)
 
     private fun hitCloseTarget(event: MotionEvent): Boolean {

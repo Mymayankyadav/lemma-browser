@@ -138,7 +138,14 @@ class LineTabletBar(context: Context) : LinearLayout(context) {
                 tap(tint, profile)
             })
         }
-        model.pageList?.let { open ->
+        navigation.split?.takeUnless { model.private }?.let { toggle ->
+            val label = if (navigation.splitActive) R.string.line_one_again else R.string.line_two_pages
+            add(action(label, R.drawable.line_icon_split, true, NO_ID, toggle).apply {
+                if (navigation.splitActive) background = context.lineShape(if (plain) LineFill.tint else LineFill.raisedField, 24)
+                isSelected = navigation.splitActive
+            })
+        }
+        model.pageList?.takeUnless { plain && navigation.split != null }?.let { open ->
             val title = context.getString(if (model.pages == 1) R.string.line_one_page else R.string.line_pages, model.pages)
             add(FrameLayout(context).apply {
                 id = model.ids?.pages ?: NO_ID

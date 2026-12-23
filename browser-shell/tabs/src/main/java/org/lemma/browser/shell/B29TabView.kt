@@ -173,6 +173,10 @@ import org.lemma.browser.shell.omnibox.OmniboxHostHooks
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.omnibox.OmniboxTab
 import org.lemma.browser.shell.tabs.MiniPersonalTab
+import org.lemma.browser.shell.mini.MiniBounds
+import org.lemma.browser.shell.mini.MiniBrowserView
+import org.lemma.browser.shell.mini.SideAction
+import org.lemma.browser.shell.mini.SidePage
 import org.lemma.browser.shell.tabs.geckoPersonalTab
 import org.lemma.browser.shell.omnibox.SuggestionProvider
 import org.lemma.browser.shell.settings.BrowserActivityActions
@@ -414,6 +418,12 @@ class ManualTabView private constructor(
     private var switcherOpen = showSwitcherInitially
     private var badgeProvider: TabBadgeProvider? = null
     private var miniTabs: MiniTabWindow? = null
+    private var sideWindow: MiniBrowserView? = null
+    private var sideId: String? = null
+    private var sideButton = false
+    private var sideFocus: SidePage? = null
+    private val pageOrigin = IntArray(2)
+    private val miniOrigin = IntArray(2)
     private var sendToWeb: ((List<SelectedTab>) -> Unit)? = null
     private var tabSettingsOpener: (() -> Unit)? = null
     private var movePending = false
@@ -614,15 +624,22 @@ class ManualTabView private constructor(
     private val toolbar = BrowserToolbar(
         activity, privateMode,
         BrowserToolbar.Actions(
-            edit = ::openOmnibox,
-            siteInfo = ::showSiteInformation,
-            reloadStop = ::reloadOrStop,
-            back = { if (!backInTab()) exhaustedBack() },
-            forward = { attached?.move(back = false) },
-            history = ::showNavigationHistory,
+            edit = { focusedAction(SideAction.EDIT, ::openOmnibox) },
+            siteInfo = { focusedAction(SideAction.MENU, ::showSiteInformation) },
+            reloadStop = { focusedAction(SideAction.RELOAD, ::reloadOrStop) },
+            back = { focusedAction(SideAction.BACK) { if (!backInTab()) exhaustedBack() } },
+            forward = { focusedAction(SideAction.FORWARD) { attached?.move(back = false) } },
+            history = { back -> sideFocus == null && showNavigationHistory(back) },
+            split = ::toggleTwoPages,
             newTab = { openNewTab() },
-            share = { attached?.actionAddress?.let(::share) },
-            bookmark = ::bookmarkPage,
+            share = { focusedAction(SideAction.SHARE) { attached?.actionAddress?.let(::share) } },
+            bookmark = {
+                val focused = sideFocus
+                if (focused == null) bookmarkPage()
+                else focused.page.address.takeIf { webAddress(it) != null }?.let {
+                    historyControls?.saveBookmark(it, focused.page.title)
+                }
+            },
             readAloud = { addressButton(MenuIds.PageListen, run = true) },
             canReadAloud = { addressButton(MenuIds.PageListen, run = false) },
             drawToAsk = { addressButton(MenuIds.DrawToAsk, run = true) },
@@ -634,7 +651,7 @@ class ManualTabView private constructor(
                 }
             },
             tabs = ::toggleTrayOrClosePopup,
-            menu = { openMenu() },
+            menu = { focusedAction(SideAction.MENU, ::openMenu) },
             swipeTab = ::swipeTab,
             openTray = { openTabSwitcher() },
             close = ::leaveBrowser,
@@ -1463,6 +1480,76 @@ class ManualTabView private constructor(
         if (privateMode || closed) return
         badgeProvider = provider
         switcher.refresh()
+    }
+
+    internal fun connectSideOwner(window: MiniBrowserView): Boolean {
+        if (closed || privateMode || !chromePreferences.lineLook || window.context !== activity) return false
+        if (sideWindow !== window) sideWindow?.bindSideBySide(null)
+        sideWindow = window
+        return true
+    }
+
+    internal fun clearSideOwner(window: MiniBrowserView) {
+        if (window !== sideWindow) return
+        placeBeside(window, null, 0, false, null)
+        sideWindow = null
+    }
+
+    internal fun acceptsSide(window: MiniBrowserView, id: String): Boolean =
+        window === sideWindow && !closed && !privateMode && !privateLocked && chromePreferences.lineLook &&
+            isShown && isAttachedToWindow && window.isShown && window.windowToken === windowToken &&
+            !pageListCoversPage && !tabs.switchPending && !pictureInPicture && fullscreenPage == null &&
+            popups.isEmpty() && companionInset == 0 && restorePanel == null && width >= dp(840) &&
+            tabs.snapshot.selected != id && attached?.tabId == tabs.snapshot.selected &&
+            tabs.snapshot.tabs.any { it.id == id }
+
+    internal fun pairArea(window: MiniBrowserView, id: String): MiniBounds? {
+        if (!acceptsSide(window, id) || viewportArea.width < dp(746) || viewportArea.height <= 0) return null
+        viewportArea.getLocationInWindow(pageOrigin)
+        window.getLocationInWindow(miniOrigin)
+        val density = resources.displayMetrics.density
+        return MiniBounds((pageOrigin[0] - miniOrigin[0]) / density, (pageOrigin[1] - miniOrigin[1]) / density,
+            viewportArea.width / density, viewportArea.height / density)
+    }
+
+    internal fun placeBeside(window: MiniBrowserView, id: String?, reserved: Int, canPair: Boolean, focused: SidePage?) {
+        if (sideWindow !== window) return
+        val params = viewport.layoutParams as FrameParams
+        if (params.rightMargin != reserved) {
+            params.rightMargin = reserved
+            viewport.layoutParams = params
+        }
+        if (sideId == id && sideFocus == focused && sideButton == canPair) return
+        val badgeChanged = sideId != id
+        sideId = id
+        sideFocus = focused
+        sideButton = canPair
+        if (closed) return
+        if (badgeChanged && switcherOpen) switcher.refresh()
+        updateToolbar()
+    }
+
+    internal fun closeSidePage(window: MiniBrowserView, id: String): Boolean {
+        if (!acceptsSide(window, id) || id != sideId || !activity.hasWindowFocus()) return false
+        window.controller.returnTabToFull(id)
+        SwitcherHost().close(listOf(id))
+        return true
+    }
+
+    private fun toggleTwoPages() {
+        val window = sideWindow ?: return
+        val id = window.controller.selectedTab?.id ?: return
+        if (!acceptsSide(window, id)) return
+        if (!window.controller.pairing && dockedPages && viewportArea.width < dp(746)) {
+            closeSwitcher()
+            viewportArea.postOnAnimation {
+                if (id == window.controller.selectedTab?.id && acceptsSide(window, id)) window.chooseBeside(this)
+            }
+        } else window.chooseBeside(this)
+    }
+
+    private fun focusedAction(action: SideAction, otherwise: () -> Unit) {
+        if (sideFocus == null) otherwise() else sideWindow?.sideAction(action)
     }
 
     internal fun bindMiniTabs(provider: TabBadgeProvider, returnTab: (String) -> Unit, detach: () -> Unit) {
@@ -2606,7 +2693,7 @@ class ManualTabView private constructor(
 
     private fun addressButton(id: String, run: Boolean): Boolean {
         val page = attached ?: return false
-        if (!chromePreferences.lineLook || !page.hasWebDocument || !PageStamp(page).isCurrent()) return false
+        if (sideFocus != null || !chromePreferences.lineLook || !page.hasWebDocument || !PageStamp(page).isCurrent()) return false
         val context = page.menuContext(MenuTarget.PAGE)
         return if (run) activity.hasWindowFocus() && menuRegistry.perform(id, context)
             else menuRegistry.isAvailable(id, context)
@@ -3835,20 +3922,23 @@ class ManualTabView private constructor(
         } else if (popupOrigin.hasOnClickListeners()) {
             popupOrigin.setOnClickListener(null)
         }
-        val address = page?.actionAddress
-        val loading = page?.isLoading == true
+        val secondary = sideFocus?.takeIf { sideId != null && chromePreferences.lineLook }
+        val other = secondary?.page
+        val address = if (other == null) page?.actionAddress else other.address.takeIf { webAddress(it) != null }
+        val loading = other?.loading ?: (page?.isLoading == true)
         updateSidebar()
         toolbar.render(
             ToolbarState(
-                address = page?.displayAddress,
-                searchTerms = page?.displayAddress?.let(chromePreferences::searchTerms),
+                address = other?.address ?: page?.displayAddress,
+                searchTerms = (other?.address ?: page?.displayAddress)?.let(chromePreferences::searchTerms),
+                canSplit = sideButton, splitActive = sideId != null, secondary = other != null,
                 siteStatus = page?.siteStatus ?: R.string.browser_site_info_title,
                 offline = page?.failure?.type == BrowserError.OFFLINE,
                 group = lineGroup(),
-                firstPage = page?.navigation?.atNativeHome == true && isFirstPage(),
-                newPage = page?.navigation?.atNativeHome == true,
-                backHistory = page?.navigation?.canMove(back = true) == true,
-                forward = page?.navigation?.canMove(back = false) == true,
+                firstPage = other == null && page?.navigation?.atNativeHome == true && isFirstPage(),
+                newPage = other == null && page?.navigation?.atNativeHome == true,
+                backHistory = if (other == null) page?.navigation?.canMove(back = true) == true else other.canGoBack == true,
+                forward = secondary?.forward ?: (page?.navigation?.canMove(back = false) == true),
                 tabCount = countedPages(),
                 popup = popups.isNotEmpty(),
                 trayOpen = switcherOpen,
@@ -3931,6 +4021,7 @@ class ManualTabView private constructor(
         connection?.close()
         connection = null
         stopRestoreTracking()
+        sideWindow?.bindSideBySide(null)
         canShowPersonalPreview = null
         taskListener?.close()
         taskListener = null
@@ -5577,6 +5668,7 @@ class ManualTabView private constructor(
     }
 
     private inner class SwitcherHost : TabSwitcher.Host {
+        override val secondPage get() = sideId
         override val privateAvailable get() = openPrivate != null
         override val sendToWebAvailable get() = !privateMode && sendToWeb != null
 

@@ -31,7 +31,7 @@ internal interface MiniWatchBinding : AutoCloseable {
 }
 
 /** Owns one in-app mini window. Call and observe on the UI thread. */
-class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs: MiniPersonalTabs<S>, v12: Boolean = false, line: Boolean = false) : TabBadgeProvider {
+class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs: MiniPersonalTabs<S>, v12: Boolean = false, private val line: Boolean = false) : TabBadgeProvider {
     private val geometry = MiniBrowserLayout(v12, line)
     private val observers = linkedSetOf<(MiniBrowserSnapshot) -> Unit>()
     private var state = MiniState.BUBBLE
@@ -223,10 +223,45 @@ class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs:
         publish()
     }
 
+    private var pairedId: String? = null
+    internal val pairing get() = pairedId != null && pairedId == selectedTab?.id
+    internal val paired get() = pairing && state == MiniState.DOCK_SIDE && geometry.pairArea != null
+
+    /** Keep exactly the selected Personal session. A resize changes only its bounds. */
+    internal fun pairWithPage(id: String, area: MiniBounds): Boolean {
+        if (!line || !localVisible || selectedTab?.id != id || state == MiniState.FULL) return false
+        geometry.placePair(area)
+        if (geometry.pairArea == null) {
+            geometry.placePair(null)
+            return false
+        }
+        resetInteraction()
+        pairedId = id
+        state = MiniState.DOCK_SIDE
+        pauseWatch()
+        publish()
+        return true
+    }
+
+    internal fun resizePair(area: MiniBounds?) {
+        if (!pairing) return
+        geometry.placePair(area)
+        state = if (geometry.pairArea != null) MiniState.DOCK_SIDE else MiniState.FLOAT
+        publish()
+    }
+
+    internal fun pairShare(x: Float): Float = geometry.pairShare(x)
+
+    private fun forgetPair() {
+        pairedId = null
+        geometry.placePair(null)
+    }
+
     fun setViewport(width: Float, height: Float, wide: Boolean) {
         require(width.isFinite() && height.isFinite() && width >= 0f && height >= 0f)
         geometry.setViewport(width, height, wide)
-        if (state.isDocked) state = geometry.dockMode
+        if (pairing) state = if (geometry.pairArea != null) MiniState.DOCK_SIDE else MiniState.FLOAT
+        else if (state.isDocked) state = geometry.dockMode
         if (!geometry.hasViewport) pauseWatch()
         publish()
     }
@@ -415,6 +450,7 @@ class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs:
     }
 
     private fun showLocal(mode: MiniState) {
+        forgetPair()
         val target = if (mode.isDocked) geometry.dockMode else mode
         if (target.isWindow) restoreState = target
         val next = if (!foreground) MiniState.BUBBLE else target
@@ -476,6 +512,7 @@ class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs:
     )
 
     private fun publish() {
+        if (pairedId != null && (!pairing || !state.isWindow || !localOpen)) forgetPair()
         var next = currentSnapshot()
         if (pageVisible && (!pageExpected || next.selectedTabId != snapshot.selectedTabId ||
                 next.layout.bounds != snapshot.layout.bounds)) {

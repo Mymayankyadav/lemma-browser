@@ -440,6 +440,12 @@ internal class LinePages(
                 }
                 val row = LineTiles.sidePage(activity, host.presentation(tab).title,
                     tab.id == tabs.snapshot.selected, privateMode) { host.open(tab.id) }
+                if (!privateMode && host.secondPage == tab.id) {
+                    val band = row.getChildAt(row.childCount - 1) as LinearLayout
+                    band.addView(activity.lineIcon(Signs.drawable.line_icon_split, 20, LineWords.quiet),
+                        LinearLayout.LayoutParams(activity.lineDp(20), activity.lineDp(20)))
+                    row.contentDescription = text(R.string.line_second_page_name, host.presentation(tab).title)
+                }
                 awayRows["t:${tab.id}"] = row
                 row.id = R.id.tab_switcher_tab
                 row.tag = tab.id

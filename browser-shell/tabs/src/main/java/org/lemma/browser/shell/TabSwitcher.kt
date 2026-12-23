@@ -71,6 +71,7 @@ internal class TabSwitcher(
     )
 
     interface Host {
+        val secondPage: String? get() = null
         fun openerByTab(): Map<String, String> = emptyMap()
         val liveTask: LineTask? get() = null
         fun openTask(task: LineTask) = Unit
