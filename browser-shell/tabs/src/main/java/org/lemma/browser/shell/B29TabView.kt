@@ -2940,6 +2940,12 @@ class ManualTabView private constructor(
             activeSelection?.isActionAvailable(SelectionActionDelegate.ACTION_SELECT_ALL) == true
         }) { _, _ -> activeSelection?.selectAll() }
 
+        pageTools.savePrintedPdf = { session, url, input ->
+            val page = attached
+            if (page == null || privateMode || !chromePreferences.lineLook || page.location != url ||
+                page.session !== session || !PageStamp(page).isCurrent()) BrowserDownloads.discard(input)
+            else offerPagePdf(PageStamp(page), url, input)
+        }
         pageTools.readerChrome = chrome@{
             val page = attached ?: return@chrome null
             val stamp = PageStamp(page)
@@ -3441,15 +3447,19 @@ class ManualTabView private constructor(
         session.saveAsPdf().accept({ input ->
             activity.runOnUiThread {
                 if (input != null && stamp.isCurrent()) {
-                    offerMenuDownload(stamp, WebResponse.Builder(url)
-                        .header("Content-Type", "application/pdf")
-                        .header("Content-Disposition", "attachment; filename=page.pdf")
-                        .body(input).build())
+                    offerPagePdf(stamp, url, input)
                 } else BrowserDownloads.discard(input)
             }
         }, {
             activity.runOnUiThread { if (stamp.isCurrent()) showNotice(R.string.browser_download_failed) }
         })
+    }
+
+    private fun offerPagePdf(stamp: PageStamp, url: String, input: InputStream) {
+        offerMenuDownload(stamp, WebResponse.Builder(url)
+            .header("Content-Type", "application/pdf")
+            .header("Content-Disposition", "attachment; filename=page.pdf")
+            .body(input).build())
     }
 
     private fun downloadResource(stamp: PageStamp, url: String, image: Boolean = false) {

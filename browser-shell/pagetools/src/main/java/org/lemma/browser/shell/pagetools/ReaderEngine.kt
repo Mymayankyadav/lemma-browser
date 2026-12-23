@@ -30,6 +30,8 @@ internal class ReaderSource(
         var sent: String? = null
     }
     private var status: Status? = null
+    private class PrintRequest(val id: String, val address: String, val reply: (PrintArticle?) -> Unit)
+    private var print: PrintRequest? = null
     private class Hit(val id: String, val address: String, val reply: (Boolean) -> Unit)
     private var hit: Hit? = null
     private class PartReply(val id: String, val address: String, val receive: (JSONObject) -> Unit)
@@ -76,6 +78,12 @@ internal class ReaderSource(
                                     if (expected.id != data.optString("id") || expected.address != currentUrl()) return
                                     hit = null
                                     expected.reply(data.opt("allowed") == true)
+                                } else if (data.optString("type") == "printArticle") {
+                                    val request = print ?: return
+                                    if (privateMode || session.settings.usePrivateMode || request.id != data.opt("id") ||
+                                        request.address != currentUrl() || request.address != data.opt("url")) return
+                                    print = null
+                                    request.reply(data.optJSONObject("reading")?.let(PrintArticle::read))
                                 } else if (data.optString("type") == "missingPage") {
                                     val pending = status ?: return
                                     if (pending.sent == null || pending.sent != data.optString("id") ||
@@ -165,6 +173,21 @@ internal class ReaderSource(
         return true
     }
 
+    /** A one-use reply to an explicit print request, scoped to this top-level document. */
+    fun printArticle(address: String, reply: (PrintArticle?) -> Unit): AutoCloseable? {
+        if (closed || privateMode || session.settings.usePrivateMode || address != currentUrl()) return null
+        val selected = matchingPort() ?: return null
+        val request = PrintRequest(UUID.randomUUID().toString(), address, reply)
+        print = request
+        try {
+            selected.postMessage(JSONObject().put("action", "printArticle").put("id", request.id).put("url", address))
+        } catch (_: IllegalStateException) {
+            print = null
+            return null
+        }
+        return AutoCloseable { if (print === request) print = null }
+    }
+
     fun applyStyle(peer: Any, style: PageTextStyle): Boolean {
         val selected = matchingPort()?.takeIf { it === peer && !closed } ?: return false
         val address = currentUrl() ?: return false
@@ -193,6 +216,7 @@ internal class ReaderSource(
         part = null
         hit = null
         status = null
+        print = null
         requestId = null
         readable = false
         val old = port

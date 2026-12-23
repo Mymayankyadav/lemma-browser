@@ -327,3 +327,97 @@ test('touch classification never exports text and leaves imagery, maps, controls
   receive({...request, url: 'https://wrong.invalid/'});
   assert.equal(sent.length, 0);
 });
+
+function printPort(empty = false) {
+  const file = 'browser-shell/pagetools/reader/source-port.js';
+  const location = new URL('https://river.example/birds');
+  const window = {};
+  window.top = window;
+  let request;
+  let removed = false;
+  const replies = [];
+  const pictures = [];
+  const native = {
+    onMessage: {addListener(handler) { request = handler; }},
+    postMessage(message) { replies.push(JSON.parse(JSON.stringify(message))); },
+    disconnect() {},
+  };
+  const copy = {
+    querySelectorAll(selector) {
+      for (const tag of ['form', 'textarea', 'input', 'button', 'iframe', '[contenteditable]', '[role~="textbox"]']) {
+        assert.ok(selector.split(',').includes(tag));
+      }
+      return [{remove() { removed = true; }}];
+    },
+  };
+  const loaded = {src: 'https://river.example/map', complete: true, naturalWidth: 1920, naturalHeight: 960, closest() { return null; }};
+  const document = {
+    cloneNode(deep) { assert.equal(deep, true); return copy; },
+    images: [loaded, {...loaded, src: 'https://river.example/question', closest() { return {}; }}],
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      return {
+        getContext() { return {fillRect() {}, drawImage(...args) { pictures.push(args); }}; },
+        toDataURL() { return 'data:image/jpeg;base64,YWJj'; },
+      };
+    },
+  };
+  const words = textContent => ({nodeType: 3, textContent});
+  const link = (textContent, href) => ({
+    localName: 'a', textContent, getAttribute() { return href; }, childNodes: [words(textContent)],
+  });
+  const article = {localName: 'article', childNodes: [
+    words('Three   birds. '), link('Spring', '/count'),
+    {localName: 'img', src: loaded.src}, {localName: 'img', src: 'https://river.example/unloaded'},
+    {localName: 'img', src: 'https://river.example/question'},
+    link('Details ', 'javascript:void(0)'), link('Survey', 'https://name:secret@river.example/'),
+  ]};
+  class Readability {
+    constructor(source, options) {
+      assert.equal(source, copy);
+      assert.ok(removed);
+      this.serializer = options.serializer;
+    }
+    parse() {
+      return empty ? null : {title: 'River', textContent: 'Three birds.', content: this.serializer(article)};
+    }
+  }
+  const api = vm.runInNewContext(readFileSync(file, 'utf8') + '\nreaderSourcePort(native)',
+    {document, window, native, Readability, location, URL}, {filename: file});
+  api.onMessage.addListener(() => assert.fail('a print request must not become a navigation'));
+  const send = () => request({action: 'printArticle', id: 'page1', url: 'https://river.example/birds'});
+  return {send, window, location, document, api, replies, pictures, loaded};
+}
+
+test('print article keeps readable words, safe end links and only already-loaded pictures', () => {
+  const page = printPort();
+  assert.deepEqual(page.replies, []);
+  page.send();
+  assert.deepEqual(page.replies, [{
+    type: 'printArticle', id: 'page1', url: page.location.href,
+    reading: {
+      title: 'River',
+      items: [{words: 'Three birds. Spring'}, {jpeg: 'YWJj'}, {words: 'Details Survey'}],
+      links: [{words: 'Spring', address: 'https://river.example/count'}],
+    },
+  }]);
+  assert.deepEqual(page.pictures, [[page.loaded, 0, 0, 960, 480]]);
+});
+
+test('print article returns no main text for an ordinary page and refuses stale or hidden documents', () => {
+  const page = printPort(true);
+  page.document.hidden = true;
+  page.send();
+  page.document.hidden = false;
+  page.window.top = {};
+  page.send();
+  page.window.top = page.window;
+  page.location.pathname = '/another';
+  page.send();
+  assert.deepEqual(page.replies, []);
+  page.location.pathname = '/birds';
+  page.send();
+  page.api.disconnect();
+  page.send();
+  assert.deepEqual(page.replies, [{type: 'printArticle', id: 'page1', url: page.location.href, reading: null}]);
+});
