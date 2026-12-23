@@ -281,3 +281,49 @@ test('only the live top-level response can report a 404, with no document text o
   receive(request);
   assert.equal(sent.length, 2);
 });
+
+test('touch classification never exports text and leaves imagery, maps, controls and nested scrolling to Gecko', () => {
+  const sent = [];
+  const location = new URL('https://fixture.invalid/document');
+  const root = {scrollTop: 0};
+  const window = {innerWidth: 360, innerHeight: 720, scrollY: 0};
+  window.top = window;
+  const target = {
+    parentElement: root, className: '', childNodes: [{nodeType: 3, nodeValue: 'Article words'}],
+    tag: 'p', scrollTop: 0,
+    closest(selector) { return selector.split(',').includes(this.tag) ? this : null; },
+  };
+  const document = {scrollingElement: root, elementFromPoint() { return target; }};
+  const source = readFileSync('browser-shell/pagetools/reader/source-port.js', 'utf8');
+  const context = vm.createContext({window, location, document});
+  vm.runInContext(source, context);
+  let receive;
+  context.readerSourcePort({
+    onMessage: {addListener(callback) { receive = callback; }},
+    postMessage(message) { sent.push({...message}); },
+  }).onMessage.addListener(() => assert.fail('Unexpected reader command'));
+  const request = {action: 'documentPart', id: 'part', points: [.3, .5, .7, .5], url: location.href};
+  const check = (allowed, detail = request) => {
+    receive(detail);
+    assert.deepEqual(sent.pop(), {type: 'documentPart', id: 'part', allowed});
+  };
+  check(true);
+  for (const tag of ['img', 'video', 'map', 'canvas', 'iframe', 'input', 'textarea']) {
+    target.tag = tag;
+    check(false);
+  }
+  target.tag = 'p';
+  target.className = 'street-map';
+  check(false);
+  target.className = '';
+  const pull = {...request, points: [.4, .4]};
+  check(true, pull);
+  root.scrollTop = 30;
+  check(false, pull);
+  root.scrollTop = 0;
+  target.scrollTop = 14;
+  check(false, pull);
+  receive({...request, points: [-.1, 0]});
+  receive({...request, url: 'https://wrong.invalid/'});
+  assert.equal(sent.length, 0);
+});

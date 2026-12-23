@@ -623,6 +623,10 @@ class ManualTabView private constructor(
             newTab = { openNewTab() },
             share = { attached?.actionAddress?.let(::share) },
             bookmark = ::bookmarkPage,
+            readAloud = { addressButton(MenuIds.PageListen, run = true) },
+            canReadAloud = { addressButton(MenuIds.PageListen, run = false) },
+            drawToAsk = { addressButton(MenuIds.DrawToAsk, run = true) },
+            canDrawToAsk = { addressButton(MenuIds.DrawToAsk, run = false) },
             ask = {
                 if (privateMode && privateCompanionAvailable()) showPrivateCompanion()
                 else if (!chromePreferences.v12Look) {
@@ -1041,6 +1045,7 @@ class ManualTabView private constructor(
         windowPair?.others?.viewer = otherTabs
         menuHost.backToWorkspace = { leaveBrowser() }
         registerMenuActions()
+        viewport.gestures = ::pageGestures
         answers?.statusChanged = omnibox::showAskStatus
         answers?.askFromPins = {
             if (chromePreferences.v12Look) {
@@ -2389,6 +2394,38 @@ class ManualTabView private constructor(
         if (attached === page) acceptTrailSource(page.tabId)
     }
 
+    private fun pageGestures(): LinePageGestures.Target? {
+        if (!chromePreferences.lineLook || !activity.hasWindowFocus()) return null
+        val page = attached ?: return null
+        val stamp = PageStamp(page)
+        if (!stamp.isCurrent() || !page.hasWebDocument || page.isLoading) return null
+        val document = page.tools ?: return null
+        val size = pageTools.gestureSize(document) ?: return null
+        val generation = document.generation
+        val address = document.url ?: return null
+        fun current() = stamp.isCurrent() && activity.hasWindowFocus() && !page.isLoading && page.failure == null &&
+            chromePreferences.lineLook && document === page.tools && document.generation == generation &&
+            document.url == address && page.hasWebDocument
+        return LinePageGestures.Target(
+            current = ::current,
+            atTop = { page.scroll.atTop },
+            textSize = size,
+            classify = document.source::classify,
+            reload = { if (current() && page.scroll.atTop) reloadOrStop() },
+            resize = resize@{ requested ->
+                if (!current() || pageTools.gestureSize(document) != size) return@resize
+                val changed = pageTools.resizeText(document, requested) ?: return@resize
+                if (changed != size) {
+                    setAutoHidden(false)
+                    note(resources.getString(R.string.line_spread_text, changed),
+                        resources.getString(R.string.line_spread_back, size)) {
+                        if (current() && pageTools.gestureSize(document) == changed) pageTools.resizeText(document, size)
+                    }
+                }
+            },
+        )
+    }
+
     private fun reloadOrStop() {
         val page = attached ?: return
         if (page.isLoading) {
@@ -2552,6 +2589,14 @@ class ManualTabView private constructor(
         // Dialogs own their windows and do not inherit the Private Activity's capture protection.
         if (privateMode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
+    }
+
+    private fun addressButton(id: String, run: Boolean): Boolean {
+        val page = attached ?: return false
+        if (!chromePreferences.lineLook || !page.hasWebDocument || !PageStamp(page).isCurrent()) return false
+        val context = page.menuContext(MenuTarget.PAGE)
+        return if (run) activity.hasWindowFocus() && menuRegistry.perform(id, context)
+            else menuRegistry.isAvailable(id, context)
     }
 
     private fun bookmarkPage() {

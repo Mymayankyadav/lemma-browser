@@ -4,6 +4,36 @@
 function readerSourcePort(native) {
   let retired = false;
   let forget;
+  function documentPart(message) {
+    if (document.hidden || window.top !== window || !message.id || message.url !== location.href) return;
+    const points = message.points;
+    if (!Array.isArray(points) || ![2, 4].includes(points.length) ||
+        !points.every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return;
+    const view = window.visualViewport;
+    const x = n => (view?.offsetLeft || 0) + n * (view?.width || window.innerWidth);
+    const y = n => (view?.offsetTop || 0) + n * (view?.height || window.innerHeight);
+    const hit = (a, b) => document.elementFromPoint(x(a), y(b));
+    const media = 'iframe,object,embed,svg,canvas,video,picture,img,map,area,input,textarea,select,' +
+      '[contenteditable],[role="slider"],[role="img"],[role="application"],[role="textbox"]';
+    const safe = node => node && !node.closest(media) &&
+      !/(?:^|[-_. ])map(?:s|[-_. ]|$)/i.test(node.className);
+    let target = hit(points[0], points[1]);
+    let allowed = Boolean(safe(target));
+    if (points.length === 2) {
+      const root = document.scrollingElement || document.documentElement;
+      if (root.scrollTop > 0 || window.scrollY > 0 || view?.offsetTop > 0) allowed = false;
+      for (let node = target; node; node = node.parentElement) {
+        if (node.scrollTop > 0) allowed = false;
+      }
+    } else {
+      const other = hit(points[2], points[3]);
+      const middle = hit((points[0] + points[2]) / 2, (points[1] + points[3]) / 2);
+      allowed = Boolean(allowed && safe(other) && safe(middle) &&
+        [target, middle, other].some(node => node.closest('p,article,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td') ||
+          Array.from(node.childNodes).some(child => child.nodeType === 3 && /\S/.test(child.nodeValue))));
+    }
+    native.postMessage({type: 'documentPart', id: message.id, allowed});
+  }
   function documentStatus(message) {
     if (document.hidden || window.top !== window || !message.id || message.url !== location.href) return;
     // Never fetch a page to check its status. Accept only this top-level network navigation.
@@ -72,6 +102,7 @@ function readerSourcePort(native) {
         native.onMessage.addListener(message => {
           if (retired) return;
           if (message.action === 'close-port') disconnect();
+          else if (message.action === 'documentPart') documentPart(message);
           else if (message.action === 'documentStatus') documentStatus(message);
           else if (message.action === 'readPosition') reading(message);
           else if (message.action === 'forgetReading') { if (forget) forget(); }

@@ -343,6 +343,16 @@ internal class PageTools(
         applyPageZoom(runtime, activity, settings, page.url)
     }
 
+    fun gestureSize(page: Document): Int? = if (line && !closed && page === selected &&
+        page.loaded && page.session.isOpen && activity.hasWindowFocus()) settings.zoom.at(page.url) else null
+
+    fun resizeText(page: Document, percent: Int): Int? {
+        if (gestureSize(page) == null) return null
+        val applied = settings.zoom.change(page.url, percent) ?: return null
+        applyZoom(page)
+        return applied
+    }
+
     private fun showZoom(page: Document) {
         val url = page.url ?: return
         if (line) {

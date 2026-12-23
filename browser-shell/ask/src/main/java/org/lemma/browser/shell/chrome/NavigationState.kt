@@ -56,6 +56,7 @@ internal class NavigationState {
 /** Accumulate distance in one direction so a small layout shift cannot toggle the toolbar. */
 internal class ChromeScroll(private val threshold: Int) {
     private var position = 0
+    val atTop: Boolean get() = position == 0
     private var travel = 0
     var scrollingDown: Boolean = false
         private set

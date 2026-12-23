@@ -147,8 +147,8 @@ internal class LineSettings(
 
     private fun owner() = activity.window.decorView.lineHost()
 
-    private fun movesTitle() = words(if (owner()?.services?.putAside == null) R.string.line_site_moves_four
-        else R.string.line_site_moves_five)
+    private fun movesTitle() = words(if (owner()?.services?.putAside == null) R.string.line_site_moves_six
+        else R.string.line_site_moves_seven)
 
     private fun present(sheet: LineSheet) {
         child?.dismiss()
@@ -171,8 +171,10 @@ internal class LineSettings(
         move(R.string.line_site_sideways, R.string.line_site_next)
         move(R.string.line_site_up, R.string.line_site_all_pages)
         if (owner()?.services?.putAside != null) move(R.string.line_site_down, R.string.line_site_waits)
+        move(R.string.line_pull_page, R.string.line_pull_loads)
         move(R.string.line_site_held, R.string.line_site_where)
         move(R.string.line_site_link, if (owner()?.assistant == null) R.string.line_site_open_local else R.string.line_site_open)
+        move(R.string.line_spread_fingers, R.string.line_spread_read)
         present(LineSheet(activity, movesTitle(), content, subtitle = words(R.string.line_site_gestures_optional)))
     }
 

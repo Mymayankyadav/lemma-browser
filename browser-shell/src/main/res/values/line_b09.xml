@@ -18,4 +18,12 @@
     <string name="line_missing_detail">The site answers, but has no page at this address (404). The web’s archive may have an older copy.</string>
     <string name="line_missing_copy">Look for a copy</string>
     <string name="line_missing_front">Its front page</string>
+    <string name="line_site_moves_six">Six moves</string>
+    <string name="line_site_moves_seven">Seven moves</string>
+    <string name="line_pull_page">The page, down</string>
+    <string name="line_pull_loads">Loads it again</string>
+    <string name="line_spread_fingers">Two fingers apart</string>
+    <string name="line_spread_read">Bigger text, not just closer</string>
+    <string name="line_spread_text">Text %1$d%%</string>
+    <string name="line_spread_back">Back to %1$d%%</string>
 </resources>

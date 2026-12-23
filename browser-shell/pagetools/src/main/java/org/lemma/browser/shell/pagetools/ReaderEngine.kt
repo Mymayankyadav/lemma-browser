@@ -30,6 +30,8 @@ internal class ReaderSource(
         var sent: String? = null
     }
     private var status: Status? = null
+    private class Hit(val id: String, val address: String, val reply: (Boolean) -> Unit)
+    private var hit: Hit? = null
     val available get() = readable && matchingPort() != null
 
     fun install(): GeckoResult<Void> =
@@ -54,7 +56,12 @@ internal class ReaderSource(
                             override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                                 if (candidate !== matchingPort()) return
                                 val data = message as? JSONObject ?: return
-                                if (data.optString("type") == "missingPage") {
+                                if (data.optString("type") == "documentPart") {
+                                    val expected = hit ?: return
+                                    if (expected.id != data.optString("id") || expected.address != currentUrl()) return
+                                    hit = null
+                                    expected.reply(data.opt("allowed") == true)
+                                } else if (data.optString("type") == "missingPage") {
                                     val pending = status ?: return
                                     if (pending.sent == null || pending.sent != data.optString("id") ||
                                         pending.address != currentUrl()) return
@@ -108,6 +115,18 @@ internal class ReaderSource(
             .put("url", currentUrl()).put("limit", ARTICLE_LIMIT))
     }
 
+    /** Only a yes/no result leaves the visible document. Never send its text to native code. */
+    fun classify(points: FloatArray, reply: (Boolean) -> Unit): Boolean {
+        if (closed || points.size !in listOf(2, 4) || points.any { it !in 0f..1f }) return false
+        val address = currentUrl() ?: return false
+        val selected = matchingPort() ?: return false
+        val request = Hit(UUID.randomUUID().toString(), address, reply)
+        hit = request
+        selected.postMessage(JSONObject().put("action", "documentPart").put("id", request.id)
+            .put("url", address).put("points", org.json.JSONArray(points.toList())))
+        return true
+    }
+
     fun inspectStatus(address: String, report: (Boolean) -> Unit) {
         if (closed || address != currentUrl()) return
         status = Status(address, report)
@@ -124,6 +143,7 @@ internal class ReaderSource(
     }
 
     fun reset() {
+        hit = null
         status = null
         requestId = null
         readable = false
