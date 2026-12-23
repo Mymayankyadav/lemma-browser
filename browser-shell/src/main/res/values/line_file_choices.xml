@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_upload_heading">Choose a file</string>
+    <string name="line_upload_pdf">A PDF</string>
+    <string name="line_upload_picture">A picture</string>
+    <string name="line_upload_limit">%1$s, at most %2$s. That is what the page says.</string>
+    <string name="line_upload_limit_only">At most %1$s. That is what the page says.</string>
+    <string name="line_upload_kind">%1$s. That is what the page asks for.</string>
+    <string name="line_upload_ok">%1$s, it fits</string>
+    <string name="line_upload_large">%1$s, too large</string>
+    <string name="line_upload_wrong_picture">A picture, they want a PDF</string>
+    <string name="line_upload_wrong">The page wants a different kind of file</string>
+    <string name="line_upload_unknown">Size unavailable</string>
+    <string name="line_upload_local">This phone</string>
+    <string name="line_upload_scan">Scan paper</string>
+    <string name="line_upload_add">Add a page</string>
+    <string name="line_upload_explain">%1$s gets this one file, not where it is kept.</string>
+    <string name="line_upload_give">Give it this file</string>
+    <string name="line_upload_make">Make one PDF</string>
+    <string name="line_upload_failed">That file could not be opened. Choose another file.</string>
+    <plurals name="line_upload_count">
+        <item quantity="one">%1$d page</item>
+        <item quantity="other">%1$d pages</item>
+    </plurals>
+</resources>

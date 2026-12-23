@@ -32,6 +32,8 @@ internal class ReaderSource(
     private var status: Status? = null
     private class PrintRequest(val id: String, val address: String, val reply: (PrintArticle?) -> Unit)
     private var print: PrintRequest? = null
+    private class Limit(val id: String, val address: String, val reply: (Long?) -> Unit)
+    private var limit: Limit? = null
     private class Hit(val id: String, val address: String, val reply: (Boolean) -> Unit)
     private var hit: Hit? = null
     private class PartReply(val id: String, val address: String, val receive: (JSONObject) -> Unit)
@@ -78,6 +80,15 @@ internal class ReaderSource(
                                     if (expected.id != data.optString("id") || expected.address != currentUrl()) return
                                     hit = null
                                     expected.reply(data.opt("allowed") == true)
+                                } else if (data.optString("type") == "fileLimit") {
+                                    val request = limit ?: return
+                                    if (privateMode || session.settings.usePrivateMode || request.id != data.opt("id") ||
+                                        request.address != currentUrl() || request.address != data.opt("url")) return
+                                    limit = null
+                                    val size = data.opt("bytes") as? Number
+                                    request.reply(size?.toLong()?.takeIf {
+                                        it in 1..100_000_000_000_000L && it.toDouble() == size.toDouble()
+                                    })
                                 } else if (data.optString("type") == "printArticle") {
                                     val request = print ?: return
                                     if (privateMode || session.settings.usePrivateMode || request.id != data.opt("id") ||
@@ -173,6 +184,28 @@ internal class ReaderSource(
         return true
     }
 
+    fun fileLimit(reply: (Long?) -> Unit) {
+        val address = currentUrl()
+        val selected = matchingPort()
+        if (address == null || selected == null || closed || privateMode || session.settings.usePrivateMode) {
+            return reply(null)
+        }
+        val request = Limit(UUID.randomUUID().toString(), address, reply)
+        limit = request
+        fun withoutSize() {
+            if (limit === request) {
+                limit = null
+                reply(null)
+            }
+        }
+        try {
+            selected.postMessage(JSONObject().put("action", "fileLimit").put("id", request.id).put("url", address))
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ withoutSize() }, 350)
+        } catch (_: RuntimeException) {
+            withoutSize()
+        }
+    }
+
     /** A one-use reply to an explicit print request, scoped to this top-level document. */
     fun printArticle(address: String, reply: (PrintArticle?) -> Unit): AutoCloseable? {
         if (closed || privateMode || session.settings.usePrivateMode || address != currentUrl()) return null
@@ -212,6 +245,7 @@ internal class ReaderSource(
     }
 
     fun reset() {
+        limit = null
         picture = null
         part = null
         hit = null
