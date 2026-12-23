@@ -426,6 +426,21 @@ class CompanionBrowser private constructor(
 
     fun open(question: String = "") = openWith(question, defaultContext = true)
 
+    /** Prepare a question only. Looking at a source never sends a picture or overwrites an existing draft. */
+    internal fun askOrigin(owner: ManualTabView.SelectedTab): Boolean {
+        if (!lineLook || closed || sending || preparing || !ownerCanListen() || expanded) return false
+        syncPage(refreshGroups = true)
+        val page = tab ?: return false
+        if (browser.selectedPersonalTab() != owner || selectedPage() != page || access.refusal(page) != null ||
+            gecko?.session?.settings?.usePrivateMode != false || browser.assistant == null) return false
+        val active = threads[page.group] ?: return false
+        val listener = active.presence.current(Instant.now()) as? CompanionPresence.Listening ?: return false
+        if (listener.attachment.assistant != browser.assistant || active.draft.isNotBlank() ||
+            active.pendingAsk(Instant.now()) != null) return false
+        openWith(activity.getString(R.string.line_picture_question), defaultContext = false)
+        return true
+    }
+
     internal val handoff = if (host.transport == null) null else CompanionHandoff(
         currentPage = {
             if (closed || sending || alternate != null || !isAttachedToWindow || Looper.myLooper() != Looper.getMainLooper()) null
@@ -1209,7 +1224,7 @@ class CompanionBrowser private constructor(
             draft.page.group == page.group && otherTabChoices(page).any { it.id == draft.page.id && it.address == draft.page.address }
         }
 
-    private fun sendQuestion() {
+    private fun sendQuestion(destination: LineDestination? = null) {
         syncPage(refreshGroups = true)
         val page = tab ?: return
         if (access.refusal(page) != null) return refreshHeader()
@@ -1223,12 +1238,17 @@ class CompanionBrowser private constructor(
         if (v12Look && thread.pendingAsk(Instant.now()) != null) return
         val question = localDrafts.question(thread.draft)
         if (!validQuestion(question)) return
+        if (destination != null) {
+            if (destination != mountedDestination || !destination.accepts(page, lineAttachment(), Instant.now()) ||
+                host.transport == null || activity.lineOffline()) return refreshHeader()
+        }
         if (host.transport == null) return handOffToClaude(page, thread, question, chips.values.flatten(), chips.keys.toList())
         val draftRevision = thread.draftRevision
         val drafts = chips.values.flatten()
         val labels = chips.keys.toList()
         val attachmentLabels = if (v12Look) sentAttachmentLabels(activity, chips) else emptyMap()
         val attached = localDrafts.attachment(thread.presence.current(Instant.now()))
+        if (destination != null && attached != destination.listener) return refreshHeader()
         val stamp = generation
         val topic = thread.topic
         val availableTabs = if (v12Look) personalTabs() else emptyList()
@@ -1242,6 +1262,7 @@ class CompanionBrowser private constructor(
         fun stillAllowed(): Boolean {
             syncPage()
             return !closed && sending && expanded && stamp == generation && topic == thread.topic &&
+                (destination == null || destination == mountedDestination && destination.accepts(tab, lineAttachment(), Instant.now())) &&
                 tab == page && ownerCanListen() && access.refusal(page) == null &&
                 (tabs == null || tabs == turnTabs(page, personalTabs(), access)) &&
                 otherTabChipsAllowed(page) && drafts == chips.values.flatten() && drafts.all { draft ->
@@ -1292,12 +1313,17 @@ class CompanionBrowser private constructor(
                 return@whenCompleteAsync
             }
             sending = false
-            if (failure != null && persistenceFailure == null && handoffFallbackApplies(failure) && access.refusal(page) == null) {
+            if (destination == null && failure != null && persistenceFailure == null &&
+                handoffFallbackApplies(failure) && access.refusal(page) == null) {
                 // B45: Lemma could not carry the question. It still reaches Claude, through the hand-off link.
                 handOffToClaude(page, thread, question, drafts, labels)
                 return@whenCompleteAsync
             } else if (failure != null) {
-                status(failure, if (persistenceFailure != null) R.string.companion_turn_save_failed else R.string.companion_send_failed)
+                if (destination != null && destination == mountedDestination && persistenceFailure == null) {
+                    status(null)
+                    panel.noReply()
+                } else status(failure,
+                    if (persistenceFailure != null) R.string.companion_turn_save_failed else R.string.companion_send_failed)
             } else {
                 localDrafts.clear(discardQuestion = false)
                 panelChips()
@@ -1677,9 +1703,10 @@ class CompanionBrowser private constructor(
             (thread.presence.current(now) as? CompanionPresence.Listening)?.attachment == attachment
     }
 
-    private fun replyToAsk(message: CompanionMessage, reply: String) {
+    private fun replyToAsk(message: CompanionMessage, reply: String, destination: LineDestination? = null) {
         syncPage(refreshGroups = true)
         if (!canReply(message)) return
+        if (mountedDestination != null && activity.lineOffline()) return refreshHeader()
         val page = tab ?: return
         val ask = message.answer?.ask ?: return
         if (!ask.accepts(reply, Instant.now())) return
@@ -1692,6 +1719,7 @@ class CompanionBrowser private constructor(
         val tabs = turnTabs(page, availableTabs, access)
         if (tabs.count(CompanionTurnTab::active) != 1) return status(R.string.companion_send_failed)
         val previous = thread.liveReply
+        val draftRevision = thread.draftRevision
         val route = CompanionAnswerRoute(topic, page, previous?.sources.orEmpty(), tabs.mapNotNull { item ->
             if (item.active) page.copy(title = item.title)
             else availableTabs.singleOrNull { it.id == item.tabRef }
@@ -1705,6 +1733,8 @@ class CompanionBrowser private constructor(
             syncPage()
             return !closed && expanded && sending && stamp == generation && thread.topic == topic &&
                 tab == page && ownerCanListen() && access.refusal(page) == null &&
+                (destination == null || destination == mountedDestination &&
+                    destination.accepts(tab, lineAttachment(), Instant.now())) &&
                 ask.id in thread.answeringAsks && thread.pendingAsk(Instant.now()) == message &&
                 tabs == turnTabs(page, personalTabs(), access) &&
                 (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == attachment
@@ -1721,6 +1751,7 @@ class CompanionBrowser private constructor(
             if (failure != null && thread.liveReply == route) {
                 thread.liveReply = previous
             }
+            if (destination != null && failure == null && thread.draftRevision == draftRevision) thread.draft = ""
             if (stamp == generation) {
                 sending = false
                 if (failure != null && !ask.expired(Instant.now())) status(R.string.companion_send_failed)
@@ -1924,7 +1955,8 @@ class CompanionBrowser private constructor(
     }
 
     private var conversationSheet: LineSheet? = null
-    private var mountedAttachment: CompanionAttachment? = null
+    private var mountedDestination: LineDestination? = null
+    private val mountedAttachment get() = mountedDestination?.listener
     private val barOwner = Any()
 
     private fun lineAttachment(now: Instant = Instant.now()): CompanionAttachment? {
@@ -1939,18 +1971,25 @@ class CompanionBrowser private constructor(
     private fun withdrawSheet() {
         val sheet = conversationSheet ?: return
         conversationSheet = null
-        mountedAttachment = null
+        mountedDestination = null
         (panel.parent as? ViewGroup)?.removeView(panel)
         sheet.dismiss()
-        panel.bindListener(null, ::chooseAssistant, ::sendToListener)
+        panel.bindListener(null, ::chooseAssistant) {}
         panel.visibility = GONE
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
     }
 
-    private fun sendToListener(recipient: CompanionAttachment) {
+    private fun sendToListener(destination: LineDestination) {
         syncPage(refreshGroups = true)
-        if (conversationSheet?.acceptingInput == true && lineAttachment() == recipient) sendQuestion()
-        else refreshHeader()
+        val now = Instant.now()
+        if (conversationSheet?.acceptingInput != true || mountedDestination != destination ||
+            !destination.accepts(tab, lineAttachment(now), now) || activity.lineOffline()) return refreshHeader()
+        val thread = thread(destination.page)
+        val pending = thread.pendingAsk(now)
+        if (pending == null) sendQuestion(destination)
+        else if (pending.answer?.ask?.allowText == true && pending.askAttachment == destination.listener) {
+            replyToAsk(pending, thread.draft.trim(), destination)
+        }
     }
 
     private fun showConversation(attachment: CompanionAttachment, high: Int) {
@@ -1959,13 +1998,15 @@ class CompanionBrowser private constructor(
             sheetHeight == SheetHeight.PEEK -> activity.dp(190)
             else -> (high * .52f).toInt().coerceAtLeast(activity.dp(238))
         }
-        if (mountedAttachment == attachment && conversationSheet != null) {
+        val destination = LineDestination(tab ?: return, attachment)
+        if (mountedDestination == destination && conversationSheet != null) {
             conversationSheet?.viewport(desired)
             return
         }
         withdrawSheet()
         removeView(panel)
-        panel.bindListener(attachment, ::chooseAssistant, ::sendToListener)
+        panel.bindListener(attachment, ::chooseAssistant) { sendToListener(destination) }
+        panel.connection(activity.lineOffline())
         panel.visibility = VISIBLE
         panel.setSide(false)
         panel.resize(false)
@@ -1974,7 +2015,7 @@ class CompanionBrowser private constructor(
             activity.getString(R.string.line_ask_watch) else null
         val sheet = LineSheet(activity, title, panel, subtitle, assistant = true, opener = toolbarAsk, viewportHeight = desired)
         conversationSheet = sheet
-        mountedAttachment = attachment
+        mountedDestination = destination
         sheet.window?.apply {
             addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -2092,7 +2133,8 @@ class CompanionBrowser private constructor(
         if (lineLook) refreshRecipient(now)
         if (!expanded) return
         if (refreshDriveTask(now)) return
-        if (lineLook && lineAttachment(now) != mountedAttachment) {
+        if (lineLook && (lineAttachment(now) != mountedAttachment ||
+                mountedDestination?.let { it.page != tab } == true)) {
             val before = mountedAttachment
             if (before != null && lineAttachment(now) == null && !drawingFromPanel && !picking) {
                 hide()
@@ -2102,6 +2144,7 @@ class CompanionBrowser private constructor(
             }
             layoutPanel()
         }
+        if (mountedDestination != null) panel.connection(activity.lineOffline())
         val page = tab
         val refusal = access.refusal(page)
         val thread = page?.let(::thread)

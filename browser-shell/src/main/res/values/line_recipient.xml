@@ -19,4 +19,10 @@
     <string name="line_ask_task">Hand it a task</string>
     <string name="line_ask_none">It can only see a page that is open</string>
     <string name="line_ask_left">%1$s has left</string>
+    <string name="line_chat_offline">No connection</string>
+    <string name="line_chat_offline_detail">%1$s can’t read this page until you’re back online.</string>
+    <string name="line_chat_no_reply">No answer came</string>
+    <string name="line_chat_no_reply_detail">Your draft is here. Check the conversation before sending again.</string>
+    <string name="line_chat_again">Ask again</string>
+    <string name="line_chat_answer">Or write to %1$s</string>
 </resources>

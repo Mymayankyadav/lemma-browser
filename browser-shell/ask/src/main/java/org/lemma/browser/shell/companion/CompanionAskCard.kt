@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.companion
 
 import android.content.Context
+import org.lemma.browser.approvals.look.*
 import android.graphics.drawable.GradientDrawable
 import android.text.InputFilter
 import android.view.View
@@ -17,7 +18,7 @@ import org.lemma.browser.shell.chrome.v12Text
 import java.time.Instant
 
 /** The same question can appear in the conversation and in the peek. Only an explicit owner tap replies. */
-internal class CompanionAskCard(
+internal class CompanionAskCard @JvmOverloads constructor(
     context: Context,
     private val palette: V12Palette,
     private val ask: CompanionAsk,
@@ -27,6 +28,7 @@ internal class CompanionAskCard(
     private val canReply: () -> Boolean,
     private val reply: (String) -> Unit,
     expand: () -> Unit,
+    useBar: Boolean = false,
 ) : LinearLayout(context) {
     private val controls = LinearLayout(context).apply { orientation = VERTICAL }
     private val state = TextView(context).apply {
@@ -46,10 +48,14 @@ internal class CompanionAskCard(
             setColor(palette.sunken)
             cornerRadius = context.dp(16).toFloat()
         }
+        if (useBar) {
+            background = null
+            state.lineAppearance(LineTypes.second, LineWords.quiet)
+        }
         setPadding(context.dp(12), context.dp(8), context.dp(12), context.dp(8))
         addView(TextView(context).apply {
             text = ask.question
-            v12Text(palette.text, 16f, 600)
+            if (useBar) lineAppearance(LineTypes.read) else v12Text(palette.text, 16f, 600)
             if (peek) {
                 minimumHeight = context.dp(48)
                 setOnClickListener { expand() }
@@ -60,15 +66,26 @@ internal class CompanionAskCard(
         for (choice in ask.choices) {
             controls.addView(Button(context).apply {
                 text = choice
-                v12Button(palette, V12ButtonKind.OUTLINED)
-                minimumHeight = context.dp(48)
+                if (useBar) {
+                    isAllCaps = false
+                    isSingleLine = false
+                    maxLines = Int.MAX_VALUE
+                    ellipsize = null
+                    lineAppearance(LineTypes.button)
+                    background = context.lineShape(LineFill.tint, 26)
+                    setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = context.dp(8)
+                    }
+                } else v12Button(palette, V12ButtonKind.OUTLINED)
+                minimumHeight = context.dp(if (useBar) 52 else 48)
                 setOnClickListener {
                     if (canReply() && ask.accepts(choice, now())) reply(choice)
                     refresh()
                 }
             })
         }
-        if (ask.allowText && !peek) {
+        if (ask.allowText && !peek && !useBar) {
             val field = EditText(context).apply {
                 setHint(R.string.b47e_reply_hint)
                 v12Text(palette.text, 15f)

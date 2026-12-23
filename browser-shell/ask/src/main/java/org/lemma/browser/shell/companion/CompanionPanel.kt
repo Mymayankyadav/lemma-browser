@@ -80,17 +80,75 @@ internal class CompanionPanel(
     private var live: LineComposer? = null
     private val inBubble: Boolean get() = live != null
     private val starters = LinearLayout(context).apply { orientation = VERTICAL }
+    private var offline = false
+    private var unanswered = false
+    private val connectionCard = LinearLayout(context).apply {
+        orientation = VERTICAL
+        visibility = GONE
+        isSaveFromParentEnabled = false
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        setPadding(context.dp(18), context.dp(14), context.dp(18), context.dp(16))
+    }
+
+    fun connection(disconnected: Boolean) {
+        if (live == null || disconnected == offline) return
+        offline = disconnected
+        showConnection()
+    }
+
+    fun noReply() {
+        if (live == null) return
+        unanswered = true
+        showConnection()
+    }
+
+    private fun showConnection() {
+        val current = live ?: return
+        connectionCard.removeAllViews()
+        if (!offline && !unanswered) {
+            connectionCard.visibility = GONE
+            reflectVisibility()
+            return
+        }
+        connectionCard.apply {
+            background = context.lineShape(if (offline) LineFill.seaPale else LineFill.hibiscusPale, 22)
+            addView(context.lineWords(context.getText(if (offline) R.string.line_chat_offline else R.string.line_chat_no_reply),
+                LineTypes.assistant))
+            val detail = if (offline) context.getString(R.string.line_chat_offline_detail,
+                current.attachment.assistant.displayName(context)) else context.getString(R.string.line_chat_no_reply_detail)
+            addView(context.lineWords(detail, LineTypes.read))
+            addView(LineButtons.button(context, context.getText(R.string.line_chat_again), LineButtons.Style.SECOND) {
+                if (current !== live) return@button
+                connection(context.lineOffline())
+                if (!offline) {
+                    unanswered = false
+                    showConnection()
+                    current.bar.openEditor()
+                }
+            }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(10) })
+            visibility = VISIBLE
+        }
+        reflectVisibility()
+    }
 
     fun bindListener(attachment: CompanionAttachment?, choose: () -> Unit,
                      submit: (CompanionAttachment) -> Unit) {
         if (attachment == live?.attachment) return
         live?.let { removeView(it) }
+        removeView(connectionCard)
+        connectionCard.removeAllViews()
+        connectionCard.visibility = GONE
+        offline = false
+        unanswered = false
         live = null
         starters.removeAllViews()
         if (attachment != null) {
             question.id = NO_ID
             val next = LineComposer(context, actions, choose, submit, attachment, question.text.toString())
             live = next
+            addView(connectionCard, indexOfChild(taskBody), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                setMargins(context.dp(20), context.dp(8), context.dp(20), context.dp(12))
+            })
             addView(next, indexOfChild(taskBody), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 marginStart = context.dp(12)
                 marginEnd = context.dp(12)
@@ -587,6 +645,13 @@ internal class CompanionPanel(
         statusActions.removeAllViews()
         statusActions.visibility = GONE
         status.text = label.orEmpty()
+        if (inBubble) {
+            status.contentDescription = null
+            if (unanswered && label != null) {
+                unanswered = false
+                showConnection()
+            }
+        }
         reflectVisibility()
     }
 
@@ -723,7 +788,7 @@ internal class CompanionPanel(
     private fun askCard(message: CompanionMessage, ask: CompanionAsk, peek: Boolean): CompanionAskCard =
         CompanionAskCard(context, checkNotNull(palette), ask, peek, java.time.Instant::now,
             answered = { actions.answered(message) }, canReply = { actions.canAnswer(message) },
-            reply = { actions.answerAsk(message, it) }, expand = actions::expand)
+            reply = { actions.answerAsk(message, it) }, expand = actions::expand, useBar = inBubble)
 
     fun messages(thread: List<CompanionMessage>, makeCard: Boolean, notes: Boolean) {
         makeCardAvailable = makeCard
@@ -878,7 +943,9 @@ internal class CompanionPanel(
             groupLine.visibility = GONE
             visibilityHint.visibility = GONE
             composer.visibility = GONE
-            current.visibility = if (body && listening && !waitingForAnswer && !taskActive) VISIBLE else GONE
+            current.replying(waitingForAnswer)
+            current.visibility = if (body && listening && !taskActive && !offline &&
+                (!waitingForAnswer || lastAsk?.answer?.ask?.allowText == true)) VISIBLE else GONE
             state.lineAppearance(LineTypes.second, LineWords.quiet)
             status.lineAppearance(LineTypes.second, LineWords.quiet)
             stop.minimumHeight = context.dp(48)

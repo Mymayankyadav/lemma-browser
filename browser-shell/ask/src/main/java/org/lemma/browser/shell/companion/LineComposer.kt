@@ -14,7 +14,7 @@ import org.lemma.browser.shell.R
 internal class LineComposer(
     context: Context,
     private val actions: CompanionPanel.Actions,
-    choose: () -> Unit,
+    private val choose: () -> Unit,
     private val sendTo: (CompanionAttachment) -> Unit,
     val attachment: CompanionAttachment,
     draft: String,
@@ -22,6 +22,7 @@ internal class LineComposer(
     val bar = LineBar(context)
     private var changing = false
     private val app = attachment.assistant
+    private var answering = false
 
     init {
         orientation = VERTICAL
@@ -29,16 +30,27 @@ internal class LineComposer(
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         bar.editor.filters = arrayOf(InputFilter.LengthFilter(4_000))
         bar.editor.id = R.id.companion_compose
-        val hint = context.getString(Signs.string.line_ask_app, app.displayName(context, true))
+        bind(draft)
+        addView(bar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    fun replying(value: Boolean) {
+        if (answering == value) return
+        answering = value
+        bind(bar.editor.text.toString())
+    }
+
+    private fun bind(draft: String) {
+        val hint = context.getString(if (answering) R.string.line_chat_answer else Signs.string.line_ask_app,
+            app.displayName(context, true))
         bar.bind(LineBar.Model(
             mode = LineBar.Mode.BUBBLE, assistant = app, hint = hint,
             assistantTap = choose, assistantHold = choose,
             microphone = if (actions.voiceAvailable()) actions::voice else null,
-            attach = actions::addContext,
+            attach = if (answering) null else actions::addContext,
             typed = { if (!changing) actions.draft(it) },
             submit = { sendTo(attachment) },
         ), draft)
-        addView(bar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
     fun draft(value: String, busy: Boolean) {
