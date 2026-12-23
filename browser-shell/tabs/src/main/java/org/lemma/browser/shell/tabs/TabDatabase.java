@@ -3,7 +3,9 @@ package org.lemma.browser.shell.tabs;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.room.ColumnInfo;
 import androidx.room.Database;
+import androidx.room.Ignore;
 import androidx.room.Entity;
 import androidx.room.PrimaryKey;
 import androidx.room.RoomDatabase;
@@ -15,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
         TabDatabase.Group.class, TabDatabase.Recent.class
 }, version = TabDatabase.VERSION)
 public abstract class TabDatabase extends RoomDatabase {
-    public static final int VERSION = 2;
+    public static final int VERSION = 3;
     public static final String FILE_NAME = "manual-personal-tabs.db";
     public static final String V1_IDENTITY = "697aa6a892fa96e046af1c45addfb052";
 
@@ -37,12 +39,26 @@ public abstract class TabDatabase extends RoomDatabase {
             + "`pinned`, `groupId`) SELECT `id`, '', CAST(strftime('%s', 'now') AS INTEGER) * 1000, "
             + "0, NULL FROM `open_tabs`";
 
-    public static final Migration MIGRATION_1_2 = new Migration(1, VERSION) {
+    public static final Migration MIGRATION_1_2 = new Migration(1, 2) {
         @Override public void migrate(@NonNull SupportSQLiteDatabase db) {
             db.execSQL(ADD_DETAILS);
             db.execSQL(ADD_GROUPS);
             db.execSQL(ADD_RECENT);
             db.execSQL(INITIAL_DETAILS);
+        }
+    };
+
+    static final String PUT_AWAY_PAGE = "ALTER TABLE `tab_details` ADD COLUMN `putAwayAt` INTEGER";
+    static final String PUT_AWAY_GROUP = "ALTER TABLE `tab_groups` ADD COLUMN `putAwayAt` INTEGER";
+    static final String GROUP_MADE_AT = "ALTER TABLE `tab_groups` ADD COLUMN `madeAt` INTEGER";
+    static final String GROUP_FROM_TRAIL = "ALTER TABLE `tab_groups` ADD COLUMN `fromTrail` INTEGER NOT NULL DEFAULT 0";
+
+    public static final Migration MIGRATION_2_3 = new Migration(2, VERSION) {
+        @Override public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL(PUT_AWAY_PAGE);
+            db.execSQL(PUT_AWAY_GROUP);
+            db.execSQL(GROUP_MADE_AT);
+            db.execSQL(GROUP_FROM_TRAIL);
         }
     };
 
@@ -82,8 +98,16 @@ public abstract class TabDatabase extends RoomDatabase {
         public final boolean pinned;
         @Nullable public final String groupId;
 
-        public Details(@NonNull String id, @NonNull String title, long lastTouchedAt, boolean pinned,
-                       @Nullable String groupId) {
+        @Nullable public final Long putAwayAt;
+
+        @Ignore public Details(@NonNull String id, @NonNull String title, long lastTouchedAt,
+                boolean pinned, @Nullable String groupId) {
+            this(id, title, lastTouchedAt, pinned, groupId, null);
+        }
+
+        public Details(@NonNull String id, @NonNull String title, long lastTouchedAt,
+                boolean pinned, @Nullable String groupId, @Nullable Long putAwayAt) {
+            this.putAwayAt = putAwayAt;
             this.id = id;
             this.title = title;
             this.lastTouchedAt = lastTouchedAt;
@@ -101,8 +125,20 @@ public abstract class TabDatabase extends RoomDatabase {
         public final boolean collapsed;
         public final int position;
 
-        public Group(@NonNull String id, @NonNull String name, @NonNull String colour,
-                     @Nullable String badge, boolean collapsed, int position) {
+        @Nullable public final Long putAwayAt;
+        @Nullable public final Long madeAt;
+        @ColumnInfo(defaultValue = "0") public final boolean fromTrail;
+
+        @Ignore public Group(@NonNull String id, @NonNull String name, @NonNull String colour, @Nullable String badge,
+                boolean collapsed, int position) {
+            this(id, name, colour, badge, collapsed, position, null, null, false);
+        }
+
+        public Group(@NonNull String id, @NonNull String name, @NonNull String colour, @Nullable String badge,
+                boolean collapsed, int position, @Nullable Long putAwayAt, @Nullable Long madeAt, boolean fromTrail) {
+            this.putAwayAt = putAwayAt;
+            this.madeAt = madeAt;
+            this.fromTrail = fromTrail;
             this.id = id;
             this.name = name;
             this.colour = colour;

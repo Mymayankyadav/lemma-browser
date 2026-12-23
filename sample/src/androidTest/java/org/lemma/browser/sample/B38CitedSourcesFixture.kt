@@ -54,7 +54,7 @@ object B38CitedSourcesFixture {
         val previousGroupsPreference = preferences.tabGroupsEnabled
         val db = Room.databaseBuilder(activity, TabDatabase::class.java,
             File(activity.noBackupFilesDir, TabDatabase.FILE_NAME).absolutePath)
-            .addMigrations(TabDatabase.MIGRATION_1_2).build()
+            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3).build()
         var feature: ResearchFeature? = null
         try {
             preferences.tabGroupsEnabled = groupsEnabled

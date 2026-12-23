@@ -374,7 +374,11 @@ class ManualTabView private constructor(
         now = System::currentTimeMillis,
         startPage = startPage,
     )
-    private val tabs = menuTabs.tabs
+    private val tabs = menuTabs.tabs.apply { lineLook = { !privateMode && chromePreferences.lineLook } }
+    // The existing page-list images remain local to this window. Never persist them or expose them to Personal preview.
+    private val putAwayPictures = object : android.util.LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
     private val switchMetadata = mutableMapOf<Pair<String, Boolean>, () -> Unit>()
     private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
     private val preferences = TabPreferences(activity)
@@ -1511,6 +1515,19 @@ class ManualTabView private constructor(
         if (attached?.tabId?.let { it !in openId } == true) detachPage()
         activePages.forEach { (id, page) ->
             if (id in openId || id in retained) page.setRetainedForUndo(id !in openId)
+        }
+        val away = tabs.snapshot.parked.mapTo(mutableSetOf()) { it.value.id }
+        if (!privateMode && chromePreferences.lineLook) {
+            val secured = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+            val unlocked = activity.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false
+            if (!secured && unlocked) for (id in away) {
+                val page = activePages[id] ?: continue
+                if (!page.released && page.profile.kind == TabProfileKind.PERSONAL && !page.switchingProfile) {
+                    page.preview?.takeUnless { it.isRecycled }?.let { putAwayPictures.put(id, it) }
+                }
+            }
+            putAwayPictures.snapshot().keys.filterNot { it in away || it in openId }
+                .forEach(putAwayPictures::remove)
         }
         (activePages.keys - openId - retained.toSet()).forEach { id ->
             activePages.remove(id)?.let(::closePage)
@@ -3646,6 +3663,7 @@ class ManualTabView private constructor(
         if (closed) return
         closed = true
         canShowPersonalPreview = null
+        putAwayPictures.evictAll()
         onLeavePersonal = null
         if (privateMode) windowPair?.others?.viewer = null else windowPair?.close()
         siteActivity?.close()
@@ -5236,6 +5254,7 @@ class ManualTabView private constructor(
                         val preview = Bitmap.createScaledBitmap(frame, width, height, true)
                         if (preview !== frame) frame.recycle()
                         page.preview = preview
+                        putAwayPictures.remove(id)
                         switcher.updatePreview(id, preview)
                     }
                 }
@@ -5442,7 +5461,12 @@ class ManualTabView private constructor(
                     ?: hostname
                     ?: resources.getString(R.string.new_tab),
                 host = hostname,
-                preview = page?.preview.takeIf { canRenderThumbnails() },
+                preview = page?.preview.takeIf { canRenderThumbnails() } ?: if (!privateMode && chromePreferences.lineLook &&
+                    !privateLocked && page == null && putAwayPictures.size() > 0 &&
+                    activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0 &&
+                    activity.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false) {
+                    putAwayPictures.get(tab.id)?.takeUnless { it.isRecycled }
+                } else null,
                 favicon = page?.icon ?: address?.let { faviconCache.get(it) },
                 badge = if (privateMode) null else badgeProvider?.badgeFor(tab.id),
             )

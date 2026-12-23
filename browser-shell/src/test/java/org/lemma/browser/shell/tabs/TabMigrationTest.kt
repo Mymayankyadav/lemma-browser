@@ -10,7 +10,7 @@ import org.junit.Test
 class TabMigrationTest {
     @Test fun migrationCreatesExactlyTheNewTablesInTheExportedSchema() {
         val previous = export(1)
-        val next = export(TabDatabase.VERSION)
+        val next = export(2)
         val before = tables(previous)
         val after = tables(next)
         assertTrue(previous.contains(TabDatabase.V1_IDENTITY))
@@ -26,7 +26,7 @@ class TabMigrationTest {
         })
         val migration = TabDatabase.MIGRATION_1_2
         assertEquals(1, migration.startVersion)
-        assertEquals(TabDatabase.VERSION, migration.endVersion)
+        assertEquals(2, migration.endVersion)
         migration.migrate(db)
 
         val addedTables = after.filterKeys { it !in before }
@@ -35,6 +35,34 @@ class TabMigrationTest {
         assertEquals(TabDatabase.INITIAL_DETAILS, executed.last())
         assertTrue(executed.last().startsWith("INSERT INTO `tab_details`"))
         assertTrue(executed.last().endsWith("FROM `open_tabs`"))
+    }
+
+    @Test fun versionThreePreservesEveryVersionTwoColumnAndAddsOnlyTheFourDefaults() {
+        val before = tables(export(2))
+        val after = tables(export(TabDatabase.VERSION))
+        assertEquals(3, TabDatabase.VERSION)
+        val migration = TabDatabase.MIGRATION_2_3
+        assertEquals(2, migration.startVersion)
+        assertEquals(TabDatabase.VERSION, migration.endVersion)
+        val expected = linkedMapOf(
+            "tab_details" to listOf("`putAwayAt` INTEGER"),
+            "tab_groups" to listOf("`putAwayAt` INTEGER", "`madeAt` INTEGER", "`fromTrail` INTEGER NOT NULL DEFAULT 0"),
+        )
+        val executed = mutableListOf<String>()
+        val sqlite = SupportSQLiteDatabase::class.java
+        migration.migrate(sqlite.cast(Proxy.newProxyInstance(sqlite.classLoader, arrayOf(sqlite)) { _, method, arguments ->
+            check(method.name == "execSQL" && arguments.size == 1)
+            executed += arguments[0] as String
+            null
+        }))
+        assertEquals(expected.flatMap { (table, additions) ->
+            additions.map { column -> "ALTER TABLE `$table` ADD COLUMN $column" }
+        }, executed)
+        assertEquals(before.keys, after.keys)
+        for ((name, sql) in before) {
+            val additions = expected[name].orEmpty().joinToString("") { "$it, " }
+            assertEquals(sql.replace("PRIMARY KEY", additions + "PRIMARY KEY"), after[name])
+        }
     }
 
     private fun tables(schema: String): Map<String, String> = ENTITY.findAll(schema).associate { match ->

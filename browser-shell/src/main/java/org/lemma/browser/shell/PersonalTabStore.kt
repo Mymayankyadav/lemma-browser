@@ -156,6 +156,7 @@ internal class PersonalTabStore(
 
     private fun safeSnapshot(snapshot: TabSnapshot) = snapshot.copy(
         tabs = snapshot.tabs.map(::safeTab),
+        parked = snapshot.parked.map { it.copy(value = safeTab(it.value)) },
         recentlyClosed = snapshot.recentlyClosed.map { it.copy(tabs = it.tabs.map(::safeTab)) },
         switchRecovery = snapshot.switchRecovery?.let { it.copy(tab = safeTab(it.tab)) },
     )
