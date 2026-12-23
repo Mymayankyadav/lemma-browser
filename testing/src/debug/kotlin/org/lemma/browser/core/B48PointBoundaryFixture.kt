@@ -16,6 +16,9 @@ class B48PointBoundaryFixture(browser: GeckoDriveBrowser, extension: WebExtensio
         private set
     var invalidations = 0
         private set
+    /** B66 · captures begun since [holdPictures]. */
+    var pictures = 0
+        private set
 
     init {
         browser.onTrustedDispatch = { step, image ->
@@ -35,6 +38,17 @@ class B48PointBoundaryFixture(browser: GeckoDriveBrowser, extension: WebExtensio
                 mapper.invalidateDocument()
             }
             0L
+        }
+    }
+
+    /**
+     * B66 · hold the reply that begins a capture, once for each entry and then always by [after]. A hold of more than
+     * two seconds lets the page's real proof run out, as a slow device does.
+     */
+    fun holdPictures(vararg millis: Long, after: Long = 0L) {
+        pictures = 0
+        mapper.proofReplyDelayMillis = { operation ->
+            if (operation == "capture-begin") millis.getOrElse(pictures++) { after } else 0L
         }
     }
 

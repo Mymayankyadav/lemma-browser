@@ -31,8 +31,11 @@ import org.lemma.browser.agent.tabs.SettlementAuthority
 import org.lemma.browser.rules.Origin
 import org.lemma.browser.agent.visual.DriveScreenshot
 import org.lemma.browser.agent.visual.DriveScreenshots
+import org.lemma.browser.agent.visual.PictureTake
+import org.lemma.browser.agent.visual.PictureTries
 import org.lemma.browser.agent.visual.PointInput
 import org.lemma.browser.agent.visual.PointTarget
+import org.lemma.browser.agent.visual.PressPictures
 import org.lemma.browser.agent.visual.ScreenshotMarks
 import org.lemma.browser.agent.visual.ScreenshotTaker
 import org.lemma.browser.agent.visual.SeatScreenshots
@@ -505,6 +508,8 @@ class GeckoDriveBrowser(
     internal val screenshots: DriveScreenshots get() = screenshotStore
     private var refusal: String? = null
     private var unsent = false
+    /** B66 · the permission card or the point step that may still ask for another picture. */
+    private var pictureOwner: Any? = null
     private var waiting: CompletableFuture<Boolean>? = null
 
     /**
@@ -786,10 +791,17 @@ class GeckoDriveBrowser(
         val tab = tabs[activeId] ?: return done(null)
         if (!isAvailable()) return done(null)
         if (target.requestMethod != null) return cropHeld(tab, target)
+        val owner = Any().also { pictureOwner = it }
+        val asked = mode
+        val revision = tab.navigation
+        val epoch = tab.mapper.documentEpoch
+        // An answer, Stop, the Owner's touch, a navigation, another tab or a newer card ends the tries.
+        fun wanted() = pictureOwner === owner && mode == asked && isAvailable() && tabs[activeId] === tab &&
+            tab.navigation == revision && tab.mapper.documentEpoch == epoch
         return findTarget(tab, target.ref).thenCompose { geometry ->
             val rect = geometry?.let(::readRect)
             if (rect != target.rect || view.session !== tab.session) done(null)
-            else tab.mapper.crop(view, target.ref, rect)
+            else tab.mapper.cardCrop(view, target.ref, rect, ::wanted)
         }
     }
 
@@ -1007,14 +1019,17 @@ class GeckoDriveBrowser(
     /**
      * A fresh, masked capture of the view, in the screenshot's own scale, compared around every aimed point with the
      * screenshot Claude saw (specs/B48.md Rigour 1). Unreadable evidence is stale, never a pass.
+     * B66: this is one try, complete in itself. [PressPictures] decides whether a lost picture is taken again.
      */
-    private fun freshRegionMatches(
+    private fun compareFreshRegion(
         tab: Tab, image: DriveScreenshot, aim: PointTarget.Aim, current: () -> Boolean,
-    ): CompletableFuture<Boolean> {
-        if (!current()) return done(false)
+    ): CompletableFuture<PictureTake<Boolean>> {
+        if (!current()) return done(PictureTake.of(false))
+        var lost: String? = null
         return tab.mapper.frameBoxes().thenCompose { reported ->
-            tab.mapper.freshCover(view, current).thenApply { captured ->
-                val (cover, mask) = captured ?: return@thenApply false
+            tab.mapper.freshCover(view, current).thenApply { taken ->
+                lost = taken.lost
+                val (cover, mask) = taken.picture ?: return@thenApply false
                 try {
                     if (!current()) return@thenApply false
                     val sx = view.width.toDouble() / mask.viewportWidth
@@ -1037,11 +1052,11 @@ class GeckoDriveBrowser(
                     cover.recycle()
                 }
             }
-        }.handle { matched, _ -> matched == true }
+        }.handle { matched, _ -> lost?.let { PictureTake.lost(it) } ?: PictureTake.of(matched == true) }
     }
 
     private fun preparePoint(
-        step: DriveStep, source: Tab, page: URI, initial: Tab,
+        step: DriveStep, source: Tab, page: URI, initial: Tab, extraPictures: Int = PictureTries.EXTRA,
     ): CompletableFuture<PreparedBrowserStep?> {
         val aim = PointTarget.aim(step) ?: return refused("stale_screenshot")
         val image = PointTarget.current(screenshotStore, aim, pointBinding(source)) ?: return refused("stale_screenshot")
@@ -1057,7 +1072,12 @@ class GeckoDriveBrowser(
         fun current() = (!requiresTabBinding || originalEpoch == seatEpoch) && isAvailable() && activeId == initial.id && tabs[source.id] === source &&
             source.navigation == revision && source.uri == page && source.mapper.documentEpoch == epoch &&
             PointTarget.current(screenshotStore, aim, pointBinding(source)) === image
-        return freshRegionMatches(source, image, aim, ::current).thenCompose { fresh ->
+        // The runner can give the step up while its picture is being taken. Then no other one follows.
+        val owner = Any().also { pictureOwner = it }
+        fun wanted() = pictureOwner === owner && current()
+        return PressPictures(SystemClock::uptimeMillis, extraPictures).match(::wanted) {
+            compareFreshRegion(source, image, aim, ::current)
+        }.thenCompose { fresh ->
             if (!fresh || !current()) return@thenCompose refused("stale_screenshot")
             val kind = when (step) {
                 is DriveStep.PointTap -> "tap"
@@ -1541,6 +1561,7 @@ class GeckoDriveBrowser(
         prepared: Prepared,
         before: () -> Boolean,
         authorized: () -> Boolean,
+        extraPictures: Int = PictureTries.EXTRA,
     ): CompletableFuture<Boolean> {
         val data = prepared.input ?: return done(false)
         if (!data.optBoolean("eligible")) return done(false)
@@ -1569,9 +1590,9 @@ class GeckoDriveBrowser(
         }
         elementOperation = operation
         drivingDisplay.reserve(operation, step, held = request != null)
-        val validationStarted = SystemClock.uptimeMillis()
+        val pictures = PressPictures(SystemClock::uptimeMillis, extraPictures)
         fun current() = elementOperation === operation && before() && tab.mapper.documentEpoch == documentEpoch
-        fun elapsed() = SystemClock.uptimeMillis() - validationStarted
+        fun elapsed() = pictures.elapsed()
         fun refuse(reason: String): Boolean {
             android.util.Log.w("B48", "Native input refused: $reason")
             tab.mapper.onProofResult?.invoke("input-dispatch", "$reason/${elapsed()}ms")
@@ -1586,7 +1607,7 @@ class GeckoDriveBrowser(
             val reason = when {
                 !pointStillBound(prepared) -> "stale_screenshot"
                 !current() -> "revoked"
-                elapsed() >= 2_500 -> "preflight-expired"
+                pictures.expired() -> "preflight-expired"
                 else -> return true
             }
             if (traceRefusal) refuse(reason)
@@ -1610,9 +1631,10 @@ class GeckoDriveBrowser(
             done(toSurface(tab, data) { surface = it } != null)
         }.thenApply { ready -> ready || gestureCurrent() && lost("surface-moved ($surface)") }
         // B48 Part B: the second staleness check, just before dispatch (the first ran in prepare). It comes before
-        // validation, which arms the page's release fence for a few seconds.
-        val fresh = if (plan == null) done(true) else freshRegionMatches(tab, plan.image, plan.aim, ::current).thenApply { matched ->
-            matched && PointTarget.current(screenshotStore, plan.aim, pointBinding(tab)) === plan.image
+        // validation, which arms the page's release fence for a few seconds. Nothing has been sent yet, so a picture that
+        // only its own proof's time cost may be taken again, with everything checked again first (B66).
+        val fresh = if (plan == null) done(true) else pictures.match({ pointStillBound(prepared) && current() }) {
+            compareFreshRegion(tab, plan.image, plan.aim, ::current)
         }
         return fresh.thenCompose { matched ->
             if (!matched) {
@@ -1993,7 +2015,8 @@ class GeckoDriveBrowser(
         return pause.thenCompose<PreparedBrowserStep?> {
             if (!before() || !authorized()) return@thenCompose done<PreparedBrowserStep?>(null)
             val tab = prepared.source
-            preparePoint(single, tab, prepared.context.page, tabs[prepared.originalActive] ?: tab)
+            // The first tap has been sent, so a lost picture ends the step (B66).
+            preparePoint(single, tab, prepared.context.page, tabs[prepared.originalActive] ?: tab, extraPictures = 0)
         }.thenCompose { next ->
             val again = next as? Prepared
             val target = again?.context?.target
@@ -2005,7 +2028,7 @@ class GeckoDriveBrowser(
             if (!allowed()) return@thenCompose done(false)
             // The first tap's operation is finished: release its hold before the second takes the seat.
             clearNativeInput()
-            elementInput(again, { before() && allowed() }, ::allowed)
+            elementInput(again, { before() && allowed() }, ::allowed, extraPictures = 0)
         }
     }
 
@@ -2357,6 +2380,7 @@ class GeckoDriveBrowser(
         waiting = null
         clearFormCrop()
         stagedRequest = null
+        pictureOwner = null
         requestTransports.keys.toList().forEach { lease -> runCatching { lease.cancel() } }
         val load = agentLoad
         agentLoad = null
