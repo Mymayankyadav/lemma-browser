@@ -1992,8 +1992,9 @@ class CompanionBrowser private constructor(
         }
     }
 
-    private fun showConversation(attachment: CompanionAttachment, high: Int) {
+    private fun showConversation(attachment: CompanionAttachment, high: Int, sideWidth: Int? = null, top: Int = 0) {
         val desired = when {
+            sideWidth != null -> high
             sheetHeight == SheetHeight.FULL || imeVisible() || activity.lineLarge -> high
             sheetHeight == SheetHeight.PEEK -> activity.dp(190)
             else -> (high * .52f).toInt().coerceAtLeast(activity.dp(238))
@@ -2001,6 +2002,7 @@ class CompanionBrowser private constructor(
         val destination = LineDestination(tab ?: return, attachment)
         if (mountedDestination == destination && conversationSheet != null) {
             conversationSheet?.viewport(desired)
+            conversationSheet?.tabletSide(sideWidth, high, top)
             return
         }
         withdrawSheet()
@@ -2027,6 +2029,7 @@ class CompanionBrowser private constructor(
             }
         }
         sheet.show()
+        sheet.tabletSide(sideWidth, high, top)
         refreshMessages()
     }
 
@@ -2034,10 +2037,22 @@ class CompanionBrowser private constructor(
         browser.coverBar(barOwner, lineLook && expanded && !drawingFromPanel && !closed)
         val live = if (drawingFromPanel || picking) null else lineAttachment()
         if (live != null && isAttachedToWindow && !activity.isDestroyed) {
+            val available = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            val fullHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+            val dock = activity.dp(390).takeIf { available >= activity.dp(840) }
+            val top = insetTop + if (dock != null) activity.dp(72) else 0
+            val bottom = if (imeVisible() && isLaidOut) {
+                val visible = Rect()
+                getWindowVisibleDisplayFrame(visible)
+                val position = IntArray(2).also(::getLocationOnScreen)
+                if (visible.isEmpty) insetBottom else (position[1] + fullHeight - visible.bottom).coerceIn(0, fullHeight)
+            } else insetBottom
             browser.setEndMargin(0)
-            showConversation(live, (height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels) - insetTop)
+            browser.setCompanionInset(if (dock != null) dock + insetEnd else 0)
+            showConversation(live, (fullHeight - top - bottom).coerceAtLeast(1), dock, top)
             return
         }
+        browser.setCompanionInset(0)
         withdrawSheet()
         if (!expanded || drawingFromPanel) {
             panel.visibility = GONE

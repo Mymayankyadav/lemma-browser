@@ -42,22 +42,46 @@ object LineTiles {
         val privateWindow: Boolean = false,
     )
 
-    fun head(context: Context, name: CharSequence, group: Group, count: Int, onTap: () -> Unit) =
+    fun head(context: Context, name: CharSequence, group: Group, count: Int, compact: Boolean = false, onTap: () -> Unit) =
         context.row().apply {
             lineBox(name)
-            minimumHeight = context.lineDp(52)
-            setBackgroundColor(group.band.of(context))
-            inset(16, 0)
+            minimumHeight = context.lineDp(if (compact) 48 else 52)
+            if (compact) background = context.lineShape(group.band, 16) else setBackgroundColor(group.band.of(context))
+            inset(if (compact) 12 else 16, 0)
             val ink = LineWords.white.of(context)
-            addView(context.lineWords(name, LineTypes.section, LineWords.white), weight())
+            addView(context.lineWords(name, if (compact) LineType(18f, 24f, 660) else LineTypes.section, LineWords.white), weight())
             val loops = LineLoops.group(count)
             addView(ImageView(context).apply {
                 setImageDrawable(LineLoopsDrawable(loops, resources.displayMetrics.density, ink,
                     LineWords.loopDot.of(context), ink, ink))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(context.lineDp(60), context.lineDp(36)))
+            }, LinearLayout.LayoutParams(context.lineDp(if (compact) 57 else 60), context.lineDp(if (compact) 32 else 36)))
             tap(LineWords.white, onTap)
         }
+
+    /** A page in the tablet's list; the same owner supplies selection, opening and live title withdrawal. */
+    fun sidePage(context: Context, title: CharSequence, selected: Boolean, private: Boolean,
+                 open: () -> Unit): FrameLayout = FrameLayout(context).apply {
+        val ink = if (private) LineWords.white else LineWords.words
+        minimumHeight = context.lineDp(48)
+        background = context.lineShape(when { private -> LineFill.violet; selected -> LineFill.ground; else -> null }, 16)
+        clipToOutline = true
+        isSelected = selected
+        lineBox(title)
+        if (selected) addView(View(context).apply { setBackgroundColor(LineEdge.goldEdge.of(context)) },
+            FrameLayout.LayoutParams(context.lineDp(5), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START))
+        val row = context.row().apply {
+            inset(14, 0)
+            if (private) addView(context.lineIcon(R.drawable.line_icon_eyeoff, 20, ink),
+                LinearLayout.LayoutParams(context.lineDp(20), context.lineDp(20)).apply { marginEnd = context.lineDp(10) })
+            addView(context.lineWords(title, LineType(18f, 22f, 600, serif = !private), ink).apply {
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+            }, weight())
+        }
+        addView(row, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        tap(ink, open)
+    }
 
     fun grid(context: Context, pages: List<Page>, group: Group? = null) = context.column().apply {
         val columns = if (context.lineLarge) 1 else 2

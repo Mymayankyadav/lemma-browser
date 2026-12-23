@@ -21,6 +21,7 @@ import org.lemma.browser.shell.omnibox.LineWays
 import org.lemma.browser.shell.profiles.TabProfileKind
 import org.lemma.browser.shell.window.SharedTabKey
 import org.lemma.browser.shell.window.placeBetween
+import org.lemma.browser.shell.chrome.LineDestinations
 
 /** The switcher's line presentation. All reads and changes still go through its original owner. */
 internal class LinePages(
@@ -47,6 +48,8 @@ internal class LinePages(
     private var dialog: LineSheet? = null
     private var dirty = false
     private var stopped = false
+    private var tabletList = false
+    private val tabletFooter = LineDestinations(activity, host::destination).apply { visibility = GONE }
     private var query = ""
     private var submit: (() -> Unit)? = null
     private val others: List<SharedTile> get() = if (host.oneList) host.sharedTiles else emptyList()
@@ -80,6 +83,9 @@ internal class LinePages(
         addView(cards, LayoutParams(MATCH_PARENT, 0, 1f))
         addView(controls, across())
         addView(undo, across())
+        addView(tabletFooter, across().apply {
+            setMargins(context.lineDp(14), context.lineDp(12), context.lineDp(14), context.lineDp(12))
+        })
         addView(bar, across().apply { setMargins(context.lineDp(12), context.lineDp(6), context.lineDp(12), context.lineDp(10)) })
         cards.actions = object : TabSwitcherGestures.Actions {
             override fun menu(source: TabSwitcherGestures.Card) {
@@ -108,6 +114,14 @@ internal class LinePages(
 
             override fun idle() { if (dirty) post { drawPages() } }
         }
+    }
+
+    fun tablet(enabled: Boolean) {
+        if (tabletList == enabled) return
+        tabletList = enabled
+        setBackgroundColor((if (enabled && !privateMode) LineFill.tint else ground).of(activity))
+        tabletFooter.setBackgroundColor((if (enabled) LineFill.tint else ground).of(activity))
+        drawPages()
     }
 
     fun release() {
@@ -178,8 +192,10 @@ internal class LinePages(
         header.minimumHeight = activity.lineDp(60)
         header.setPaddingRelative(activity.lineDp(8), 0, activity.lineDp(8), 0)
         bar.visibility = if (mode == Mode.CHOOSE && large) GONE else VISIBLE
+        tabletFooter.visibility = if (tabletList && !privateMode && mode != Mode.SEARCH && mode != Mode.CHOOSE) VISIBLE else GONE
+        if (tabletList && mode != Mode.SEARCH && !bar.expanded) bar.visibility = GONE
         when (mode) {
-            Mode.GRID, Mode.LIST -> overview()
+            Mode.GRID, Mode.LIST -> if (tabletList) tabletOverview() else overview()
             Mode.SEARCH -> find()
             Mode.GROUP -> groupPage(tabs.snapshot.groups.first { it.id == groupId })
             Mode.CHOOSE -> choose()
@@ -329,6 +345,75 @@ internal class LinePages(
                     changeMode(Mode.FORGOTTEN)
                 }))
         }
+    }
+
+    private fun tabletOverview() {
+        header.minimumHeight = activity.lineDp(74)
+        header.setPadding(activity.lineDp(14), activity.lineDp(10), activity.lineDp(14), 0)
+        header.addView(activity.lineWords(title(total), LineType(25f, 31f, 660), ink).apply {
+            setPaddingRelative(activity.lineDp(10), 0, 0, 0)
+            setOnLongClickListener { pageMenu(); true }
+        }, space())
+        if (total > 0) header.addView(activity.lineIconButton(text(R.string.switcher_search),
+            Signs.drawable.line_icon_search, tint = ink) { bar.visibility = VISIBLE; bar.openEditor() }.apply {
+            id = R.id.tab_switcher_search
+        })
+        if (tabs.snapshot.tabs.size < MAX_TABS) header.addView(activity.lineIconButton(text(R.string.line_open_page),
+            Signs.drawable.line_icon_plus, 27, tint = ink, onTap = host::newTab).apply { id = R.id.tab_switcher_add })
+        val own = lineTabOrder(tabs.snapshot)
+        val mine = own.associateBy { host.reference(it.id) }
+        val shared = others.associateBy { it.key.ref }
+        val mixed = if (shared.isEmpty()) mine.keys.toList() else {
+            val blocks = mine.keys.map { setOf(it) to it }
+            (placeBetween(host.sharedOrder(), blocks, shared.keys.associateWith { it }) + shared.keys).distinct()
+        }
+        val groups = if (preferences.tabGroupsEnabled) tabs.snapshot.groups.associateBy { it.id } else emptyMap()
+        val painted = mutableSetOf<String>()
+        for (ref in mixed) {
+            val tab = mine[ref]
+            if (tab != null) {
+                val group = tab.groupId?.let(groups::get)
+                if (group != null && painted.add(group.id)) {
+                    val head = LineTiles.head(activity, group.name, LineTiles.Group.stored(group.colour.name),
+                        own.count { it.groupId == group.id }, compact = true) { openGroup(group) }
+                    head.id = R.id.tab_switcher_group
+                    head.setOnLongClickListener { groupMenu(group); true }
+                    content.addView(head, across().apply {
+                        setMargins(activity.lineDp(14), if (content.childCount == 0) 0 else activity.lineDp(8), activity.lineDp(14), 0)
+                    })
+                    cards.cards.add(TabSwitcherGestures.Card(head, group.id, null, group.id))
+                }
+                if (group?.collapsed == true) continue
+                val row = LineTiles.sidePage(activity, host.presentation(tab).title,
+                    tab.id == tabs.snapshot.selected, privateMode) { host.open(tab.id) }
+                row.id = R.id.tab_switcher_tab
+                row.tag = tab.id
+                row.setOnLongClickListener { tileMenu(tab); true }
+                cards.cards.add(TabSwitcherGestures.Card(row, tab.id, tab.id, tab.groupId, menuAnchor = row))
+                content.addView(row, across().apply {
+                    marginStart = activity.lineDp(if (group != null) 32 else 14)
+                    marginEnd = activity.lineDp(14)
+                })
+            } else shared[ref]?.let { tile ->
+                val secret = tile.kind == TabProfileKind.PRIVATE
+                val fallback = text(if (secret) R.string.b60_private_tile_number else R.string.b60_personal_tile_number, tile.number)
+                val row = LineTiles.sidePage(activity, fallback, false, secret) { host.openShared(tile.key) }
+                row.tag = tile.key.ref
+                val body = row.getChildAt(row.childCount - 1) as LinearLayout
+                val name = body.getChildAt(body.childCount - 1) as TextView
+                remote[tile.key] = { value ->
+                    val title = value?.takeUnless { tile.locked } ?: fallback
+                    name.text = title
+                    name.lineBox(title)
+                    row.lineBox(title)
+                    row.contentDescription = title
+                }
+                content.addView(row, across().apply {
+                    setMargins(activity.lineDp(14), activity.lineDp(6), activity.lineDp(14), 0)
+                })
+            }
+        }
+        if (mixed.isEmpty()) note(text(R.string.line_empty_pages))
     }
 
     private fun localCell(tab: ManualTab, ref: String, odd: Boolean, colour: LineTiles.Group?): LineTiles.Cell {
