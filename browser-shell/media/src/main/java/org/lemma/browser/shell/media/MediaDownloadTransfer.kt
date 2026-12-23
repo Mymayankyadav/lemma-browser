@@ -119,10 +119,24 @@ internal class MediaDownloadTransfer(
                 val extension = checkNotNull(verifiedMediaSuffix(file, address, mime, siteOffered))
                 val filename = safeMediaLabel(details.title).replace(Regex("[^A-Za-z0-9 ._-]"), "_")
                     .trim('.', ' ').take(60).ifBlank { "media" }
-                val input = object : FileInputStream(file) {
-                    override fun close() { try { super.close() } finally { file.delete() } }
+                val audio = if (details.soundOnly) {
+                    check(details.video && !siteOffered)
+                    SoundOnly.extract(file, extension)
+                } else null
+                val saved = audio?.file ?: file
+                val suffix = audio?.suffix ?: extension
+                try {
+                    if (audio != null) check(file.delete())
+                    val type = mediaDownloadMime(suffix, details.video && audio == null)
+                    val size = if (audio != null) saved.length() else bytes
+                    val input = object : FileInputStream(saved) {
+                        override fun close() { try { super.close() } finally { saved.delete() } }
+                    }
+                    VerifiedMediaDownload(address.toASCIIString(), "$filename.$suffix", type, size, input)
+                } catch (failure: Throwable) {
+                    saved.delete()
+                    throw failure
                 }
-                VerifiedMediaDownload(address.toASCIIString(), "$filename.$extension", mediaDownloadMime(extension, details.video), bytes, input)
             }.getOrNull()
             if (response == null) file?.delete()
             activity.runOnUiThread { complete(response) }

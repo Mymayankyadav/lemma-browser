@@ -164,7 +164,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
             { connection.send(document, it) }) { response ->
             connection.forget(request)
             if (response != null) downloads.offer(response, details, current) { ready ->
-                confirmLiveMedia(connection, document, parameters, current, ready)
+                confirmLiveMedia(connection, document, parameters, details.soundOnly, current, ready)
             }
             else if (current()) unavailable()
         }
@@ -179,6 +179,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
         connection: MediaDocumentConnection,
         document: MediaDocumentConnection.Document,
         parameters: JSONObject,
+        soundOnly: Boolean,
         current: () -> Boolean,
         ready: (Boolean) -> Unit,
     ) {
@@ -191,6 +192,7 @@ class MediaSaveAttachment @JvmOverloads constructor(
             val media = reply?.takeIf { it.optBoolean("ok") }?.optJSONObject("media")
             ready(current() && document.keyPermissionRevision == beforeCheck && media != null &&
                 media.optString("kind") == "DIRECT_FILE" && media.optString("id") == id && media.optString("source") == source &&
+                (!soundOnly || media.optString("type") == "video") &&
                 media.optString("licence") == parameters.optString("licence") &&
                 (index < 0 || media.optJSONArray("links")?.optString(index) == parameters.optString("address")))
             true
