@@ -107,6 +107,7 @@ internal class ReaderWindow @JvmOverloads constructor(
     private var articleLocale: Locale = Locale.getDefault()
     private var secondaryDialog: Dialog? = null
     private var voiceDialog: LineSheet? = null
+    private var refreshVoices: (() -> Unit)? = null
     private var popover: PopupWindow? = null
     private var closed = false
     private val playbackTick = Runnable {
@@ -169,7 +170,12 @@ internal class ReaderWindow @JvmOverloads constructor(
             minimumHeight = activity.dp(48)
         }
     }
-    private val voice by lazy { lineAudioChip(R.string.line_audio_voice, ::pickVoice) }
+    private val voice by lazy { lineAudioChip(R.string.line_audio_voice) { pickVoice() } }
+    private val offlineVoices by lazy {
+        lineAudioChip(R.string.line_audio_offline_voices) { pickVoice(onlyOffline = true) }.apply {
+            visibility = View.GONE
+        }
+    }
     /** B43: the v12 player names what it reads and how (frame v9-b10); the platform player has neither line. */
     private val playerTitle = TextView(activity).apply {
         v12Text(palette.text, 14.5f, 600)
@@ -220,6 +226,7 @@ internal class ReaderWindow @JvmOverloads constructor(
             addView(linePlayerControls(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 topMargin = activity.lineDp(6)
             })
+            addView(offlineVoices, MATCH_PARENT, WRAP_CONTENT)
         } else if (v12) {
             // Frame `.player`: the surface over a hairline, 10 12 at the edges, the controls 18 apart.
             setBackgroundColor(palette.surface)
@@ -477,7 +484,8 @@ internal class ReaderWindow @JvmOverloads constructor(
     private fun retireVoicePicker() {
         if (voiceDialog == null) return
         voiceDialog = null
-        narration?.cancelVoicePreview()
+        refreshVoices = null
+        narration?.dismissVoiceChoices()
     }
 
     private fun showLineAppearance() {
@@ -685,7 +693,8 @@ internal class ReaderWindow @JvmOverloads constructor(
             port?.postMessage(JSONObject().put("type", "highlight")
                 .put("start", sentence?.start ?: -1).put("end", sentence?.end ?: -1))
         }
-        if (line) player.enableVoiceChoice(NarrationVoicePreferences(activity, privateMode), privateMode = privateMode)
+        if (line) player.enableVoiceChoice(NarrationVoicePreferences(activity, privateMode),
+            privateMode = privateMode, sampleSentence = activity.getString(R.string.line_audio_sample))
         narration = player
         showPlayback(player)
         player.play()
@@ -712,9 +721,12 @@ internal class ReaderWindow @JvmOverloads constructor(
             voice.alpha = if (voice.isEnabled) 1f else 0.4f
             status.visibility = View.GONE
             val remaining = if (ready) narration.secondsLeft else null
-            val label = remaining?.let { activity.getString(R.string.line_audio_left, it / 60, it % 60) }
-                ?: activity.getString(words)
+            val label = if (narration.needsInternet) activity.getString(R.string.line_audio_voice_network)
+                else remaining?.let { activity.getString(R.string.line_audio_left, it / 60, it % 60) }
+                    ?: activity.getString(words)
             if (playerStatus.text.toString() != label) playerStatus.text = label
+            offlineVoices.visibility = if (narration.needsInternet) View.VISIBLE else View.GONE
+            refreshVoices?.invoke()
             ui.removeCallbacks(playbackTick)
             if (narration.playing) ui.postDelayed(playbackTick, 1_000L)
             position?.apply {
@@ -775,21 +787,37 @@ internal class ReaderWindow @JvmOverloads constructor(
         secondaryDialog = activity.toolDialog(privateMode, R.string.page_listen_choose_speed, choices).also { it.show() }
     }
 
-    private fun pickVoice() {
+    private fun pickVoice(onlyOffline: Boolean = false) {
         val active = narration ?: return
         if (!line || closed) return
+        retireVoicePicker()
         active.pause()
         val choices = activity.toolColumn()
         var sheet: LineSheet? = null
+        var offlineOnly = onlyOffline
+        fun currentSheet(): LineSheet? = sheet?.takeIf {
+            !closed && narration === active && voiceDialog === it && it.acceptingInput
+        }
         fun render() {
             choices.removeAllViews()
-            if (active.voices.isEmpty()) {
+            if (active.needsInternet) {
+                choices.addView(activity.lineWords(activity.getText(R.string.line_audio_voice_network),
+                    LineTypes.second, LineWords.quiet))
+                if (!offlineOnly) choices.addView(LineRows.row(activity,
+                    activity.getText(R.string.line_audio_offline_voices)) {
+                    if (currentSheet() != null) {
+                        offlineOnly = true
+                        active.dismissVoiceChoices()
+                        render()
+                    }
+                })
+            }
+            if (active.voices.none { !offlineOnly || !it.needsNetwork }) {
                 choices.addView(activity.lineWords(activity.getText(R.string.page_listen_unavailable),
                     LineTypes.second, LineWords.quiet))
                 choices.addView(LineRows.row(activity, activity.getText(R.string.line_audio_voice_settings)) {
-                    val current = sheet
-                    if (!closed && narration === active && current != null && voiceDialog === current &&
-                        current.acceptingInput) {
+                    val current = currentSheet()
+                    if (current != null) {
                         retireVoicePicker()
                         current.dismissImmediately()
                         try {
@@ -801,26 +829,36 @@ internal class ReaderWindow @JvmOverloads constructor(
                 })
             }
             active.voices.forEachIndexed { index, option ->
+                if (offlineOnly && option.needsNetwork) return@forEachIndexed
                 val row = LineRows.row(activity, activity.getString(R.string.line_audio_voice_number, index + 1),
                     detail = if (option.needsNetwork) activity.getString(R.string.line_audio_voice_network) else null,
                     icon = if (option.id == active.selectedVoiceId) Signs.drawable.line_icon_check else null) {
-                    val current = sheet
-                    if (!closed && narration === active && current != null && voiceDialog === current &&
-                        current.acceptingInput && active.chooseVoice(option.id)) render()
+                    if (currentSheet() != null) active.chooseVoice(option.id)
                 }
                 row.isSelected = option.id == active.selectedVoiceId
                 choices.addView(row)
+                if (option.needsNetwork && option.id == active.candidateVoiceId) {
+                    choices.addView(LineRows.row(activity, activity.getText(R.string.line_audio_use_article)) {
+                        val current = currentSheet()
+                        if (current != null && active.useVoiceForArticle(option.id)) {
+                            retireVoicePicker()
+                            current.dismissImmediately()
+                        }
+                    })
+                }
             }
         }
         render()
         lineDialog(R.string.line_audio_voice, choices) {
             if (voiceDialog === sheet) {
                 voiceDialog = null
-                active.cancelVoicePreview()
+                refreshVoices = null
+                active.dismissVoiceChoices()
             }
         }
         sheet = secondaryDialog as? LineSheet
         voiceDialog = sheet
+        refreshVoices = { if (currentSheet() != null) render() }
     }
 
     private fun localRate(rate: Float): String = NumberFormat.getNumberInstance().apply {
@@ -853,6 +891,7 @@ internal class ReaderWindow @JvmOverloads constructor(
         if (closed) return
         closed = true
         voiceDialog = null
+        refreshVoices = null
         ui.removeCallbacksAndMessages(null)
         narration?.close()
         narration = null
