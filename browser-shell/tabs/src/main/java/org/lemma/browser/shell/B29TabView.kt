@@ -360,6 +360,8 @@ class ManualTabView private constructor(
             addView(button(R.string.browser_picture_in_picture) { fullscreen.enterPictureInPicture() })
         }
     }
+    private var personalExit: PersonalExit? = null
+    private var restorePanel: RestorePanel? = null
     private var restoreFailed = false
     private val menuTabs = MenuTabModel(
         restored = try {
@@ -371,6 +373,7 @@ class ManualTabView private constructor(
         retainLastTab = !privateMode,
         save = { before, after ->
             store?.save(before, after)
+            if (store != null) personalExit?.saved(after, store)
             libraryTabTimes?.synchronize(before, after)
         },
         now = System::currentTimeMillis,
@@ -1066,6 +1069,7 @@ class ManualTabView private constructor(
         }
         val pill = toolbar.address.parent as LinearLayout
         pill.addView(pageTools.readerIcon, pill.indexOfChild(toolbar.address) + 1, LayoutParams(dp(48), dp(48)))
+        offerAfterCrash()
         updatePlacement()
         val followingSwitch = store?.followSwitch(tabs) { saved ->
             flushSwitchMetadata()
@@ -1074,6 +1078,36 @@ class ManualTabView private constructor(
         } == true
         if (followingSwitch) syncViews() else change { tabs.initialize() }
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
+    }
+
+    private fun offerAfterCrash() {
+        if (privateMode || !chromePreferences.lineLook || store == null || restoreFailed ||
+            tabs.switchPending || history == null || personalExit != null) return
+        personalExit = PersonalExit.start(activity, tabs.snapshot)
+        val recovery = personalExit?.take() ?: return
+        fun current() = !closed && !privateLocked && !tabs.switchPending && heldForSwitch == null &&
+            chromePreferences.lineLook && restorePanel?.recovery === recovery && recovery.current(tabs.snapshot)
+        restorePanel = RestorePanel(activity, recovery, history,
+            onward = {
+                if (current()) {
+                    removeRestorePanel()
+                    syncViews()
+                }
+            },
+            clean = { if (current()) change { recovery.clean(tabs) } },
+            find = { if (current()) openLibrary(LibraryPage.HISTORY) },
+        ).also { viewportArea.addView(it, FrameParams(MATCH_PARENT, MATCH_PARENT)) }
+    }
+
+    private fun removeRestorePanel() {
+        restorePanel?.let { viewportArea.removeView(it) }
+        restorePanel = null
+    }
+
+    private fun stopRestoreTracking() {
+        personalExit?.close()
+        personalExit = null
+        removeRestorePanel()
     }
 
     private var currentTask: LineTask? = null
@@ -1106,6 +1140,12 @@ class ManualTabView private constructor(
         if (chromePreferences.lineLook && !privateMode) post { bindLineTask() }
         updatePlacement()
         preferenceObserver = chromePreferences.observeChromeChanges {
+            if (!privateMode && !chromePreferences.lineLook && personalExit != null) {
+                stopRestoreTracking()
+                syncViews()
+            } else if (!privateMode && chromePreferences.lineLook && personalExit == null) {
+                offerAfterCrash()
+            }
             updatePlacement()
             if (!privateMode) bindLineTask()
         }
@@ -1512,6 +1552,7 @@ class ManualTabView private constructor(
     private fun syncViews() {
         if (closed || privateLocked || heldForSwitch != null) return
         val snapshot = tabs.snapshot
+        if (restorePanel?.recovery?.current(snapshot) == false) removeRestorePanel()
         snapshot.tabs.forEach { tab -> profileForTab(tab.id) }
         citedGroups.keys.removeAll { id -> snapshot.groups.none { it.id == id } }
         renderWideTabs(snapshot)
@@ -1537,7 +1578,7 @@ class ManualTabView private constructor(
         if (!switcherOpen || dockedPages) {
             browserChrome.visibility = VISIBLE
             val selected = snapshot.tabs.firstOrNull { it.id == snapshot.selected }
-            val page = popups.lastOrNull() ?: selected?.let { tab ->
+            val page = popups.lastOrNull() ?: selected?.takeIf { restorePanel == null }?.let { tab ->
                 activePages.getOrPut(tab.id) { Page(tab.id, tabStartAddress(tab), tab.title) }
             }
             if (page != null) showPage(page)
@@ -2181,7 +2222,7 @@ class ManualTabView private constructor(
 
     private fun showOmnibox(forAsk: Boolean) {
         if (forAsk && chromePreferences.v12Look) return
-        if (closed || privateLocked || pageListCoversPage || attached == null || omnibox.isShowing) return
+        if (closed || privateLocked || pageListCoversPage || (attached == null && restorePanel == null) || omnibox.isShowing) return
         if (fullscreenPage != null || pictureInPicture) return
         siteInformationDialog?.dismiss()
         attached?.invalidateMenuActions()
@@ -2260,6 +2301,10 @@ class ManualTabView private constructor(
     private fun navigate(location: String, checkInitialAttachment: Boolean) {
         val target = webAddress(location)?.toASCIIString() ?: return
         privateSearchShowing = false
+        if (restorePanel != null && !closed && !privateLocked && !pageListCoversPage) {
+            openNewTab(target, checkInitialAttachment = checkInitialAttachment)
+            return
+        }
         val page = attached ?: return
         if (closed || privateLocked || pageListCoversPage) return
         vacantPrivateId = null
@@ -3705,6 +3750,7 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        stopRestoreTracking()
         canShowPersonalPreview = null
         taskListener?.close()
         taskListener = null
@@ -5062,6 +5108,7 @@ class ManualTabView private constructor(
             if (privateLocked || released) return
             // Keep the live address for Undo. PersonalTabStore strips sensitive addresses before disk writes.
             rememberMetadata(id, title = false) { tabs.remember(id, address) }
+            if (!retainedForUndo) personalExit?.visit(id, visits?.visitFor(address))
         }
 
         override fun onPageStart(location: String) {
@@ -5109,6 +5156,7 @@ class ManualTabView private constructor(
                 it.tracker.pageStop(tabId, loaded)
             }
             visits?.onPageStop(loaded)
+            if (tabId != null && !released && !retainedForUndo) personalExit?.visit(tabId, visits?.visitFor(location))
             if (loaded && !released && !retainedForUndo && !privateLocked && chromePreferences.lineLook) {
                 reference()?.let(lineEvents::loaded)
             }

@@ -17,6 +17,9 @@ internal class HistoryVisits(
     private var currentAddress: String? = null
     private var currentVisit: String? = null
 
+    /** A restore hint names only a successful visit to this exact page, never a redirect target. */
+    fun visitFor(address: String?): String? = currentVisit?.takeIf { address == currentAddress }
+
     fun onPageStart(location: String) {
         loading = Load(historyAddress(location))
     }
