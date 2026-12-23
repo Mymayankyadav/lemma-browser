@@ -20,7 +20,7 @@ class GeckoTabSessionView(val view: GeckoView) : TabSessionView<GeckoSession> {
     private val pending get() = view.getTag(R.id.transferred_document) as? TransferredDocument
 
     override fun releaseSession(): GeckoSession? = view.releaseSession()?.also {
-        pending?.close()
+        pending?.cancel()
         notifyDocumentChanged()
     }
 
@@ -28,7 +28,7 @@ class GeckoTabSessionView(val view: GeckoView) : TabSessionView<GeckoSession> {
         val previous = view.session
         view.setSession(session)
         if (view.session === previous) return
-        pending?.close()
+        pending?.cancel()
         val manager = view.context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
         if (manager?.isEnabled != true) {
             notifyDocumentChanged()

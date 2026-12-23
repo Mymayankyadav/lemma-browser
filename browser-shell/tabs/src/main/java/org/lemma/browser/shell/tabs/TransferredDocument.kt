@@ -29,15 +29,15 @@ internal class TransferredDocument(
             posted = false
             if (closed) return@Runnable
             if (!ownsPage()) {
-                close()
+                cancel()
             } else if (visible()) {
-                close()
+                cancel()
                 announce()
             }
         })
     }
 
-    fun close() {
+    fun cancel() {
         if (!closed) {
             closed = true
             unsubscribe(this)
