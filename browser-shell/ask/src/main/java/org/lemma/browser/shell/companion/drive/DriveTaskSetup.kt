@@ -88,6 +88,7 @@ object DriveTaskSetup {
         stillOpen: () -> Boolean = { true },
         abandon: (DriveTaskRef) -> Unit = {},
         recipient: Assistant? = null,
+        sheetHeading: Boolean = false,
         created: (DriveTaskRef, List<StagedFile>, Int) -> Unit,
     ): ScrollView {
         val palette = V12Tokens.palette(context)
@@ -129,7 +130,7 @@ object DriveTaskSetup {
                 setHintTextColor(palette.muted)
             }
         }
-        body.addView(label("New task", true))
+        if (!sheetHeading) body.addView(label("New task", true))
         body.addView(label("TASK", true))
         val goal = field("What do you want to do?")
         body.addView(goal)
