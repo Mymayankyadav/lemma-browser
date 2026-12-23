@@ -14,6 +14,7 @@ import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.*
+import org.lemma.browser.shell.library.readingShelf
 import android.widget.ImageView
 import java.time.Instant
 import java.time.ZoneId
@@ -113,8 +114,10 @@ internal class LineHome(
         addView(links, inset(8))
         val count = current.readingList?.unreadCount?.invoke()
         links(count)
-        if (count == null) history?.readingList(false, "") { result ->
-            if (request == generation && isAttachedToWindow) links(result.getOrNull()?.size)
+        history?.query({ readingShelf() }) { result ->
+            if (request == generation && isAttachedToWindow) result.onSuccess { shelf ->
+                links(count ?: shelf.unread.size, shelf.minutes.takeIf { count == null || count == shelf.unread.size })
+            }
         }
     }
 
@@ -181,10 +184,14 @@ internal class LineHome(
         else { carry.setOnClickListener(null); carry.isClickable = false }
     }
 
-    private fun links(unread: Int?) {
+    private fun links(unread: Int?, minutes: Int? = null) {
         links.removeAllViews()
         fun link(label: Int, icon: Int, count: Int?, action: () -> Unit) {
-            val extra = count?.takeIf { it > 0 }?.let { context.lineWords(it.toString(), LineTypes.second) }
+            val extra = count?.takeIf { it > 0 }?.let {
+                val text = if (label == R.string.line_home_reading && minutes != null)
+                    context.getString(R.string.line_unread_total, it, minutes) else it.toString()
+                context.lineWords(text, LineTypes.second)
+            }
             links.addView(LineRows.row(activity, words(label), icon = icon, end = extra, onTap = action))
         }
         link(R.string.line_open_pages, Signs.drawable.line_icon_layers, actions.count(), actions.pages)

@@ -215,6 +215,30 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
             }
         }, finished)
 
+    /** A repeated external share keeps existing folder paths and never overwrites an owner's edited star. */
+    fun importSharedBookmarks(input: () -> InputStream?, finished: (Result<Int>) -> Unit) = transaction({
+        val folders = bookmarkFolders().associateBy { it.parentId to it.title }.toMutableMap()
+        val now = System.currentTimeMillis()
+        var added = 0
+        checkNotNull(input()).bufferedReader(Charsets.UTF_8).use { reader ->
+            NetscapeBookmarks.read(reader, ::historyAddress, object : NetscapeBookmarks.Receiver {
+                override fun folder(parentId: String, title: String): String {
+                    val name = title.trim().take(512)
+                    if (name.isEmpty()) return parentId
+                    return folders.getOrPut(parentId to name) { insertFolder(parentId, name) }.id
+                }
+
+                override fun link(folderId: String, address: String, title: String, savedAt: Long?, openedAt: Long?) {
+                    if (bookmarkByAddress(address) == null) {
+                        bookmark(newBookmark(address, title, savedAt ?: now, folderId, openedAt))
+                        added++
+                    }
+                }
+            })
+        }
+        added
+    }, finished)
+
     fun exportBookmarks(output: () -> OutputStream?, finished: (Result<Unit>) -> Unit) =
         query({
             val snapshot = database.runInTransaction(Callable { bookmarkFolders() to bookmarks("", -1) })
@@ -234,6 +258,13 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
 
     fun markReadingListRead(address: String, read: Boolean, finished: (Result<Unit>) -> Unit) =
         query({ markReadingListRead(requireWebAddress(address), if (read) System.currentTimeMillis() else null) }, finished)
+
+    internal fun markShelfRead(address: String, read: Boolean, finished: (Result<Unit>) -> Unit) =
+        transaction({
+            val safe = requireWebAddress(address)
+            markReadingListRead(safe, if (read) System.currentTimeMillis() else null)
+            if (!read && (readingPosition(safe)?.percent ?: 0) >= 90) erasePositionsFor(listOf(safe))
+        }, finished)
 
     fun setReadingListOfflineCopy(address: String, copyUri: String?, finished: (Result<Unit>) -> Unit) =
         query({

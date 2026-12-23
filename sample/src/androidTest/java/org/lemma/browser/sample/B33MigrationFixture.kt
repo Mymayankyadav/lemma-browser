@@ -97,6 +97,19 @@ object B33MigrationFixture {
                     assertTrue(history.blockedCounts(0, 1).isEmpty())
                     assertTrue(history.recentRequests().isEmpty())
                     assertTrue(history.hiddenParts("book.invalid", "").isEmpty())
+                    if (it == 1) {
+                        val archive = """<!DOCTYPE NETSCAPE-Bookmark-file-1>
+                            <DL><DT><H3>Samples</H3><DL>
+                            <DT><A HREF="https://sample.invalid/one">One</A>
+                            <DT><A HREF="https://sample.invalid/one">Duplicate</A>
+                            </DL></DL>""".trimIndent()
+                        val store = HistoryStore.fromDatabase(db)
+                        fun bringIn() = await<Int> { done -> store.importSharedBookmarks({ archive.byteInputStream() }, done) }
+                        assertEquals(1, bringIn())
+                        assertEquals(0, bringIn())
+                        val imported = history.bookmarkFolders().single { folder -> folder.title == "Samples" }
+                        assertEquals("One", history.bookmarksInFolder(imported.id).single().title)
+                    }
                 } finally {
                     db.close()
                 }

@@ -8,4 +8,15 @@
     <string name="line_read_percent">%1$d%% read</string>
     <string name="line_unread_total">%1$d, %2$d min</string>
     <string name="line_page_and_minutes">%1$s, %2$s</string>
+    <string name="line_bookmark_first">Also on the browser’s first page</string>
+    <string name="line_bookmark_full">Your places are full</string>
+    <string name="line_sets_preparing">Sets you’re preparing</string>
+    <string name="line_set_ready">%1$s, %2$d of %3$d ready</string>
+    <string name="line_minutes_count">%1$d minutes</string>
+    <string name="line_read_both">Give it both</string>
+    <string name="line_step_both">Two of these fit your next step</string>
+    <string name="line_step_pair">The tutor can use them for %1$s.</string>
+    <string name="line_give_tutor">Give to the tutor</string>
+    <string name="line_tutor_done">The tutor has it</string>
+    <string name="line_one_minute">1 minute</string>
 </resources>
