@@ -297,6 +297,50 @@ internal class CompanionGecko(
     private fun pixels(tab: CompanionTab, view: GeckoView?, options: JSONObject,
         capturePixels: (GeckoView) -> GeckoResult<Bitmap>,
         drawingMasks: ((List<CompanionMask>) -> Unit)? = null) =
+        verifiedPixels(tab, view, options, capturePixels) { verifiedFrame, width, height, crop, allMasks, _ ->
+            val jpeg = CompanionPixels.page(verifiedFrame, width, height, crop, allMasks)
+                ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
+            // Drawing always freezes the whole viewport. Keep origin-free, bounded image coordinates
+            // for overpainting ink; these come from the same plan that verified this frame.
+            drawingMasks?.invoke(allMasks.map { mask ->
+                val r = mask.rect
+                CompanionMask(CompanionRect(
+                    floor(r.left * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
+                    floor(r.top * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
+                    ceil(r.right * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
+                    ceil(r.bottom * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
+                ), mask.reason)
+            })
+            jpeg
+        }
+
+    /** This port never exports a raw bitmap. The owner receives only a proved copy
+     * with every opaque region and all four witnesses painted over again. */
+    internal fun picture(tab: CompanionTab, view: GeckoView, numbers: Boolean): CompletableFuture<PictureFrame> {
+        access.captureRefusal(tab, session.settings.usePrivateMode)?.let { return unavailable(it) }
+        return verifiedPixels(tab, view, JSONObject().put("coverNumbers", numbers), GeckoView::capturePixels) {
+                source, width, height, _, masks, plan ->
+            val places = plan.optJSONArray("places")
+            val data = plan.getJSONObject("view")
+            val top = data.getDouble("pageTop")
+            val points = List(places?.length() ?: 0) { checkNotNull(places).getDouble(it) }
+            val image = checkNotNull(source.copy(Bitmap.Config.ARGB_8888, true))
+            val canvas = android.graphics.Canvas(image)
+            val block = android.graphics.Paint().apply { color = Color.BLACK }
+            val sx = source.width / width
+            val sy = source.height / height
+            for (mask in masks) {
+                val r = mask.rect
+                canvas.drawRect(floor(r.left * sx) - 1, floor(r.top * sy) - 1,
+                    ceil(r.right * sx) + 1, ceil(r.bottom * sy) + 1, block)
+            }
+            PictureFrame(image, top, data.getDouble("height"), points)
+        }
+    }
+
+    private fun <T> verifiedPixels(tab: CompanionTab, view: GeckoView?, options: JSONObject,
+        capturePixels: (GeckoView) -> GeckoResult<Bitmap>,
+        encode: (Bitmap, Float, Float, CompanionRect?, List<CompanionMask>, JSONObject) -> T): CompletableFuture<T> =
         objectReply(tab, "begin", options).thenCompose { plan ->
             val boundPort = port
             val viewports = plan.getJSONObject("view")
@@ -343,20 +387,7 @@ internal class CompanionGecko(
                             throw CaptureRefused(CaptureRefusal.UNAVAILABLE, "mask-coverage")
                         }
                         val allMasks = covers + masks + witnesses.map { CompanionMask(it.rect) }
-                        val jpeg = CompanionPixels.page(verifiedFrame, width, height, crop, allMasks)
-                            ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE)
-                        // Drawing always freezes the whole viewport. Keep origin-free, bounded image coordinates
-                        // for overpainting ink; these come from the same plan that verified this frame.
-                        drawingMasks?.invoke(allMasks.map { mask ->
-                            val r = mask.rect
-                            CompanionMask(CompanionRect(
-                                floor(r.left * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
-                                floor(r.top * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
-                                ceil(r.right * jpeg.width / width).coerceIn(0f, jpeg.width.toFloat()),
-                                ceil(r.bottom * jpeg.height / height).coerceIn(0f, jpeg.height.toFloat()),
-                            ), mask.reason)
-                        })
-                        jpeg
+                        encode(verifiedFrame, width, height, crop, allMasks, plan)
                     } finally {
                         verifiedFrame.recycle()
                     }

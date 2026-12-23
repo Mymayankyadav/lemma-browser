@@ -147,6 +147,12 @@ internal class PageTools(
         register("page.listen", { available()?.source?.available == true }) {
             available()?.let { openReader(it, listen = true) }
         }
+        register("line.picture", { line && !privateMode && available()?.pictureAccess() != null }) {
+            val page = available()
+            if (page != null && line && !privateMode) page.pictureAccess()?.let { access ->
+                show(PageShot(activity, page, access) { line && available() === page })
+            }
+        }
         register("line.hidepart", { line && available()?.hiding?.ready == true }) {
             available()?.hiding?.choose()
         }

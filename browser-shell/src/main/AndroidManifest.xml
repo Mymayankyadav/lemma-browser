@@ -41,6 +41,11 @@
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <provider
+            android:name="org.lemma.browser.shell.pagetools.PictureProvider"
+            android:authorities="${applicationId}.lemma-picture"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <provider
             android:name="org.lemma.browser.shell.features.CameraCaptureProvider"
             android:authorities="${applicationId}.lemma-camera"
             android:exported="false"
