@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.sample
+
+import android.app.Instrumentation
+import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
+import android.widget.TextView
+import junit.framework.Assert.assertEquals
+import junit.framework.Assert.assertTrue
+import org.lemma.browser.shell.ManualTabView
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryEntry
+import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.ReadingListEntry
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/** Real documents and real 493 controls; the data store is observed, not used to perform the action. */
+@android.annotation.TargetApi(29)
+internal object B69ReadingSelectionFixture {
+    fun run(instrumentation: Instrumentation) = Documents().use { documents ->
+        val context = instrumentation.targetContext
+        val store = HistoryStore.personal(context)
+        val chrome = context.getSharedPreferences(BrowserChromePreferences.FILE_NAME, Context.MODE_PRIVATE)
+        val keys = listOf(BrowserChromePreferences.KEY_LINE_LOOK, BrowserChromePreferences.KEY_V12_LOOK)
+        val previous = keys.associateWith { chrome.all[it] as? Boolean }
+        var activity: LinePartsActivity? = null
+        var shell: ManualTabView? = null
+        fun reading(): Set<String> = (await<List<ReadingListEntry>> { store.readingList(false, "", it) } +
+            await<List<ReadingListEntry>> { store.readingList(true, "", it) }).map { it.address }.toSet()
+        val baseline = reading()
+        try {
+            chrome.edit().apply { keys.forEach { putBoolean(it, true) } }.apply()
+            val owner = instrumentation.startActivitySync(Intent(context, LinePartsActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as LinePartsActivity
+            activity = owner
+            val view = ui(instrumentation) {
+                ManualTabView.personal(owner, "about:blank").also { shell = it; owner.setContentView(it) }
+            }
+            waitFor("Personal window focus") { ui(instrumentation) { view.isShown && view.hasWindowFocus() && view.canReceivePersonalTab() } }
+            for ((index, address) in documents.addresses.withIndex()) {
+                assertTrue(ui(instrumentation) { view.openPersonalAddress(address) })
+                waitFor("loaded synthetic title ${index + 1}") {
+                    await<List<HistoryEntry>> { store.historyEntries(documents.token, it) }
+                        .any { it.address == address && it.title == documents.titles[index] }
+                }
+            }
+            assertEquals(baseline, reading())
+
+            fun chooseThree() {
+                ui(instrumentation) { view.openTabSwitcher() }
+                waitFor("Pages menu") { ui(instrumentation) { descriptionButton(context.getString(R.string.line_list_pages)) != null } }
+                assertTrue(ui(instrumentation) { checkNotNull(descriptionButton(context.getString(R.string.line_list_pages))).performClick() })
+                tap(instrumentation, context.getString(R.string.line_choose_pages))
+                documents.titles.forEach { tap(instrumentation, it) }
+                waitFor("three selected pages") {
+                    ui(instrumentation) { label(context.getString(R.string.line_chosen, 3)) != null }
+                }
+            }
+
+            chooseThree()
+            assertEquals(baseline, reading())
+            tap(instrumentation, context.getString(R.string.line_multi_later))
+            waitFor("three reading-list additions") { reading() == baseline + documents.addresses }
+            tap(instrumentation, context.getString(R.string.library_undo))
+            waitFor("reading-list Undo") { reading() == baseline }
+
+            // Leave other tabs alone; only this fixture's three pages are selected for closure.
+            chooseThree()
+            tap(instrumentation, context.getString(R.string.line_close_chosen, 3))
+            assertEquals(baseline, reading())
+        } finally {
+            try { ui(instrumentation) { shell?.close(); activity?.finish() } } finally {
+                chrome.edit().apply {
+                    for ((key, value) in previous) if (value == null) remove(key) else putBoolean(key, value)
+                }.apply()
+                for (address in documents.addresses) await<Unit> { store.removeReadingList(address, it) }
+                val ownVisits = await<List<HistoryEntry>> { store.historyEntries(documents.token, it) }
+                    .filter { it.address in documents.addresses }.map { it.id }
+                if (ownVisits.isNotEmpty()) await<List<HistoryEntry>> { store.deleteVisits(ownVisits, it) }
+            }
+        }
+    }
+
+    private fun tap(instrumentation: Instrumentation, words: String) {
+        waitFor("control $words") {
+            ui(instrumentation) {
+                label(words, visible = false)?.let { it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), true) }
+                button(words) != null
+            }
+        }
+        assertTrue(ui(instrumentation) { checkNotNull(button(words)).performClick() })
+    }
+
+    private fun isVisible(view: View): Boolean = view.isShown && view.getGlobalVisibleRect(Rect())
+
+    private fun label(words: String, visible: Boolean = true): TextView? {
+        fun find(view: View): TextView? {
+            if (!view.isShown) return null
+            if (view is TextView && view.text.toString() == words && (!visible || isVisible(view))) return view
+            if (view is ViewGroup) for (index in 0 until view.childCount) find(view.getChildAt(index))?.let { return it }
+            return null
+        }
+        return WindowInspector.getGlobalWindowViews().filter { it.hasWindowFocus() }.firstNotNullOfOrNull(::find)
+    }
+
+    private fun button(words: String): View? = generateSequence<View>(label(words)) { it.parent as? View }
+        .firstOrNull { it.isClickable && it.isEnabled && it.hasWindowFocus() && isVisible(it) }
+
+    private fun descriptionButton(words: String): View? {
+        fun find(view: View): View? {
+            if (!isVisible(view)) return null
+            if (view.contentDescription?.toString() == words && view.isClickable && view.isEnabled) return view
+            if (view is ViewGroup) for (index in 0 until view.childCount) find(view.getChildAt(index))?.let { return it }
+            return null
+        }
+        return WindowInspector.getGlobalWindowViews().filter { it.hasWindowFocus() }.firstNotNullOfOrNull(::find)
+    }
+
+    private fun <T> ui(instrumentation: Instrumentation, block: () -> T): T {
+        var result: Result<T>? = null
+        instrumentation.runOnMainSync { result = runCatching(block) }
+        return checkNotNull(result).getOrThrow()
+    }
+
+    private fun waitFor(what: String, ready: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + 10_000
+        while (!ready()) {
+            check(SystemClock.elapsedRealtime() < end) { "Timed out waiting for $what" }
+            SystemClock.sleep(32)
+        }
+    }
+
+    private fun <T> await(start: ((Result<T>) -> Unit) -> Unit): T {
+        val result = LinkedBlockingQueue<Result<T>>()
+        start { result.add(it) }
+        return checkNotNull(result.poll(10, TimeUnit.SECONDS)) { "Reading fixture callback missing" }.getOrThrow()
+    }
+
+    private class Documents : AutoCloseable {
+        val token = UUID.randomUUID().toString()
+        val titles = (1..3).map { "B69 reading ${token.take(8)} page $it" }
+        private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val addresses = (1..3).map { "http://127.0.0.1:${listener.localPort}/$token/$it" }
+        @Volatile private var closed = false
+        private val server = Thread({
+            while (!closed) {
+                val connection = try { listener.accept() } catch (_: java.io.IOException) { break }
+                try { connection.use { socket ->
+                    socket.soTimeout = 5_000
+                    val input = socket.getInputStream().bufferedReader()
+                    val path = input.readLine()?.split(' ')?.getOrNull(1)
+                    while (!input.readLine().isNullOrEmpty()) { }
+                    val index = (1..3).indexOfFirst { path == "/$token/$it" }
+                    val html = if (index < 0) "" else "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>" +
+                        "<title>${titles[index]}</title><h1>${titles[index]}</h1><p>A synthetic reading selection.</p>"
+                    val body = html.toByteArray(Charsets.UTF_8)
+                    val status = if (index < 0) "404 Not Found" else "200 OK"
+                    val header = "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n" +
+                        "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                    socket.getOutputStream().apply { write(header.toByteArray(Charsets.UTF_8)); write(body); flush() }
+                } } catch (_: java.io.IOException) { /* Closing a page may cancel a local request. */ }
+            }
+        }, "B69-reading-documents").apply { isDaemon = true; start() }
+
+        override fun close() { closed = true; listener.close(); server.join(1_000) }
+    }
+}
