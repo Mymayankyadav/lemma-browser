@@ -89,6 +89,10 @@ class BrowserChromePreferences internal constructor(
         get() = v12Look && (launchLineLook ?: store.getBoolean(KEY_LINE_LOOK, false))
         set(enabled) { store.edit().putBoolean(KEY_LINE_LOOK, enabled).apply() }
 
+    var quietWhenStudying: Boolean
+        get() = store.getBoolean(KEY_QUIET_WHEN_STUDYING, true)
+        set(enabled) { store.edit().putBoolean(KEY_QUIET_WHEN_STUDYING, enabled).apply() }
+
     /** B49 is explicitly opted into by an embedding host; legacy tabs and chrome remain the default. */
     var privateByDefault: Boolean
         get() = launchPrivateByDefault ?: store.getBoolean(KEY_B49_PRIVATE_BY_DEFAULT, false)
@@ -148,6 +152,7 @@ class BrowserChromePreferences internal constructor(
         const val KEY_SEARCH_ENGINE = "search_engine"
         const val KEY_CUSTOM_SEARCH_URL = "custom_search_url"
         const val KEY_LINE_LOOK = "line_look"
+        const val KEY_QUIET_WHEN_STUDYING = "quiet_when_studying"
         const val KEY_V12_LOOK = "v12_look"
         const val KEY_B49_PRIVATE_BY_DEFAULT = "b49_private_by_default"
         const val KEY_ONE_WINDOW = "b60_one_window"

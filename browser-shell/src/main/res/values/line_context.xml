@@ -29,6 +29,7 @@
     <string name="line_playing_now">Playing now</string>
     <string name="line_back_ten">10 s back</string>
     <string name="line_forward_ten">10 s on</string>
+    <string name="line_quiet_study">Quiet when a session starts</string>
     <string name="line_keep_playing">Keep playing with the screen off</string>
     <string name="line_no_autoplay">Never play by itself on this site</string>
     <string name="line_autoplay_off">Autoplay is off for this site</string>
