@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 3,
-    "identityHash": "230b68fafd2dddafd1ae5ff1071dda6f",
+    "identityHash": "f8ea98176a8f6af4d5c798532b8c486f",
     "entities": [
       {
         "tableName": "history_visits",
@@ -198,7 +198,7 @@
       },
       {
         "tableName": "reading_progress",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`address` TEXT NOT NULL, `words` INTEGER NOT NULL, `percent` INTEGER NOT NULL, `firstAt` INTEGER NOT NULL, `lastAt` INTEGER NOT NULL, PRIMARY KEY(`address`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`address` TEXT NOT NULL, `words` INTEGER NOT NULL, `percent` INTEGER NOT NULL, `firstAt` INTEGER NOT NULL, `lastAt` INTEGER NOT NULL, `scrolled` INTEGER, PRIMARY KEY(`address`))",
         "fields": [
           {
             "fieldPath": "address",
@@ -229,6 +229,11 @@
             "columnName": "lastAt",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "scrolled",
+            "columnName": "scrolled",
+            "affinity": "INTEGER"
           }
         ],
         "primaryKey": {
@@ -359,7 +364,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '230b68fafd2dddafd1ae5ff1071dda6f')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f8ea98176a8f6af4d5c798532b8c486f')"
     ]
   }
 }
