@@ -67,3 +67,8 @@ internal fun clipboardRequestState(
 internal val resettableSitePermissions: List<SitePermission> = SitePermission.entries.filterNot {
     it == SitePermission.NOTIFICATIONS
 }
+
+/** The site may ask. Neither a default nor a saved exception authorizes a post. */
+internal fun noticeQuestionState(line: Boolean, privateMode: Boolean, defaults: PermissionState, site: PermissionState?) =
+    if (!line || privateMode || defaults == PermissionState.OFF || site == PermissionState.OFF) PermissionState.OFF
+    else PermissionState.ASK

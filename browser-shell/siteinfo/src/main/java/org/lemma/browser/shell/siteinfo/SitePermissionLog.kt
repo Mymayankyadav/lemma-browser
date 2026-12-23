@@ -123,7 +123,7 @@ internal fun showPermissionActivity(
         if (recent.isNotEmpty()) {
             section.addView(activity.lineWords(activity.getString(R.string.line_site_lately), LineTypes.section))
             for ((request, permission, site) in recent) {
-                val kind = activity.getString(permission.label)
+                val kind = activity.getString(if (permission == SitePermission.NOTIFICATIONS) R.string.line_notice_while_open else permission.label)
                 val name = activity.getString(R.string.line_site_and_permission, site.host, kind)
                 val detail = permissionDetail(activity, request, now, zone)
                 section.addView(LineRows.row(activity, name, detail, style = LineRows.Style.LIST,

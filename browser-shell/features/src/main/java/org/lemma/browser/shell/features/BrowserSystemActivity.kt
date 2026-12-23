@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class BrowserSystemActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (DownloadNotifications.dispatch(this, intent)) {
+        if (DownloadNotifications.dispatch(this, intent) || SiteNotices.dispatch(this, intent)) {
             finish()
             return
         }
@@ -231,7 +231,7 @@ class BrowserSystemActivity : Activity() {
             }
         }
 
-        private fun afterWindowFocus(activity: Activity, ready: (Boolean) -> Unit) {
+        internal fun afterWindowFocus(activity: Activity, ready: (Boolean) -> Unit) {
             if (activity.isFinishing || activity.isDestroyed) {
                 ready(false)
                 return

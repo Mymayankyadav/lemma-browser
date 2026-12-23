@@ -33,6 +33,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.TimePicker
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.siteinfo.GeckoSiteInformation
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -66,10 +67,14 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
     override fun onAlertPrompt(session: GeckoSession, prompt: PromptDelegate.AlertPrompt): GeckoResult<PromptResponse>? {
         if (!BrowserChromePreferences(activity).lineLook) return null
         val host = currentSite() ?: return GeckoResult.fromValue(prompt.dismiss())
-        return question(prompt) { request, result ->
+        val page = GeckoSiteInformation.forSession(session)?.messages ?: return GeckoResult.fromValue(prompt.dismiss())
+        val canMute = page.begin() ?: return GeckoResult.fromValue(prompt.dismiss())
+        return question(prompt, { !page.muted && GeckoSiteInformation.forSession(session)?.messages === page }) { request, result ->
+            fun done() = result.complete(if (prompt.isComplete) null else prompt.dismiss())
             LineQuestions.sheet(activity, request, activity.getString(R.string.line_says, host),
                 activity.getString(R.string.line_quote, prompt.message.orEmpty().take(2048)),
-                android.R.string.ok, { result.complete(if (prompt.isComplete) null else prompt.dismiss()) })
+                android.R.string.ok, { done() }, if (canMute) R.string.line_no_more_messages else null,
+                { page.mute(); done() })
         }
     }
 
@@ -86,7 +91,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         }
     }
 
-    private fun question(prompt: BasePrompt,
+    private fun question(prompt: BasePrompt, valid: () -> Boolean = { true },
         build: (OwnerInteraction.Request, GeckoResult<PromptResponse>) -> android.app.Dialog,
     ): GeckoResult<PromptResponse> {
         val result = GeckoResult<PromptResponse>()
@@ -103,7 +108,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             result.complete(if (retired || prompt.isComplete) null else if (prompt is PromptDelegate.BeforeUnloadPrompt)
                 prompt.confirm(AllowOrDeny.DENY) else prompt.dismiss())
         }) { request ->
-            if (retired || prompt.isComplete || origin != currentSite()) return@ask null
+            if (retired || prompt.isComplete || !valid() || origin != currentSite()) return@ask null
             active = request
             build(request, result)
         }

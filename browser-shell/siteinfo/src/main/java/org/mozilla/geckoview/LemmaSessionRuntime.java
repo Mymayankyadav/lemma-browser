@@ -34,6 +34,7 @@ public final class LemmaSessionRuntime {
         AUTOPLAY_INAUDIBLE("autoplay-media-inaudible"),
         PROTECTED_CONTENT("media-key-system-access"),
         STORAGE("persistent-storage"),
+        NOTICES("desktop-notification"),
         TRACKING("trackingprotection");
 
         private final String engineName;

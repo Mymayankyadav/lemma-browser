@@ -9,4 +9,5 @@
     <string name="line_notice_question">May it send notices while it’s open?</string>
     <string name="line_notice_while_open">Notices while it’s open</string>
     <string name="line_notice_websites">Websites</string>
+    <string name="line_no_more_messages">No more of these</string>
 </resources>
