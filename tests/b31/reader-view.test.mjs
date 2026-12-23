@@ -237,3 +237,47 @@ test('reading observations are requested for one visible document and retire wit
   watched.get('pagehide')();
   assert.equal(watched.has('scroll'), false);
 });
+
+test('only the live top-level response can report a 404, with no document text or address in its answer', () => {
+  const sent = [];
+  const location = new URL('https://fixture.invalid/article#heading');
+  const navigation = {name: 'https://fixture.invalid/article', responseStatus: 404};
+  const document = {body: {innerText: 'word '.repeat(19)}};
+  const window = {performance: {getEntriesByType(kind) { assert.equal(kind, 'navigation'); return [navigation]; }}};
+  window.top = window;
+  const source = readFileSync('browser-shell/pagetools/reader/source-port.js', 'utf8');
+  const context = vm.createContext({window, location, document});
+  vm.runInContext(source, context);
+  let receive;
+  const port = context.readerSourcePort({
+    onMessage: {addListener(callback) { receive = callback; }},
+    postMessage(message) { sent.push({...message}); }, disconnect() {},
+  });
+  port.onMessage.addListener(() => assert.fail('Do not forward a status probe'));
+  const request = {action: 'documentStatus', url: location.href, id: 'request'};
+  receive(request);
+  document.body.innerText += 'last';
+  receive(request);
+  assert.deepEqual(sent, [
+    {type: 'missingPage', id: 'request', short: true},
+    {type: 'missingPage', id: 'request', short: false},
+  ]);
+  for (const status of [undefined, 0, 200, 403, 410, 500]) {
+    navigation.responseStatus = status;
+    receive(request);
+  }
+  navigation.responseStatus = 404;
+  receive({...request, url: 'https://fixture.invalid/another'});
+  document.hidden = true;
+  receive(request);
+  document.hidden = false;
+  window.top = {};
+  receive(request);
+  window.top = window;
+  navigation.name = 'https://fixture.invalid/previous';
+  receive(request);
+  navigation.name = location.href;
+  port.disconnect();
+  receive(request);
+  assert.equal(sent.length, 2);
+});

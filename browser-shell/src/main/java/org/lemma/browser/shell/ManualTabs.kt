@@ -436,6 +436,15 @@ internal class ManualTabs(
         return TabGroupEdit(before, snapshot, created, reused)
     }
 
+    fun keepTrail(trail: TrailPages, name: String, colour: TabGroupColour): TabGroupEdit? {
+        if (!retainLastTab || !lineLook() || switchPending) return null
+        val before = snapshot
+        val result = trail.append(before, name, colour, now(), newId) ?: return null
+        val reused = before.groups.firstOrNull { it.id == result.tabs.last().groupId }
+        commit(result)
+        return TabGroupEdit(before, snapshot, result.groups.size - before.groups.size, reused)
+    }
+
     fun undoGrouping(edit: TabGroupEdit): Boolean {
         if (!retainLastTab || !lineLook() || switchPending || snapshot !== edit.after) return false
         commit(edit.before)

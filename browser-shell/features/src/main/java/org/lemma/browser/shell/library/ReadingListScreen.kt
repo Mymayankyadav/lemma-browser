@@ -38,6 +38,7 @@ internal class ReadingListScreen(
 
     private data class OfflineCopy(val uri: Uri, val mimeType: String)
 
+    var preferCopies = false
     private var read = false
     private var request = 0
     private var files = emptyList<DownloadRecord>()
@@ -162,7 +163,8 @@ internal class ReadingListScreen(
                 if (!active || request != revision) return@post
                 val empty = if (query.isNotEmpty()) R.string.library_no_matches
                 else if (read) R.string.library_empty_read else R.string.library_empty_unread
-                val items = copies.map { (entry, copy) -> row(entry, copy, shelf?.progress?.get(entry.address)) }
+                val ordered = if (line && preferCopies) copies.sortedByDescending { it.second != null } else copies
+                val items = ordered.map { (entry, copy) -> row(entry, copy, shelf?.progress?.get(entry.address)) }
                 display(items, empty, scrollToTop)
                 if (line && !read && query.isBlank() && entries.isNotEmpty()) {
                     showMatches(revision, entries, items, empty)

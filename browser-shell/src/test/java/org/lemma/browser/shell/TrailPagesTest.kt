@@ -148,4 +148,22 @@ class TrailPagesTest {
         context.consume("first", false, now + 20)
         assertEquals("Camera", context.source("first", false)?.label)
     }
+
+    @Test fun controllerKeepsTheWholeTrailOnceOnlyWithPersonalLookAndUndoesTheExactWrite() {
+        var writes = 0
+        val tabs = ManualTabs(before, retainLastTab = true, save = { _, _ -> writes++ }, now = { now })
+        assertNull(tabs.keepTrail(proposal, "Reading", TabGroupColour.BLUE))
+        assertEquals(0, writes)
+        tabs.lineLook = { true }
+        val edit = checkNotNull(tabs.keepTrail(proposal, "Reading", TabGroupColour.BLUE))
+        assertEquals(1, writes)
+        assertEquals(initial.id, tabs.snapshot.selected)
+        assertEquals(five.map { it.address }, tabs.snapshot.tabs.drop(1).map { it.address })
+        assertTrue(tabs.undoGrouping(edit))
+        assertEquals(before.tabs, tabs.snapshot.tabs)
+        assertEquals(2, writes)
+        assertFalse(tabs.undoGrouping(edit))
+        val privateTray = ManualTabs(retainLastTab = false).apply { lineLook = { true } }
+        assertNull(privateTray.keepTrail(proposal, "Private", TabGroupColour.BLUE))
+    }
 }

@@ -4,6 +4,23 @@
 function readerSourcePort(native) {
   let retired = false;
   let forget;
+  function documentStatus(message) {
+    if (document.hidden || window.top !== window || !message.id || message.url !== location.href) return;
+    // Never fetch a page to check its status. Accept only this top-level network navigation.
+    const entry = window.performance?.getEntriesByType('navigation')?.[0];
+    if (!entry || entry.name?.split('#')[0] !== location.href.split('#')[0]) return;
+    if (entry.responseStatus !== 404 || !document.body) return;
+    const text = document.body.innerText;
+    if (typeof text !== 'string') return;
+    const words = typeof Intl.Segmenter === 'function'
+      ? new Intl.Segmenter(undefined, {granularity: 'word'}).segment(text)
+      : text.matchAll(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu);
+    let count = 0;
+    for (const word of words) {
+      if (word.isWordLike !== false && ++count >= 20) break;
+    }
+    native.postMessage({type: 'missingPage', id: message.id, short: count < 20});
+  }
   function reading(message) {
     if (forget) forget();
     if (document.hidden || message.url !== location.href || !message.id || window.top !== window) return;
@@ -55,6 +72,7 @@ function readerSourcePort(native) {
         native.onMessage.addListener(message => {
           if (retired) return;
           if (message.action === 'close-port') disconnect();
+          else if (message.action === 'documentStatus') documentStatus(message);
           else if (message.action === 'readPosition') reading(message);
           else if (message.action === 'forgetReading') { if (forget) forget(); }
           else receive(message);

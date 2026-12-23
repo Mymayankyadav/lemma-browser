@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import org.lemma.browser.approvals.look.LineButtons
 import org.lemma.browser.approvals.look.LineFill
+import org.lemma.browser.approvals.look.LineEdge
 import org.lemma.browser.approvals.look.LineType
 import org.lemma.browser.approvals.look.LineWords
 import org.lemma.browser.approvals.look.lineDp
@@ -45,14 +46,40 @@ internal enum class LineRecovery(val words: Int) {
     BACK(R.string.line_back_page), RETRY(R.string.line_retry), NOW(R.string.line_try_now),
     EDIT(R.string.line_edit_address), SEARCH(R.string.line_search_instead), VISIT(R.string.line_go_there),
     OPEN(R.string.line_reopen), CLOSE(R.string.line_close_it), RETURN(R.string.line_return),
-    SAVED(R.string.line_read_saved),
+    SAVED(R.string.line_read_saved), ARCHIVE(R.string.line_missing_copy), FRONT(R.string.line_missing_front),
 }
 
 internal data class LineError(
     val sign: Int, val title: Int, val words: Int, val first: LineRecovery, val second: LineRecovery? = null,
 )
 
+internal fun siteFront(address: String?): String? {
+    val page = address?.let(::webAddress) ?: return null
+    return "${page.scheme}://${page.rawAuthority}/"
+}
+
+/** An explicit Personal action may share only the public address, without search or fragment. */
+internal fun archiveAddress(address: String?, personal: Boolean): String? {
+    if (!personal) return null
+    val page = address?.let(::webAddress) ?: return null
+    val host = page.host.lowercase().trimEnd('.')
+    if (host.substringAfterLast('.').none(Char::isLetter) || '.' !in host || ':' in host ||
+        host.startsWith("0x") || listOf(".local", ".localhost", ".internal", ".onion", ".home.arpa", ".lan")
+            .any(host::endsWith)) return null
+    val scheme = page.scheme.lowercase()
+    if (page.port != -1 && page.port != (if (scheme == "https") 443 else 80)) return null
+    val path = page.rawPath.orEmpty().ifEmpty { "/" }
+    return "https://web.archive.org/web/2/$scheme://$host$path"
+}
+
 internal fun BrowserFailure.lineError(personal: Boolean): LineError = when {
+    missing && type == BrowserError.NETWORK -> {
+        val saved = archiveAddress(address, personal) != null
+        LineError(Signs.drawable.line_sign_not_there, R.string.line_missing,
+            if (saved) R.string.line_missing_detail else R.string.line_missing_local,
+            if (saved) LineRecovery.ARCHIVE else LineRecovery.FRONT,
+            if (saved) LineRecovery.FRONT else LineRecovery.BACK)
+    }
     crashed -> LineError(Signs.drawable.line_sign_page_stopped, R.string.line_stopped,
         if (memory) R.string.line_no_memory else R.string.line_lost, LineRecovery.OPEN, LineRecovery.CLOSE)
     type == BrowserError.RULE -> LineError(Signs.drawable.line_sign_rule, R.string.line_rule, R.string.line_rule_detail,
@@ -80,6 +107,7 @@ internal fun BrowserFailure.lineError(personal: Boolean): LineError = when {
 }
 
 internal fun lineErrorPage(activity: Activity, failure: BrowserFailure, personal: Boolean,
+    explain: (((NameEvidence) -> Unit) -> Unit)? = null,
     action: (LineRecovery) -> Unit,
 ): View = with(activity) {
     val error = failure.lineError(personal)
@@ -104,6 +132,51 @@ internal fun lineErrorPage(activity: Activity, failure: BrowserFailure, personal
     }, if (danger) 18 else 20)
     add(lineWords(message, if (danger) LineType(20f, 27f) else LineType(18f, 24f, 460),
         if (danger) LineWords.white else LineWords.quiet).apply { id = R.id.browser_error_reason }, if (danger) 10 else 8)
+    if (danger && explain != null) {
+        val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val why = lineWords(getString(R.string.line_why_danger), LineType(18f, 24f, 600), LineWords.white).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = lineDp(48)
+        }
+        details.addView(why, MATCH_PARENT, WRAP_CONTENT)
+        add(details, 18)
+        why.setOnClickListener {
+            why.isEnabled = false
+            explain { evidence ->
+                details.removeAllViews()
+                fun fact(name: Int, words: String) {
+                    details.addView(View(activity).apply {
+                        setBackgroundColor(LineEdge.hibiscusLine.of(activity))
+                    }, MATCH_PARENT, lineDp(1))
+                    val row = LinearLayout(activity).apply {
+                        if (lineLarge || resources.configuration.screenWidthDp < 360) orientation = LinearLayout.VERTICAL
+                        setPadding(0, lineDp(10), 0, lineDp(10))
+                    }
+                    val stacked = row.orientation == LinearLayout.VERTICAL
+                    row.addView(lineWords(getString(name), LineType(18f, 24f, 600), LineWords.white),
+                        if (stacked) MATCH_PARENT else lineDp(118), WRAP_CONTENT)
+                    row.addView(lineWords(words, LineType(18f, 24f), LineWords.white), MATCH_PARENT, WRAP_CONTENT)
+                    details.addView(row, MATCH_PARENT, WRAP_CONTENT)
+                }
+                val reason = when (failure.code) {
+                    WebRequestError.ERROR_SAFEBROWSING_PHISHING_URI -> R.string.line_why_passwords
+                    WebRequestError.ERROR_SAFEBROWSING_UNWANTED_URI -> R.string.line_why_unwanted
+                    else -> R.string.line_why_harm
+                }
+                fact(R.string.line_why_google, getString(reason))
+                if (personal) {
+                    evidence.similarHost?.takeIf { evidence.similarVisits > 0 }?.let { site ->
+                        val caption = if (evidence.similarVisits == 1L) getString(R.string.line_why_similar_once, site)
+                            else getString(R.string.line_why_similar, site, evidence.similarVisits)
+                        fact(R.string.line_why_name, caption)
+                    }
+                    evidence.visited?.let { visited ->
+                        fact(R.string.line_why_you, getString(if (visited) R.string.line_why_before else R.string.line_why_never))
+                    }
+                }
+            }
+        }
+    }
     val first = if (danger) lineWords(getString(error.first.words), LineType(20f, 21f, 620), LineWords.onGold).apply {
         background = lineShape(LineFill.marigold, 28)
         gravity = Gravity.CENTER

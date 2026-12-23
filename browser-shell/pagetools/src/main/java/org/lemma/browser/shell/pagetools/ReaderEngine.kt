@@ -26,6 +26,10 @@ internal class ReaderSource(
     private var readable = false
     private var reading: ((String?, Int, Boolean?) -> Unit)? = null
     private var requestId: String? = null
+    private class Status(val address: String, val report: (Boolean) -> Unit) {
+        var sent: String? = null
+    }
+    private var status: Status? = null
     val available get() = readable && matchingPort() != null
 
     fun install(): GeckoResult<Void> =
@@ -41,14 +45,23 @@ internal class ReaderSource(
                             candidate.disconnect()
                             return
                         }
+                        val awaiting = status?.takeIf { it.sent == null }
                         reset()
+                        status = awaiting
                         port = candidate
                         drain.track(candidate)
                         candidate.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                                 if (candidate !== matchingPort()) return
                                 val data = message as? JSONObject ?: return
-                                if (data.optString("type") == "checkReaderState") {
+                                if (data.optString("type") == "missingPage") {
+                                    val pending = status ?: return
+                                    if (pending.sent == null || pending.sent != data.optString("id") ||
+                                        pending.address != currentUrl()) return
+                                    val short = data.opt("short") as? Boolean ?: return
+                                    status = null
+                                    pending.report(short)
+                                } else if (data.optString("type") == "checkReaderState") {
                                     readable = data.optBoolean("readerable")
                                     if (readable) startReading()
                                     changed()
@@ -95,7 +108,23 @@ internal class ReaderSource(
             .put("url", currentUrl()).put("limit", ARTICLE_LIMIT))
     }
 
+    fun inspectStatus(address: String, report: (Boolean) -> Unit) {
+        if (closed || address != currentUrl()) return
+        status = Status(address, report)
+        sendStatusCheck()
+    }
+
+    private fun sendStatusCheck() {
+        val pending = status ?: return
+        if (pending.sent != null || pending.address != currentUrl()) return
+        val selected = matchingPort() ?: return
+        val id = UUID.randomUUID().toString()
+        pending.sent = id
+        selected.postMessage(JSONObject().put("action", "documentStatus").put("id", id).put("url", pending.address))
+    }
+
     fun reset() {
+        status = null
         requestId = null
         readable = false
         val old = port
@@ -105,6 +134,7 @@ internal class ReaderSource(
     }
 
     fun checkDocument() {
+        sendStatusCheck()
         matchingPort()?.postMessage(JSONObject().put("action", "checkReaderState"))
     }
 
