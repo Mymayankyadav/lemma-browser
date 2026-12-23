@@ -34,6 +34,8 @@ class LineBar(context: Context) : LinearLayout(context) {
         val site: Int, val profile: Int,
     )
 
+    class AddressAction(val label: CharSequence, val icon: Int, val onTap: () -> Unit)
+
     class Model(
         val mode: Mode = Mode.ADDRESS,
         val ids: Ids? = null,
@@ -61,8 +63,12 @@ class LineBar(context: Context) : LinearLayout(context) {
         val menu: (() -> Unit)? = null,
         val typed: (String) -> Unit = {},
         val editing: (Boolean) -> Unit = {},
+        addressAction: AddressAction? = null,
         val submit: (String) -> Unit,
-    )
+    ) {
+        // Private always keeps its exit control; the first page has its own New Private button.
+        internal val addressAction = addressAction?.takeUnless { private || newPrivate != null || mode != Mode.ADDRESS }
+    }
 
     private lateinit var model: Model
     private val clock = LineClock(this)
@@ -347,7 +353,10 @@ class LineBar(context: Context) : LinearLayout(context) {
                 id = model.ids?.profile ?: NO_ID
             })
         }
-        if (!large) model.profile?.let { profile ->
+        val addressAction = model.addressAction
+        if (addressAction != null) {
+            row.addView(context.addressButton(addressAction), LayoutParams(context.lineDp(48), context.lineDp(48)))
+        } else if (!large) model.profile?.let { profile ->
             val private = model.private
             val sign = if (private) R.drawable.line_icon_eyeoff else R.drawable.line_icon_user
             val colour = if (private) LineWords.onPrivateLight else LineWords.badgeWords
@@ -517,5 +526,23 @@ private class AssistantAnchor(context: Context) : FrameLayout(context) {
             else -> release()
         }
         return true
+    }
+}
+
+internal fun Context.addressButton(action: LineBar.AddressAction, tablet: Boolean = false): View {
+    val tint = if (tablet) LineWords.mintLabelWords else LineWords.badgeWords
+    val fill = if (tablet) LineFill.mintLabel else LineFill.badge
+    return object : FrameLayout(this) {
+        override fun getAccessibilityClassName(): CharSequence = android.widget.Button::class.java.name
+    }.apply {
+        contentDescription = action.label
+        lineBox(action.label)
+        val sign = context.lineIcon(action.icon, 21, tint).apply {
+            background = context.lineShape(fill, 19)
+            val inset = context.lineDp(8.5f)
+            setPadding(inset, inset, inset, inset)
+        }
+        addView(sign, FrameLayout.LayoutParams(context.lineDp(38), context.lineDp(38), Gravity.CENTER))
+        tap(tint, action.onTap)
     }
 }

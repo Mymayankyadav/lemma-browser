@@ -53,6 +53,43 @@ class SharedBrowserPreferencesTest {
     }
 
     @Test
+    fun lineAddressChoicesCanBeUndoneWithoutReplacingTheOldShortcut() {
+        val chrome = TestSharedPreferences()
+        val toolbar = BrowserChromePreferences(chrome)
+        val preferences = settings(chrome = chrome)
+        toolbar.toolbarShortcut = ChromeShortcut.NEW_TAB
+        toolbar.lineLook = true
+        val key = BrowserPreferences.LineToolbarShortcut
+        val profile = ToolbarShortcut.PERSONAL_OR_PRIVATE
+        assertEquals(profile, preferences[key])
+        val change = checkNotNull(preferences.set(key, ToolbarShortcut.SHARE))
+        assertEquals(profile, toolbar.lineToolbarShortcut)
+        toolbar.v12Look = true
+        assertEquals(ToolbarShortcut.SHARE, toolbar.lineToolbarShortcut)
+        assertTrue(change.undo())
+        assertNull(chrome.getString(BrowserChromePreferences.KEY_LINE_TOOLBAR_SHORTCUT, null))
+        val choices = listOf(ToolbarShortcut.SHARE, ToolbarShortcut.LISTEN, ToolbarShortcut.BOOKMARK,
+            ToolbarShortcut.DRAW_TO_ASK, profile)
+        val observed = mutableListOf<ToolbarShortcut>()
+        toolbar.observeChromeChanges { observed += toolbar.lineToolbarShortcut }.use {
+            for (choice in choices) {
+                preferences.set(key, choice)
+                assertEquals(choice, toolbar.lineToolbarShortcut)
+                assertEquals(choice, preferences[key])
+                assertEquals(ChromeShortcut.NEW_TAB, toolbar.toolbarShortcut)
+            }
+        }
+        assertEquals(choices, observed)
+        preferences.set(key, ToolbarShortcut.LISTEN)
+        toolbar.lineLook = false
+        assertEquals(ChromeShortcut.NEW_TAB, toolbar.toolbarShortcut)
+        toolbar.toolbarShortcut = ChromeShortcut.BOOKMARK
+        toolbar.lineLook = true
+        assertEquals(ToolbarShortcut.LISTEN, toolbar.lineToolbarShortcut)
+        assertEquals(ToolbarShortcut.BOOKMARK, preferences[BrowserPreferences.ToolbarShortcut])
+    }
+
+    @Test
     fun activeToolbarObserverReceivesSettingsChangesAndUndo() {
         val chrome = TestSharedPreferences()
         val toolbar = BrowserChromePreferences(chrome)

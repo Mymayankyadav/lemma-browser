@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import org.lemma.browser.shell.PrivateTabsActivity
+import org.lemma.browser.shell.settings.ToolbarShortcut as LineShortcut
 
 enum class AddressBarPosition(val value: String) {
     BOTTOM("bottom"), TOP("top");
@@ -49,6 +50,15 @@ class BrowserChromePreferences internal constructor(
     var toolbarShortcut: ToolbarShortcut
         get() = ToolbarShortcut.fromValue(store.getString(KEY_TOOLBAR_SHORTCUT, null))
         set(shortcut) { store.edit().putString(KEY_TOOLBAR_SHORTCUT, shortcut.value).apply() }
+
+    /** Keep the owner's original shortcut intact across look changes. */
+    internal val lineToolbarShortcut: LineShortcut
+        get() {
+            if (!lineLook) return LineShortcut.PERSONAL_OR_PRIVATE
+            val saved = store.getString(KEY_LINE_TOOLBAR_SHORTCUT, null)
+            return LineShortcut.entries.firstOrNull { it.name.equals(saved, ignoreCase = true) }
+                ?: LineShortcut.PERSONAL_OR_PRIVATE
+        }
 
     var searchSuggestionsEnabled: Boolean
         get() = store.getBoolean(KEY_SEARCH_SUGGESTIONS, false)
@@ -120,7 +130,8 @@ class BrowserChromePreferences internal constructor(
 
     internal fun observeChromeChanges(onChanged: () -> Unit): AutoCloseable {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == KEY_ADDRESS_BAR_POSITION || key == KEY_TOOLBAR_SHORTCUT || key == KEY_SEARCH_ENGINE ||
+            if (key == null || key == KEY_ADDRESS_BAR_POSITION || key == KEY_TOOLBAR_SHORTCUT ||
+                key == KEY_LINE_TOOLBAR_SHORTCUT || key == KEY_SEARCH_ENGINE ||
                 key == KEY_CUSTOM_SEARCH_URL || key == KEY_V12_LOOK || key == KEY_LINE_LOOK || key == KEY_B49_PRIVATE_BY_DEFAULT
             ) onChanged()
         }
@@ -132,6 +143,7 @@ class BrowserChromePreferences internal constructor(
         const val FILE_NAME = "lemma.browser.chrome"
         const val KEY_ADDRESS_BAR_POSITION = "address_bar_position"
         const val KEY_TOOLBAR_SHORTCUT = "toolbar_shortcut"
+        internal const val KEY_LINE_TOOLBAR_SHORTCUT = "line_toolbar_shortcut"
         const val KEY_SEARCH_SUGGESTIONS = "search_suggestions"
         const val KEY_SEARCH_ENGINE = "search_engine"
         const val KEY_CUSTOM_SEARCH_URL = "custom_search_url"

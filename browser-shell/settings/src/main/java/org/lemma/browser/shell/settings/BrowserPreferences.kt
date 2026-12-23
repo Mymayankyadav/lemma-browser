@@ -168,6 +168,7 @@ class BrowserPreferences internal constructor(
         val SearchSuggestions = boolean("searchSuggestions", false, "suggestionsEnabled")
         val AddressBar = choice("addressBarPosition", AddressBarPosition.BOTTOM, "addressBar")
         val ToolbarShortcut = choice("toolbarShortcut", Shortcut.FORWARD)
+        val LineToolbarShortcut = choice("lineToolbarShortcut", Shortcut.PERSONAL_OR_PRIVATE)
         val Homepage = BrowserPreferenceKey<HomepageValue>(
             "homepage", HomepageValue.LemmaNewTab,
             decode = { raw ->
@@ -261,7 +262,7 @@ class BrowserPreferences internal constructor(
         val ScreenshotsInAsk = boolean("screenshotsInAsk", false)
 
         internal val allKeys: List<BrowserPreferenceKey<*>> = listOf(
-            SearchEngine, SearchSuggestions, AddressBar, ToolbarShortcut, Homepage, NewTabShortcuts, OpenLemmaLinksIn,
+            SearchEngine, SearchSuggestions, AddressBar, ToolbarShortcut, LineToolbarShortcut, Homepage, NewTabShortcuts, OpenLemmaLinksIn,
             TabGroupsEnabled, InactiveTabsDays, CloseTabsAfter, LockPrivateTabs, DeleteDataOnExit, SafeBrowsing, HttpsOnly,
             HttpsOnlyExceptions, TrackingProtection, TrackingExceptions, ThirdPartyCookies, GlobalPrivacyControl, SecureDns,
             DownloadLocation, AskWhereToSave, OpenPdfsIn, TextSizePercent, ForceEnableZoom, ReaderViewSuggestion, ShowCaptions,

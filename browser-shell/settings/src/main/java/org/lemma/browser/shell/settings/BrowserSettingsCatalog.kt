@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.settings
 
+import org.lemma.browser.shell.chrome.LineAddressChoice
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import org.lemma.browser.approvals.look.*
@@ -57,6 +58,11 @@ internal class BrowserSettingsCatalog(
             add(choice(R.string.b46_address_row, BrowserPreferences.AddressBar, options(
                 AddressBarPosition.TOP to R.string.b32_settings_top, AddressBarPosition.BOTTOM to R.string.b32_settings_bottom,
             ), keywords = listOf("omnibox", "toolbar position")))
+            if (BrowserChromePreferences(activity).lineLook) {
+                val profiles = ToolbarShortcut.PERSONAL_OR_PRIVATE to str(R.string.line_address_profiles)
+                val choices = LineAddressChoice.entries.map { it.shortcut to str(it.label) }
+                add(choice(R.string.line_address_button, BrowserPreferences.LineToolbarShortcut, listOf(profiles) + choices))
+            }
         } else {
             add(choice(R.string.b32_settings_address_bar, BrowserPreferences.AddressBar, options(
                 AddressBarPosition.BOTTOM to R.string.b32_settings_bottom, AddressBarPosition.TOP to R.string.b32_settings_top,
