@@ -47,6 +47,8 @@ internal class MiniTabBinding(
     private val onChanged: () -> Unit,
 ) : AutoCloseable {
     val session = tab.session
+    var documentToken = Any()
+        private set
     private val originalMedia = session.mediaSessionDelegate
     // The full shell's menu delegate forwards playback events; the view retains their current state.
     private val fullMedia = (tab.fullView as? GeckoTabSessionView)?.view?.getTag(R.id.mini_full_tab_media)
@@ -183,6 +185,8 @@ internal class MiniTabBinding(
         private val progress = object : GeckoSession.ProgressDelegate by
             (originalProgress ?: object : GeckoSession.ProgressDelegate {}) {
             override fun onPageStart(session: GeckoSession, url: String) {
+                // Invalidate a prior choice even when this is a reload of the same address.
+                documentToken = Any()
                 originalProgress?.onPageStart(session, url)
                 setFailure(miniFailureAfterPageStart(failure, url))
                 inlineVideo?.resetDocument()
@@ -338,6 +342,7 @@ internal class MiniTabBinding(
 
     private fun publishPage(updated: MiniTabPresentation) {
         if (updated == page) return
+        if (updated.address != page.address || updated.loading && !page.loading) documentToken = Any()
         page = updated
         onChanged()
     }

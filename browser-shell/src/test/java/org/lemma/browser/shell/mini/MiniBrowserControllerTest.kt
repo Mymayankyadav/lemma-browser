@@ -14,6 +14,37 @@ import org.lemma.browser.shell.tabs.TabSessionKind
 import org.lemma.browser.shell.tabs.TabSessionView
 
 class MiniBrowserControllerTest {
+    @Test fun systemWindowPausesWatchAndPreservesTheExactTabWithoutAnAsideEvent() {
+        for (mode in listOf(MiniState.FLOAT, MiniState.DOCK_BOTTOM, MiniState.DOCK_SIDE)) {
+            val fixture = Fixture(wide = mode == MiniState.DOCK_SIDE)
+            val controller = fixture.controller
+            val tab = fixture.tab("article")
+            controller.openTab(tab, mode)
+            controller.setPageVisible(true)
+            val watch = controller.attachWatch { FakeWatch(FakeClock(), it) }
+            assertTrue(controller.resumeWatchFromOwner())
+            val events = mutableListOf<MiniBrowserSnapshot>()
+            controller.observe { events += it }.use {
+                controller.enterSystemWindow()
+                controller.setAppVisible(false)
+                assertFalse(controller.snapshot.visible)
+                assertFalse(controller.snapshot.foreground)
+                assertFalse(controller.snapshot.pageVisible)
+                assertFalse(controller.resumeWatchFromOwner())
+                assertFalse(watch.active)
+                assertSame(tab.session, fixture.miniView.session)
+                controller.setAppVisible(true)
+                assertTrue(controller.snapshot.visible)
+                assertFalse(watch.active)
+                assertTrue(events.all { it.state == mode && !it.closed && it.selectedTabId == tab.id })
+                controller.perform(MiniAction.CLOSE)
+                assertTrue(events.last().closed)
+                assertEquals(tab.id, events.last().selectedTabId)
+                assertSame(tab.session, fixture.miniView.session)
+            }
+        }
+    }
+
     @Test fun everyWindowModeCanBeShownMinimisedRestoredAndTransferredInBothDirections() {
         for (mode in listOf(MiniState.FLOAT, MiniState.DOCK_BOTTOM, MiniState.DOCK_SIDE)) {
             val fixture = Fixture(wide = mode == MiniState.DOCK_SIDE)

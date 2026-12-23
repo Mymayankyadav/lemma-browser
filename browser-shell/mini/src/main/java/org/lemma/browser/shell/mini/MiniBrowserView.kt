@@ -36,6 +36,7 @@ import org.lemma.browser.shell.chrome.BrowserFailure
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.browserErrorPage
 import org.lemma.browser.shell.features.BrowserFullscreen
+import org.lemma.browser.shell.features.BrowserPictureInPicture
 import org.lemma.browser.shell.features.DownloadRecord
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.omnibox.AddressBarPosition
@@ -94,7 +95,8 @@ class MiniBrowserView(
     private var locked = false
     private var pip = false
     private var pipRequested = false
-    private var keepAbove = false
+    private val placement = MiniPagePlacement()
+    private var linePipEntry: Any? = null
     private val inPip get() = pip || pipRequested
     private var animateNextPlacement = false
     private var lastLayout: MiniLayoutRequest? = null
@@ -313,7 +315,10 @@ class MiniBrowserView(
 
     fun setObscured(obscured: Boolean) = controller.setObscured(obscured)
     fun setWorkspaceKeyboardVisible(visible: Boolean) = controller.setWorkspaceKeyboardVisible(visible)
-    fun setAppVisible(visible: Boolean) = controller.setAppVisible(visible)
+    fun setAppVisible(visible: Boolean) {
+        if (!visible && inPip && placement.showing(lineDocument())) controller.enterSystemWindow()
+        else controller.setAppVisible(visible)
+    }
 
     fun setPhoneLocked(locked: Boolean) {
         this.locked = locked
@@ -351,8 +356,13 @@ class MiniBrowserView(
     fun onHostUserLeaveHint() {
         val snapshot = controller.snapshot
         val playback = selected?.playbackState ?: MiniPlaybackState()
-        if (!closed && snapshot.foreground && snapshot.visible && !inPip && fullscreen.supportsPictureInPicture &&
-            (!colors.line || keepAbove) &&
+        if (colors.line) {
+            val tab = selected
+            if (!inPip && tab != null && placement.enter(lineDocument(), fullscreen.supportsPictureInPicture,
+                    snapshot.pageVisible && canInteractWithPage(tab.session))) {
+                pinDocument(tab)
+            }
+        } else if (!closed && snapshot.foreground && snapshot.visible && !inPip && fullscreen.supportsPictureInPicture &&
             miniPictureInPictureAllowed(playback, selected != null, snapshot.obscured, locked)
         ) {
             pipRequested = true
@@ -365,6 +375,34 @@ class MiniBrowserView(
         setAppVisible(false)
     }
 
+    private fun lineDocument(): Any? {
+        if (!colors.line || closed || !isAttachedToWindow || activity.isFinishing || activity.isDestroyed) return null
+        val tab = selected ?: return null
+        val snapshot = controller.snapshot
+        return miniPlacementDocument(tab.documentToken, geckoTabSessionKind(tab.session), chromePreferences.lineLook,
+            locked, snapshot.obscured, !snapshot.closed && snapshot.state.isWindow &&
+                tab.session.isOpen && tab.session === geckoView.session &&
+                tab.session === controller.selectedTab?.session && tab.failure == null)
+    }
+
+    private fun pinDocument(tab: MiniTabBinding) {
+        val entry = Any()
+        linePipEntry = entry
+        pipRequested = true
+        controller.pauseWatch()
+        host.onMiniPictureInPictureChanged(true)
+        render(controller.snapshot)
+        // Recheck the selection after the host hides its other content.
+        val entered = placement.showing(lineDocument()) && selected === tab &&
+            BrowserPictureInPicture.enterMini(activity, geckoView, tab.session) {
+                if (linePipEntry === entry) onPictureInPictureModeChanged(false)
+            }
+        if (!entered) {
+            onPictureInPictureModeChanged(false)
+            Toast.makeText(activity, R.string.browser_pip_unavailable, Toast.LENGTH_SHORT).show()
+        } else if (pipRequested) postDelayed(finishPipRequest, PIP_CALLBACK_TIMEOUT_MS)
+    }
+
     fun onPictureInPictureModeChanged(enabled: Boolean) {
         if (closed) return
         val before = inPip
@@ -372,6 +410,10 @@ class MiniBrowserView(
         pipRequested = false
         pip = enabled
         if (enabled) setAppVisible(false)
+        else {
+            linePipEntry = null
+            placement.returned(lineDocument())
+        }
         if (before != inPip) host.onMiniPictureInPictureChanged(inPip)
         render(controller.snapshot)
     }
@@ -462,13 +504,17 @@ class MiniBrowserView(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (hasWindowFocus) invalidate()
-        else controller.setPageVisible(false)
+        if (hasWindowFocus) {
+            invalidate()
+            if (colors.line) post(::finishButton)
+        } else controller.setPageVisible(false)
     }
 
     override fun close() {
         if (closed) return
         closed = true
+        linePipEntry = null
+        placement.retain(null)
         removePageVisibilityListener()
         controller.setPageVisible(false)
         removeCallbacks(hideDownload)
@@ -581,7 +627,10 @@ class MiniBrowserView(
             }
         }
         val bounds = snapshot.layout.bounds
-        val showPip = inPip && !locked && !snapshot.obscured && selected != null && !closed
+        val document = lineDocument()
+        placement.retain(document)
+        val showPip = inPip && !locked && !snapshot.obscured && selected != null && !closed &&
+            (!colors.line || placement.showing(document))
         val showWindow = !closed && bounds != null && snapshot.state.isWindow && !inPip
         val showBubble = !closed && bounds != null && snapshot.state == MiniState.BUBBLE && !inPip
         val expanded = showWindow && !snapshot.layout.dockCollapsed
@@ -687,6 +736,11 @@ class MiniBrowserView(
     }
 
     private fun renderTab() {
+        if (colors.line) {
+            val document = lineDocument()
+            placement.retain(document)
+            if (inPip && !placement.showing(document)) card.visibility = GONE
+        }
         val binding = selected
         val state = controller.snapshot
         val page = binding?.page
@@ -1063,8 +1117,17 @@ class MiniBrowserView(
         postDelayed(hideDownload, duration.toLong())
     }
 
+    /** A Line sheet holds focus. The host accepts a put-aside only from the focused workspace.
+     *  CLOSE keeps the selected Personal session alive and notifies its existing bar observer. */
+    private fun finishButton() {
+        if (placement.takeButton(lineDocument(), hasWindowFocus()) && isInteractivePage()) {
+            perform(MiniAction.CLOSE)
+        }
+    }
+
     private fun showMenu() {
         val tab = selected ?: return
+        val document = lineDocument()
         val v12 = chromePreferences.v12Look
         val desktop = tab.session.settings.userAgentMode == GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
         val actions = buildList {
@@ -1083,9 +1146,16 @@ class MiniBrowserView(
             add(item(dockLabel) { perform(MiniAction.DOCK) }.apply {
                 if (v12) accessibilityLabel = context.getString(if (docked) R.string.mini_float else R.string.mini_dock)
             })
-            add(item(if (v12) R.string.mini_minimise_to_bubble else R.string.mini_minimise) {
-                perform(MiniAction.MINIMISE)
-            }.apply { if (v12) accessibilityLabel = context.getString(R.string.mini_minimise) })
+            if (!colors.line) {
+                add(item(if (v12) R.string.mini_minimise_to_bubble else R.string.mini_minimise) {
+                    perform(MiniAction.MINIMISE)
+                }.apply { if (v12) accessibilityLabel = context.getString(R.string.mini_minimise) })
+            } else if (document != null) {
+                add(item(R.string.mini_minimise_to_bubble) {
+                    placement.requestButton(document, lineDocument())
+                    post(::finishButton)
+                })
+            }
             add(item(R.string.mini_size) { showSizes(menu) }.apply {
                 if (v12) segments = inlineSizes()
             })
@@ -1112,8 +1182,10 @@ class MiniBrowserView(
                     showTabs(menu)
                 }.apply { key = R.string.line_mini_another })
             }
-            if (colors.line && fullscreen.supportsPictureInPicture && tab.playbackState.video == true) {
-                add(item(R.string.line_mini_keep, keepAbove) { keepAbove = !keepAbove })
+            if (document != null && fullscreen.supportsPictureInPicture) {
+                add(item(R.string.line_mini_keep, placement.enabled(document)) {
+                    placement.toggle(document, lineDocument())
+                })
             }
             if (host.openFullDrive != null) {
                 val taskId = controller.selectedTab?.let(host::driveTaskFor)?.takeIf(String::isNotBlank)
