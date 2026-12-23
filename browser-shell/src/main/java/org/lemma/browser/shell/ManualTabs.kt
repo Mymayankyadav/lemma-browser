@@ -312,6 +312,12 @@ internal class ManualTabs(
         }
     }
 
+    fun keepOpen(ids: Set<String>) {
+        if (!retainLastTab || !lineLook() || switchPending || ids.isEmpty()) return
+        val time = now()
+        commit(snapshot.copy(tabs = snapshot.tabs.map { if (it.id in ids) it.copy(lastTouchedAt = time) else it }))
+    }
+
     fun inactiveTabs(days: Int): List<ManualTab> {
         if (days !in setOf(7, 14, 21, 30)) return emptyList()
         val cutoff = now() - days * DAY_MILLIS

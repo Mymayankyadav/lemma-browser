@@ -21,6 +21,10 @@ import org.lemma.browser.shell.omnibox.LineWays
 import org.lemma.browser.shell.profiles.TabProfileKind
 import org.lemma.browser.shell.window.SharedTabKey
 import org.lemma.browser.shell.window.placeBetween
+import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.ReadState
+import org.lemma.browser.shell.history.historyAddress
+import org.lemma.browser.shell.settings.BrowserPreferences
 import org.lemma.browser.shell.chrome.LineDestinations
 
 /** The switcher's line presentation. All reads and changes still go through its original owner. */
@@ -160,6 +164,7 @@ internal class LinePages(
         if (mode == Mode.CHOOSE && next != Mode.CHOOSE) selected.clear()
         if (next == Mode.LIST || next == Mode.GRID) normal = next
         if (mode == Mode.SORT && next != mode) sorting = null
+        if (mode != next) { positionsKey = null; readingSummary = null }
         mode = next
         cards.scrollTo(0, 0)
         drawPages()
@@ -341,13 +346,7 @@ internal class LinePages(
             }
             preferences.tabGroupsEnabled && mode == Mode.GRID && own.size >= 2 -> note(text(R.string.line_group_hint))
         }
-        if (!privateMode) {
-            val count = inactive().size
-            if (count > 0) inset(LineRows.row(activity, forgottenTitle(count), end =
-                LineButtons.button(activity, text(R.string.line_look_pages), LineButtons.Style.SECOND) {
-                    changeMode(Mode.FORGOTTEN)
-                }))
-        }
+        reminder()
     }
 
     private fun tabletOverview() {
@@ -417,6 +416,7 @@ internal class LinePages(
             }
         }
         if (mixed.isEmpty()) note(text(R.string.line_empty_pages))
+        reminder()
         if (!privateMode && (tabs.snapshot.parked.isNotEmpty() || tabs.snapshot.parkedGroups.isNotEmpty())) {
             inset(LineRows.row(activity, text(R.string.line_tray_away), icon = Signs.drawable.line_icon_folder) {
                 allGroups()
@@ -489,11 +489,11 @@ internal class LinePages(
         }
     }
 
-    private fun localListRow(tab: ManualTab) {
+    private fun localListRow(tab: ManualTab, detail: String? = null) {
         val presentation = host.presentation(tab)
         val cross = activity.lineIconButton(text(R.string.close_tab, presentation.title),
             Signs.drawable.line_icon_close, tint = ink) { host.close(listOf(tab.id)) }
-        val item = LineRows.row(activity, presentation.title, presentation.host,
+        val item = LineRows.row(activity, presentation.title, detail ?: presentation.host,
             if (privateMode) Signs.drawable.line_icon_eyeoff else Signs.drawable.line_icon_globe,
             end = cross, tint = ink) { host.open(tab.id) }
         card(tab, item, cross)
@@ -596,8 +596,18 @@ internal class LinePages(
             Signs.drawable.line_icon_share, tint = ink) { host.share(members) })
         header.addView(activity.lineIconButton(text(R.string.switcher_group_actions, group.name),
             Signs.drawable.line_icon_more, tint = ink) { groupMenu(group) })
-        note(groupDetail(group, members.size))
-        members.forEach(::localListRow)
+        val reading = reading(members)
+        val minutes = reading?.totalMinutesLeft
+        if (minutes != null) {
+            val left = resources.getQuantityString(R.plurals.line_tray_left, minutes, minutes)
+            note(text(R.string.line_tray_group_time, counted(members.size), left))
+        } else note(groupDetail(group, members.size))
+        for (member in members) {
+            val detail = reading?.rows?.get(member.id)?.let { state ->
+                listOfNotNull(host.presentation(member).host, progressName(state.progress)).joinToString(", ")
+            }
+            localListRow(member, detail)
+        }
         if (tabs.snapshot.tabs.size < MAX_TABS) inset(LineRows.row(activity, text(R.string.line_new_in_group),
             icon = Signs.drawable.line_icon_plus, tint = ink) { host.addInGroup(group.id) })
     }
@@ -688,29 +698,147 @@ internal class LinePages(
         note(text(R.string.line_closed_private))
     }
 
-    private fun inactive() = if (privateMode) emptyList() else {
-        val days = preferences.inactiveTabsDays ?: 14
-        tabs.inactiveTabs(days).filter { it.id != tabs.snapshot.selected }
+    private val inactiveDays get() = BrowserPreferences.from(activity)[BrowserPreferences.InactiveTabsDays].days
+
+    private fun forgottenState(shown: Boolean = false): ForgottenTabsState {
+        if (privateMode) return ForgottenTabsState()
+        // The task controller's private tray has separate opaque references. Only owner pages are candidates here.
+        return ForgottenTabs.evaluate(
+            tabs.snapshot.tabs, privateMode, System.currentTimeMillis(), inactiveDays, preferences.forgottenSince,
+            soundingIds = host.soundingIds(), excludedIds = setOfNotNull(tabs.snapshot.selected), rowShown = shown,
+        )
     }
+
+    private fun foreground() = !stopped && !privateMode && activity.hasWindowFocus() &&
+        isAttachedToWindow && isShown && windowVisibility == VISIBLE && !activity.isFinishing &&
+        !activity.isDestroyed && activity.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false
+
+    private fun rememberSince(value: Long?) {
+        try { preferences.forgottenSince = value } catch (_: java.io.IOException) {
+            notice(text(R.string.tab_save_failed))
+        }
+    }
+
+    private fun reminder() {
+        if (privateMode) return
+        val state = forgottenState()
+        if (state.ids.isEmpty()) {
+            if (state.forgottenSince == null && preferences.forgottenSince != null && foreground()) rememberSince(null)
+            return
+        }
+        val row = LineRows.row(activity, forgottenTitle(state.ids.size), state.putAwayAt?.let { deadline(it, state.ids.size) },
+            end = LineButtons.button(activity, text(R.string.line_look_pages), LineButtons.Style.SECOND) {
+                changeMode(Mode.FORGOTTEN)
+            }) { changeMode(Mode.FORGOTTEN) }
+        inset(row)
+        // Scrolling off-screen rows into view starts the reminder, never constructing the tray in the background.
+        val listener = object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (row.parent !== content || stopped || !row.isAttachedToWindow) return true
+                if (!foreground() || !row.getGlobalVisibleRect(Rect())) return true
+                if (row.viewTreeObserver.isAlive) row.viewTreeObserver.removeOnPreDrawListener(this)
+                row.post {
+                    if (row.parent !== content || !foreground()) return@post
+                    val live = forgottenState(true)
+                    if (live.ids != state.ids) { drawPages(); return@post }
+                    if (live.dueIds.isNotEmpty()) {
+                        putAway(tabs.snapshot.tabs.filter { it.id in live.dueIds })
+                    } else if (live.forgottenSince != state.forgottenSince) {
+                        rememberSince(live.forgottenSince)
+                        if (preferences.forgottenSince == live.forgottenSince) drawPages()
+                    }
+                }
+                return true
+            }
+        }
+        row.addOnAttachStateChangeListener(object : OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                if (v.viewTreeObserver.isAlive) v.viewTreeObserver.removeOnPreDrawListener(listener)
+            }
+        })
+        row.viewTreeObserver.addOnPreDrawListener(listener)
+    }
+
+    private fun day(time: Long) = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("d MMMM"))
+
+    private fun deadline(time: Long, size: Int) =
+        text(if (size == 1) R.string.line_tray_by_one else R.string.line_tray_by, day(time))
 
     private fun forgottenTitle(count: Int) = if (count == 1) text(R.string.line_forgotten_one)
         else text(R.string.line_forgotten, count)
 
     private fun forgotten() {
-        val forgotten = inactive()
+        val state = forgottenState()
+        val forgotten = tabs.snapshot.tabs.filter { it.id in state.ids }
+        val reading = reading(forgotten)
         heading(forgottenTitle(forgotten.size))
-        note(text(R.string.line_not_recent, preferences.inactiveTabsDays ?: 14))
+        inactiveDays?.let { note(text(R.string.line_not_recent, it)) }
         for (page in forgotten) {
-            localListRow(page)
-            if (page.host != null) inset(LineButtons.button(activity, text(R.string.line_reader_star), LineButtons.Style.SECOND) {
-                host.bookmark(listOf(page))
-            })
+            val last = text(R.string.line_tray_last, day(page.lastTouchedAt))
+            val progress = reading?.rows?.get(page.id)
+            val detail = when {
+                progress?.neverScrolled == true -> text(R.string.line_tray_unscrolled)
+                progress?.fullMinutes != null -> resources.getQuantityString(R.plurals.line_tray_minutes,
+                    progress.fullMinutes, progress.fullMinutes)
+                else -> null
+            }
+            localListRow(page, listOfNotNull(last, detail).joinToString(", "))
+            val star = if (page.host == null) null else LineButtons.button(activity,
+                text(R.string.line_reader_star), LineButtons.Style.SECOND) { host.bookmark(listOf(page)) }
+            val away = LineButtons.button(activity, text(R.string.line_tray_away), LineButtons.Style.SECOND) {
+                if (page.id in forgottenState().ids) putAway(listOf(page))
+            }
+            inset(if (star == null) away else LineButtons.pair(activity, star, away))
         }
-        inset(LineButtons.button(activity, text(R.string.line_keep_open)) {
-            host.change { forgotten.forEach { tabs.touch(it.id) } }
+        if (forgotten.isEmpty()) return
+        state.putAwayAt?.let { note(deadline(it, forgotten.size)) }
+        val keep = LineButtons.button(activity, text(R.string.line_keep_open), LineButtons.Style.SECOND) {
+            val live = forgottenState().ids
+            host.change { tabs.keepOpen(live.toSet()) }
+            if (forgottenState().ids.isEmpty()) rememberSince(null)
             changeMode(normal)
-        })
+        }
+        val away = when (forgotten.size) {
+            1 -> text(R.string.line_tray_away)
+            2 -> text(R.string.line_tray_both)
+            else -> text(R.string.line_tray_put_all, number(forgotten.size))
+        }
+        inset(LineButtons.pair(activity, keep, LineButtons.button(activity, away) {
+            if (state.ids == forgottenState().ids) putAway(forgotten) else drawPages()
+        }))
     }
+
+    private var positionsKey: List<Pair<String, String?>>? = null
+    private var readingSummary: LineReadingSummary? = null
+
+    private fun reading(members: List<ManualTab>): LineReadingSummary? {
+        if (privateMode || stopped || members.isEmpty()) return null
+        val key = members.map { it.id to it.address }
+        if (positionsKey == key) return readingSummary
+        positionsKey = key
+        readingSummary = null
+        HistoryStore.personal(activity).query({
+            lineReadingSummary(members, privateMode) { address ->
+                historyAddress(address)?.let(::readingPosition)
+            }
+        }) { result ->
+            if (!stopped && positionsKey === key && (mode == Mode.FORGOTTEN || mode == Mode.GROUP)) {
+                readingSummary = result.getOrNull()
+                drawPages()
+            }
+        }
+        return null
+    }
+
+    private fun progressName(state: ReadState): String = text(when (state) {
+        ReadState.NOT_OPENED -> R.string.line_tray_unopened
+        ReadState.BEGUN -> R.string.line_tray_begun
+        ReadState.HALF -> R.string.line_tray_half
+        ReadState.NEARLY -> R.string.line_tray_nearly
+        ReadState.READ -> R.string.line_tray_read
+    })
 
     private inner class Options(val column: LinearLayout) {
         fun item(label: String, sign: Int, detail: String? = null, action: () -> Unit) {
@@ -882,6 +1010,8 @@ internal class LinePages(
         var moved = false
         host.change { moved = tabs.putAway(pages.map { it.id }.toSet(), group?.id) }
         if (!moved) return
+        if (forgottenState().ids.isEmpty()) rememberSince(null)
+        if (mode == Mode.FORGOTTEN && forgottenState().ids.isEmpty()) changeMode(normal)
         if (mode == Mode.CHOOSE || mode == Mode.GROUP) changeMode(normal) else drawPages()
         val words = if (label != null) text(R.string.line_tray_moved, label)
             else text(R.string.line_tray_moved_count, counted(pages.size))

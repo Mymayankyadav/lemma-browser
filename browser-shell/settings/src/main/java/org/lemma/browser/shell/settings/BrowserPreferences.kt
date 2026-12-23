@@ -144,7 +144,9 @@ class BrowserPreferences internal constructor(
                     AndroidPreferenceStorage(app.getSharedPreferences(StoreName, Context.MODE_PRIVATE)),
                     AndroidPreferenceStorage(app.getSharedPreferences(BrowserChromePreferences.FILE_NAME, Context.MODE_PRIVATE)),
                     SharedTabPreferenceFile(File(app.noBackupFilesDir, "tab-preferences")),
-                ) { app.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true }
+                    deviceIsSecure = { app.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true },
+                    lineLook = { BrowserChromePreferences(app).lineLook },
+                )
                 BrowserPreferences(backing, backing::previousSharedValues)
             }
         }

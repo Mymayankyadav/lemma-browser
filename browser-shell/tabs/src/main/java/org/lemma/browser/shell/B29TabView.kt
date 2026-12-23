@@ -5451,6 +5451,8 @@ class ManualTabView private constructor(
             tabSettingsOpener?.invoke() ?: showBrowserSettings()
         }
 
+        override fun soundingIds(): Set<String> = activePages.filterValues { it.mediaPlaying }.keys
+
         override fun presentation(tab: ManualTab): TabSwitcher.Presentation {
             val page = activePages[tab.id]
             val address = addressFor(tab)

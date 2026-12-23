@@ -26,6 +26,33 @@ class SharedBrowserPreferencesTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test
+    fun lineUsesTwentyOneOnlyBeforeAnOwnerChoiceAndUndoRestoresTheMissingKey() {
+        val chrome = TestSharedPreferences()
+        val toolbar = BrowserChromePreferences(chrome)
+        val file = tabFile()
+        val settings = settings(chrome = chrome, file = file)
+        toolbar.lineLook = true
+        assertEquals(TabAge.DAYS_14, settings[BrowserPreferences.InactiveTabsDays])
+        toolbar.v12Look = true
+        assertEquals(TabAge.DAYS_21, settings[BrowserPreferences.InactiveTabsDays])
+        val explicit = checkNotNull(settings.set(BrowserPreferences.InactiveTabsDays, TabAge.DAYS_14))
+        assertEquals(TabAge.DAYS_14, settings[BrowserPreferences.InactiveTabsDays])
+        assertTrue(explicit.undo())
+        assertEquals(TabAge.DAYS_21, settings[BrowserPreferences.InactiveTabsDays])
+        toolbar.lineLook = false
+        assertEquals(TabAge.DAYS_14, settings[BrowserPreferences.InactiveTabsDays])
+        settings.set(BrowserPreferences.InactiveTabsDays, TabAge.NEVER)
+        toolbar.lineLook = true
+        assertEquals(TabAge.NEVER, settings[BrowserPreferences.InactiveTabsDays])
+        val tabs = TabPreferenceFile(file)
+        tabs.set(TabPreferences.FORGOTTEN_SINCE, "1234")
+        assertEquals(1234L, tabs.read().forgottenSince)
+        assertNull(tabs.read().inactiveTabsDays)
+        tabs.set(TabPreferences.FORGOTTEN_SINCE, "")
+        assertNull(tabs.read().forgottenSince)
+    }
+
+    @Test
     fun activeToolbarObserverReceivesSettingsChangesAndUndo() {
         val chrome = TestSharedPreferences()
         val toolbar = BrowserChromePreferences(chrome)

@@ -69,6 +69,7 @@ internal class TabSwitcher(
     )
 
     interface Host {
+        fun soundingIds(): Set<String> = emptySet()
         val privateAvailable: Boolean
         val sendToWebAvailable: Boolean
         fun switchProfile()

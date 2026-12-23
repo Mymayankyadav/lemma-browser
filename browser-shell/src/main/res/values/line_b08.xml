@@ -55,4 +55,20 @@
     <string name="line_tray_by">If you do nothing, they’re put away on %1$s.</string>
     <string name="line_tray_by_one">If you do nothing, it’s put away on %1$s.</string>
     <string name="line_tray_change">Change name</string>
+    <string name="line_tray_last">Last on %1$s</string>
+    <string name="line_tray_unscrolled">never scrolled</string>
+    <string name="line_tray_begun">started</string>
+    <string name="line_tray_half">half way</string>
+    <string name="line_tray_nearly">nearly finished</string>
+    <string name="line_tray_unopened">not opened</string>
+    <string name="line_tray_read">read</string>
+    <string name="line_tray_group_time">%1$s, %2$s</string>
+    <plurals name="line_tray_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
+    <plurals name="line_tray_left">
+        <item quantity="one">%1$d minute left to read</item>
+        <item quantity="other">%1$d minutes left to read</item>
+    </plurals>
 </resources>
