@@ -327,6 +327,15 @@ class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs:
         publish()
     }
 
+    /** Android owns the visible pixels. Keep the window position without publishing a
+     *  minimisation to the workspace, which would put this page beside its bar instead. */
+    internal fun enterSystemWindow() {
+        if (!appVisible || !state.isWindow || !localVisible) return
+        appVisible = false
+        enterBackground(keepWindow = true)
+        publish()
+    }
+
     fun setPhoneLocked(locked: Boolean) {
         if (phoneLocked == locked) return
         phoneLocked = locked
@@ -416,9 +425,9 @@ class MiniBrowserController<S : Any> @JvmOverloads constructor(private val tabs:
         closed = false
     }
 
-    private fun enterBackground() {
+    private fun enterBackground(keepWindow: Boolean = false) {
         workspaceKeyboard = false
-        if (state.isWindow) {
+        if (state.isWindow && !keepWindow) {
             geometry.positionBubbleNear(state)
             state = MiniState.BUBBLE
         }

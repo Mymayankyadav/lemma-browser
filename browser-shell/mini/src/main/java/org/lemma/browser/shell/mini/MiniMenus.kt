@@ -245,7 +245,7 @@ internal class MiniMenus(private val context: Context, private val colors: MiniC
             R.string.share_page -> Signs.drawable.line_icon_share
             R.string.mini_full_browser -> Signs.drawable.line_icon_expand
             R.string.mini_dock, R.string.mini_dock_to_bottom, R.string.mini_dock_to_side, R.string.mini_float -> Signs.drawable.line_icon_split
-            R.string.mini_minimise, R.string.mini_minimise_to_bubble -> Signs.drawable.line_icon_down2
+            R.string.mini_minimise, R.string.mini_minimise_to_bubble -> Signs.drawable.line_icon_aside
             R.string.line_mini_keep -> Signs.drawable.line_icon_phone
             R.string.line_mini_another -> Signs.drawable.line_icon_swap
             R.string.mini_close -> Signs.drawable.line_icon_close

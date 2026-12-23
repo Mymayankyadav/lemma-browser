@@ -14,6 +14,8 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.tabs.TabSessionKind
+import org.lemma.browser.shell.tabs.geckoTabSessionKind
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.MediaSession
@@ -155,6 +157,23 @@ internal class BrowserPictureInPicture(
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 
     companion object {
+        /** Pin the mini surface selected by the owner. Searching this window could find another page. */
+        fun enterMini(activity: Activity, page: GeckoView, expected: GeckoSession, returned: () -> Unit): Boolean {
+            if (activity.isDestroyed || activity.isFinishing || activity.isInPictureInPictureMode ||
+                !BrowserChromePreferences(activity).lineLook || !page.isAttachedToWindow ||
+                page.session !== expected || !expected.isOpen ||
+                geckoTabSessionKind(expected) != TabSessionKind.PERSONAL) return false
+            return try {
+                BrowserPictureInPicture(activity, page, false, returned).enter()
+            } catch (_: IllegalStateException) {
+                false
+            } catch (_: IllegalArgumentException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        }
+
         private const val PLAYBACK_ACTION = "org.lemma.browser.media.PIP_PLAYBACK"
         private val active = mutableMapOf<String, BrowserPictureInPicture>()
         // Media callbacks carry the original Gecko tab even when the shell wraps the delegate.
