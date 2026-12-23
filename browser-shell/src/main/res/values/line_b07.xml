@@ -1,5 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="line_clear_fifteen">15 minutes</string>
+    <string name="line_clear_hour">An hour</string>
+    <string name="line_clear_today">Today</string>
+    <string name="line_clear_week">A week</string>
+    <string name="line_clear_everything">Everything</string>
+    <string name="line_clear_notes">What Lemma remembered from them</string>
+    <string name="line_clear_history">Pages you visited</string>
+    <string name="line_clear_cookies">Cookies</string>
+    <string name="line_clear_copies">Saved copies of pages</string>
+    <string name="line_clear_time">Clear %1$s</string>
+    <string name="line_clear_stays">Passwords, stars and downloads stay. This can’t be undone.</string>
+    <plurals name="line_note_count"><item quantity="one">%d note</item><item quantity="other">%d notes</item></plurals>
+    <string name="line_note_today">today</string>
+    <string name="line_note_week">this week</string>
+    <string name="line_note_month">this month</string>
+    <string name="line_note_one_source">%1$s, %2$s</string>
+    <plurals name="line_note_sources"><item quantity="one">%1$d page %2$s</item><item quantity="other">%1$d pages %2$s</item></plurals>
     <string name="line_minutes_left">%1$d min left</string>
     <string name="line_minutes_total">%1$d min</string>
     <string name="line_monthly_visits">%1$d times in %2$s</string>
