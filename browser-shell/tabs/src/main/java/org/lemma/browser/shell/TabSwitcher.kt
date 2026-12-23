@@ -71,9 +71,11 @@ internal class TabSwitcher(
     )
 
     interface Host {
+        fun openerByTab(): Map<String, String> = emptyMap()
         val liveTask: LineTask? get() = null
         fun openTask(task: LineTask) = Unit
         fun soundingIds(): Set<String> = emptySet()
+        fun loadedMentions(tabId: String, prefix: String): Int = 0
         val privateAvailable: Boolean
         val sendToWebAvailable: Boolean
         fun switchProfile()

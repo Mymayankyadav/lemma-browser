@@ -661,6 +661,17 @@ class ManualTabView private constructor(
     /** Incoming handoffs are Personal only; they do not require a currently loaded page. */
     fun canReceivePersonalTab(): Boolean = !closed && !privateMode && !privateLocked
 
+    internal fun ownerReadingGroups(): List<ReadingGroup> {
+        if (Looper.myLooper() != Looper.getMainLooper() || !chromePreferences.lineLook || !canReceivePersonalTab() ||
+            !isAttachedToWindow || !isShown || windowVisibility != VISIBLE || !activity.hasWindowFocus() ||
+            activity.isFinishing || activity.isDestroyed || tabs.switchPending || heldForSwitch != null ||
+            activity.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != false) return emptyList()
+        return tabs.snapshot.readingLabels(privateMode, { id ->
+            tabProfiles[id]?.kind == TabProfileKind.PERSONAL &&
+                activePages[id]?.let { !it.switchingProfile && it.session?.settings?.usePrivateMode != true } != false
+        }, resources.getString(R.string.new_tab))
+    }
+
     /** Read the current selection on a user-initiated handoff. Pop-ups and private pages stay local. */
     fun selectedPersonalTab(): SelectedTab? {
         if (privateMode || pageListCoversPage) return null
@@ -5486,10 +5497,22 @@ class ManualTabView private constructor(
             tabSettingsOpener?.invoke() ?: showBrowserSettings()
         }
 
+        override fun openerByTab(): Map<String, String> = personalOpeners(
+            tabProfiles.filterKeys { id -> tabs.snapshot.tabs.any { it.id == id } }, privateMode,
+        )
+
         override val liveTask: LineTask? get() = currentTask?.takeIf { lineTaskSource != null }
 
         override fun openTask(task: LineTask) {
             if (task == liveTask && !privateLocked) lineTaskSource?.open(task)
+        }
+
+        override fun loadedMentions(tabId: String, prefix: String): Int {
+            if (privateMode || privateLocked || closed || !chromePreferences.lineLook) return 0
+            val page = activePages[tabId] ?: return 0
+            if (page.released || page.profile.kind != TabProfileKind.PERSONAL || page.switchingProfile ||
+                page.session?.settings?.usePrivateMode != false || page.isLoading || page.failure != null) return 0
+            return pageTools.loadedMentions(tabId, prefix)
         }
 
         override fun soundingIds(): Set<String> = activePages.filterValues { it.mediaPlaying }.keys

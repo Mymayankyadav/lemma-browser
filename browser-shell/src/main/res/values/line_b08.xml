@@ -74,4 +74,14 @@
     <string name="line_tray_task_detail">%1$s, %2$s</string>
     <string name="line_tray_close_question">Close %1$d pages?</string>
     <string name="line_tray_task_stays">“%1$s” and its pages stay open.</string>
+    <string name="line_multi_later">Read later</string>
+    <string name="line_multi_added">%1$s wait in your reading list</string>
+    <string name="line_multi_added_one">One page waits in your reading list</string>
+    <string name="line_multi_present">Already in your reading list</string>
+    <string name="line_multi_tutor">Give all %1$s to the tutor</string>
+    <string name="line_multi_tutor_title">Give to the tutor</string>
+    <string name="line_multi_sent">Given to the tutor</string>
+    <string name="line_tray_saved_copies">Saved copies</string>
+    <string name="line_tray_hit">Mentions “%1$s” once</string>
+    <string name="line_tray_hits">Mentions “%1$s” %2$d times</string>
 </resources>

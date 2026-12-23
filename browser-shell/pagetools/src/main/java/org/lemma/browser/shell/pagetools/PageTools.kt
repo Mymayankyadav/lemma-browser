@@ -66,6 +66,10 @@ internal class PageTools(
     private val shortcuts = PageShortcuts(activity)
     private var selected: Document? = null
     private var reading: ReadingProgress? = null
+
+    fun loadedMentions(tabId: String, prefix: String): Int =
+        if (closed || privateMode || !line) 0 else reading?.mentions(tabId, prefix) ?: 0
+
     private val refreshReading = Runnable {
         if (closed || privateMode || !line) {
             reading?.close()

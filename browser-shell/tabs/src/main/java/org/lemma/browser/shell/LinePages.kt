@@ -133,6 +133,9 @@ internal class LinePages(
 
     fun release() {
         stopped = true
+        copies?.close()
+        copies = null
+        savedHits = emptyList()
         dialog?.dismiss()
         dialog = null
         if (bar.expanded) bar.closeEditor()
@@ -168,6 +171,7 @@ internal class LinePages(
         if (next == Mode.LIST || next == Mode.GRID) normal = next
         if (mode == Mode.SORT && next != mode) sorting = null
         if (mode != next) { positionsKey = null; readingSummary = null }
+        if (mode == Mode.SEARCH && next != Mode.SEARCH) findInCopies(null)
         mode = next
         cards.scrollTo(0, 0)
         drawPages()
@@ -541,12 +545,37 @@ internal class LinePages(
         setPadding(0, context.lineDp(16), 0, context.lineDp(16))
     })
 
+    private var copies: TabTextSearch? = null
+    private var lastPrefix: String? = null
+    private var savedHits = emptyList<PageHit>()
+
+    private fun hitLabel(prefix: String, count: Int): String =
+        if (count == 1) text(R.string.line_tray_hit, prefix) else text(R.string.line_tray_hits, prefix, count)
+
+    private fun findInCopies(prefix: String?) {
+        if (lastPrefix == prefix) return
+        copies?.cancel()
+        lastPrefix = prefix
+        savedHits = emptyList()
+        if (privateMode || prefix == null || stopped) return
+        val search = copies ?: TabTextSearch(HistoryStore.personal(activity), activity.applicationContext.contentResolver)
+            .also { copies = it }
+        search.find(prefix) { hits ->
+            if (!stopped && lastPrefix == prefix && mode == Mode.SEARCH) {
+                savedHits = hits
+                drawPages()
+            }
+        }
+    }
+
     private var lastStarQuery: String? = null
     private var stars = emptyList<Pair<String, String>>()
 
     private fun find() {
         submit = null
         val raw = query
+        val prefix = mentionPrefix(raw, privateMode)
+        findInCopies(prefix)
         val places = if (!privateMode && raw.startsWith('/')) host.places() else null
         if (places != null) {
             val found = checkNotNull(LineWays.find(places, raw))
@@ -599,19 +628,30 @@ internal class LinePages(
                 })
             }
         }
-        val matches = lineTabOrder(tabs.snapshot).filter(::fits)
+        val open = lineTabOrder(tabs.snapshot)
+        val counts = if (prefix == null) emptyMap() else open.associate { it.id to host.loadedMentions(it.id, prefix) }
+        val matches = open.filter { fits(it) || counts.getOrDefault(it.id, 0) > 0 }
+        val saved = savedHits.filterNot { hit -> matches.any { it.address == hit.address } }
+        if (saved.isNotEmpty()) {
+            section(R.string.line_tray_saved_copies)
+            for (hit in saved.asReversed()) {
+                inset(LineRows.row(activity, hit.title.ifBlank { hit.address }, hitLabel(words, hit.count),
+                    Signs.drawable.line_icon_globe) { host.openAddress(hit.address) })
+            }
+        }
         if (matches.isNotEmpty()) {
             section(R.string.line_open_now)
             for (tab in matches.asReversed()) {
                 val shown = host.presentation(tab)
-                inset(LineRows.row(activity, shown.title, shown.host, Signs.drawable.line_icon_globe, tint = ink) {
+                val mentions = counts[tab.id]?.takeIf { it > 0 }?.let { hitLabel(words, it) }
+                inset(LineRows.row(activity, shown.title, mentions ?: shown.host, Signs.drawable.line_icon_globe, tint = ink) {
                     host.open(tab.id)
                 })
             }
             submit = { host.open(matches.first().id) }
         } else {
-            submit = { host.submit(words) }
-            if (stars.isEmpty() && recent.isEmpty() && away.isEmpty()) {
+            submit = if (saved.isNotEmpty()) ({ host.openAddress(saved.first().address) }) else ({ host.submit(words) })
+            if (stars.isEmpty() && recent.isEmpty() && away.isEmpty() && saved.isEmpty()) {
                 inset(LineRows.row(activity, text(R.string.line_search_web, words), text(R.string.line_nothing_matched),
                     Signs.drawable.line_icon_search, tint = ink) { host.submit(words) })
             }
@@ -643,6 +683,11 @@ internal class LinePages(
                 listOfNotNull(host.presentation(member).host, progressName(state.progress)).joinToString(", ")
             }
             localListRow(member, detail)
+        }
+        if (!privateMode && members.any { it.host != null } && lineHost()?.services?.giveToTutor != null) {
+            inset(LineRows.row(activity, text(R.string.line_multi_tutor_title), icon = Signs.drawable.line_icon_share) {
+                tutor(members)
+            })
         }
         if (tabs.snapshot.tabs.size < MAX_TABS) inset(LineRows.row(activity, text(R.string.line_new_in_group),
             icon = Signs.drawable.line_icon_plus, tint = ink) { host.addInGroup(group.id) })
@@ -680,6 +725,14 @@ internal class LinePages(
         }
         if (preferences.tabGroupsEnabled) button(text(R.string.line_group_chosen)) { chooseGroup(ids) }
         if (!privateMode) button(text(R.string.switcher_bookmark)) { host.bookmark(chosen); changeMode(normal) }
+        if (!privateMode && chosen.any { it.host != null }) {
+            button(text(R.string.line_multi_later)) { readLater(chosen) }
+            if (lineHost()?.services?.giveToTutor != null) {
+                val label = if (chosen.size == 1) text(R.string.line_multi_tutor_title)
+                    else text(R.string.line_multi_tutor, number(chosen.size))
+                button(label) { tutor(chosen) }
+            }
+        }
         if (!privateMode) button(text(R.string.line_tray_away)) { putAway(chosen) }
         if (chosen.any { it.host != null }) button(text(R.string.switcher_share_links)) { host.share(chosen) }
         button(text(R.string.line_close_chosen, chosen.size)) {
@@ -693,6 +746,60 @@ internal class LinePages(
                 marginEnd = insets
             })
         }
+    }
+
+    private fun ownerPages(pages: List<ManualTab>): List<Pair<String, String>> {
+        if (!foreground()) return emptyList()
+        val active = tabs.snapshot.tabs.associateBy(ManualTab::id)
+        if (pages.any { active[it.id] != it }) return emptyList()
+        return pages.mapNotNull { page ->
+            val address = page.address?.takeIf { page.host != null }?.let(::historyAddress) ?: return@mapNotNull null
+            host.presentation(page).title to address
+        }
+    }
+
+    private fun readLater(pages: List<ManualTab>) {
+        val selected = ownerPages(pages)
+        if (selected.isEmpty()) return
+        val store = HistoryStore.personal(activity)
+        changeMode(normal)
+        store.addReadingListBatch(selected) { result ->
+            if (stopped || privateMode) return@addReadingListBatch
+            val batch = result.getOrNull()
+            if (batch == null) { notice(text(R.string.library_error)); return@addReadingListBatch }
+            when (val size = batch.count) {
+                0 -> notice(text(R.string.line_multi_present))
+                else -> {
+                    val message = if (size == 1) text(R.string.line_multi_added_one)
+                        else text(R.string.line_multi_added, counted(size))
+                    notice(message, text(R.string.library_undo)) {
+                        if (foreground()) store.undoReadingListBatch(batch) { answer ->
+                            if (answer.isFailure) notice(text(R.string.library_error))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var giving = false
+
+    private fun tutor(pages: List<ManualTab>) {
+        val owner = lineHost() ?: return
+        val services = owner.services
+        val give = services.giveToTutor ?: return
+        val selected = ownerPages(pages)
+        if (giving || selected.isEmpty() || owner.page?.isPrivate == true) return
+        giving = true
+        if (mode == Mode.CHOOSE) changeMode(normal)
+        give(TutorNote(selected)) { receipt -> post {
+            giving = false
+            if (stopped || privateMode || lineHost() !== owner || owner.services !== services) return@post
+            if (receipt == null) notice(text(R.string.library_error))
+            else notice(text(R.string.line_multi_sent), text(R.string.library_undo)) {
+                if (foreground() && lineHost() === owner && owner.services === services) receipt.undo()
+            }
+        } }
     }
 
     private fun closedRow(entry: ClosedTabs) {
@@ -1110,7 +1217,7 @@ internal class LinePages(
         if (privateMode) return
         val before = tabs.snapshot
         val excluded = before.tabs.filter { it.host == null }.map { it.id }.toSet()
-        sorting = Sorting(before, TabSorting.suggest(before.tabs, false, excluded, selectedId = before.selected))
+        sorting = Sorting(before, TabSorting.suggest(before.tabs, false, excluded, host.openerByTab(), before.selected))
         changeMode(Mode.SORT)
     }
 
