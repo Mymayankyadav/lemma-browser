@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="part_choose">Tap the part to hide</string>
+    <string name="part_box">Hide this box?</string>
+    <string name="part_remember">It stays away each time you come back.</string>
+    <string name="part_temporary">It stays away until you close this page.</string>
+    <string name="part_more">More around it</string>
+    <string name="part_less">Less of it</string>
+    <string name="part_size">More or less of it</string>
+    <string name="part_cancel">Cancel</string>
+    <string name="part_save">Hide it</string>
+    <string name="part_count">%1$d hidden here</string>
+    <string name="part_return">Bring back</string>
+    <string name="part_hidden">Hidden, now and next time</string>
+    <string name="part_hidden_private">Hidden until you close this page</string>
+</resources>

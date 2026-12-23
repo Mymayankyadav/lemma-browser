@@ -32,6 +32,9 @@ internal class ReaderSource(
     private var status: Status? = null
     private class Hit(val id: String, val address: String, val reply: (Boolean) -> Unit)
     private var hit: Hit? = null
+    private class PartReply(val id: String, val address: String, val receive: (JSONObject) -> Unit)
+    private var part: PartReply? = null
+    val partPort: Any? get() = if (closed) null else matchingPort()
     val available get() = readable && matchingPort() != null
 
     fun install(): GeckoResult<Void> =
@@ -56,7 +59,12 @@ internal class ReaderSource(
                             override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                                 if (candidate !== matchingPort()) return
                                 val data = message as? JSONObject ?: return
-                                if (data.optString("type") == "documentPart") {
+                                if (data.optString("type") in setOf("partBox", "partHidden")) {
+                                    val expected = part ?: return
+                                    if (expected.id != data.opt("id") || expected.address != currentUrl()) return
+                                    part = null
+                                    expected.receive(data)
+                                } else if (data.optString("type") == "documentPart") {
                                     val expected = hit ?: return
                                     if (expected.id != data.optString("id") || expected.address != currentUrl()) return
                                     hit = null
@@ -86,6 +94,7 @@ internal class ReaderSource(
                                 drain.disconnecting(candidate)
                                 if (port === candidate) {
                                     port = null
+                                    part = null
                                     readable = false
                                     changed()
                                 }
@@ -127,6 +136,16 @@ internal class ReaderSource(
         return true
     }
 
+    /** Hide-part replies are single-use and bound to the same verified top-level port and address. */
+    fun sendPart(peer: Any, command: JSONObject, reply: ((JSONObject) -> Unit)? = null): Boolean {
+        val selected = matchingPort()?.takeIf { it === peer && !closed } ?: return false
+        val address = currentUrl() ?: return false
+        val id = UUID.randomUUID().toString()
+        part = reply?.let { PartReply(id, address, it) }
+        selected.postMessage(command.put("action", "hidePart").put("id", id).put("url", address))
+        return true
+    }
+
     fun inspectStatus(address: String, report: (Boolean) -> Unit) {
         if (closed || address != currentUrl()) return
         status = Status(address, report)
@@ -143,6 +162,7 @@ internal class ReaderSource(
     }
 
     fun reset() {
+        part = null
         hit = null
         status = null
         requestId = null

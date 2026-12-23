@@ -272,6 +272,12 @@ public interface HistoryDao {
     @Query("DELETE FROM hidden_parts WHERE site = :site AND firstFolder = :folder AND path = :path")
     void revealPart(String site, String folder, String path);
 
+    @Query("SELECT COUNT(*) FROM hidden_parts WHERE site = :site")
+    int hiddenPartsOnSite(String site);
+
+    @Query("DELETE FROM hidden_parts WHERE site = :site")
+    int revealPartsOnSite(String site);
+
     @Query("DELETE FROM hidden_parts WHERE day < :day")
     void expireParts(long day);
 }

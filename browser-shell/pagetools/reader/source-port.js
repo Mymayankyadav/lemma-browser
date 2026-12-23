@@ -2,6 +2,8 @@
 // Wrap only the native port in the packaged readerability script. The component calls
 // disconnect on pagehide and creates a new port on pageshow.
 function readerSourcePort(native) {
+  /* DOCUMENT_PARTS */
+  let parts;
   let retired = false;
   let forget;
   function documentPart(message) {
@@ -90,6 +92,7 @@ function readerSourcePort(native) {
     if (retired) return;
     retired = true;
     if (forget) forget();
+    parts?.close();
     native.disconnect();
   }
   return {
@@ -102,6 +105,10 @@ function readerSourcePort(native) {
         native.onMessage.addListener(message => {
           if (retired) return;
           if (message.action === 'close-port') disconnect();
+          else if (message.action === 'hidePart') {
+            if (!parts && message.part !== 'clear') parts = lineHiddenParts(native);
+            parts?.receive(message);
+          }
           else if (message.action === 'documentPart') documentPart(message);
           else if (message.action === 'documentStatus') documentStatus(message);
           else if (message.action === 'readPosition') reading(message);

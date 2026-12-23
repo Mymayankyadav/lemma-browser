@@ -147,6 +147,9 @@ internal class PageTools(
         register("page.listen", { available()?.source?.available == true }) {
             available()?.let { openReader(it, listen = true) }
         }
+        register("line.hidepart", { line && available()?.hiding?.ready == true }) {
+            available()?.hiding?.choose()
+        }
         register("page.zoom", { available() != null }) { available()?.let(::showZoom) }
         register("page.print", { available()?.loaded == true }) { available()?.let(::showPrint) }
         register("page.add-to-home-screen", { available()?.let { !privateMode && shortcuts.supported } == true }) {
@@ -184,6 +187,7 @@ internal class PageTools(
     fun select(document: Document?) {
         if (selected === document) return
         dismissDocumentTools()
+        selected?.hiding?.suspendPage()
         selected = document
         explicitOffer = null
         refresh()
@@ -222,6 +226,7 @@ internal class PageTools(
         !activity.isDestroyed && chromeVisible && selected === document && document.session.isOpen
 
     private fun refresh() {
+        if (line || selected?.hiding?.active == true) selected?.hiding?.refresh()
         if (!privateMode && !closed && (line || reading != null)) {
             // Successful loads enqueue their visit on this UI turn. Attach only after that write.
             main.removeCallbacks(refreshReading)
@@ -526,6 +531,7 @@ internal class PageTools(
     }
 
     private fun dismissDocumentTools() {
+        selected?.hiding?.cancel()
         dialog?.dismiss()
         popover?.dismiss()
         reader?.close()
@@ -564,6 +570,7 @@ internal class PageTools(
             url = { url }, supported = { supported == true }, selected = { isCurrent(this) }, changed = ::changed,
         )
         val source = ReaderSource(session, runtime, privateMode, drain, { url }, ::changed)
+        val hiding = HidePart(activity, this, privateMode) { line && isCurrent(this) && loaded }
         val readerReady = source.install()
 
         fun startNavigation(address: String) {
@@ -605,6 +612,7 @@ internal class PageTools(
 
         override fun close() {
             if (selected === this) select(null)
+            hiding.close()
             translation.close()
             source.close()
         }
