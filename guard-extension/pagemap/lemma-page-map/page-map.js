@@ -3024,7 +3024,7 @@ const lemmaPageMap = (() => {
     for (let depth = 0; focus && depth < 24; depth++) {
       if (pagePrivacy.editable(focus) || companionFieldReason(focus)) {
         return { view, rectangles: [[0, 0, view.width, view.height]], reasons: [companionFieldReason(focus)],
-          ...(rect && { clip: rect }) };
+          ...(options.coverNumbers === true && { places: [] }), ...(rect && { clip: rect }) };
       }
       focus = pagePrivacy.shadowTree(focus)?.activeElement ?? focus.contentDocument?.activeElement;
     }

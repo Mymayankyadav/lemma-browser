@@ -343,6 +343,11 @@ internal class CompanionGecko(
         encode: (Bitmap, Float, Float, CompanionRect?, List<CompanionMask>, JSONObject) -> T): CompletableFuture<T> =
         objectReply(tab, "begin", options).thenCompose { plan ->
             val boundPort = port
+            // An older port may understand credentials but not the owner's extra text masks.
+            // Refuse before readback if it cannot confirm that scan.
+            if (options.opt("coverNumbers") == true && plan.optJSONArray("places") == null) {
+                throw CaptureRefused(CaptureRefusal.UNAVAILABLE, "plan")
+            }
             val viewports = plan.getJSONObject("view")
             val width = viewports.getDouble("width").toFloat()
             val height = viewports.getDouble("height").toFloat()

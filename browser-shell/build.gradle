@@ -84,6 +84,7 @@ abstract class PrepareReaderAssets extends DefaultTask {
     abstract RegularFileProperty getHidePartScript()
 
     @InputFile
+    @PathSensitive(PathSensitivity.RELATIVE)
     abstract RegularFileProperty getPagePictureScript()
 
     @OutputDirectory
