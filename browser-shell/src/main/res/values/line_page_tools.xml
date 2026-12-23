@@ -33,6 +33,9 @@
     <string name="line_audio_voice_number">Voice %1$d</string>
     <string name="line_audio_voice_settings">Android’s voices</string>
     <string name="line_audio_voice_network">Needs the internet</string>
+    <string name="line_audio_use_article">Use this voice for this article</string>
+    <string name="line_audio_offline_voices">Offline voices</string>
+    <string name="line_audio_sample">This is how this voice sounds.</string>
     <string name="line_prev_sentence">Back one sentence</string>
     <string name="line_next_sentence">On one sentence</string>
     <string name="line_reader_star">Star it</string>

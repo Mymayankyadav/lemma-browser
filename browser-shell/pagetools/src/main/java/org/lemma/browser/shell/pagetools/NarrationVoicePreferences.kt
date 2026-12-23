@@ -12,9 +12,10 @@ class NarrationVoicePreferences(context: Context, privateMode: Boolean) {
 
     fun chosen(locale: Locale): String? = key(locale)?.let { preferences?.getString(it, null) ?: temporary[it] }
 
-    fun choose(locale: Locale, id: String) {
+    @JvmOverloads
+    fun choose(locale: Locale, id: String, needsNetwork: Boolean = false) {
         val key = key(locale) ?: return
-        if (id.isEmpty()) return
+        if (id.isEmpty() || needsNetwork) return
         if (preferences == null) temporary[key] = id else preferences.edit().putString(key, id).apply()
     }
 
