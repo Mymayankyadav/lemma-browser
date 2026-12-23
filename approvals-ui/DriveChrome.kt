@@ -151,7 +151,9 @@ class DriveChrome(
     private fun refreshTaskGroup() {
         val host = taskGroupHost ?: return
         if (taskGroupEnded) {
-            setTabTray(DriveEndSheet.finished(context, taskEndFiles, System.currentTimeMillis(), host.taskChat, taskEndPersonal))
+            val report = DriveEndSheet.finished(context, taskEndFiles, System.currentTimeMillis(), host.taskChat,
+                taskEndPersonal, task.takeIf { surfaceOptions.line })
+            setTabTray(if (surfaceOptions.line) android.widget.ScrollView(context).apply { addView(report) } else report)
             return
         }
         if (!taskGroupShowing || state.mode == DriveMode.STOPPED) return
@@ -186,7 +188,16 @@ class DriveChrome(
             if (host.select(ref)) { taskGroupShowing = false; setTabTray(null); giveBack() }
         }, { taskGroupShowing = false; setTabTray(null); takeOver() }, ::showTaskEnd,
             if (host.canSwitch()) ::showTaskProfileSwitch else null,
-            if (host.canSwitch() && host.openPersonal != null) ::openPersonal else null)
+            if (host.canSwitch() && host.openPersonal != null) ::openPersonal else null,
+            if (surfaceOptions.line) ({
+                if (taskGroupShowing && taskGroupHost === host && !taskGroupEnded) {
+                    taskGroupShowing = false
+                    setTabTray(null)
+                    host.taskChat()
+                }
+            }) else null,
+            stop.takeIf { surfaceOptions.line && state.mode == DriveMode.YOU_ARE_DRIVING && paymentPrompt == null },
+            "Stop $client's drive session")
         if (Build.VERSION.SDK_INT >= 26) group.importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         if (Build.VERSION.SDK_INT >= 30) group.importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         setTabTray(group)
@@ -206,7 +217,7 @@ class DriveChrome(
             taskGroupEnded = true
             stop()
             refreshTaskGroup()
-        }, host.taskChat, taskEndPersonal)
+        }, host.taskChat, taskEndPersonal, surfaceOptions.line)
         modal(content, context.getString(R.string.b50_end_drive))
     }
 
@@ -501,7 +512,7 @@ class DriveChrome(
         tabTray.setBackgroundColor(palette.surfacePage.toInt())
         trayStatus.removeAllViews()
         v8TrayBand = null
-        trayStatus.visibility = if (sessionEnd > 0 && state.mode != DriveMode.STOPPED) VISIBLE else GONE
+        trayStatus.visibility = if (sessionEnd > 0 && state.mode != DriveMode.STOPPED && groupStop() == null) VISIBLE else GONE
         if (trayStatus.visibility != VISIBLE) return
         if (usesV8Surfaces) {
             trayStatus.setPadding(0, 0, 0, 0)
@@ -1289,8 +1300,10 @@ class DriveChrome(
         return true
     }
 
+    private fun groupStop(): Button? = (trayContent.getChildAt(0) as? DriveGroupView)?.stopControl
+
     private fun stopOnTrayTouch(event: MotionEvent): Boolean {
-        val button = v8TrayBand?.stop ?: return false
+        val button = v8TrayBand?.stop ?: groupStop() ?: return false
         if (!hit(tabTray, button, event)) return false
         stop()
         return true
@@ -1311,7 +1324,7 @@ class DriveChrome(
     }
 
     private fun stopOnTrayKey(event: KeyEvent): Boolean {
-        if (v8TrayBand?.stop?.hasFocus() != true || !isActivationKey(event)) return false
+        if ((v8TrayBand?.stop ?: groupStop())?.hasFocus() != true || !isActivationKey(event)) return false
         stop()
         return true
     }

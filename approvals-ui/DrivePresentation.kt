@@ -195,6 +195,20 @@ data class DriveGroupRow(
     val preview: String get() = if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) "Preview hidden" else ""
     val state: String get() = listOfNotNull(if (selected) "Selected" else null,
         activity?.takeIf { it.isNotBlank() } ?: if (loading) "Loading" else "Ready").joinToString(" · ")
+
+    /** The words of the tab's tile and of its row in Drive activity, with the page [title] after the number when there is one. */
+    fun tileWords(title: String? = null) = words(badge, plainTitle(title), preview, state)
+    fun activityWords(title: String? = null) = words(badge, plainTitle(title), state)
+    private fun words(vararg parts: String?) = parts.filterNot { it.isNullOrEmpty() }.joinToString(" · ")
+    companion object {
+        /** A page can put anything in its title. It is shown as one line of plain text, or not at all. */
+        fun plainTitle(title: String?): String? = title
+            ?.map { if (it.isWhitespace()) ' ' else it }
+            ?.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }?.joinToString("")
+            ?.split(' ')?.filter(String::isNotEmpty)?.joinToString(" ")
+            ?.takeIf { value -> value.any { it != ' ' && it.category != CharCategory.FORMAT } }
+            ?.let { it.substring(0, it.offsetByCodePoints(0, minOf(120, it.codePointCount(0, it.length)))) }
+    }
 }
 data class DriveGroupPresentation(val task: String, val rows: List<DriveGroupRow>) {
     val privateCount get() = rows.count { it.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE }

@@ -838,7 +838,7 @@ class CompanionBrowser private constructor(
             }
         }, binding.viewSettings,
             stillOpen = { !closed && expanded && dialog.isShowing && driveHost === binding && ownerCanListen() },
-            abandon = binding.stopTask,
+            abandon = binding.stopTask, recipient = browser.assistant,
         ) { _, _, failed ->
             dialog.dismiss()
             if (failed > 0) Toast.makeText(activity, "$failed file(s) not staged.", Toast.LENGTH_LONG).show()

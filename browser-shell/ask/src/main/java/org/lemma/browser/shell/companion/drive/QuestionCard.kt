@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.companion.drive
 
 import android.content.Context
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.widget.EditText
 import android.widget.LinearLayout
 import org.lemma.browser.shell.companion.validQuestion
@@ -42,7 +44,8 @@ object QuestionCard {
                     } else finish(value)
                 }
             }
-            val input = if (question.allowText) EditText(context).apply {
+            val input = if (question.allowText) (if (BrowserChromePreferences(context).lineLook)
+                LineButtons.field(context, "Type another answer") else EditText(context)).apply {
                 hint = "Type another answer"
                 isSaveEnabled = false
                 actions.addView(this)
