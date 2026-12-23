@@ -38,6 +38,7 @@ import org.lemma.browser.shell.settings.PdfViewer
 import org.lemma.browser.shell.settings.SafeBrowsingMode
 import org.lemma.browser.shell.settings.SafeBrowsingStatus
 import org.lemma.browser.shell.settings.readSafeBrowsingStatus
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
@@ -52,6 +53,43 @@ import kotlin.math.roundToInt
 
 internal class B32BrowserFixture(private val activity: MainActivity, private val instrumentation: Instrumentation) {
     private val automation get() = instrumentation.uiAutomation
+
+    fun verifyKeptOut() = B32SiteFixture().use { fixture ->
+        val session = onMain {
+            checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)
+        }
+        val key = BrowserPreferences.TrackingExceptions
+        val preferences = BrowserPreferences.from(activity)
+        val before = preferences[key]
+        val site = checkNotNull(BrowserOrigin.parse(fixture.origin.replaceFirst("http:", "https:")))
+        val other = checkNotNull(BrowserOrigin.parse("https://another.invalid"))
+        val prepared = before.remove(site).add(other)
+        try {
+            onMain {
+                preferences.set(key, prepared)
+                session.loadUri("${fixture.origin}/b32/languages")
+            }
+            awaitTitle("B32 language fixture")
+            onMain {
+                val delegate = checkNotNull(session.contentBlockingDelegate)
+                repeat(3) { index ->
+                    val event = ContentBlocking.BlockEvent("https://metrics.invalid/$index",
+                        ContentBlocking.AntiTracking.ANALYTIC, 0, 0, true)
+                    delegate.onContentBlocked(session, event)
+                }
+                check(activity.findViewById<View>(R.id.browser_site_chip).performClick())
+            }
+            click("3 things kept out", scroll = true)
+            requireNode("Three things stayed outside")
+            requireNode("Trackers")
+            click("Let everything in, only here", scroll = true)
+            await("Only the selected site must be added", 8_000) {
+                onMain { preferences[key].origins == prepared.add(site).origins }
+            }
+        } finally {
+            onMain { preferences.set(key, before) }
+        }
+    }
 
     fun verifySettingsPreserveSiteZoom(percent: Int) = onMain {
         val session = checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)

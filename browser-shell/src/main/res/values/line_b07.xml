@@ -19,4 +19,28 @@
     <string name="line_give_tutor">Give to the tutor</string>
     <string name="line_tutor_done">The tutor has it</string>
     <string name="line_one_minute">1 minute</string>
+    <string name="line_site_read">You’ve read %1$d pages here since %2$s</string>
+    <plurals name="line_site_kept">
+        <item quantity="one">%d thing kept out</item>
+        <item quantity="other">%d things kept out</item>
+    </plurals>
+    <string-array name="line_kept_numbers">
+        <item>Zero</item><item>One</item><item>Two</item><item>Three</item><item>Four</item>
+        <item>Five</item><item>Six</item><item>Seven</item><item>Eight</item><item>Nine</item>
+        <item>Ten</item><item>Eleven</item><item>Twelve</item>
+    </string-array>
+    <plurals name="line_kept_heading">
+        <item quantity="one">%s thing stayed outside</item>
+        <item quantity="other">%s things stayed outside</item>
+    </plurals>
+    <string name="line_site_trackers">Trackers</string>
+    <string name="line_site_follow">They would follow you to other sites</string>
+    <string name="line_site_ads">Adverts</string>
+    <string name="line_site_faster">The page is faster without them</string>
+    <string name="line_site_cookie_question">Cookie question</string>
+    <string name="line_site_needed">Answered “only what is needed”</string>
+    <string name="line_site_week">This week, on all sites</string>
+    <string name="line_site_broken">Does the page look broken?</string>
+    <string name="line_site_allow">Let everything in, only here</string>
+    <string name="line_site_strict">How strict everywhere</string>
 </resources>

@@ -176,6 +176,16 @@ internal class SiteInformationSheet(
     }
 
     private fun showSections() {
+        if (line && origin != null && !backend.privateMode) {
+            val count = activity.lineWords("", LineTypes.second, LineWords.quiet).apply { visibility = View.GONE }
+            rows.addView(count)
+            backend.shield?.reading(activity, origin) { summary ->
+                if (dialog.isShowing && backend.matches(origin)) {
+                    count.text = summary
+                    count.visibility = View.VISIBLE
+                }
+            }
+        }
         rows.addView(connection)
         refreshConnection()
         origin?.let {
@@ -609,6 +619,14 @@ internal class SiteInformationSheet(
     }
 
     private fun showTracking(site: BrowserOrigin) {
+        if (line && backend.shield != null) {
+            val total = backend.shield.counts.total
+            val kept = activity.resources.getQuantityString(R.plurals.line_site_kept, total, total)
+            sectionRows.addView(LineRows.row(activity, kept, onTap = {
+                backend.shieldDetails(site)?.let(::showChild)
+            }))
+            return
+        }
         sectionRows.addView(heading(R.string.b32_siteinfo_tracking))
         val mode = text()
         val action = button(R.string.b32_siteinfo_tracking_off)

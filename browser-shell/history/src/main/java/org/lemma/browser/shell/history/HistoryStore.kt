@@ -45,6 +45,13 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         }) { }
     }
 
+    internal fun rememberBlocked(day: Long, kind: String) {
+        transaction({
+            addCounter(BlockedCount(day, kind, 0))
+            markBlocked(day, kind)
+        }) { }
+    }
+
     internal fun title(visitId: String, title: String) = query({ updateTitle(visitId, title.take(512)) }) { }
 
     internal fun <T> query(operation: HistoryDao.() -> T, finished: (Result<T>) -> Unit) {

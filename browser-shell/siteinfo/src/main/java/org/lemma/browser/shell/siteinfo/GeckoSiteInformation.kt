@@ -10,6 +10,7 @@ import android.widget.Toast
 import android.widget.LinearLayout
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.features.LineQuestions
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.features.OwnerInteraction
@@ -52,6 +53,9 @@ internal class GeckoSiteInformation(
     private fun isForeground() = mini?.isForeground?.invoke() ?: fullForeground()
 
     val privateMode = session.settings.usePrivateMode
+    private val line = BrowserChromePreferences(fullActivity).lineLook
+    private val lineHistory = if (line && !privateMode) HistoryStore.personal(fullActivity) else null
+    val shield = if (line) ShieldPage(session, lineHistory) else null
     private val storage get() = LemmaSessionRuntime.forSession(session)?.storageController
     private val contextId = session.settings.contextId
     private var currentOrigin: BrowserOrigin? = null
@@ -107,6 +111,8 @@ internal class GeckoSiteInformation(
     private val progress = object : ForwardingGeckoDelegates.Progress(previousProgress) {
         override fun onPageStart(session: GeckoSession, url: String) {
             val origin = BrowserOrigin.parse(url)
+            shield?.counts?.clear()
+            shield?.rejectCookies()
             val preserveSheet = origin != null && origin == policyReloadOrigin
             policyReloadOrigin = null
             pendingPolicyReload = null
@@ -544,6 +550,15 @@ internal class GeckoSiteInformation(
     fun trackingOff(origin: BrowserOrigin): Boolean =
         !privateMode && trackingSite(origin) in trackingExceptions()
 
+    fun shieldDetails(origin: BrowserOrigin): LineSheet? =
+        if (matches(origin)) shield?.sheet(activity, origin, this, preferences) else null
+
+    fun changeShield(origin: BrowserOrigin, off: Boolean): Boolean {
+        if (!line || setTracking(origin, off) == null) return false
+        if (matches(origin)) session.reload()
+        return true
+    }
+
     fun setTracking(origin: BrowserOrigin, off: Boolean): (() -> Unit)? {
         if (privateMode || !matches(origin)) return null
         val change = preferences.update(BrowserPreferences.TrackingExceptions) { exceptions ->
@@ -835,6 +850,7 @@ internal class GeckoSiteInformation(
         if (forSession(session) === this) sessions.remove(session)
         mini?.close()
         unselect()
+        shield?.close()
         playbackSubscription?.close()
         preferenceObserver?.close()
         if (session.navigationDelegate === navigation) session.navigationDelegate = previousNavigation
