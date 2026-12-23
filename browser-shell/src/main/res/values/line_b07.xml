@@ -43,4 +43,19 @@
     <string name="line_site_broken">Does the page look broken?</string>
     <string name="line_site_allow">Let everything in, only here</string>
     <string name="line_site_strict">How strict everywhere</string>
+    <string name="line_site_lately">Lately asked for</string>
+    <string name="line_site_and_permission">%1$s, %2$s</string>
+    <string name="line_site_used">Used %s</string>
+    <string name="line_site_used_for">Used %1$s, %2$d min</string>
+    <string name="line_site_said_no">You said no</string>
+    <string name="line_site_morning">Once, this morning</string>
+    <string name="line_site_asked">Asked once in %s</string>
+    <string name="line_setup_steps">Three steps, then every link opens here</string>
+    <string name="line_setup_stars">Bring your stars</string>
+    <plurals name="line_setup_count">
+        <item quantity="one">%d star is here</item>
+        <item quantity="other">%d stars are here</item>
+    </plurals>
+    <string name="line_setup_how">From Chrome or Firefox, share the file called “bookmarks” into Lemma. Nothing is deleted over there.</string>
+    <string name="line_setup_back">You can go back in your phone’s settings any day.</string>
 </resources>

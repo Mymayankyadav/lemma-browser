@@ -80,6 +80,9 @@ public interface HistoryDao {
             + "ORDER BY bookmark.savedAt DESC, coalesce(bookmark.targetAddress, bookmark.address) LIMIT :limit")
     List<Bookmark> suggestBookmarks(String text, int limit);
 
+    @Query("SELECT COUNT(*) FROM bookmarks")
+    int countStars();
+
     @Query("SELECT * FROM bookmarks WHERE folderId = :folderId")
     List<Bookmark> bookmarksInFolder(String folderId);
 
@@ -204,6 +207,10 @@ public interface HistoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void writeRequest(SiteRequest request);
+
+    @Query("UPDATE site_requests SET lastUsedAt = :whenUsed, minutes = :minutes " +
+        "WHERE site = :site AND permission = :kind AND askedAt = :asked AND answer = 'ON'")
+    void reportUse(String site, String kind, long asked, long whenUsed, int minutes);
 
     @Query("SELECT * FROM site_requests ORDER BY askedAt DESC")
     List<SiteRequest> recentRequests();

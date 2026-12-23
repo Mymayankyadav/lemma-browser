@@ -15,6 +15,7 @@ import android.widget.ScrollView
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryStore
 
 internal class LineSettings(
     private val activity: Activity,
@@ -176,20 +177,49 @@ internal class LineSettings(
         present(LineSheet(activity, movesTitle(), content, subtitle = words(R.string.line_site_gestures_optional)))
     }
 
-    private fun role(launch: () -> Unit) {
+    private fun role(summary: String, launch: () -> Unit) {
         val content = activity.settingsColumn()
-        val title = words(R.string.line_pref_browser)
-        val sheet = LineSheet(activity, title, content)
-        val button = LineButtons.button(activity, words(R.string.line_site_role_action), LineButtons.Style.SECOND) {
+        val sheet = LineSheet(activity, words(R.string.line_setup_steps), content)
+        val star = activity.settingsColumn()
+        val instructions = activity.lineWords(words(R.string.line_setup_how), LineTypes.read)
+        fun bring(detail: String?) {
+            star.removeAllViews()
+            star.addView(LineRows.row(activity, words(R.string.line_setup_stars), detail,
+                Signs.drawable.line_icon_star, onTap = {
+                    instructions.requestAccessibilityFocusForInstructions()
+                }))
+        }
+        bring(null)
+        content.addView(star)
+        val held = summary == words(R.string.b32_settings_default_browser_yes)
+        val unavailable = summary == words(R.string.b32_settings_default_browser_unavailable)
+        val choose = {
             sheet.dismiss()
             if (isAttachedToWindow && !activity.isFinishing && !activity.isDestroyed) launch()
         }
-        content.addView(LineRows.row(activity, words(R.string.line_site_links), words(R.string.line_site_settings),
-            Signs.drawable.line_icon_link, end = button))
-        content.addView(LineRows.row(activity, words(R.string.line_site_passwords), words(R.string.line_site_phone_passwords),
-            Signs.drawable.line_icon_key))
-        content.addView(activity.lineWords(words(R.string.line_site_switch), LineTypes.second, LineWords.quiet))
+        val button = when {
+            held -> activity.lineIcon(Signs.drawable.line_icon_check, 24)
+            unavailable -> null
+            else -> LineButtons.button(activity, words(R.string.line_site_role_action), LineButtons.Style.SECOND, onTap = choose)
+        }
+        content.addView(LineRows.row(activity, words(R.string.line_site_links),
+            if (held || unavailable) summary else words(R.string.line_site_settings), Signs.drawable.line_icon_link,
+            end = button, onTap = if (held || unavailable) null else choose))
+        content.addView(LineRows.row(activity, words(R.string.line_site_passwords),
+            words(R.string.line_site_phone_passwords), Signs.drawable.line_icon_key))
+        content.addView(instructions)
+        content.addView(activity.lineWords(words(R.string.line_setup_back), LineTypes.second, LineWords.quiet))
         present(sheet)
+        HistoryStore.personal(activity).query({ countStars() }) { result ->
+            if (child === sheet && sheet.isShowing) result.getOrNull()?.let { count ->
+                bring(resources.getQuantityString(R.plurals.line_setup_count, count, count))
+            }
+        }
+    }
+
+    private fun View.requestAccessibilityFocusForInstructions() {
+        requestRectangleOnScreen(android.graphics.Rect(0, 0, width, height), false)
+        performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
     }
 
     private fun render(item: LineSettingsIndex.Item): View {
@@ -201,7 +231,7 @@ internal class LineSettings(
                 if (row.canOpen()) {
                     hideKeyboard()
                     row.open?.let { launch ->
-                        if (isRole) role(launch) else launch()
+                        if (isRole) role(row.summary(), launch) else launch()
                     }
                 }
             }

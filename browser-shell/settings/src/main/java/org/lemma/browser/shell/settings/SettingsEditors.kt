@@ -40,6 +40,7 @@ import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.SeekBar
 import java.io.IOException
+import org.lemma.browser.shell.siteinfo.showPermissionActivity
 import org.lemma.browser.shell.R
 
 internal class SettingsEditors(
@@ -305,6 +306,7 @@ internal class SettingsEditors(
                     true
                 }
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            if (line) showPermissionActivity(activity, body, permission)
         }
         populate(emptyMap())
         val window = show(title, body, page = true)

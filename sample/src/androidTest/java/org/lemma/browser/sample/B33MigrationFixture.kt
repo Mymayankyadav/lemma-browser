@@ -13,6 +13,7 @@ import org.lemma.browser.shell.history.HistoryDatabase
 import org.lemma.browser.shell.history.HistoryEntry
 import org.lemma.browser.shell.history.HistoryPrivacy
 import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.SiteRequest
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
@@ -105,8 +106,17 @@ object B33MigrationFixture {
                             </DL></DL>""".trimIndent()
                         val store = HistoryStore.fromDatabase(db)
                         fun bringIn() = await<Int> { done -> store.importSharedBookmarks({ archive.byteInputStream() }, done) }
+                        val request = SiteRequest("https://fixture.invalid", "CAMERA", 15L, "ON", null, 0)
+                        history.writeRequest(request)
+                        history.reportUse(request.site, request.permission, 15L, 24L, 40)
+                        assertEquals(40, history.recentRequests().single().minutes)
+                        history.eraseRequests()
+                        history.reportUse(request.site, request.permission, 15L, 35L, 45)
+                        assertTrue(history.recentRequests().isEmpty())
+                        val stars = history.countStars()
                         assertEquals(1, bringIn())
                         assertEquals(0, bringIn())
+                        assertEquals(stars + 1, history.countStars())
                         val imported = history.bookmarkFolders().single { folder -> folder.title == "Samples" }
                         assertEquals("One", history.bookmarksInFolder(imported.id).single().title)
                     }

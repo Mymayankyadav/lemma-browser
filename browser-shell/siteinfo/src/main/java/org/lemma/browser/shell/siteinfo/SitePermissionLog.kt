@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MPL-2.0
+package org.lemma.browser.shell.siteinfo
+
+import android.app.Activity
+import android.widget.LinearLayout
+import org.lemma.browser.approvals.look.LineRows
+import org.lemma.browser.approvals.look.LineTypes
+import org.lemma.browser.approvals.look.lineWords
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.SiteRequest
+import org.lemma.browser.shell.settings.BrowserOrigin
+import org.lemma.browser.shell.settings.PermissionState
+import org.lemma.browser.shell.settings.SitePermission
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Locale
+
+internal class SitePermissionLog(
+    private val write: (SiteRequest) -> Unit,
+    private val used: (SiteRequest, Long, Int) -> Unit,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    constructor(history: HistoryStore) : this(history::recordRequest, history::usedPermission)
+
+    private val granted = mutableMapOf<SitePermission, SiteRequest>()
+    private val active = mutableMapOf<SitePermission, Pair<SiteRequest, Long>>()
+
+    fun record(site: BrowserOrigin, permission: SitePermission, answer: PermissionState) {
+        val entry = SiteRequest(site.value, permission.name, clock(), answer.name, null, 0)
+        if (answer == PermissionState.ON) granted[permission] = entry else granted.remove(permission)
+        write(entry)
+    }
+
+    fun recording(site: BrowserOrigin, running: Set<SitePermission>) {
+        val now = clock()
+        for (permission in active.keys.toList()) if (permission !in running) stop(permission, now)
+        for (permission in running) {
+            if (permission in active) continue
+            val entry = granted[permission]?.takeIf { it.site == site.value } ?: continue
+            active[permission] = entry to now
+            used(entry, now, 0)
+        }
+    }
+
+    private fun stop(permission: SitePermission, now: Long) {
+        val (entry, start) = active.remove(permission) ?: return
+        granted.remove(permission, entry)
+        used(entry, now, ((now - start).coerceAtLeast(0L) / 60_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+    }
+
+    fun finishPage() {
+        val now = clock()
+        for (permission in active.keys.toList()) stop(permission, now)
+        granted.clear()
+    }
+}
+
+/** Newest decision for each host and permission. Different origins retain separate decisions. */
+internal fun recentActivity(requests: List<SiteRequest>) =
+    requests.sortedByDescending { it.askedAt }.distinctBy { it.site to it.permission }
+
+internal fun permissionDetail(activity: Activity, entry: SiteRequest, now: Instant, zone: ZoneId): String {
+    val today = now.atZone(zone).toLocalDate()
+    val at = Instant.ofEpochMilli(entry.lastUsedAt ?: entry.askedAt).atZone(zone)
+    val day = at.toLocalDate()
+    val month = at.month.getDisplayName(TextStyle.FULL, Locale.getDefault())
+    return with(activity) {
+        when {
+            entry.lastUsedAt != null -> {
+                val date = when (day) {
+                    today -> getString(R.string.library_today).lowercase(Locale.getDefault())
+                    today.minusDays(1) -> getString(R.string.library_yesterday).lowercase(Locale.getDefault())
+                    else -> java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).format(day)
+                }
+                if (entry.minutes > 0) getString(R.string.line_site_used_for, date, entry.minutes)
+                else getString(R.string.line_site_used, date)
+            }
+            entry.answer == PermissionState.OFF.name -> getString(R.string.line_site_said_no)
+            day == today && at.hour < 12 -> getString(R.string.line_site_morning)
+            else -> getString(R.string.line_site_asked, month)
+        }
+    }
+}
+
+internal fun showPermissionActivity(activity: Activity, body: LinearLayout, selected: SitePermission) {
+    val section = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    body.addView(section)
+    val history = HistoryStore.personal(activity)
+    history.query({ recentActivity(recentRequests()) }) { response ->
+        if (section.parent !== body || !body.isAttachedToWindow) return@query
+        val latest = response.getOrNull() ?: return@query
+        val now = Instant.now()
+        val zone = ZoneId.systemDefault()
+        val recent = latest.mapNotNull { request ->
+            val permission = SitePermission.entries.find { it.name == request.permission } ?: return@mapNotNull null
+            val site = BrowserOrigin.parse(request.site) ?: return@mapNotNull null
+            Triple(request, permission, site)
+        }.sortedByDescending { it.second == selected }
+        if (recent.isNotEmpty()) {
+            section.addView(activity.lineWords(activity.getString(R.string.line_site_lately), LineTypes.section))
+            for ((request, permission, site) in recent) {
+                val kind = activity.getString(permission.label)
+                val name = activity.getString(R.string.line_site_and_permission, site.host, kind)
+                val detail = permissionDetail(activity, request, now, zone)
+                section.addView(LineRows.row(activity, name, detail, style = LineRows.Style.LIST,
+                    face = LineRows.letter(activity, site.host)))
+            }
+        }
+    }
+}

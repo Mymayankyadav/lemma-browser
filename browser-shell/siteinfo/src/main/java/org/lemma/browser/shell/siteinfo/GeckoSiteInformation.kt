@@ -26,6 +26,7 @@ import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.MediaDelegate.RecordingDevice
 import org.mozilla.geckoview.GeckoSession.NavigationDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
@@ -55,6 +56,7 @@ internal class GeckoSiteInformation(
     val privateMode = session.settings.usePrivateMode
     private val line = BrowserChromePreferences(fullActivity).lineLook
     private val lineHistory = if (line && !privateMode) HistoryStore.personal(fullActivity) else null
+    private val activityLog = lineHistory?.let(::SitePermissionLog)
     val shield = if (line) ShieldPage(session, lineHistory) else null
     private val storage get() = LemmaSessionRuntime.forSession(session)?.storageController
     private val contextId = session.settings.contextId
@@ -111,6 +113,7 @@ internal class GeckoSiteInformation(
     private val progress = object : ForwardingGeckoDelegates.Progress(previousProgress) {
         override fun onPageStart(session: GeckoSession, url: String) {
             val origin = BrowserOrigin.parse(url)
+            activityLog?.finishPage()
             shield?.counts?.clear()
             shield?.rejectCookies()
             val preserveSheet = origin != null && origin == policyReloadOrigin
@@ -161,6 +164,12 @@ internal class GeckoSiteInformation(
 
         override fun onContentPermissionRequest(session: GeckoSession, permission: ContentPermission): GeckoResult<Int>? {
             if (permission.permission == PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION) {
+                if (activityLog != null) {
+                    val requesting = BrowserOrigin.parse(permission.uri)
+                    if (requesting != null && matches(requesting) && permission.thirdPartyOrigin == null) {
+                        activityLog.record(requesting, SitePermission.NOTIFICATIONS, PermissionState.ASK)
+                    }
+                }
                 return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
             }
             val fallback = surfacePermissions
@@ -171,7 +180,8 @@ internal class GeckoSiteInformation(
             if (origin == null || !matches(origin) || (permission.thirdPartyOrigin != null && origin != requestingOrigin)) {
                 return GeckoResult.fromValue(ContentPermission.VALUE_PROMPT)
             }
-            return when (val state = effectiveRequestState(origin, kind)) {
+            val generation = documentGeneration
+            val answer = when (val state = effectiveRequestState(origin, kind)) {
                 PermissionState.ON, PermissionState.OFF -> GeckoResult.fromValue(state.toGeckoPermissionValue())
                 PermissionState.ASK -> {
                     if (kind.sitePermission == SitePermission.AUTOPLAY) {
@@ -187,6 +197,12 @@ internal class GeckoSiteInformation(
                     }
                 }
             }
+            if (activityLog != null) answer?.accept({ value ->
+                if (generation == documentGeneration && matches(origin)) {
+                    activityLog.record(origin, kind.sitePermission, value?.let(::geckoPermissionState) ?: PermissionState.ASK)
+                }
+            }, { })
+            return answer
         }
 
         override fun onMediaPermissionRequest(
@@ -199,18 +215,34 @@ internal class GeckoSiteInformation(
             val origin = BrowserOrigin.parse(uri)
             val topOrigin = currentOrigin
             val generation = documentGeneration
+            fun mediaAnswer(camera: Boolean, microphone: Boolean) {
+                if (activityLog == null || topOrigin == null || topOrigin != origin ||
+                    generation != documentGeneration || !matches(topOrigin)) return
+                fun response(on: Boolean) = if (on) PermissionState.ON else PermissionState.OFF
+                if (video != null) activityLog.record(topOrigin, SitePermission.CAMERA, response(camera))
+                if (audio != null) activityLog.record(topOrigin, SitePermission.MICROPHONE, response(microphone))
+            }
             val guardedCallback = object : PermissionDelegate.MediaCallback {
                 private fun valid() = !closed && isForeground() && topOrigin == currentOrigin &&
                     generation == documentGeneration &&
                     (video == null || configuredState(topOrigin, SitePermission.CAMERA) != PermissionState.OFF) &&
                     (audio == null || configuredState(topOrigin, SitePermission.MICROPHONE) != PermissionState.OFF)
                 override fun grant(video: String?, audio: String?) {
-                    if (valid()) callback.grant(video, audio) else callback.reject()
+                    if (valid()) {
+                        mediaAnswer(video != null, audio != null)
+                        callback.grant(video, audio)
+                    } else callback.reject()
                 }
                 override fun grant(video: MediaSource?, audio: MediaSource?) {
-                    if (valid()) callback.grant(video, audio) else callback.reject()
+                    if (valid()) {
+                        mediaAnswer(video != null, audio != null)
+                        callback.grant(video, audio)
+                    } else callback.reject()
                 }
-                override fun reject() = callback.reject()
+                override fun reject() {
+                    mediaAnswer(false, false)
+                    callback.reject()
+                }
             }
             val camera = video?.firstOrNull { it.source == MediaSource.SOURCE_CAMERA }
             val microphone = audio?.firstOrNull { it.source == MediaSource.SOURCE_MICROPHONE }
@@ -222,6 +254,7 @@ internal class GeckoSiteInformation(
             if (PermissionState.OFF in states || states.isEmpty() || (video != null && camera == null) ||
                 (audio != null && microphone == null) || origin == null || !isForeground()
             ) {
+                if (PermissionState.OFF in states) mediaAnswer(false, false)
                 callback.reject()
             } else if (states.all { it == PermissionState.ON } && matches(origin) && activity.hasWindowFocus()) {
                 guardedCallback.grant(camera, microphone)
@@ -234,6 +267,13 @@ internal class GeckoSiteInformation(
     private val previousRecording = session.mediaDelegate
     private val recording = object : GeckoSession.MediaDelegate {
         override fun onRecordingStatusChanged(session: GeckoSession, devices: Array<out GeckoSession.MediaDelegate.RecordingDevice>) {
+            if (activityLog != null && !closed) currentOrigin?.let { origin ->
+                val running = devices.filter { it.status == RecordingDevice.Status.RECORDING }
+                activityLog.recording(origin, buildSet {
+                    if (running.any { it.type == RecordingDevice.Type.CAMERA }) add(SitePermission.CAMERA)
+                    if (running.any { it.type == RecordingDevice.Type.MICROPHONE }) add(SitePermission.MICROPHONE)
+                })
+            }
             // A grant that was already in flight when Off was selected must also be stopped.
             revokeDisabledCapture()
             previousRecording?.onRecordingStatusChanged(session, devices)
@@ -263,7 +303,7 @@ internal class GeckoSiteInformation(
             val generation = documentGeneration
             val state = clipboardRequestState(origin, BrowserOrigin.parse(permission.uri),
                 configuredState(origin, SitePermission.CLIPBOARD), matches(origin) && activity.hasWindowFocus())
-            return when (state) {
+            val response = when (state) {
                 PermissionState.ON -> GeckoResult.allow()
                 PermissionState.OFF -> GeckoResult.deny()
                 PermissionState.ASK -> selectionActions.onShowClipboardPermissionRequest(session, permission)
@@ -277,6 +317,13 @@ internal class GeckoSiteInformation(
                     }
                     ?: GeckoResult.deny()
             }
+            if (activityLog != null && origin == BrowserOrigin.parse(permission.uri)) {
+                response.accept({ result ->
+                    if (generation == documentGeneration && matches(origin)) activityLog.record(origin,
+                        SitePermission.CLIPBOARD, if (result == AllowOrDeny.ALLOW) PermissionState.ON else PermissionState.OFF)
+                }, { })
+            }
+            return response
         }
     }
 
@@ -795,6 +842,9 @@ internal class GeckoSiteInformation(
         val origin = currentOrigin
         val result = GeckoResult<PromptDelegate.PromptResponse>()
         fun complete(allow: Boolean) {
+            if (activityLog != null && origin != null && matches(origin) && !popup.isComplete) {
+                activityLog.record(origin, SitePermission.POP_UPS, if (allow) PermissionState.ON else PermissionState.OFF)
+            }
             result.complete(if (popup.isComplete) null else confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY))
         }
         if (origin == null || !matches(origin)) {
@@ -837,6 +887,7 @@ internal class GeckoSiteInformation(
         val request = prompt(origin, SitePermission.SOUND.label) { allow ->
             if (matches(origin) && generation == documentGeneration &&
                 configuredState(origin, SitePermission.SOUND) == PermissionState.ASK) {
+                activityLog?.record(origin, SitePermission.SOUND, if (allow) PermissionState.ON else PermissionState.OFF)
                 allowSoundForPage = allow
                 audio.muteAudio(!allow)
             }
@@ -850,6 +901,7 @@ internal class GeckoSiteInformation(
         if (forSession(session) === this) sessions.remove(session)
         mini?.close()
         unselect()
+        activityLog?.finishPage()
         shield?.close()
         playbackSubscription?.close()
         preferenceObserver?.close()

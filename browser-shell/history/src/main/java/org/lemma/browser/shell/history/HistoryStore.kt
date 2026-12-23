@@ -45,6 +45,15 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         }) { }
     }
 
+    internal fun recordRequest(request: SiteRequest) {
+        query({ writeRequest(request) }) { }
+    }
+
+    /** A delayed capture-stop event can only update an existing grant. */
+    internal fun usedPermission(request: SiteRequest, whenUsed: Long, minutes: Int) {
+        query({ reportUse(request.site, request.permission, request.askedAt, whenUsed, minutes) }) { }
+    }
+
     internal fun rememberBlocked(day: Long, kind: String) {
         transaction({
             addCounter(BlockedCount(day, kind, 0))
