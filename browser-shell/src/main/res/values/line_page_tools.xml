@@ -16,6 +16,7 @@
     <string name="line_share_page">Share this page</string>
     <string name="line_qr_detail">Another phone can open this page from here.</string>
     <string name="line_copy_link">Copy the link</string>
+    <string name="line_without_tracking">Without the tracking part</string>
     <string name="line_send_other">Send with another app</string>
     <string name="line_as_pdf">As a PDF</string>
     <string name="line_text_colours">Text and colours</string>

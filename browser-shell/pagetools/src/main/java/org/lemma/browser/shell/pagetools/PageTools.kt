@@ -460,7 +460,7 @@ internal class PageTools(
         if (line) {
             val pdf: (() -> Unit)? = if (privateMode || !page.loaded) null else ({ if (valid()) showPrint(page) })
             return show(activity.lineShare(url, !privateMode,
-                { if (valid()) copyLink(url) }, { if (valid()) shareLink(url) }, pdf))
+                { selected -> if (valid()) copyLink(selected) }, { selected -> if (valid()) shareLink(selected) }, pdf))
         }
         choices(R.string.page_share, listOf(
             R.string.page_share_android to { if (valid()) shareLink(url) },
