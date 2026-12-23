@@ -278,6 +278,9 @@ public interface HistoryDao {
     @Query("DELETE FROM hidden_parts WHERE site = :site")
     int revealPartsOnSite(String site);
 
-    @Query("DELETE FROM hidden_parts WHERE day < :day")
-    void expireParts(long day);
+    @Query("DELETE FROM hidden_parts")
+    void eraseAllParts();
+
+    @Query("SELECT DISTINCT address FROM history_visits WHERE visitedAt BETWEEN :since AND :until")
+    List<String> visitedAddressesInRange(long since, long until);
 }

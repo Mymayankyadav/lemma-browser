@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.history
 
 import android.content.Context
+import android.content.SharedPreferences
+import org.lemma.browser.shell.pagetools.PageToolPreferences
 import android.os.Handler
 import android.os.Looper
 import androidx.room.Room
@@ -21,7 +23,11 @@ data class HistorySuggestion(val address: String, val title: String, val bookmar
 data class LibraryHistoryPage(val entries: List<HistoryEntry>, val hasMore: Boolean)
 
 /** The personal shell shares one writer queue, including across activity recreation. */
-class HistoryStore private constructor(private val database: HistoryDatabase, private val memories: (() -> MemoryInbox)? = null) {
+class HistoryStore private constructor(
+    private val database: HistoryDatabase,
+    private val appearance: SharedPreferences? = null,
+    private val memories: (() -> MemoryInbox)? = null,
+) {
     private val dao = database.history()
     private val ui = Handler(Looper.getMainLooper())
 
@@ -116,9 +122,23 @@ class HistoryStore private constructor(private val database: HistoryDatabase, pr
             HistoryPrivacy.delete {
                 memories?.invoke()?.clearSourceHistory(since, until)
                 erasePositions(since, until)
-                if (since == Long.MIN_VALUE && until == Long.MAX_VALUE) eraseRequests()
-                else eraseRequestsInRange(since, until)
-                deleteHistoryInRange(since, until)
+                val all = since == Long.MIN_VALUE && until == Long.MAX_VALUE
+                val affected = if (all) emptyList() else visitedAddressesInRange(since, until)
+                if (all) eraseRequests() else eraseRequestsInRange(since, until)
+                val count = deleteHistoryInRange(since, until)
+                if (all || count > 0) {
+                    val clear = if (all) AppearanceClear.ALL else AppearanceClear.range(affected, visitedAddresses())
+                    if (clear.everything) eraseAllParts() else clear.origins.forEach { revealPartsOnSite(it) }
+                    appearance?.let { store ->
+                        val keys = clear.styleKeys(store.all.keys)
+                        if (keys.isNotEmpty()) {
+                            val editor = store.edit()
+                            keys.forEach { editor.remove(it) }
+                            check(editor.commit())
+                        }
+                    }
+                }
+                count
             }
         }, finished)
 
@@ -396,12 +416,16 @@ class HistoryStore private constructor(private val database: HistoryDatabase, pr
         /** A store backed by a caller-owned database. */
         fun fromDatabase(database: HistoryDatabase): HistoryStore = HistoryStore(database)
 
+        fun fromDatabase(database: HistoryDatabase, pagePreferences: SharedPreferences): HistoryStore =
+            HistoryStore(database, pagePreferences)
+
         fun personal(context: Context): HistoryStore = instance ?: synchronized(this) {
             instance ?: context.applicationContext.let { app ->
                 val path = File(app.noBackupFilesDir, "lemma-browsing.db").absolutePath
                 val database = Room.databaseBuilder(app, HistoryDatabase::class.java, path)
                     .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
-                HistoryStore(database) { BrowserMemoryRuntime.inbox(app) }.also { instance = it }
+                val preferences = app.getSharedPreferences(PageToolPreferences.FILE, Context.MODE_PRIVATE)
+                HistoryStore(database, preferences) { BrowserMemoryRuntime.inbox(app) }.also { instance = it }
             }
         }
     }
