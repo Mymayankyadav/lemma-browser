@@ -17,7 +17,10 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.omnibox.SENSITIVE_CLIP_EXTRA
 
 /** A request for a code starts only on a tap. Neither row opens another app. */
-internal fun Activity.lineChoice(available: Boolean, opener: View?, copy: () -> Unit): LineSheet {
+internal fun Activity.lineChoice(
+    available: Boolean, opener: View?, openPage: (() -> Unit)?, task: (() -> Unit)?,
+    siteDisallows: Boolean, copy: () -> Unit,
+): LineSheet {
     val title = getText(R.string.line_who_title)
     val copyTitle = getText(R.string.line_who_copy)
     val detail = getText(R.string.line_who_paste)
@@ -37,9 +40,24 @@ internal fun Activity.lineChoice(available: Boolean, opener: View?, copy: () -> 
             addView(action, -1, -2)
         }
     }
-    val rows = if (available) listOf(recipient(R.string.line_who_claude), recipient(R.string.line_who_codex))
-        else listOf(LineRows.row(this, getText(R.string.line_who_unavailable)))
-    return LineSheet(this, title, LineRows.list(this, rows), getText(R.string.line_who_detail), opener = opener)
+    val rows = buildList<View> {
+        if (available) {
+            add(recipient(R.string.line_who_claude))
+            add(recipient(R.string.line_who_codex))
+        } else if (openPage != null) {
+            add(LineRows.row(this@lineChoice, getText(R.string.line_list_open),
+                icon = Signs.drawable.line_icon_search, onTap = openPage))
+        } else add(LineRows.row(this@lineChoice, getText(R.string.line_who_unavailable)))
+        if (task != null) add(LineRows.row(this@lineChoice, getText(R.string.line_ask_task),
+            icon = Signs.drawable.line_icon_book, onTap = task))
+    }
+    val heading = if (openPage == null) title else getText(Signs.string.line_unnamed)
+    val detailId = when {
+        siteDisallows -> R.string.companion_never
+        openPage != null -> R.string.line_ask_none
+        else -> R.string.line_who_detail
+    }
+    return LineSheet(this, heading, LineRows.list(this, rows), getText(detailId), opener = opener)
 }
 
 internal fun Activity.copyConnectPrompt(code: String): Boolean {

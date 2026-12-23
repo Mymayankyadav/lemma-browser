@@ -18,26 +18,35 @@ import android.widget.ScrollView
 import org.lemma.browser.core.R
 
 /** Only the middle scrolls. A downward drag is taken over when that content reaches the top. */
-class LineSheet(
+class LineSheet @JvmOverloads constructor(
     context: Context,
     title: CharSequence,
-    content: View,
+    private val content: View,
     subtitle: CharSequence? = null,
     footer: View? = null,
     private val opener: View? = null,
     private val assistant: Boolean = false,
+    private val viewportHeight: Int? = null,
 ) : Dialog(context) {
     private val backdrop = FrameLayout(context)
     private val scrim = View(context)
     private val heading = context.lineWords(title, if (assistant) LineTypes.assistant else LineTypes.sheet, balanced = true)
-    private val scroll = ScrollView(context).apply { addView(content, MATCH_PARENT, WRAP_CONTENT) }
+    private val scroll = ScrollView(context).apply {
+        if (viewportHeight == null) addView(content, MATCH_PARENT, WRAP_CONTENT)
+    }
     private val sheet = object : LinearLayout(context) {
         private var down = 0f
         private var last = 0L
         private var dragging = false
+        private var bodyGesture = false
         private var start = 0f
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            // A composer owns the rest of the viewport and scrolls its own conversation.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                bodyGesture = viewportHeight != null && event.y >= content.top
+            }
+            if (bodyGesture) return false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     down = event.rawY
@@ -119,9 +128,13 @@ class LineSheet(
                     if (assistant) 24 else 25) { dismiss() })
             }
             addView(header, full())
-            scroll.inset(20, 0)
-            addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f))
-            if (footer != null) addView(footer, full()) else setPadding(0, 0, 0, context.lineDp(24))
+            if (viewportHeight != null) {
+                addView(content, LinearLayout.LayoutParams(MATCH_PARENT, viewportHeight, 1f))
+            } else {
+                scroll.inset(20, 0)
+                addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f))
+            }
+            if (footer != null) addView(footer, full()) else setPadding(0, 0, 0, context.lineDp(if (assistant) 12 else 24))
         }
         val width = when {
             wide -> context.lineDp(440)
@@ -135,6 +148,15 @@ class LineSheet(
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setWindowAnimations(0)
             setLayout(MATCH_PARENT, MATCH_PARENT)
+        }
+    }
+
+    fun viewport(height: Int) {
+        if (viewportHeight == null) return
+        val params = content.layoutParams
+        if (params.height != height) {
+            params.height = height
+            content.layoutParams = params
         }
     }
 

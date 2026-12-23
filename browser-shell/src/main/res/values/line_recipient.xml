@@ -11,4 +11,12 @@
     <string name="line_who_request">Watch my Lemma browser with code %1$s.</string>
     <string name="line_who_copied">Prompt copied</string>
     <string name="line_who_failed">Couldn’t copy the prompt. Try again.</string>
+    <string name="line_ask_page">%1$s, on this page</string>
+    <string name="line_ask_watch">It sees what you see, and can’t press anything</string>
+    <string name="line_ask_listening">Listening · %1$d min</string>
+    <string name="line_ask_explain">Explain this page</string>
+    <string name="line_ask_draw">Draw on it to ask</string>
+    <string name="line_ask_task">Hand it a task</string>
+    <string name="line_ask_none">It can only see a page that is open</string>
+    <string name="line_ask_left">%1$s has left</string>
 </resources>

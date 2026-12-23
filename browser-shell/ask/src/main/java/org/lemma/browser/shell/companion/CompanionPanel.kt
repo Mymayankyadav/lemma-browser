@@ -30,6 +30,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.R
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.chrome.V12ButtonKind
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12IconDrawable
@@ -75,6 +77,40 @@ internal class CompanionPanel(
     private val actions: Actions,
 ) : LinearLayout(context) {
     /** B45: the Claude sheet on the v12 tokens while v12 is on. Read again on every open, so a late host setting counts. */
+    private var live: LineComposer? = null
+    private val inBubble: Boolean get() = live != null
+    private val starters = LinearLayout(context).apply { orientation = VERTICAL }
+
+    fun bindListener(attachment: CompanionAttachment?, choose: () -> Unit,
+                     submit: (CompanionAttachment) -> Unit) {
+        if (attachment == live?.attachment) return
+        live?.let { removeView(it) }
+        live = null
+        starters.removeAllViews()
+        if (attachment != null) {
+            question.id = NO_ID
+            val next = LineComposer(context, actions, choose, submit, attachment, question.text.toString())
+            live = next
+            addView(next, indexOfChild(taskBody), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = context.dp(12)
+                marginEnd = context.dp(12)
+                topMargin = context.dp(8)
+            })
+            val explain = context.getString(R.string.line_ask_explain)
+            starters.addView(LineRows.row(context, explain, icon = Signs.drawable.line_icon_book, onTap = {
+                if (!busy) {
+                    actions.draft(explain)
+                    next.bar.openEditor()
+                }
+            }))
+            starters.addView(LineRows.row(context, context.getString(R.string.line_ask_draw),
+                icon = Signs.drawable.line_icon_pencil, onTap = { if (!busy) actions.draw() }))
+            next.draft(question.text.toString(), busy)
+        } else question.id = R.id.companion_compose
+        restyleSurface()
+        reflectVisibility()
+    }
+
     private var palette: V12Palette? = null
     private val v12 get() = palette != null
     interface Actions {
@@ -347,6 +383,10 @@ internal class CompanionPanel(
     }
 
     private fun restyleSurface() {
+        if (inBubble) {
+            setBackgroundColor(LineFill.sheet.of(context))
+            return
+        }
         val p = palette
         if (p == null) {
             setBackgroundColor(context.getColor(R.color.browser_menu_surface))
@@ -618,6 +658,7 @@ internal class CompanionPanel(
             changingDraft = false
         }
         busy = sending
+        live?.draft(text, sending)
         question.isEnabled = !sending
         add.isEnabled = !sending
         pen.isEnabled = !sending
@@ -690,7 +731,8 @@ internal class CompanionPanel(
         lastLine.text = thread.lastOrNull { it.answer != null }?.answer?.text?.lineSequence()?.firstOrNull().orEmpty()
         messages.removeAllViews()
         threadEmpty = thread.isEmpty()
-        if (v12 && threadEmpty) messages.addView(visibilityHint)
+        if (inBubble && threadEmpty) messages.addView(starters)
+        else if (v12 && threadEmpty) messages.addView(visibilityHint)
         peekAsk.removeAllViews()
         lastAsk = if (v12) thread.lastOrNull { message ->
             message.answer?.ask?.let { !it.expired(java.time.Instant.now()) && !actions.answered(message) } == true
@@ -702,7 +744,13 @@ internal class CompanionPanel(
             val page = message.page ?: return@forEach
             message.question?.let { question ->
                 val p = palette
-                if (p == null) {
+                if (inBubble) {
+                    messages.addView(context.lineWords(question, LineTypes.read).apply {
+                        setPadding(context.dp(14), context.dp(10), context.dp(14), context.dp(10))
+                        background = context.lineShape(LineFill.tint, 18)
+                    })
+                    if (p != null && message.chips.isNotEmpty()) messages.addView(ownerAttachmentChips(context, p, message))
+                } else if (p == null) {
                     messages.addView(text(15f).apply {
                         text = question
                         typeface = Typeface.DEFAULT_BOLD
@@ -744,7 +792,7 @@ internal class CompanionPanel(
     private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>, pinPage: CompanionTab,
                        sent: List<CompanionTab>) {
         val p = palette
-        if (p != null) messages.addView(text(12f).apply {
+        if (p != null && !inBubble) messages.addView(text(12f).apply {
             v12Text(p.info, 12f, 600)
             text = context.getString(R.string.b45_claude)
             setPadding(context.dp(4), context.dp(14), 0, context.dp(2))
@@ -753,7 +801,7 @@ internal class CompanionPanel(
             setPadding(if (p == null) 0 else context.dp(4), context.dp(10), 0, 0)
             text = answer.text
             setTextIsSelectable(true)
-            if (p != null) v12Text(p.text, 15f)
+            if (inBubble) lineAppearance(LineTypes.read) else if (p != null) v12Text(p.text, 15f)
         })
         for (ref in answer.references.distinctBy { it.number to it.elementId }.take(50)) {
             messages.addView(text(13f).apply {
@@ -824,6 +872,19 @@ internal class CompanionPanel(
         if (p != null && !searchable) state.visibility = GONE else state.visibility = VISIBLE
         placeAdd(taskAvailable && !taskActive && !searchable && !showingPeek)
         taskBody.visibility = if (taskActive) VISIBLE else GONE
+        live?.let { current ->
+            head.visibility = GONE
+            avatar.visibility = GONE
+            groupLine.visibility = GONE
+            visibilityHint.visibility = GONE
+            composer.visibility = GONE
+            current.visibility = if (body && listening && !waitingForAnswer && !taskActive) VISIBLE else GONE
+            state.lineAppearance(LineTypes.second, LineWords.quiet)
+            status.lineAppearance(LineTypes.second, LineWords.quiet)
+            stop.minimumHeight = context.dp(48)
+            stop.lineAppearance(LineTypes.button, LineWords.alarmWords)
+            more.minimumHeight = context.dp(48)
+        }
         if (taskActive) {
             for (view in listOf(header, peekAsk, scroll, empty, statusCard, modeAction, openChat, chipsScroll, composer)) view.visibility = GONE
             head.visibility = VISIBLE
@@ -836,7 +897,7 @@ internal class CompanionPanel(
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    fun input() = question
+    fun input() = live?.bar?.editor ?: question
 
     private fun action(label: Int, onClick: () -> Unit) = action(context.getString(label), onClick).apply { setText(label) }
 
