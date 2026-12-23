@@ -18,7 +18,7 @@ internal class TabGroupsPage(context: Context) : LinearLayout(context) {
     init { orientation = VERTICAL }
 
     fun band(group: TabGroup, members: List<ManualTab>, detail: String, title: (ManualTab) -> String,
-             openGroup: () -> Unit, menu: () -> Unit, open: (ManualTab) -> Unit) {
+             openGroup: () -> Unit, menu: () -> Unit, open: (ManualTab) -> Unit): LinearLayout {
         val palette = LineTiles.Group.stored(group.colour.name)
         val block = LinearLayout(context).apply {
             orientation = VERTICAL
@@ -68,5 +68,6 @@ internal class TabGroupsPage(context: Context) : LinearLayout(context) {
             block.addView(cards, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         addView(block, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = context.lineDp(8) })
+        return block
     }
 }

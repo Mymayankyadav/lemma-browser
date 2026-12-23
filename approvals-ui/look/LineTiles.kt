@@ -5,6 +5,7 @@ import android.content.Context
 import android.text.TextUtils
 import android.graphics.Rect
 import android.view.View
+import android.view.ViewGroup
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -13,6 +14,16 @@ import android.widget.TextView
 import org.lemma.browser.core.R
 
 object LineTiles {
+    /** A short owner-driven transition. Stable keys refer only to rows in this page tray. */
+    class Away(root: ViewGroup, viewport: View = root) {
+        private val motion = LineAway(root, viewport)
+        val running get() = motion.running
+        fun begin(rows: Map<String, View>, changed: Set<String>, returning: Boolean, origin: View? = null,
+                  message: View? = null) = motion.begin(rows, changed, returning, origin, message)
+        fun play(rows: Map<String, View>, message: View?, done: () -> Unit = {}) = motion.play(rows, message, done)
+        fun finish() = motion.finish()
+    }
+
     enum class Group(val band: LineColour, val tile: LineColour) {
         SEA(LineFill.sea, LineFill.seaPale), BRICK(LineFill.brick, LineFill.brickPale),
         PLUM(LineFill.plum, LineFill.plumPale), BLUE(LineFill.neel, LineFill.neelPale),
