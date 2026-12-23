@@ -149,3 +149,69 @@ test('an early cache miss cannot delete a source document that has just arrived'
   assert.equal(await handle({ action: 'getSerializedDoc', id }), 'current page');
   assert.equal(await handle({ action: 'getSerializedDoc', id }), undefined);
 });
+
+test('reading observations are requested for one visible document and retire with its port', () => {
+  const source = readFileSync(join(assets, 'readerview-content.js'), 'utf8');
+  const sent = [];
+  const watched = new Map();
+  const window = {
+    addEventListener(key, fn) { watched.set(key, fn); },
+    removeEventListener(key, fn) { if (watched.get(key) === fn) watched.delete(key); },
+  };
+  window.top = window;
+  const location = new URL('https://reading.example/article');
+  const document = {
+    hidden: false, scrollingElement: { scrollTop: 0, clientHeight: 50, scrollHeight: 200 },
+    cloneNode() {
+      const clone = {
+        form: true,
+        querySelectorAll(selector) {
+          for (const field of ['form', 'input', 'textarea', '[contenteditable]']) assert.ok(selector.includes(field));
+          return [{ remove() { clone.form = false; } }];
+        },
+      };
+      return clone;
+    },
+  };
+  class Readability {
+    constructor(clone) { this.document = clone; }
+    parse() { return { textContent: this.document.form ? 'private field' : 'A simple article' }; }
+  }
+  let receive;
+  const runtime = {
+    connectNative() {
+      return { postMessage(message) { sent.push(message); }, disconnect() {},
+        onMessage: { addListener(callback) { receive = callback; } } };
+    },
+    getURL: () => 'moz-extension://reader/',
+  };
+  vm.runInNewContext(source, { browser: { runtime }, window, document, Readability, location, console });
+  const observe = { action: 'readPosition', id: 'doc', url: location.href, limit: 100 };
+  assert.equal(sent.length, 0);
+  receive({ ...observe, url: 'https://reading.example/elsewhere' });
+  document.hidden = true;
+  receive(observe);
+  assert.equal(sent.length, 0);
+  document.hidden = false;
+  receive(observe);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, 'A simple article');
+  assert.equal(sent[0].percent, 25);
+  document.scrollingElement.scrollTop = 100;
+  watched.get('scroll')();
+  assert.equal(sent[1].percent, 75);
+  assert.equal('text' in sent[1], false);
+  document.scrollingElement.scrollTop = 10;
+  watched.get('scroll')();
+  document.scrollingElement.scrollTop = 150;
+  document.hidden = true;
+  watched.get('scroll')();
+  assert.equal(sent.length, 2);
+  receive({ action: 'forgetReading' });
+  assert.equal(watched.has('scroll'), false);
+  document.hidden = false;
+  receive(observe);
+  assert.equal(sent.at(-1).percent, 100);
+  watched.get('pagehide')();
+  assert.equal(watched.has('scroll'), false);
+});

@@ -39,7 +39,7 @@ object B33LibraryFixture {
     fun verify(instrumentation: Instrumentation, activity: MainActivity) {
         val path = File(activity.noBackupFilesDir, "lemma-browsing.db").absolutePath
         val database = Room.databaseBuilder(activity, HistoryDatabase::class.java, path)
-            .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+            .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
         val dao = database.history()
         val suffix = UUID.randomUUID().toString()
         val address = "https://library-fixture.example.invalid/$suffix"

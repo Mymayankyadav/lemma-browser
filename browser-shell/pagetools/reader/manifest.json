@@ -2,11 +2,11 @@
   "manifest_version": 2,
   "browser_specific_settings": { "gecko": { "id": "reader@lemma.invalid" } },
   "name": "Lemma Reader view",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["readability/readability-readerable-0.4.2.js", "readerview-content.js"],
+      "js": ["readability/readability-readerable-0.4.2.js", "readability/readability-0.4.2.js", "readerview-content.js"],
       "run_at": "document_idle"
     }
   ],

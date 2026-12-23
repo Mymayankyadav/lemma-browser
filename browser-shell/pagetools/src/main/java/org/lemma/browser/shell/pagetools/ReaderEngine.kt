@@ -24,6 +24,8 @@ internal class ReaderSource(
     private var port: WebExtension.Port? = null
     private var closed = false
     private var readable = false
+    private var reading: ((String?, Int) -> Unit)? = null
+    private var requestId: String? = null
     val available get() = readable && matchingPort() != null
 
     fun install(): GeckoResult<Void> =
@@ -48,7 +50,15 @@ internal class ReaderSource(
                                 val data = message as? JSONObject ?: return
                                 if (data.optString("type") == "checkReaderState") {
                                     readable = data.optBoolean("readerable")
+                                    if (readable) startReading()
                                     changed()
+                                } else if (data.optString("type") == "reading" && !privateMode && !session.settings.usePrivateMode &&
+                                    requestId != null && requestId == data.optString("id") && data.optString("url") == currentUrl()) {
+                                    val percent = data.optInt("percent", -1)
+                                    val words = data.opt("text") as? String
+                                    if (percent in 0..100 && (words == null || words.length <= ARTICLE_LIMIT)) {
+                                        reading?.invoke(words, percent)
+                                    }
                                 }
                             }
 
@@ -68,7 +78,25 @@ internal class ReaderSource(
             GeckoResult.fromValue<Void>(null)
         }
 
+    fun watchReading(update: ((String?, Int) -> Unit)?) {
+        if (update === reading) return
+        if (requestId != null) port?.postMessage(JSONObject().put("action", "forgetReading"))
+        requestId = null
+        reading = update?.takeIf { !closed && !privateMode && !session.settings.usePrivateMode }
+        startReading()
+    }
+
+    private fun startReading() {
+        if (closed || privateMode || !available || requestId != null || reading == null || session.settings.usePrivateMode) return
+        val selected = matchingPort() ?: return
+        val id = UUID.randomUUID().toString()
+        requestId = id
+        selected.postMessage(JSONObject().put("action", "readPosition").put("id", id)
+            .put("url", currentUrl()).put("limit", ARTICLE_LIMIT))
+    }
+
     fun reset() {
+        requestId = null
         readable = false
         val old = port
         port = null
@@ -108,6 +136,7 @@ internal class ReaderSource(
 
     override fun close() {
         closed = true
+        reading = null
         reset()
         extension?.let { session.webExtensionController.setMessageDelegate(it, null, SOURCE_PORT) }
         extension = null
@@ -116,6 +145,7 @@ internal class ReaderSource(
     companion object {
         internal const val EXTENSION_ID = "reader@lemma.invalid"
         internal const val VIEW_PORT = "lemmaReaderView"
+        private const val ARTICLE_LIMIT = 160_000
         private const val SOURCE_PORT = "mozacReaderview"
         private const val EXTENSION_ROOT = "resource://android/assets/extensions/lemma-reader/"
         private val installed = WeakHashMap<GeckoRuntime, GeckoResult<WebExtension>>()

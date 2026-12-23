@@ -381,7 +381,7 @@ object B30MenuFixture {
             val moved = "$url&edited=1"
             val path = File(activity.noBackupFilesDir, "lemma-browsing.db").absolutePath
             val database = Room.databaseBuilder(activity, HistoryDatabase::class.java, path)
-                .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+                .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
             val dao = database.history()
             try {
                 // Migrated bookmarks keep the original URL as their ID when the Library edits the address.

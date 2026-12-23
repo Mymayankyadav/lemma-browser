@@ -550,7 +550,7 @@ internal class NewTabPage(
         shortcutSection.removeAllViews()
         shortcutSection.visibility = GONE
         if (mode == NewTabShortcutMode.HIDE) {
-            lineHome?.shortcuts(emptyList(), emptyList(), false, false)
+            lineHome?.shortcuts(emptyList(), false, false)
             return
         }
         val state = try {
@@ -560,7 +560,7 @@ internal class NewTabPage(
         }
         val tiles = shortcutGrid(false, mode, state, ranked)
         val canAdd = state.saved.size < SHORTCUT_SLOT_COUNT
-        lineHome?.let { it.shortcuts(tiles, ranked, canAdd, true); return }
+        lineHome?.let { it.shortcuts(tiles, canAdd, true); return }
         val addSlot = if (canAdd) tiles.indexOfFirst { it == null } else -1
         val slots = maxOf(addSlot, tiles.indexOfLast { it != null }) + 1
         val configuration = resources.configuration

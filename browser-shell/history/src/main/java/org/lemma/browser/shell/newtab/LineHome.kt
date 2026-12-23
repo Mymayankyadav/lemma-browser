@@ -13,7 +13,12 @@ import android.widget.LinearLayout
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.*
+import android.widget.ImageView
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Locale
 import org.lemma.browser.shell.webAddress
 
 internal class LineHomeActions(
@@ -38,7 +43,6 @@ internal class LineHome(
     private var editor: LineSheet? = null
     private var hooks = NewTabHooks()
     private var shortcuts = emptyList<NewTabShortcut?>()
-    private var frequent = emptyList<NewTabShortcut>()
     private var canAdd = false
     private fun column() = LinearLayout(activity).apply { orientation = VERTICAL }
     private fun row() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -79,10 +83,13 @@ internal class LineHome(
         if (settings?.getBoolean(CARRY, true) != false) {
             addView(carry, size())
             continuePage(null, null)
-            history?.recent(0L, 1) { result ->
-                if (request != generation || !isAttachedToWindow) return@recent
-                val page = result.getOrNull()?.firstOrNull()
-                continuePage(page?.title, page?.address)
+            history?.query({
+                val page = lastUnfinished()
+                page to page?.let { readingPosition(it.address) }
+            }) { result ->
+                if (request != generation || !isAttachedToWindow) return@query
+                val (page, reading) = result.getOrNull() ?: return@query
+                continuePage(page?.title, page?.address, reading)
             }
         }
         addView(places, inset(12))
@@ -140,7 +147,7 @@ internal class LineHome(
         addView(item, inset(18))
     }
 
-    private fun continuePage(title: String?, address: String?) {
+    private fun continuePage(title: String?, address: String?, reading: ReadingPosition? = null) {
         carry.removeAllViews()
         carry.setBackgroundColor(LineFill.tint.of(context))
         carry.setPaddingRelative(dp(20), dp(16), dp(20), dp(18))
@@ -151,7 +158,25 @@ internal class LineHome(
             maxLines = 5
             ellipsize = TextUtils.TruncateAt.END
         })
-        carry.addView(activity.lineWords(host ?: words(R.string.line_last_read), LineType(18f, 24f, 460)))
+        val minutes = reading?.let { minutesLeft(it.words, it.percent) }
+        if (reading == null || minutes == null) {
+            carry.addView(activity.lineWords(host ?: words(R.string.line_last_read), LineType(18f, 24f, 460)))
+        } else {
+            val details = LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                orientation = if (activity.lineLarge || resources.configuration.screenWidthDp < 360) VERTICAL else HORIZONTAL
+            }
+            details.addView(activity.lineWords(activity.getString(R.string.line_minutes_left, minutes), LineType(18f, 24f, 460)),
+                if (details.orientation == VERTICAL) size() else LayoutParams(0, WRAP_CONTENT, 1f))
+            val line = LineWords.words.of(activity)
+            val indicator = ImageView(activity).apply {
+                setImageDrawable(LineLoopsDrawable(LineLoops.read(reading.percent * 8 / 100),
+                    resources.displayMetrics.density, line, line, LineFill.marigold.of(activity), line))
+                contentDescription = context.getString(R.string.line_read_percent, reading.percent)
+            }
+            details.addView(indicator, LayoutParams(dp(158), dp(32)))
+            carry.addView(details, size())
+        }
         if (address != null) carry.setOnClickListener { open(address) }
         else { carry.setOnClickListener(null); carry.isClickable = false }
     }
@@ -167,10 +192,9 @@ internal class LineHome(
         link(R.string.line_menu_history, Signs.drawable.line_icon_clock, null, actions.history)
     }
 
-    fun shortcuts(tiles: List<NewTabShortcut?>, ranked: List<NewTabShortcut>, mayAdd: Boolean, visible: Boolean) {
+    fun shortcuts(tiles: List<NewTabShortcut?>, mayAdd: Boolean, visible: Boolean) {
         if (privateMode) return
         shortcuts = tiles
-        frequent = ranked
         canAdd = mayAdd
         places.removeAllViews()
         if (!visible) return
@@ -235,14 +259,30 @@ internal class LineHome(
         editor?.dismiss()
         val content = column()
         drawPlaces(content, true)
-        val available = frequent.filter { candidate -> shortcuts.none { it?.site == candidate.site } }.take(3)
-        if (canAdd && available.isNotEmpty()) {
-            content.addView(activity.lineWords(words(R.string.line_go_often), LineTypes.section))
-            for (candidate in available) content.addView(LineRows.row(activity, candidate.name, candidate.site,
-                end = LineButtons.button(activity, words(R.string.line_add), LineButtons.Style.SECOND) {
-                    save(candidate)
-                    manage()
-                }))
+        val options = column()
+        content.addView(options, size())
+        if (canAdd && history != null) {
+            val month = visitMonth(Instant.now(), ZoneId.systemDefault())
+            val held = shortcuts.mapNotNull { it?.site }.toSet()
+            val visibleFor = generation
+            history.query({ oftenVisited(visitsDuring(month.start, month.endExclusive), held) }) { result ->
+                if (!options.isAttachedToWindow || visibleFor != generation || !canAdd) return@query
+                val offered = result.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@query
+                options.addView(activity.lineWords(words(R.string.line_go_often), LineTypes.section))
+                for ((index, site) in offered.withIndex()) {
+                    val candidate = newShortcut(site.site, site.address) ?: continue
+                    val count = if (index == 0) context.getString(R.string.line_monthly_visits, site.visits,
+                        month.month.month.getDisplayName(TextStyle.FULL, Locale.getDefault()))
+                    else context.getString(R.string.line_visit_count, site.visits)
+                    options.addView(LineRows.row(activity, candidate.name, count,
+                        end = LineButtons.button(activity, words(R.string.line_add), LineButtons.Style.SECOND) {
+                            if (canAdd && shortcuts.none { it?.site == candidate.site }) {
+                                save(candidate)
+                                manage()
+                            }
+                        }))
+                }
+            }
         }
         content.addView(activity.lineWords(words(R.string.line_places_also), LineTypes.section))
         fun toggle(key: String, title: String) {

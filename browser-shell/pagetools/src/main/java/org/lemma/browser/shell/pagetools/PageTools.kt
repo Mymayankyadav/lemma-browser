@@ -2,6 +2,8 @@
 package org.lemma.browser.shell.pagetools
 
 import org.lemma.browser.shell.chrome.V12AlertBuilder
+import org.lemma.browser.approvals.look.lineHost
+import org.lemma.browser.shell.history.HistoryStore
 import android.app.Activity
 import android.app.Dialog
 import android.content.SharedPreferences
@@ -63,6 +65,21 @@ internal class PageTools(
     private val style = ReaderStyle()
     private val shortcuts = PageShortcuts(activity)
     private var selected: Document? = null
+    private var reading: ReadingProgress? = null
+    private val refreshReading = Runnable {
+        if (closed || privateMode || !line) {
+            reading?.close()
+            reading = null
+            return@Runnable
+        }
+        val document = selected
+        if (reading == null && document != null && !document.session.settings.usePrivateMode) {
+            document.view.lineHost()?.let { host ->
+                reading = ReadingProgress(host, HistoryStore.personal(activity), selected = { selected })
+            }
+        }
+        reading?.refresh()
+    }
     private var explicitOffer: Document? = null
     private var supported: Boolean? = null
     private var chromeVisible = true
@@ -201,6 +218,11 @@ internal class PageTools(
         !activity.isDestroyed && chromeVisible && selected === document && document.session.isOpen
 
     private fun refresh() {
+        if (!privateMode && !closed && (line || reading != null)) {
+            // Successful loads enqueue their visit on this UI turn. Attach only after that write.
+            main.removeCallbacks(refreshReading)
+            main.post(refreshReading)
+        }
         translateLook.apply(activity.toolV12(), line)
         val page = available()
         applyZoom(selected)
@@ -499,6 +521,9 @@ internal class PageTools(
 
     override fun close() {
         closed = true
+        main.removeCallbacks(refreshReading)
+        reading?.close()
+        reading = null
         dismissDocumentTools()
         selected = null
         settings.shareablePreferences.unregisterOnSharedPreferenceChangeListener(preferences)

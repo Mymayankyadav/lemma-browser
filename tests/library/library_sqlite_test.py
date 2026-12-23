@@ -37,9 +37,9 @@ def query(method):
     raise AssertionError(f"Production DAO query not found: {method}")
 
 
-def migration_sql():
+def migration_sql(name="MIGRATION_1_2"):
     source = (JAVA / "HistoryDatabase.java").read_text()
-    body = source.split("MIGRATION_1_2", 1)[1].split("};", 1)[0]
+    body = source.split(name, 1)[1].split("};", 1)[0]
     statements = [java_strings(expression) for expression in re.findall(r"db\.execSQL\((.*?)\);", body, re.S)]
     if not statements:
         raise AssertionError("Production migration was not found")
@@ -77,6 +77,62 @@ class LibrarySqliteTest(unittest.TestCase):
         self.assertIsNone(row["lastOpenedAt"])
         self.assertIsNone(row["targetAddress"])
         self.assertEqual(0, self.db.execute("SELECT count(*) FROM reading_list").fetchone()[0])
+
+    def test_filled_v2_upgrade_retains_data_and_matches_current_schema(self):
+        self.db.execute("INSERT INTO bookmark_folders VALUES (?, ?, ?)", ("notes", "Notes", "mobile"))
+        self.db.execute("UPDATE bookmarks SET folderId = 'notes'")
+        self.db.execute("INSERT INTO reading_list VALUES (?, ?, ?, ?, ?)",
+                        ("https://fixture.invalid/article", "Article", 3, 4, "content://fixture/copy"))
+        stored = {name: self.db.execute(f"SELECT * FROM {name}").fetchall()
+                  for name in ("history_visits", "bookmarks", "bookmark_folders", "reading_list")}
+        upgrade = migration_sql("MIGRATION_2_3")
+        self.assertEqual(4, len(upgrade))
+        for sql in upgrade:
+            self.assertRegex(sql, "^CREATE TABLE IF NOT EXISTS ")
+            self.db.execute(sql)
+        for name, rows in stored.items():
+            self.assertTrue(rows)
+            self.assertEqual(rows, self.db.execute(f"SELECT * FROM {name}").fetchall())
+        schema = json.loads((SCHEMAS / "3.json").read_text())["database"]
+        self.assertEqual(3, schema["version"])
+        old = json.loads((SCHEMAS / "2.json").read_text())["database"]
+        for original in old["entities"]:
+            retained = next(item for item in schema["entities"] if item["tableName"] == original["tableName"])
+            self.assertEqual(original["createSql"], retained["createSql"])
+            self.assertEqual(original.get("indices", []), retained.get("indices", []))
+        # The v3 exporter elides the default false for nullable fields.
+        expected = set(stored) | {"reading_progress", "kept_out", "site_requests", "hidden_parts"}
+        self.assertEqual(expected, {e["tableName"] for e in schema["entities"]})
+        for entity in schema["entities"]:
+            columns = list(self.db.execute('PRAGMA table_info("' + entity["tableName"] + '")'))
+            actual = {c["name"]: (c["type"], bool(c["notnull"])) for c in columns}
+            self.assertEqual({f["columnName"]: (f["affinity"], f.get("notNull", False))
+                              for f in entity["fields"]}, actual)
+            keys = [c["name"] for c in sorted(columns, key=lambda c: c["pk"]) if c["pk"]]
+            self.assertEqual(entity["primaryKey"]["columnNames"], keys)
+        self.db.executemany("INSERT INTO reading_progress VALUES (?, 300, 50, ?, ?)",
+                            (("before", 1, 4), ("overlap", 2, 8), ("within", 5, 6), ("after", 7, 8)))
+        self.db.execute(query("erasePositions"), {"since": 5, "until": 6})
+        self.assertEqual(["after", "before"],
+                         [row["address"] for row in self.db.execute(query("readingPositions"))])
+
+    def test_reading_requires_live_visit_and_home_skips_completed_pages(self):
+        for sql in migration_sql("MIGRATION_2_3"):
+            self.db.execute(sql)
+        url = "https://fixture.invalid/reading"
+        self.db.execute("INSERT INTO history_visits VALUES ('read', ?, 'Reading', 20)", (url,))
+        self.assertEqual("read", self.db.execute(query("visitForReading"), {"address": url}).fetchone()[0])
+        self.assertEqual("read", self.db.execute(query("lastUnfinished")).fetchone()["id"])
+        self.db.execute("INSERT INTO reading_progress VALUES (?, 300, 89, 20, 21)", (url,))
+        self.assertEqual("read", self.db.execute(query("lastUnfinished")).fetchone()["id"])
+        self.db.execute("UPDATE reading_progress SET percent = 90")
+        self.assertEqual("old-visit", self.db.execute(query("lastUnfinished")).fetchone()["id"])
+        visit = {"address": url, "id": "read"}
+        self.assertTrue(self.db.execute(query("hasReadingVisit"), visit).fetchone()[0])
+        self.db.execute(query("deleteHistoryInRange"), {"since": 20, "until": 20})
+        self.assertFalse(self.db.execute(query("hasReadingVisit"), visit).fetchone()[0])
+        self.db.execute("INSERT INTO history_visits VALUES ('new', ?, 'Later', 22)", (url,))
+        self.assertFalse(self.db.execute(query("hasReadingVisit"), visit).fetchone()[0])
 
     def test_migrated_columns_and_indices_match_export(self):
         schema = json.loads((SCHEMAS / "2.json").read_text())["database"]

@@ -32,6 +32,19 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         return entry.id
     }
 
+    /** Holds no article text. A deletion wins even if a page remains open when its history is cleared. */
+    internal fun writeReading(address: String, words: Int, percent: Int, first: Long, last: Long, visit: String) {
+        val safe = historyAddress(address) ?: return
+        if (words <= 0 || percent !in 0..100 || last < first) return
+        transaction({
+            if (hasReadingVisit(visit, safe)) {
+                val previous = readingPosition(safe)
+                writePosition(ReadingPosition(safe, words, maxOf(percent, previous?.percent ?: 0),
+                    minOf(first, previous?.firstAt ?: first), maxOf(last, previous?.lastAt ?: last)))
+            }
+        }) { }
+    }
+
     internal fun title(visitId: String, title: String) = query({ updateTitle(visitId, title.take(512)) }) { }
 
     internal fun <T> query(operation: HistoryDao.() -> T, finished: (Result<T>) -> Unit) {
@@ -69,14 +82,22 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         query({ historyInRange(since, until) }, finished)
 
     fun clearHistory(since: Long, until: Long, finished: (Result<Int>) -> Unit) =
-        query({ HistoryPrivacy.delete { deleteHistoryInRange(since, until) } }, finished)
+        transaction({
+            HistoryPrivacy.delete {
+                erasePositions(since, until)
+                deleteHistoryInRange(since, until)
+            }
+        }, finished)
 
     fun deleteVisits(ids: Collection<String>, finished: (Result<List<HistoryEntry>>) -> Unit) {
         val batches = LibrarySelection.batches(ids)
         transaction({
             if (batches.isEmpty()) emptyList() else HistoryPrivacy.delete {
                 batches.flatMap { batch ->
-                    visitsById(batch).also { deleteVisitsById(batch) }
+                    visitsById(batch).also { entries ->
+                        if (entries.isNotEmpty()) erasePositionsFor(entries.map { it.address }.distinct())
+                        deleteVisitsById(batch)
+                    }
                 }
             }
         }, finished)
@@ -243,7 +264,7 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
             instance ?: context.applicationContext.let { app ->
                 val path = File(app.noBackupFilesDir, "lemma-browsing.db").absolutePath
                 val database = Room.databaseBuilder(app, HistoryDatabase::class.java, path)
-                    .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+                    .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
                 HistoryStore(database).also { instance = it }
             }
         }

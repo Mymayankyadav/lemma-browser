@@ -22,30 +22,84 @@ object B33MigrationFixture {
     private const val LEGACY_ADDRESS = "https://garden.example.invalid/legacy"
 
     @JvmStatic fun run(context: Context) {
+        upgradeFilledV2(context)
         val name = "b33-library-v1-${UUID.randomUUID()}.db"
         try {
             createV1(context, name)
             val database = Room.databaseBuilder(context, HistoryDatabase::class.java, name)
-                .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+                .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
             try {
-                assertEquals(2, database.openHelper.writableDatabase.version)
+                assertEquals(3, database.openHelper.writableDatabase.version)
                 database.openHelper.writableDatabase.query("SELECT identity_hash FROM room_master_table WHERE id = 42")
                     .use { rows ->
                         assertTrue(rows.moveToFirst())
-                        assertEquals("fcf28514a105e2837cb93a66d0f5968f", rows.getString(0))
+                        assertEquals("230b68fafd2dddafd1ae5ff1071dda6f", rows.getString(0))
                     }
                 assertLibraryData(database)
             } finally {
                 database.close()
             }
             val reopened = Room.databaseBuilder(context, HistoryDatabase::class.java, name)
-                .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+                .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
             try {
-                assertEquals(2, reopened.openHelper.writableDatabase.version)
+                assertEquals(3, reopened.openHelper.writableDatabase.version)
                 assertEquals(3, reopened.history().bookmarks("", 10).size)
                 assertEquals("legacy-visit", reopened.history().historyInRange(100, 100).single().id)
             } finally {
                 reopened.close()
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
+    /** A populated prior export, including details absent from the v1 fixture. */
+    private fun upgradeFilledV2(context: Context) {
+        val name = "history-v2-${UUID.randomUUID()}.db"
+        try {
+            context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+                db.execSQL("CREATE TABLE IF NOT EXISTS history_visits (id TEXT NOT NULL, address TEXT NOT NULL, title TEXT NOT NULL, visitedAt INTEGER NOT NULL, PRIMARY KEY(id))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_history_visits_address ON history_visits (address)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_history_visits_visitedAt ON history_visits (visitedAt)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS bookmarks (address TEXT NOT NULL, title TEXT NOT NULL, savedAt INTEGER NOT NULL, folderId TEXT NOT NULL DEFAULT 'mobile', lastOpenedAt INTEGER, targetAddress TEXT, PRIMARY KEY(address))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_bookmarks_folderId ON bookmarks (folderId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_bookmarks_targetAddress ON bookmarks (targetAddress)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS bookmark_folders (id TEXT NOT NULL, title TEXT NOT NULL, parentId TEXT, PRIMARY KEY(id))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS reading_list (address TEXT NOT NULL, title TEXT NOT NULL, savedAt INTEGER NOT NULL, readAt INTEGER, offlineCopyUri TEXT, PRIMARY KEY(address))")
+                db.execSQL("CREATE TABLE room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+                db.execSQL("INSERT INTO room_master_table VALUES (42, 'fcf28514a105e2837cb93a66d0f5968f')")
+                db.execSQL("INSERT INTO history_visits VALUES ('v', 'https://book.invalid/', 'Book', 100)")
+                db.execSQL("INSERT INTO bookmark_folders VALUES ('f', 'Shelf', 'mobile')")
+                db.execSQL("INSERT INTO bookmarks VALUES ('https://book.invalid/', 'Book', 101, 'f', 102, null)")
+                db.execSQL("INSERT INTO reading_list VALUES ('https://book.invalid/', 'Book', 103, 104, 'content://local/example')")
+                db.version = 2
+                assertEquals(2, db.version)
+                db.rawQuery("SELECT identity_hash FROM room_master_table WHERE id = 42", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("fcf28514a105e2837cb93a66d0f5968f", it.getString(0))
+                }
+            }
+            repeat(2) {
+                val db = Room.databaseBuilder(context, HistoryDatabase::class.java, name)
+                    .addMigrations(HistoryDatabase.MIGRATION_2_3).build()
+                try {
+                    assertEquals(3, db.openHelper.writableDatabase.version)
+                    val history = db.history()
+                    assertEquals("v", history.historyInRange(100, 100).single().id)
+                    assertEquals("Shelf", history.bookmarkFolders().single().title)
+                    assertEquals(102L, history.bookmarksInFolder("f").single().lastOpenedAt)
+                    db.openHelper.writableDatabase.query("SELECT readAt, offlineCopyUri FROM reading_list").use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals(104L, it.getLong(0))
+                        assertEquals("content://local/example", it.getString(1))
+                    }
+                    assertTrue(history.readingPositions().isEmpty())
+                    assertTrue(history.blockedCounts(0, 1).isEmpty())
+                    assertTrue(history.recentRequests().isEmpty())
+                    assertTrue(history.hiddenParts("book.invalid", "").isEmpty())
+                } finally {
+                    db.close()
+                }
             }
         } finally {
             context.deleteDatabase(name)

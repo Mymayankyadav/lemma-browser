@@ -161,4 +161,68 @@ public interface HistoryDao {
 
     @Query("DELETE FROM reading_list WHERE address = :address")
     void removeReadingList(String address);
+
+    @Query("SELECT address, COUNT(*) AS visits, MAX(visitedAt) AS latestVisit " +
+            "FROM history_visits WHERE visitedAt >= :start AND visitedAt < :endExclusive GROUP BY address")
+    List<HistoryAddressVisits> visitsDuring(long start, long endExclusive);
+
+    @Query("SELECT v.* FROM history_visits v LEFT JOIN reading_progress r ON v.address = r.address " +
+            "LEFT JOIN reading_list l ON v.address = l.address " +
+            "WHERE (r.percent IS NULL OR r.percent < 90) AND l.readAt IS NULL " +
+            "ORDER BY v.visitedAt DESC, v.rowid DESC LIMIT 1")
+    @Nullable HistoryEntry lastUnfinished();
+
+    @Query("SELECT id FROM history_visits WHERE address = :address ORDER BY visitedAt DESC, rowid DESC LIMIT 1")
+    @Nullable String visitForReading(String address);
+
+    @Query("SELECT EXISTS(SELECT 1 FROM history_visits WHERE id = :id AND address = :address)")
+    boolean hasReadingVisit(String id, String address);
+
+    @Query("SELECT * FROM reading_progress WHERE address = :address")
+    @Nullable ReadingPosition readingPosition(String address);
+
+    @Query("SELECT * FROM reading_progress ORDER BY lastAt DESC")
+    List<ReadingPosition> readingPositions();
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void writePosition(ReadingPosition entry);
+
+    @Query("DELETE FROM reading_progress WHERE firstAt <= :until AND lastAt >= :since")
+    void erasePositions(long since, long until);
+
+    @Query("DELETE FROM reading_progress WHERE address IN (:addresses)")
+    void erasePositionsFor(List<String> addresses);
+
+    @Query("SELECT * FROM kept_out WHERE day BETWEEN :first AND :last")
+    List<BlockedCount> blockedCounts(long first, long last);
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    void addCounter(BlockedCount count);
+
+    @Query("UPDATE kept_out SET number = number + 1 WHERE day = :day AND kind = :kind")
+    void markBlocked(long day, String kind);
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void writeRequest(SiteRequest request);
+
+    @Query("SELECT * FROM site_requests ORDER BY askedAt DESC")
+    List<SiteRequest> recentRequests();
+
+    @Query("DELETE FROM site_requests")
+    void eraseRequests();
+
+    @Query("DELETE FROM site_requests WHERE site = :site")
+    void eraseSiteRequests(String site);
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void writePart(HiddenPart entry);
+
+    @Query("SELECT * FROM hidden_parts WHERE site = :site AND firstFolder = :folder")
+    List<HiddenPart> hiddenParts(String site, String folder);
+
+    @Query("DELETE FROM hidden_parts WHERE site = :site AND firstFolder = :folder AND path = :path")
+    void revealPart(String site, String folder, String path);
+
+    @Query("DELETE FROM hidden_parts WHERE day < :day")
+    void expireParts(long day);
 }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_minutes_left">%1$d min left</string>
+    <string name="line_minutes_total">%1$d min</string>
+    <string name="line_monthly_visits">%1$d times in %2$s</string>
+    <string name="line_visit_count">%1$d times</string>
+    <string name="line_read_this_month">%1$d this month</string>
+    <string name="line_read_percent">%1$d%% read</string>
+    <string name="line_unread_total">%1$d, %2$d min</string>
+    <string name="line_page_and_minutes">%1$s, %2$s</string>
+</resources>
