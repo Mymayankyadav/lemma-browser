@@ -53,8 +53,11 @@ internal class PageShot(
     private val address = page.url
     private val editor = ShotEditor(activity, ::label)
     private val options = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-    private val modes = LinearLayout(activity)
-    private val note = activity.lineWords("", LineTypes.second, LineWords.white).apply {
+    private val modes = LinearLayout(activity).apply {
+        background = activity.lineShape(LineFill.raisedSeg, 28)
+        setPadding(dp(4), dp(4), dp(4), dp(4))
+    }
+    private val note = activity.lineWords("", LineTypes.second, LineWords.lightQuiet).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val ask = control(R.string.b35_ask) { output(true) }
@@ -62,7 +65,7 @@ internal class PageShot(
     private val draw = control(R.string.shot_draw) { drawing(true) }
     private val frame = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        setBackgroundColor(LineFill.raised.of(activity))
+        setBackgroundColor(LineFill.scrim.of(activity))
     }
     private val drawing = LineDrawTools(activity, TextView(activity).apply { visibility = View.GONE },
         Button(activity).apply { visibility = View.GONE }, Button(activity).apply {
@@ -86,15 +89,17 @@ internal class PageShot(
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        window?.setBackgroundDrawable(ColorDrawable(LineFill.raised.of(activity)))
+        window?.setBackgroundDrawable(ColorDrawable(LineFill.scrim.of(activity)))
         val close = activity.lineIconButton(activity.getString(R.string.shot_discard), Signs.drawable.line_icon_close,
-            tint = LineWords.white) { dismiss() }
+            size = 26, tint = LineWords.white) { dismiss() }
         val bar = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             addView(close)
-            addView(activity.lineWords(activity.getString(R.string.line_menu_picture), LineTypes.section,
-                LineWords.white), weight())
-            addView(control(R.string.b35_undo) { editor.undo() })
+            addView(activity.lineWords(activity.getString(R.string.line_menu_picture),
+                LineType(22f, 28f, 640), LineWords.white), weight())
+            addView(activity.lineIconButton(activity.getString(R.string.b35_undo), Signs.drawable.line_icon_undo,
+                tint = LineWords.white) { if (!saving) editor.undo() })
         }
         frame.addView(bar)
         frame.addView(editor, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -102,6 +107,11 @@ internal class PageShot(
         val cover = activity.getString(R.string.shot_cover)
         options.addView(LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(86)
+            addView(activity.lineIcon(Signs.drawable.line_icon_eyeoff, 23, LineWords.white).apply {
+                background = activity.lineShape(LineFill.raisedSeg, 22)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(10) })
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(activity.lineWords(cover, LineTypes.row, LineWords.white))
@@ -111,20 +121,17 @@ internal class PageShot(
                 numbers = it
                 if (!saving) capture()
             })
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            topMargin = dp(14)
-            bottomMargin = dp(14)
-        })
+        }, MATCH_PARENT, WRAP_CONTENT)
         options.addView(LinearLayout(activity).apply {
-            addView(draw, weight())
-            addView(ask, weight())
-            addView(share, weight(1.65f))
+            addView(draw, weight(1.13f))
+            addView(ask, weight().apply { marginStart = dp(8) })
+            addView(share, weight(1.68f).apply { marginStart = dp(8) })
         })
         val panels = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(options, MATCH_PARENT, WRAP_CONTENT)
             addView(drawing, MATCH_PARENT, WRAP_CONTENT)
-            setPadding(dp(12), dp(10), dp(12), dp(16))
+            setPadding(dp(14), dp(10), dp(14), dp(22))
         }
         frame.addView(ScrollView(activity).apply { addView(panels) }, MATCH_PARENT, WRAP_CONTENT)
         drawing.visibility = View.GONE
@@ -136,15 +143,32 @@ internal class PageShot(
     private fun weight(size: Float = 1f) = LinearLayout.LayoutParams(0, WRAP_CONTENT, size)
 
     private fun control(id: Int, gold: Boolean = false, block: () -> Unit) =
-        activity.lineWords(activity.getString(id), LineTypes.smallButton,
+        activity.lineWords(activity.getString(id),
+            if (id == R.string.shot_share) LineTypes.button else LineTypes.smallButton,
             if (gold) LineWords.onGold else LineWords.white).apply {
             gravity = Gravity.CENTER
             isFocusable = true
-            minimumHeight = dp(48)
+            val icon = when (id) {
+                R.string.shot_draw -> Signs.drawable.line_icon_pencil
+                R.string.b35_ask -> Signs.drawable.line_icon_chat
+                else -> null
+            }
+            minimumHeight = dp(if (icon != null || id == R.string.shot_share) 52 else 48)
             minimumWidth = dp(48)
             setPadding(dp(5), dp(5), dp(5), dp(5))
-            background = activity.lineShape(if (gold) LineFill.marigold else null, 26,
-                if (gold) null else LineEdge.raisedChipEdge)
+            background = activity.lineShape(when {
+                gold -> LineFill.marigold
+                icon != null -> LineFill.raisedDisc
+                else -> null
+            }, 26)
+            if (icon != null && !activity.lineLarge) {
+                val sign = activity.getDrawable(icon)?.mutate()?.apply {
+                    setBounds(0, 0, dp(21), dp(21))
+                    setTint(LineWords.white.of(activity))
+                }
+                setCompoundDrawablesRelative(sign, null, null, null)
+                compoundDrawablePadding = dp(4)
+            }
             setOnClickListener { if (valid() && !saving) block() }
         }
 

@@ -129,9 +129,14 @@ internal class ShotEditor(context: Context, private val label: (DrawPoint) -> Un
             canvas.restoreToCount(outside)
             framePaint.strokeWidth = context.lineDp(3) / factor
             canvas.drawRect(crop, framePaint)
-            for (x in listOf(crop.left, crop.right)) for (y in listOf(crop.top, crop.bottom)) {
-                canvas.drawCircle(x.toFloat(), y.toFloat(), context.lineDp(5) / factor, framePaint)
+            val half = context.lineDp(26) / factor
+            val radius = context.lineDp(12) / factor
+            val x = crop.exactCenterX()
+            framePaint.style = Paint.Style.FILL
+            for (y in listOf(crop.top, crop.bottom)) {
+                canvas.drawRoundRect(x - half, y - radius, x + half, y + radius, radius, radius, framePaint)
             }
+            framePaint.style = Paint.Style.STROKE
         }
         canvas.restoreToCount(saved)
     }
