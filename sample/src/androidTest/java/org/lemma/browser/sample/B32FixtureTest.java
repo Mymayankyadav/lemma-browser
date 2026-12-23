@@ -42,6 +42,23 @@ public final class B32FixtureTest extends GuardedBrowserFixtureTest {
         }
     }
 
+    public void testLineCameraLifetimeAcrossOriginAndReturn() throws Exception {
+        var instrumentation = getInstrumentation();
+        var preferences = new BrowserChromePreferences(instrumentation.getTargetContext());
+        boolean oldLook = preferences.getV12Look();
+        instrumentation.runOnMainSync(() -> preferences.setV12Look(true));
+        boolean oldLine = preferences.getLineLook();
+        try {
+            instrumentation.runOnMainSync(() -> preferences.setLineLook(true));
+            withFreshTabs(B32BrowserFixture::verifyPageCameraLifetime);
+        } finally {
+            instrumentation.runOnMainSync(() -> {
+                preferences.setLineLook(oldLine);
+                preferences.setV12Look(oldLook);
+            });
+        }
+    }
+
     public void testB32CameraSettingDeniesLiveFixture() throws Exception {
         withFreshTabs(B32BrowserFixture::verifyCamera);
     }

@@ -10,6 +10,16 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class BrowserChromePreferencesTest {
+    @Test fun studyQuietIsOnAtFirstAndHonoursTheOwnersChoiceOnTheNextLaunch() {
+        val values = mutableMapOf<String, Any?>()
+        val store = fakePreferences(values)
+        assertTrue(BrowserChromePreferences(store).quietWhenStudying)
+        assertTrue(values.isEmpty())
+        BrowserChromePreferences(store).quietWhenStudying = false
+        assertFalse(BrowserChromePreferences(store).quietWhenStudying)
+        assertFalse(BrowserChromePreferences(store).lineLook)
+    }
+
     @Test fun privateLaunchUsesTheHostLookWithoutWritingToItsCachedPreferences() {
         val values = mutableMapOf<String, Any?>()
         val store = fakePreferences(values)

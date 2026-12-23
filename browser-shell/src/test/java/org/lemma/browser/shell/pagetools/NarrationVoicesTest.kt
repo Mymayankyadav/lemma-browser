@@ -29,7 +29,10 @@ class NarrationVoicesTest {
     @Test fun noNetworkFallbackAndPrivateCannotRestoreANetworkChoice() {
         val source = listOf(voice("cloud", network = true), voice("local"))
         val privateList = NarrationVoices(source, Locale.US, true)
-        assertEquals(privateList.choices, NarrationVoices(source, Locale.US, false).choices)
+        val personalList = NarrationVoices(source, Locale.US, false)
+        assertEquals(listOf("cloud", "local"), personalList.choices.map { it.id })
+        assertEquals("local", personalList.initial("cloud")?.id)
+        assertNull(NarrationVoices(listOf(voice("cloud", network = true)), Locale.US, false).initial(null))
         assertEquals(listOf("local"), privateList.choices.map { it.id })
         assertEquals("local", privateList.initial("cloud")?.id)
         assertNull(NarrationVoices(listOf(voice("cloud", network = true)), Locale.US, true).initial(null))

@@ -36,6 +36,7 @@ internal class ReaderSource(
     private var hit: Hit? = null
     private class PartReply(val id: String, val address: String, val receive: (JSONObject) -> Unit)
     private var part: PartReply? = null
+    private var picture: PartReply? = null
     val partPort: Any? get() = if (closed) null else matchingPort()
     val available get() = readable && matchingPort() != null
 
@@ -61,7 +62,13 @@ internal class ReaderSource(
                             override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                                 if (candidate !== matchingPort()) return
                                 val data = message as? JSONObject ?: return
-                                if (data.optString("type") in setOf("partBox", "partHidden")) {
+                                if (data.optString("type") == "picturePosition") {
+                                    val expected = picture ?: return
+                                    if (privateMode || session.settings.usePrivateMode || expected.id != data.opt("id") ||
+                                        expected.address != currentUrl()) return
+                                    picture = null
+                                    expected.receive(data)
+                                } else if (data.optString("type") in setOf("partBox", "partHidden")) {
                                     val expected = part ?: return
                                     if (expected.id != data.opt("id") || expected.address != currentUrl()) return
                                     part = null
@@ -102,6 +109,7 @@ internal class ReaderSource(
                                 drain.disconnecting(candidate)
                                 if (port === candidate) {
                                     port = null
+                                    picture = null
                                     part = null
                                     readable = false
                                     changed()
@@ -145,6 +153,17 @@ internal class ReaderSource(
     }
 
     /** Hide-part replies are single-use and bound to the same verified top-level port and address. */
+    fun movePicture(peer: Any, key: String, y: Double?, reply: ((JSONObject) -> Unit)? = null): Boolean {
+        val selected = matchingPort()?.takeIf { it === peer && !closed && !privateMode && !session.settings.usePrivateMode }
+            ?: return false
+        val address = currentUrl() ?: return false
+        val id = UUID.randomUUID().toString()
+        picture = reply?.let { PartReply(id, address, it) }
+        selected.postMessage(JSONObject().put("action", "pagePicture").put("id", id).put("url", address)
+            .put("key", key).put("end", y == null).put("y", y))
+        return true
+    }
+
     fun sendPart(peer: Any, command: JSONObject, reply: ((JSONObject) -> Unit)? = null): Boolean {
         val selected = matchingPort()?.takeIf { it === peer && !closed } ?: return false
         val address = currentUrl() ?: return false
@@ -193,6 +212,7 @@ internal class ReaderSource(
     }
 
     fun reset() {
+        picture = null
         part = null
         hit = null
         status = null

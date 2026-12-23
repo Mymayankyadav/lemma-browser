@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_request_site">%1$s asks.</string>
+    <string name="line_exact_place">It gets your exact place.</string>
+    <string name="line_os_approximate">Android gives only your approximate place.</string>
+    <string name="line_permission_once">Yes, only now</string>
+    <string name="line_permission_open">While this page is open</string>
+    <string name="line_permission_never">No, and don’t ask again</string>
+    <string name="line_notice_question">May it send notices while it’s open?</string>
+    <string name="line_notice_while_open">Notices while it’s open</string>
+    <string name="line_notice_websites">Websites</string>
+</resources>
