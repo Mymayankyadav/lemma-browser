@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.newtab.LineTask
+
 import org.lemma.browser.shell.chrome.v12PopupContext
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.approvals.look.Way
@@ -69,6 +71,8 @@ internal class TabSwitcher(
     )
 
     interface Host {
+        val liveTask: LineTask? get() = null
+        fun openTask(task: LineTask) = Unit
         fun soundingIds(): Set<String> = emptySet()
         val privateAvailable: Boolean
         val sendToWebAvailable: Boolean

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.newtab.LineTask
+
 import android.app.Activity
 import android.os.Build
 import android.graphics.Rect
@@ -58,7 +60,8 @@ internal class LinePages(
     private var submit: (() -> Unit)? = null
     private val others: List<SharedTile> get() = if (host.oneList) host.sharedTiles else emptyList()
     private val large get() = activity.lineLarge
-    private val total get() = tabs.snapshot.tabs.size + others.size
+    private val liveTask get() = if (privateMode) null else host.liveTask
+    private val total get() = tabs.snapshot.tabs.size + others.size + (liveTask?.pages ?: 0)
     private var boundCount = -1
     private var previousCount = 0
     private val cells = mutableMapOf<String, LineTiles.Cell>()
@@ -252,6 +255,22 @@ internal class LinePages(
         }, space())
     }
 
+    private fun taskCard(task: LineTask, compact: Boolean): View {
+        val label = text(R.string.line_tray_task_detail, task.assistant.displayName(activity), title(task.pages))
+        return LineRows.row(activity, task.title, label, tint = LineWords.onGold) {
+            if (task == liveTask) {
+                dialog?.dismiss()
+                dialog = null
+                host.openTask(task)
+            }
+        }.apply {
+            minimumHeight = context.lineDp(if (compact) 64 else 142)
+            background = context.lineShape(LineFill.marigold, 16)
+            setPaddingRelative(context.lineDp(12), context.lineDp(6), context.lineDp(12), context.lineDp(6))
+            contentDescription = text(R.string.line_tray_task_detail, task.title, label)
+        }
+    }
+
     private fun overview() {
         heading(title(total), false)
         val actions = if (large || resources.configuration.screenWidthDp < 360) horizontal() else header
@@ -294,9 +313,12 @@ internal class LinePages(
             val placed = placeBetween(host.sharedOrder(), blocks, other.keys.associateWith { it })
             (listOfNotNull(first) + placed + other.keys).distinct()
         }
-        val rows = order.render(mixed.map { ref ->
+        val task = liveTask
+        val pageRows = order.render(mixed.map { ref ->
             LinePageRows.Item(ref, mine[ref]?.groupId?.takeIf(groups::containsKey))
         }, if (large) 1 else 2)
+        val rows = if (task == null) pageRows else pageRows.withTask(tabs.snapshot.selected?.let(host::reference),
+            if (large || mode == Mode.LIST) 1 else 2)
         var lastGroup: String? = null
         for (row in rows) {
             val group = groups[row.group]
@@ -311,9 +333,19 @@ internal class LinePages(
                 cards.cards.add(TabSwitcherGestures.Card(head, group.id, null, groupId = group.id))
             }
             lastGroup = group?.id
-            if (group?.collapsed == true && mode == Mode.GRID) continue
+            if (group?.collapsed == true && mode == Mode.GRID) {
+                if (task != null && TASK_SLOT in row.refs) inset(taskCard(task, true))
+                continue
+            }
             val line = horizontal().apply { isBaselineAligned = false }
             for (ref in row.refs) {
+                if (task != null && ref == TASK_SLOT) {
+                    if (mode == Mode.LIST) inset(taskCard(task, true))
+                    else line.addView(taskCard(task, false), LayoutParams(0, MATCH_PARENT, 1f).apply {
+                        setMargins(activity.lineDp(5), activity.lineDp(5), activity.lineDp(5), activity.lineDp(5))
+                    })
+                    continue
+                }
                 val local = mine[ref]
                 val sharedPage = other[ref]
                 if (mode == Mode.LIST) {
@@ -385,7 +417,10 @@ internal class LinePages(
                     })
                     cards.cards.add(TabSwitcherGestures.Card(head, group.id, null, group.id))
                 }
-                if (group?.collapsed == true) continue
+                if (group?.collapsed == true) {
+                    if (tab.id == tabs.snapshot.selected) liveTask?.let { inset(taskCard(it, true)) }
+                    continue
+                }
                 val row = LineTiles.sidePage(activity, host.presentation(tab).title,
                     tab.id == tabs.snapshot.selected, privateMode) { host.open(tab.id) }
                 row.id = R.id.tab_switcher_tab
@@ -396,6 +431,7 @@ internal class LinePages(
                     marginStart = activity.lineDp(if (group != null) 32 else 14)
                     marginEnd = activity.lineDp(14)
                 })
+                if (tab.id == tabs.snapshot.selected) liveTask?.let { inset(taskCard(it, true)) }
             } else shared[ref]?.let { tile ->
                 val secret = tile.kind == TabProfileKind.PRIVATE
                 val fallback = text(if (secret) R.string.b60_private_tile_number else R.string.b60_personal_tile_number, tile.number)
@@ -866,6 +902,7 @@ internal class LinePages(
     }
 
     private fun pageMenu() = sheet(text(R.string.line_list_pages)) {
+        liveTask?.let { column.addView(taskCard(it, true), across()) }
         if (tabs.snapshot.tabs.isNotEmpty()) item(text(R.string.line_choose_pages), Signs.drawable.line_icon_check,
             text(R.string.line_choose_note)) { changeMode(Mode.CHOOSE) }
         if (preferences.tabGroupsEnabled && privateMode && tabs.snapshot.groups.isNotEmpty()) {
@@ -885,15 +922,27 @@ internal class LinePages(
         }
         if (host.privateAvailable || privateMode) item(text(if (privateMode) R.string.switcher_personal else R.string.switcher_private),
             if (privateMode) Signs.drawable.line_icon_user else Signs.drawable.line_icon_eyeoff) { host.switchProfile() }
-        if (total > 0) item(text(R.string.line_close_group, total), Signs.drawable.line_icon_close,
+        val count = tabs.snapshot.tabs.size + others.size
+        if (count > 0) item(text(R.string.line_close_group, count), Signs.drawable.line_icon_close,
             when {
                 privateMode -> text(R.string.line_private_final)
                 others.isNotEmpty() -> text(R.string.line_restore_personal)
                 else -> text(R.string.line_restore_note)
             }) {
-            val remoteTabs = others
-            remoteTabs.forEach { host.closeShared(it.key) }
-            host.closeAll()
+            val before = tabs.snapshot
+            val remote = others.map { it.key }
+            fun closePages() {
+                if (stopped || tabs.snapshot !== before || others.map { it.key } != remote) return
+                remote.forEach { host.closeShared(it) }
+                host.closeAll()
+            }
+            val task = liveTask
+            if (task == null) closePages() else {
+                sheet(text(R.string.line_tray_close_question, count), text(R.string.line_tray_task_stays, task.title)) {
+                    item(text(R.string.line_close_group, count), Signs.drawable.line_icon_close) { closePages() }
+                    item(text(R.string.line_tray_sort_cancel), Signs.drawable.line_icon_back) { }
+                }
+            }
         }
     }
 
@@ -961,6 +1010,7 @@ internal class LinePages(
                 { openGroup(group) }, { groupMenu(group) }, { host.open(it.id) })
         }
         content.addView(bands, across())
+        liveTask?.let { inset(taskCard(it, true)) }
         inset(activity.lineWords(text(R.string.line_tray_away), LineTypes.section, ink))
         val hidden = snapshot.parkedGroups.map { it.value.id }.toSet()
         for (record in snapshot.parkedGroups.sortedByDescending { it.putAwayAt }) {

@@ -71,4 +71,7 @@
         <item quantity="one">%1$d minute left to read</item>
         <item quantity="other">%1$d minutes left to read</item>
     </plurals>
+    <string name="line_tray_task_detail">%1$s, %2$s</string>
+    <string name="line_tray_close_question">Close %1$d pages?</string>
+    <string name="line_tray_task_stays">“%1$s” and its pages stay open.</string>
 </resources>

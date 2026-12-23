@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.newtab.LineTask
+
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest
 import android.annotation.SuppressLint
@@ -573,7 +575,7 @@ class ManualTabView private constructor(
             onPrivateSearch = ::openPrivateSearch,
             lineActions = org.lemma.browser.shell.newtab.LineHomeActions(
                 first = ::isFirstPage,
-                count = { tabs.snapshot.tabs.size + (windowPair?.others?.tabs?.size ?: 0) },
+                count = { countedPages() },
                 pages = ::openTabSwitcher,
                 reading = { openLibrary(LibraryPage.READING_LIST) },
                 history = { openLibrary(LibraryPage.HISTORY) },
@@ -1063,18 +1065,48 @@ class ManualTabView private constructor(
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
     }
 
+    private var currentTask: LineTask? = null
+    private var taskListener: AutoCloseable? = null
+    private val lineTaskSource get() =
+        if (privateMode || !chromePreferences.lineLook || closed || !isAttachedToWindow) null
+        else (parent as? CompanionBrowser)?.takeIf { it.browser === this }?.lineTasks
+
+    private fun bindLineTask() {
+        taskListener?.close()
+        taskListener = null
+        currentTask = null
+        val source = lineTaskSource ?: return
+        taskListener = source.listen { task ->
+            if (source === lineTaskSource && currentTask != task) {
+                currentTask = task
+                updateToolbar()
+                if (switcherOpen) switcher.refresh()
+            }
+        }
+    }
+
+    private fun countedPages() = tabs.snapshot.tabs.size + (windowPair?.others?.tabs?.size ?: 0) +
+        (currentTask?.pages?.takeIf { lineTaskSource != null } ?: 0)
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         siteActivity?.sample()
         if (closed) return
+        if (chromePreferences.lineLook && !privateMode) post { bindLineTask() }
         updatePlacement()
-        preferenceObserver = chromePreferences.observeChromeChanges { updatePlacement() }
+        preferenceObserver = chromePreferences.observeChromeChanges {
+            updatePlacement()
+            if (!privateMode) bindLineTask()
+        }
         if (!privateMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backRegistration = registerBack()
         }
     }
 
     override fun onDetachedFromWindow() {
+        taskListener?.close()
+        taskListener = null
+        currentTask = null
         siteActivity?.sample(false)
         lineEvents.display(null)
         if (privateMode) retirePrivateCompanion()
@@ -3583,7 +3615,7 @@ class ManualTabView private constructor(
                 newPage = page?.navigation?.atNativeHome == true,
                 backHistory = page?.navigation?.canMove(back = true) == true,
                 forward = page?.navigation?.canMove(back = false) == true,
-                tabCount = tabs.snapshot.tabs.size + (windowPair?.others?.tabs?.size ?: 0),
+                tabCount = countedPages(),
                 popup = popups.isNotEmpty(),
                 trayOpen = switcherOpen,
                 capacity = tabs.snapshot.tabs.size + popups.size < MAX_TABS,
@@ -3663,6 +3695,9 @@ class ManualTabView private constructor(
         if (closed) return
         closed = true
         canShowPersonalPreview = null
+        taskListener?.close()
+        taskListener = null
+        currentTask = null
         putAwayPictures.evictAll()
         onLeavePersonal = null
         if (privateMode) windowPair?.others?.viewer = null else windowPair?.close()
@@ -5449,6 +5484,12 @@ class ManualTabView private constructor(
 
         override fun settings() {
             tabSettingsOpener?.invoke() ?: showBrowserSettings()
+        }
+
+        override val liveTask: LineTask? get() = currentTask?.takeIf { lineTaskSource != null }
+
+        override fun openTask(task: LineTask) {
+            if (task == liveTask && !privateLocked) lineTaskSource?.open(task)
         }
 
         override fun soundingIds(): Set<String> = activePages.filterValues { it.mediaPlaying }.keys
