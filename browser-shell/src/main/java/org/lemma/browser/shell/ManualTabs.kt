@@ -318,6 +318,7 @@ internal class ManualTabs(
         return snapshot.tabs.filter { !it.pinned && it.lastTouchedAt <= cutoff }
     }
 
+    @JvmOverloads
     fun createGroup(
         name: String, colour: TabGroupColour, ids: Collection<String>, badge: String? = null, fromTrail: Boolean = false,
     ): TabGroup {
@@ -380,6 +381,71 @@ internal class ManualTabs(
             if (tab.id !in ids) tab else tab.copy(lastTouchedAt = time, groupId = tab.groupId?.takeIf(groupIds::contains))
         }
         commit(before.copy(tabs = pinnedFirst(pages), groups = openGroups, parked = parked, parkedGroups = parkedGroups))
+        return true
+    }
+
+    /** Apply the owner's exact proposal once. Refuse stale previews and partial duplicate requests. */
+    fun useGroups(
+        before: TabSnapshot,
+        named: List<Pair<String, List<String>>>,
+        duplicates: List<TabSortingDuplicate> = emptyList(),
+        colour: TabGroupColour? = null,
+        fromTrail: Boolean = false,
+    ): TabGroupEdit? {
+        if (!retainLastTab || !lineLook() || switchPending || snapshot !== before) return null
+        val removing = duplicates.flatMap { it.closeIds }.toSet()
+        val assigned = named.flatMap { it.second }
+        val active = before.tabs.associateBy(ManualTab::id)
+        if (assigned.size != assigned.distinct().size || assigned.any { it !in active }) return null
+        for (copies in duplicates) {
+            val keep = active[copies.keepId]?.address?.substringBefore('#') ?: return null
+            if (copies.keepId in removing || copies.closeIds.any { active[it]?.address?.substringBefore('#') != keep }) return null
+        }
+        val groups = before.groups.toMutableList()
+        val targets = mutableMapOf<String, String>()
+        var created = 0
+        var reused: TabGroup? = null
+        for ((raw, ids) in named) {
+            val label = raw.trim().take(120).trimEnd()
+            if (label.isEmpty()) return null
+            val members = ids.filterNot(removing::contains)
+            if (ids.isNotEmpty() && members.isEmpty()) continue
+            val group = TabSorting.existingGroup(label, groups)?.also { reused = it } ?: TabGroup(
+                UUID.randomUUID().toString(), label,
+                colour ?: TabGroupColour.entries[groups.size % TabGroupColour.entries.size],
+                madeAt = now(), fromTrail = fromTrail,
+            ).also { groups.add(it); created++ }
+            members.forEach { targets[it] = group.id }
+        }
+        val pages = before.tabs.filterNot { it.id in removing }.map { page ->
+            targets[page.id]?.let { page.copy(groupId = it) } ?: page
+        }
+        if (pages.isEmpty()) return null
+        val oldGroups = before.tabs.filter { it.id in targets || it.id in removing }.mapNotNull { it.groupId }.toSet()
+        val kept = groups.filter { it.id !in oldGroups || pages.any { page -> page.groupId == it.id } }
+        val selected = duplicates.firstOrNull { before.selected in it.closeIds }?.keepId ?: before.selected
+        val closed = before.tabs.withIndex().filter { it.value.id in removing }.map { closed(listOf(it), null, null) }
+        val recent = (closed + before.recentlyClosed).take(MAX_RECENTLY_CLOSED)
+        commit(before.copy(tabs = pages, selected = selected, groups = kept, recentlyClosed = recent))
+        return TabGroupEdit(before, snapshot, created, reused)
+    }
+
+    fun undoGrouping(edit: TabGroupEdit): Boolean {
+        if (!retainLastTab || !lineLook() || switchPending || snapshot !== edit.after) return false
+        commit(edit.before)
+        return true
+    }
+
+    /** Restore this time window as one write, leaving all entries untouched on overflow. */
+    fun restoreAll(entries: List<ClosedTabs>): Boolean {
+        if (!retainLastTab || !lineLook() || switchPending || entries.isEmpty()) return false
+        val ordered = snapshot.recentlyClosed.filter { it in entries }
+        if (ordered.size != entries.size) return false
+        val staged = ManualTabs(snapshot, true)
+        staged.unusedReplacements.addAll(unusedReplacements)
+        if (!ordered.all(staged::restore)) return false
+        commit(staged.snapshot)
+        unusedReplacements.retainAll(staged.unusedReplacements)
         return true
     }
 

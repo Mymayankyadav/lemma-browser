@@ -89,4 +89,58 @@ class PutAwayTabsTest {
         assertEquals("two", reopened.snapshot.selected)
         assertTrue(reopened.snapshot.recentlyClosed.isEmpty())
     }
+
+    @Test fun useAndUndoAreSingleWritesAndAnExistingNameDoesNotCreateAnotherGroup() {
+        val writes = mutableListOf<TabSnapshot>()
+        val tabs = ManualTabs(initial, true, save = { _, next -> writes += next }, now = { 321L })
+            .apply { lineLook = { true } }
+        val change = checkNotNull(tabs.useGroups(initial, listOf(" sESSions  " to listOf("three", "one"))))
+        assertEquals(0, change.created)
+        assertEquals(initial.groups.single(), change.reused)
+        assertEquals(initial.groups, tabs.snapshot.groups)
+        assertTrue(tabs.snapshot.tabs.all { it.groupId == "study" })
+        assertEquals(1, writes.size)
+        assertTrue(tabs.undoGrouping(change))
+        assertEquals(initial.copy(revision = 3), tabs.snapshot)
+        assertFalse(tabs.undoGrouping(change))
+        assertEquals(2, writes.size)
+    }
+
+    @Test fun duplicatesAreOptionalAndUndoRestoresTheChosenTabAndItsPrecisePosition() {
+        val before = initial.copy(selected = "three", tabs = initial.tabs.map {
+            if (it.id == "three") it.copy(address = "https://one.invalid/page#old", lastTouchedAt = 50) else it
+        })
+        val model = createTray(before)
+        val plan = TabSorting.suggest(before.tabs, false)
+        assertEquals(before, model.snapshot)
+        val edit = checkNotNull(model.useGroups(before, emptyList(), plan.duplicates))
+        assertEquals("one", model.snapshot.selected)
+        assertEquals(listOf("one", "two", "four"), model.snapshot.tabs.map { it.id })
+        assertTrue(model.undoGrouping(edit))
+        assertEquals(before.copy(revision = 3), model.snapshot)
+        val current = model.snapshot
+        val later = checkNotNull(model.useGroups(current, listOf("New" to listOf("one", "three"))))
+        assertEquals(1, later.created)
+        assertEquals(200L, model.snapshot.groups.last().madeAt)
+        model.rememberTitle("three", "Owner edit")
+        assertFalse(model.undoGrouping(later))
+        assertEquals("Owner edit", model.snapshot.tabs.first { it.id == "three" }.title)
+        assertNull(model.useGroups(current, emptyList(), plan.duplicates))
+    }
+
+    @Test fun bulkRestoreHonoursRecencyAndNeverPartiallyReopensAnOverflow() {
+        val model = createTray()
+        model.close("one")
+        model.closeGroup("study")
+        val entries = model.snapshot.recentlyClosed
+        assertTrue(model.restoreAll(entries))
+        assertEquals(initial.tabs, model.snapshot.tabs)
+        assertEquals(initial.groups, model.snapshot.groups)
+        assertTrue(model.snapshot.recentlyClosed.isEmpty())
+        val full = initial.copy(tabs = List(MAX_TABS - 1) { page("active-$it") },
+            selected = "active-0", groups = emptyList(), recentlyClosed = entries)
+        val almostFull = createTray(full)
+        assertFalse(almostFull.restoreAll(entries))
+        assertEquals(full, almostFull.snapshot)
+    }
 }
