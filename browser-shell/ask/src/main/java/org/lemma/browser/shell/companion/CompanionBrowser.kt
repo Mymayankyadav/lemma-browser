@@ -61,6 +61,8 @@ import org.lemma.browser.shell.chrome.V12AlertBuilder
 import org.lemma.browser.shell.chrome.V12Icon
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12SheetDialog
+import org.lemma.browser.shell.newtab.LineTaskSource
+import org.lemma.browser.shell.newtab.lineTask
 import org.lemma.browser.shell.companion.drive.DriveTaskPane
 import org.lemma.browser.shell.companion.drive.DriveTaskRef
 import org.lemma.browser.shell.companion.drive.DriveTaskSetup
@@ -896,6 +898,13 @@ class CompanionBrowser private constructor(
         driveSetup = dialog
         dialog.show()
     }
+
+    internal val lineTasks = if (!lineLook) null else LineTaskSource(read = {
+        val binding = driveHost
+        if (closed || binding == null || !browser.canReceivePersonalTab() || !ownerCanListen() ||
+            gecko?.session?.settings?.usePrivateMode == true) null
+        else runCatching { binding.snapshot()?.lineTask(stoppedTask) }.getOrNull()
+    }, show = { openWith("", defaultContext = false) })
 
     private fun refreshDriveTask(now: Instant): Boolean {
         val binding = driveHost
@@ -2151,6 +2160,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun refreshHeader() {
+        lineTasks?.refresh()
         val now = Instant.now()
         if (lineLook) refreshRecipient(now)
         if (!expanded) return
@@ -2248,6 +2258,7 @@ class CompanionBrowser private constructor(
         hide()
         drivePane?.clear()
         closed = true
+        lineTasks?.refresh()
         handler.removeCallbacks(poll)
         pageMarks?.close()
         pageMarks = null

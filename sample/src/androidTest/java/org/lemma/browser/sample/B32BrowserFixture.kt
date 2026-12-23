@@ -91,6 +91,51 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
         }
     }
 
+    @ExperimentalGeckoViewApi
+    fun verifyTakeBack() = B32SiteFixture().use { fixture ->
+        val site = checkNotNull(BrowserOrigin.parse(fixture.origin))
+        val denied = checkNotNull(BrowserOrigin.parse("https://another.invalid"))
+        val preferences = BrowserPreferences.from(activity)
+        val key = BrowserPreferences.permissionExceptions(SitePermission.CAMERA)
+        val defaults = SitePermission.entries.map { BrowserPreferences.permissionDefault(it) }.associateWith { preferences[it] }
+        val exceptions = SitePermission.entries.map { BrowserPreferences.permissionExceptions(it) }.associateWith { preferences[it] }
+        val autoplay = preferences[BrowserPreferences.Autoplay]
+        try {
+            geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_DEVICES, true, GeckoPreferenceController.PREF_BRANCH_USER) }
+            geckoResult { GeckoPreferenceController.setGeckoPref(FAKE_MEDIA_PERMISSION, true, GeckoPreferenceController.PREF_BRANCH_USER) }
+            onMain {
+                preferences.update(key) { it.set(site, PermissionState.ON).set(denied, PermissionState.OFF) }
+                checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)
+                    .loadUri("${fixture.origin}/b32/camera?reset")
+            }
+            awaitTitle("B32 camera fixture")
+            click("Request fixture camera")
+            awaitTitle("B32 camera granted")
+            val loads = fixture.captureLoads
+            onMain { activity.tray.showBrowserSettings() }
+            searchSettings("Camera")
+            click("Camera", scroll = true)
+            requireNode("Lately asked for", scroll = true)
+            click("Take everything back", scroll = true)
+            awaitTitle("B32 camera stopped with note intact")
+            assertEquals(loads, fixture.captureLoads)
+            await("No camera grant may survive while refusal remains", 8_000) {
+                onMain { preferences[key].entries[site] == null && preferences[key].entries[denied] == PermissionState.OFF }
+            }
+        } finally {
+            onMain {
+                defaults.forEach { (setting, value) -> preferences.set(setting, value) }
+                exceptions.forEach { (setting, value) -> preferences.set(setting, value) }
+                preferences.set(BrowserPreferences.Autoplay, autoplay)
+            }
+            try {
+                geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_PERMISSION) }
+            } finally {
+                geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_DEVICES) }
+            }
+        }
+    }
+
     fun verifySettingsPreserveSiteZoom(percent: Int) = onMain {
         val session = checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session)
         val settings = checkNotNull(LemmaSessionRuntime.forSession(session)).settings

@@ -57,6 +57,8 @@ internal class GeckoSiteInformation(
     private val line = BrowserChromePreferences(fullActivity).lineLook
     private val lineHistory = if (line && !privateMode) HistoryStore.personal(fullActivity) else null
     private val activityLog = lineHistory?.let(::SitePermissionLog)
+    private var takingBack = false
+    private var rightsEpoch = 0L
     val shield = if (line) ShieldPage(session, lineHistory) else null
     private val storage get() = LemmaSessionRuntime.forSession(session)?.storageController
     private val contextId = session.settings.contextId
@@ -147,7 +149,7 @@ internal class GeckoSiteInformation(
             permissions: Array<out String>?,
             callback: PermissionDelegate.Callback,
         ) {
-            val blocked = permissions.orEmpty().any { permission ->
+            val blocked = takingBack || permissions.orEmpty().any { permission ->
                 val kind = when (permission) {
                     Manifest.permission.CAMERA -> SitePermission.CAMERA
                     Manifest.permission.RECORD_AUDIO -> SitePermission.MICROPHONE
@@ -163,6 +165,7 @@ internal class GeckoSiteInformation(
         }
 
         override fun onContentPermissionRequest(session: GeckoSession, permission: ContentPermission): GeckoResult<Int>? {
+            if (takingBack) return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
             if (permission.permission == PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION) {
                 if (activityLog != null) {
                     val requesting = BrowserOrigin.parse(permission.uri)
@@ -181,6 +184,7 @@ internal class GeckoSiteInformation(
                 return GeckoResult.fromValue(ContentPermission.VALUE_PROMPT)
             }
             val generation = documentGeneration
+            val epoch = rightsEpoch
             val answer = when (val state = effectiveRequestState(origin, kind)) {
                 PermissionState.ON, PermissionState.OFF -> GeckoResult.fromValue(state.toGeckoPermissionValue())
                 PermissionState.ASK -> {
@@ -202,7 +206,10 @@ internal class GeckoSiteInformation(
                     activityLog.record(origin, kind.sitePermission, value?.let(::geckoPermissionState) ?: PermissionState.ASK)
                 }
             }, { })
-            return answer
+            if (activityLog == null) return answer
+            return answer?.map { value ->
+                if (epoch == rightsEpoch) value ?: ContentPermission.VALUE_PROMPT else ContentPermission.VALUE_DENY
+            }
         }
 
         override fun onMediaPermissionRequest(
@@ -212,6 +219,7 @@ internal class GeckoSiteInformation(
             audio: Array<out MediaSource>?,
             callback: PermissionDelegate.MediaCallback,
         ) {
+            if (takingBack) return callback.reject()
             val origin = BrowserOrigin.parse(uri)
             val topOrigin = currentOrigin
             val generation = documentGeneration
@@ -298,7 +306,7 @@ internal class GeckoSiteInformation(
             session: GeckoSession,
             permission: SelectionActionDelegate.ClipboardPermission,
         ): GeckoResult<AllowOrDeny> {
-            if (permission.type != SelectionActionDelegate.PERMISSION_CLIPBOARD_READ) return GeckoResult.deny()
+            if (takingBack || permission.type != SelectionActionDelegate.PERMISSION_CLIPBOARD_READ) return GeckoResult.deny()
             val origin = currentOrigin ?: return GeckoResult.deny()
             val generation = documentGeneration
             val state = clipboardRequestState(origin, BrowserOrigin.parse(permission.uri),
@@ -438,7 +446,7 @@ internal class GeckoSiteInformation(
             val next = autoplayPolicy(origin)
             val previous = autoplaySnapshot
             autoplaySnapshot = next
-            if (origin != null && origin == currentOrigin && previous != null && previous != next) {
+            if (!takingBack && origin != null && origin == currentOrigin && previous != null && previous != next) {
                 // The settings editor obtains owner approval before an autoplay edit. Gecko 145
                 // caches its answer for a document; a reload is the supported cache reset.
                 pendingPolicyReload = origin to documentGeneration
@@ -734,6 +742,62 @@ internal class GeckoSiteInformation(
                 recordInSession(record) && origin == BrowserOrigin.parse(record.uri) && record.thirdPartyOrigin == null
             })
         }, { onResult(null) })
+    }
+
+    /** Revoke across this Personal store. Pending grants and existing captures end before success. */
+    fun takeBackAll(done: (Boolean) -> Unit) {
+        val history = lineHistory ?: return done(false)
+        val controller = storage ?: return done(false)
+        val pages = sessions.values.mapNotNull { it.get() }.filter {
+            !it.closed && !it.privateMode && it.contextId == contextId && it.preferences === preferences
+        }
+        if (closed || privateMode || this !in pages || pages.any { it.takingBack }) return done(false)
+        for (page in pages) {
+            page.takingBack = true
+            page.rightsEpoch++
+            page.owner.cancel()
+            page.cancelClipboard()
+            page.activityLog?.finishPage()
+            page.allowSoundForPage = false
+            page.soundPrompted = false
+        }
+        var pending = pages.size + 2
+        var complete = true
+        fun finish(success: Boolean) {
+            complete = complete && success
+            if (--pending != 0) return
+            if (!complete) {
+                pages.forEach { it.takingBack = false }
+                done(false)
+                return
+            }
+            history.query({ eraseRequests() }) { result ->
+                pages.forEach { it.takingBack = false }
+                done(result.isSuccess)
+            }
+        }
+        for (page in pages) page.stopCaptureForReset(::finish)
+        finish(runCatching { takeBackSiteRights(preferences) }.isSuccess)
+        controller.allPermissions.accept({ all ->
+            val cleared = runCatching {
+                checkNotNull(all).filter {
+                    recordInSession(it) && it.value == ContentPermission.VALUE_ALLOW &&
+                        StoredSitePermission.ofType(it.permission) != null
+                }.forEach { controller.setPermission(it, ContentPermission.VALUE_PROMPT) }
+            }
+            finish(cleared.isSuccess)
+        }, { finish(false) })
+    }
+
+    private fun stopCaptureForReset(done: (Boolean) -> Unit) {
+        val origin = currentOrigin ?: return done(true)
+        if (closed || !session.isOpen) return done(true)
+        val runtime = LemmaSessionRuntime.forSession(session) ?: return done(false)
+        val generation = documentGeneration
+        GeckoSiteData.revokeCapture(runtime, LemmaSessionRuntime.sessionId(session), origin,
+            LemmaSessionRuntime.storageContextId(session), false, true, true) { stopped ->
+            done(stopped || closed || !session.isOpen || generation != documentGeneration)
+        }
     }
 
     override fun existingExceptions(permission: SitePermission, onResult: (Map<BrowserOrigin, PermissionState>) -> Unit) {

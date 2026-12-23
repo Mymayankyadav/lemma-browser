@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.companion.CompanionBrowser
 import org.lemma.browser.shell.history.*
 import org.lemma.browser.shell.library.readingShelf
 import android.widget.ImageView
@@ -38,6 +39,8 @@ internal class LineHome(
     private val carry = column()
     private val places = column()
     private val tasks = column()
+    private var taskSubscription: AutoCloseable? = null
+    private var currentTask: LineTask? = null
     private val widgets = LineWidgets(activity)
     private val links = column()
     private var generation = 0L
@@ -57,7 +60,59 @@ internal class LineHome(
         setBackgroundColor((if (privateMode) LineFill.privateGround else LineFill.ground).of(activity))
     }
 
+    private fun taskSource(): LineTaskSource? {
+        if (privateMode || !isAttachedToWindow) return null
+        val host = lineHost() as? View ?: return null
+        return (host.parent as? CompanionBrowser)?.takeIf { it.browser === host }?.lineTasks
+    }
+
+    private fun unbindTasks() {
+        taskSubscription?.close()
+        taskSubscription = null
+        currentTask = null
+        tasks.removeAllViews()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (tasks.parent === this) bindTasks()
+    }
+
+    override fun onDetachedFromWindow() {
+        unbindTasks()
+        super.onDetachedFromWindow()
+    }
+
+    private fun bindTasks() {
+        unbindTasks()
+        if (privateMode || !isAttachedToWindow) return
+        val source = taskSource()
+        if (source == null) renderTasks(null) else taskSubscription = source.listen { task ->
+            currentTask = task
+            renderTasks(source)
+        }
+    }
+
+    private fun renderTasks(source: LineTaskSource?) {
+        tasks.removeAllViews()
+        if (settings?.getBoolean(TASKS, true) == false) return
+        val live = currentTask
+        val rows = if (source != null && live != null) {
+            val name = live.assistant.displayName(context)
+            listOf(NewTabRow(live.title, name) { source.open(live) })
+        } else continueRows(false, { null }, hooks.rowProviders)
+        for (task in rows) {
+            tasks.addView(LineRows.row(activity, task.title, task.subtitle,
+                end = activity.lineIconButton(task.title, Signs.drawable.line_icon_next, tint = LineWords.onGold,
+                    onTap = task.open), tint = LineWords.onGold, onTap = task.open).apply {
+                setBackgroundColor(LineFill.marigold.of(activity))
+                setPaddingRelative(dp(20), dp(6), dp(12), dp(6))
+            })
+        }
+    }
+
     fun detach() {
+        unbindTasks()
         generation++
         editor?.dismiss()
         editor = null
@@ -65,6 +120,7 @@ internal class LineHome(
     }
 
     fun refresh(current: NewTabHooks) {
+        unbindTasks()
         hooks = current
         val request = ++generation
         removeAllViews()
@@ -94,19 +150,8 @@ internal class LineHome(
             }
         }
         addView(places, inset(12))
-        tasks.removeAllViews()
-        if (settings?.getBoolean(TASKS, true) != false) {
-            val rows = continueRows(false, { null }, hooks.rowProviders)
-            for (task in rows) {
-                tasks.addView(LineRows.row(activity, task.title, task.subtitle,
-                    end = activity.lineIconButton(task.title, Signs.drawable.line_icon_next, tint = LineWords.onGold,
-                        onTap = task.open), tint = LineWords.onGold, onTap = task.open).apply {
-                    setBackgroundColor(LineFill.marigold.of(activity))
-                    setPaddingRelative(dp(20), dp(6), dp(12), dp(6))
-                })
-            }
-            if (tasks.childCount > 0) addView(tasks, size())
-        }
+        addView(tasks, size())
+        bindTasks()
         if (widgets.bind(actions.first(), privateMode, lineHost()?.services?.widgets)) {
             addView(widgets, size())
             addView(View(activity).apply { setBackgroundColor(LineEdge.bandLine.of(activity)) }, MATCH_PARENT, dp(8))
@@ -300,8 +345,8 @@ internal class LineHome(
             content.addView(LineRows.row(activity, title, end = control))
         }
         toggle(CARRY, words(R.string.line_carry_on_reading))
-        if (hooks.rowProviders.isNotEmpty()) toggle(TASKS, context.getString(R.string.line_home_tasks,
-            (lineHost()?.assistant ?: Assistant.OTHER).displayName(context, true)))
+        if (currentTask != null || hooks.rowProviders.isNotEmpty()) toggle(TASKS, context.getString(R.string.line_home_tasks,
+            (currentTask?.assistant ?: lineHost()?.assistant ?: Assistant.OTHER).displayName(context, true)))
         editor = LineSheet(activity, words(R.string.line_change_places), content)
         editor?.show()
     }

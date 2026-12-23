@@ -6,6 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.lemma.browser.shell.history.SiteRequest
 import org.lemma.browser.shell.settings.BrowserOrigin
+import org.lemma.browser.shell.settings.AutoplayMode
+import org.lemma.browser.shell.settings.BrowserPreferences
+import org.lemma.browser.shell.settings.MemoryPreferenceStorage
 import org.lemma.browser.shell.settings.PermissionState
 import org.lemma.browser.shell.settings.SitePermission
 
@@ -51,5 +54,32 @@ class SitePermissionLogTest {
         assertEquals("https://fixture.invalid", saved[2].site)
         log.recording(site, setOf(camera))
         assertTrue(use.isEmpty())
+    }
+
+    @Test fun takeBackAllLeavesNoGrantAndKeepsEveryRefusal() {
+        val preferences = BrowserPreferences(MemoryPreferenceStorage())
+        for (kind in SitePermission.entries) {
+            val key = BrowserPreferences.permissionExceptions(kind)
+            preferences.update(key) { it.set(site, PermissionState.ON).set(other, PermissionState.OFF) }
+            preferences.set(BrowserPreferences.permissionDefault(kind),
+                if (kind == mic) PermissionState.OFF else PermissionState.ON)
+        }
+        preferences.set(BrowserPreferences.Autoplay, AutoplayMode.ALLOW)
+        takeBackSiteRights(preferences)
+        for (kind in SitePermission.entries) {
+            val entries = preferences[BrowserPreferences.permissionExceptions(kind)].entries
+            assertEquals(mapOf(other to PermissionState.OFF), entries)
+            val expected = when (kind) {
+                SitePermission.JAVASCRIPT -> PermissionState.ON
+                mic -> PermissionState.OFF
+                else -> PermissionState.ASK
+            }
+            assertEquals(expected, preferences[BrowserPreferences.permissionDefault(kind)])
+        }
+        assertEquals(AutoplayMode.BLOCK_ALL, preferences[BrowserPreferences.Autoplay])
+        val script = BrowserPreferences.permissionDefault(SitePermission.JAVASCRIPT)
+        preferences.set(script, PermissionState.OFF)
+        takeBackSiteRights(preferences)
+        assertEquals(PermissionState.OFF, preferences[script])
     }
 }

@@ -58,4 +58,6 @@
     </plurals>
     <string name="line_setup_how">From Chrome or Firefox, share the file called “bookmarks” into Lemma. Nothing is deleted over there.</string>
     <string name="line_setup_back">You can go back in your phone’s settings any day.</string>
+    <string name="line_site_revoke_all">Take everything back</string>
+    <string name="line_site_ask_again">Sites ask again when they need it</string>
 </resources>

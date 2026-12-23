@@ -9,6 +9,8 @@ import org.lemma.browser.approvals.look.lineWords
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.history.HistoryStore
 import org.lemma.browser.shell.history.SiteRequest
+import org.lemma.browser.shell.settings.AutoplayMode
+import org.lemma.browser.shell.settings.BrowserPreferences
 import org.lemma.browser.shell.settings.BrowserOrigin
 import org.lemma.browser.shell.settings.PermissionState
 import org.lemma.browser.shell.settings.SitePermission
@@ -84,9 +86,25 @@ internal fun permissionDetail(activity: Activity, entry: SiteRequest, now: Insta
     }
 }
 
-internal fun showPermissionActivity(activity: Activity, body: LinearLayout, selected: SitePermission) {
+internal fun showPermissionActivity(
+    activity: Activity, body: LinearLayout, selected: SitePermission,
+    owner: GeckoSiteInformation?, complete: (Boolean) -> Unit,
+) {
     val section = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     body.addView(section)
+    if (owner != null) {
+        var saving = false
+        body.addView(LineRows.row(activity, activity.getString(R.string.line_site_revoke_all),
+            activity.getString(R.string.line_site_ask_again), onTap = {
+                if (!saving && body.isAttachedToWindow && body.hasWindowFocus()) {
+                    saving = true
+                    owner.takeBackAll { success ->
+                        saving = false
+                        if (section.parent === body && body.isAttachedToWindow) complete(success)
+                    }
+                }
+            }))
+    }
     val history = HistoryStore.personal(activity)
     history.query({ recentActivity(recentRequests()) }) { response ->
         if (section.parent !== body || !body.isAttachedToWindow) return@query
@@ -109,4 +127,22 @@ internal fun showPermissionActivity(activity: Activity, body: LinearLayout, sele
             }
         }
     }
+}
+
+/** Clear only grants. A pre-existing refusal must never become an allow through inheritance. */
+internal fun takeBackSiteRights(preferences: BrowserPreferences) {
+    for (permission in SitePermission.entries) {
+        val default = BrowserPreferences.permissionDefault(permission)
+        if (permission != SitePermission.JAVASCRIPT) {
+            preferences.update(default) { if (it == PermissionState.ON) PermissionState.ASK else it }
+        }
+        val exceptions = BrowserPreferences.permissionExceptions(permission)
+        preferences.update(exceptions) { states ->
+            states.entries.filterValues { it == PermissionState.ON }.keys.fold(states) { remaining, origin ->
+                remaining.remove(origin)
+            }
+        }
+    }
+    // The global autoplay control has no Ask mode. Never promote a blocked stream.
+    preferences.set(BrowserPreferences.Autoplay, AutoplayMode.BLOCK_ALL)
 }
