@@ -19,6 +19,9 @@ class B69ReadingListBatchTest : InstrumentationTestCase() {
         "Third" to "https://fixture.invalid/third",
     )
 
+    @android.annotation.TargetApi(29)
+    fun testThreeChosenPagesUseTheReadingListActionAndItsOneUndo() = B69ReadingSelectionFixture.run(instrumentation)
+
     fun testThreeSelectedPagesHaveOneUndoWithoutWritingHistory() = withLibrary { store, db ->
         val change = await<ReadingListUndo> { store.addReadingListBatch(selected, it) }
         assertEquals(3, change.count)
