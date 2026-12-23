@@ -13,6 +13,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.TextView
+import org.lemma.browser.agent.DriveApproval
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveMode
 import org.lemma.browser.agent.DriveScheduler
@@ -57,6 +58,7 @@ internal object B59CardChecks {
             setup(context, width)
             tabGroup(context, width)
             stopInTheTabGroup(context, width)
+            questionStop(context, width)
         }
         titlesStayInTheTabGroup(base)
     }
@@ -383,7 +385,33 @@ internal object B59CardChecks {
         }
         return DriveChrome(context, options.palette(context), clock, { calls += "take" }, { calls += "give" }, { calls += "stop" },
             { _, _ -> false }, { CompletableFuture.completedFuture(null) }, { CompletableFuture.completedFuture(null) }, { calls += "pause $it" })
-            .apply { setBrowserSurfaceOptions(options) }
+            .apply { setBrowserSurfaceOptions(options); setTaskAssistant(Assistant.CLAUDE) }
+    }
+
+    private fun questionStop(context: Context, width: Int) {
+        val calls = mutableListOf<String>()
+        val chrome = chrome(context, calls).apply { setTaskAssistant(null) }
+        val ask = DriveApproval(128L, StepKind.NAVIGATE, null, "https://test.example",
+            true, 1_000L, 121_000L, listOf("https://test.example"))
+        chrome.update(DriveState(DriveMode.WAITING_FOR_YOU, approval = ask), "Claude", "Example", 181_000L)
+        val density = context.resources.displayMetrics.density
+        chrome.measure(View.MeasureSpec.makeMeasureSpec((width * density).toInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((480 * density).toInt(), View.MeasureSpec.EXACTLY))
+        chrome.layout(0, 0, chrome.measuredWidth, chrome.measuredHeight)
+        val buttons = shown(chrome).filterIsInstance<Button>()
+        val stop = buttons.single { it.text.toString() == "Stop" }
+        check(stop.contentDescription == "Stop your assistant's drive session")
+        check(stop.width >= (48 * density).toInt() && stop.height >= (48 * density).toInt())
+        check(buttons.single { it.text.toString() == "Allow once" }.isEnabled.not())
+        check(buttons.single { it.text.toString() == "Block" }.isEnabled.not())
+        check(buttons.single { it.text.toString() == "Allow on this site for this session" }.isEnabled.not())
+        check(shown(chrome).filterIsInstance<TextView>().none { it.text.contains("Claude") })
+        check(calls.isEmpty())
+        stop.performClick()
+        check(calls == listOf("stop"))
+        chrome.update(DriveState(DriveMode.STOPPED), "Claude", "Example", 0L)
+        stop.performClick()
+        check(calls == listOf("stop"))
     }
 
     /** The open tab group has its own Stop, which never scrolls away, in place of the paused band. Every other screen keeps the band. */
@@ -449,6 +477,18 @@ internal object B59CardChecks {
         check(chrome.dismissSheet() && group() == null)
         update(DriveMode.YOU_ARE_DRIVING)
         check(bands() == 1 && stops().size == 1) { "The band does not come back when the tab group closes" }
+        calls.clear()
+        chrome.setPausedAside(true)
+        update(DriveMode.YOU_ARE_DRIVING)
+        val resume = shown(chrome).filterIsInstance<Button>().single { it.text.toString() == "Carry on" }
+        check(calls.isEmpty() && stops().size == 1 && seen(stops().single())) { "Returning must not restart a paused task" }
+        resume.performClick()
+        check(calls == listOf("give")) { "Only an explicit Carry on may give back the task" }
+        update(DriveMode.DRIVING)
+        resume.performClick()
+        check(calls == listOf("give") && stops().size == 1) { "A stale action must have no authority" }
+        update(DriveMode.YOU_ARE_DRIVING)
+        check(shown(chrome).filterIsInstance<Button>().none { it.text.toString() == "Carry on" })
         chrome.showTaskGroup()
         chrome.update(DriveState(DriveMode.STOPPED), "Claude", "Application", 0L)
         check(group() == null && stops().isEmpty()) { "One Stop ends the group and every other Stop" }

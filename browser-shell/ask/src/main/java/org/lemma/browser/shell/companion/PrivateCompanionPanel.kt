@@ -13,6 +13,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.shell.PrivateCompanionEvent
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.R
 import org.lemma.browser.shell.PrivateCompanionEventKind
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.dp
@@ -28,6 +31,7 @@ internal class PrivateCompanionPanel(
     hide: () -> Unit,
     stop: () -> Unit,
 ) : LinearLayout(activity) {
+    private val line = BrowserChromePreferences(activity).lineLook
     private val palette = V12Tokens.privatePalette(activity)
     private data class Attachment(val kind: PrivateCompanionEventKind, val context: String,
                                   val origin: String, val current: () -> Boolean)
@@ -38,8 +42,8 @@ internal class PrivateCompanionPanel(
     private val status = label("")
     private val attachment = label("")
     private val question = EditText(activity).apply {
-        hint = "Message Claude"
-        contentDescription = "Message Claude"
+        hint = if (line) context.getText(R.string.line_private_draft) else "Message Claude"
+        contentDescription = hint
         setTextColor(palette.text)
         setHintTextColor(palette.muted)
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -49,6 +53,13 @@ internal class PrivateCompanionPanel(
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         maxLines = 4
+        if (line) {
+            lineAppearance(LineTypes.read, LineWords.privateWords)
+            setHintTextColor(LineWords.privateQuiet.of(context))
+            background = context.lineShape(LineFill.privateBubble, 24)
+            minimumHeight = context.dp(58)
+            setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
+        }
     }
     private val clearAttachment = button("Remove attachment") { clearStage() }.apply { visibility = GONE }
     private val sendButton = button("Send") { submit() }
@@ -56,7 +67,7 @@ internal class PrivateCompanionPanel(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(palette.surface)
+        setBackgroundColor(if (line) LineFill.privateGround.of(context) else palette.surface)
         setPadding(dp(16), dp(12), dp(16), dp(12))
         isSaveEnabled = false
         isSaveFromParentEnabled = false
@@ -66,7 +77,10 @@ internal class PrivateCompanionPanel(
         isFocusable = true
         addView(label(PrivateCompanionHeader.TITLE, 18f))
         addView(label(PrivateCompanionHeader.tabLine(number), 14f))
-        addView(label(PrivateCompanionHeader.DISCLOSURE, 13f))
+        if (line) {
+            messages.addView(label(context.getString(R.string.line_private_notice), 13f))
+            addView(label(context.getString(R.string.line_private_disclosure), 13f))
+        } else addView(label(PrivateCompanionHeader.DISCLOSURE, 13f))
         addView(LinearLayout(activity).apply {
             addView(button("Close Companion", hide), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             addView(button("Stop", stop), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -90,12 +104,27 @@ internal class PrivateCompanionPanel(
         text = value
         textSize = size
         setTextColor(palette.text)
+        if (line) {
+            lineAppearance(when {
+                size >= 18f -> LineTypes.assistant
+                size >= 16f -> LineTypes.read
+                else -> LineTypes.second
+            }, if (size >= 16f) LineWords.privateWords else LineWords.privateQuiet)
+            setPadding(0, context.dp(4), 0, context.dp(4))
+        }
         isSaveEnabled = false
     }
 
     private fun button(value: String, action: () -> Unit) = Button(context).apply {
         text = value
         isAllCaps = false
+        if (line) {
+            lineAppearance(LineTypes.button, LineWords.privateWords)
+            background = context.lineShape(LineFill.privateRaised, 26)
+            minimumHeight = context.dp(52)
+            minHeight = context.dp(52)
+            setPadding(context.dp(12), context.dp(8), context.dp(12), context.dp(8))
+        }
         setOnClickListener { action() }
     }
 
@@ -145,9 +174,13 @@ internal class PrivateCompanionPanel(
     fun render(events: List<PrivateCompanionEvent>) {
         if (events.size == displayed) return
         messages.removeAllViews()
+        if (line) messages.addView(label(context.getString(R.string.line_private_notice), 13f))
         displayed = events.size
         events.forEach { event ->
-            messages.addView(label(if (event.kind == PrivateCompanionEventKind.ANSWER) "Claude" else "You", 12f))
+            val answer = event.kind == PrivateCompanionEventKind.ANSWER
+            if (line && answer && event.text.isBlank()) return@forEach
+            val sender = if (!answer) "You" else if (line) Assistant.OTHER.displayName(context) else "Claude"
+            messages.addView(label(sender, 12f))
             messages.addView(label(event.text, 16f))
         }
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }

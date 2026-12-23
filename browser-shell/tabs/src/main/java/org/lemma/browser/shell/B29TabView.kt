@@ -1583,6 +1583,7 @@ class ManualTabView private constructor(
         (activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
             ?.hideSoftInputFromWindow(panel.windowToken, 0)
         viewportArea.removeView(panel)
+        coverBar(panel, false)
         viewport.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
 
@@ -1683,6 +1684,7 @@ class ManualTabView private constructor(
                 toolbar.setPrivateCompanionAvailable(true)
             })
         privateCompanionPanel = panel
+        if (chromePreferences.lineLook) coverBar(panel, true)
         viewport.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         viewportArea.addView(panel, FrameParams(MATCH_PARENT, MATCH_PARENT))
         panel.render(events)
