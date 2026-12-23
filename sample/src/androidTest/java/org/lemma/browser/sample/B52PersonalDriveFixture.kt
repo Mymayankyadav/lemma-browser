@@ -33,6 +33,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URI
+import java.net.URLDecoder
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -212,12 +213,19 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                         "Ordinary input received" -> "complete"
                         else -> "other"
                     }
+                    // selection is the caret that GeckoView last reported, not how many letters the note holds.
                     "stage=$stage elapsed=${now - began}ms sinceKeys=${typedAt?.let { now - it }} " +
                         "observed=${focus.focused} bound=${input.view === page.view} ordinary=${input.delegate === ordinary} " +
                         "focus=${page.view.hasFocus()} window=${page.view.hasWindowFocus()} active=${ime.isActive(page.view)} " +
                         "connection=$connected type=${info.inputType} selection=${info.initialSelStart}/${info.initialSelEnd} " +
                         "starts=${events.starts.size} loads=${site.firstLoads.get()}/${site.secondLoads.get()}"
                 }
+
+                // Only after a failure: the same document sends what its note held after each input event.
+                fun typed(): String = runCatching {
+                    test.onUi { session.loadUri(site.second.resolve("#typed").toASCIIString()) }
+                    site.typed.get(5, TimeUnit.SECONDS)
+                }.getOrDefault("values not reported")
                 try {
                     tapPersonalNote(test, page) {
                         check(input.view === page.view && input.delegate === ordinary)
@@ -237,7 +245,8 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                     test.sendStringSync("owner")
                     b50Await(test, "trusted input in the adopted document") { events.title == "Ordinary input received" }
                 } catch (failure: IllegalStateException) {
-                    throw IllegalStateException("Trusted input in the adopted document: ${evidence()}", failure)
+                    throw IllegalStateException(
+                        "Trusted input in the adopted document: ${evidence()} ${typed()}", failure)
                 }
                 test.onUi {
                     val evidence = "After typing: starts=${events.starts} " +
@@ -384,6 +393,7 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
         val parkedLoads = AtomicInteger()
         val firstLoads = AtomicInteger()
         val secondLoads = AtomicInteger()
+        val typed = CompletableFuture<String>()
         private val worker = thread(name = "B52 live Personal page", isDaemon = true) {
             while (!server.isClosed) {
                 try {
@@ -392,6 +402,8 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                         val input = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
                         val path = input.readLine()?.split(' ')?.getOrNull(1)
                         while (input.readLine()?.isNotEmpty() == true) Unit
+                        if (path?.startsWith("/typed?") == true)
+                            typed.complete(URLDecoder.decode(path.substringAfter('?'), "UTF-8"))
                         val content = when (path) {
                             "/changed" -> {
                                 changed.countDown()
@@ -452,6 +464,14 @@ class B52PersonalDriveFixture : GuardedBrowserFixtureTest() {
                                           else if (event.target.value === 'owner') document.title = 'Note state mismatch';
                                         }
                                       });
+                                      // Kept in memory and sent only when a failed case asks through #typed.
+                                      const typed = [];
+                                      note.addEventListener('input', event =>
+                                        typed.push([note.value, note.selectionStart, event.timeStamp]));
+                                      addEventListener('hashchange', () => fetch('/typed?' + encodeURIComponent(
+                                        'values=[' + typed.map(e => e[0]) + '] carets=[' + typed.map(e => e[1]) +
+                                        '] sinceFirstInput=[' +
+                                        typed.map(e => Math.round(e[2] - typed[0][2])) + ']ms')));
                                     </script>
                                 """.trimIndent()
                             }
