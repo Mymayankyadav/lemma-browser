@@ -229,6 +229,7 @@ class CompanionBrowser private constructor(
                 if (!closed && button.isAttachedToWindow && result.getOrDefault(false)) button.setText(R.string.ask_unpin)
             }
         }
+        override fun study(message: CompanionMessage) = studyAnswer(message)
         override fun card(page: CompanionTab, answer: CompanionSay) {
             host.makeCard?.invoke(page, answer.text)
                 ?: browser.menuHost.makeCard?.invoke(MenuQuote(answer.text, page.address, page.title))
@@ -441,6 +442,60 @@ class CompanionBrowser private constructor(
             active.pendingAsk(Instant.now()) != null) return false
         openWith(activity.getString(R.string.line_picture_question), defaultContext = false)
         return true
+    }
+
+    /** Only a connected Personal tab can offer a draft. Navigation and changing the recipient retire it. */
+    internal fun copyQuestion(owner: ManualTabView.SelectedTab): Pair<org.lemma.browser.approvals.look.Assistant, CopyQuestion>? {
+        if (!lineLook || expanded || closed || sending || preparing || !ownerCanListen()) return null
+        syncPage(refreshGroups = true)
+        val page = tab ?: return null
+        val current = threads[page.group] ?: return null
+        val session = browser.selectedPersonalSession(owner) ?: return null
+        val offered = (current.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment ?: return null
+        fun valid(): Boolean {
+            val now = Instant.now()
+            return lineLook && !closed && !expanded && !sending && !preparing && !showingDriveTask &&
+                !localDrafts.handOff && chips.isEmpty() && ownerCanListen() && !activity.lineOffline() &&
+                browser.selectedPersonalTab() == owner && browser.selectedPersonalSession(owner) === session &&
+                gecko?.session === session && !session.settings.usePrivateMode && session.isOpen &&
+                tab == page && selectedPage() == page && access.refusal(page) == null &&
+                current === threads[page.group] && current.draft.isBlank() && current.pendingAsk(now) == null &&
+                offered.expiresAt > now && browser.assistant == offered.assistant &&
+                (current.presence.current(now) as? CompanionPresence.Listening)?.attachment == offered
+        }
+        if (!valid()) return null
+        return offered.assistant to CopyQuestion(::valid) { question ->
+            openWith("", defaultContext = false)
+            if (lineAttachment() == offered && page == tab && chips.isEmpty() && current.draft.isBlank()) {
+                current.draft = question
+                panelDraft()
+            } else hide()
+        }
+    }
+
+    private fun studyAnswer(message: CompanionMessage): (() -> Unit)? {
+        val page = message.page ?: return null
+        val answer = message.answer?.takeIf { it.text.isNotBlank() && it.ask == null } ?: return null
+        val services = browser.services
+        val give = services.giveToTutor ?: return null
+        val destination = browser.workspaceDestination ?: return null
+        val listener = lineAttachment() ?: return null
+        val session = gecko?.session ?: return null
+        fun valid() = page == tab && selectedPage() == page && gecko?.session === session && session.isOpen &&
+            lineAttachment() == listener && browser.services === services && browser.workspaceDestination === destination &&
+            access.captureRefusal(page) == null && threads[page.group]?.messagesFor(page)?.any {
+                it.page == page && it.answer === answer
+            } == true
+        if (!valid()) return null
+        val note = org.lemma.browser.approvals.look.TutorNote(listOf(page.title to page.address), answer.text)
+        val transfer = StudyAnswer(note, ::valid, { chosen, done ->
+            give(chosen) { receipt -> activity.runOnUiThread { done(receipt) } }
+        }) { place, receipt ->
+            browser.note(activity.getString(R.string.line_tutor_done),
+                activity.getString(R.string.line_menu_undo)) { receipt.undo() }
+            destination(place)
+        }
+        return transfer::take
     }
 
     internal val handoff = if (host.transport == null) null else CompanionHandoff(
