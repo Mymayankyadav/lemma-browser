@@ -172,7 +172,7 @@ internal object B69ReadingSelectionFixture {
                 }.putString(shortcut, saved).apply()
                 val visits = await<List<HistoryEntry>> { store.historyEntries(documents.token, it) }
                     .filter { it.address == address }.map { it.id }
-                if (visits.isNotEmpty()) await<Unit> { store.deleteVisits(visits, it) }
+                if (visits.isNotEmpty()) await<List<HistoryEntry>> { store.deleteVisits(visits, it) }
             }
         }
     }
