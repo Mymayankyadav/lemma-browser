@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
+    <string name="line_download_waits_wifi">Waits for Wi-Fi</string>
+    <string name="line_download_waits_wifi_size">Waits for Wi-Fi, %1$s</string>
+    <string name="line_download_now">Now</string>
     <string name="line_file_with_size">%1$s, %2$s</string>
     <string name="line_file_pdf">A PDF</string>
     <string name="line_file_save_here">Save it on this phone</string>
