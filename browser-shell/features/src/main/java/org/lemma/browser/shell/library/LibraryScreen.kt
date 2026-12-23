@@ -146,6 +146,7 @@ internal abstract class LibraryScreen(
         if (v12) setBackgroundColor(palette.surface)
     }
     private val lineNote = if (line) LineNote(ui) else null
+    private val lineShortcuts = if (line) LinearLayout(ui).apply { gravity = Gravity.CENTER_VERTICAL } else null
     private val root = LinearLayout(ui).apply {
         id = R.id.library_root
         orientation = LinearLayout.VERTICAL
@@ -203,12 +204,19 @@ internal abstract class LibraryScreen(
     protected open val inlineSearch: Boolean get() = false
     protected val query: String get() = search.text.toString().trim()
 
+    protected fun lineShortcut(label: Int, icon: Int, run: () -> Unit) {
+        lineShortcuts?.addView(ui.lineIconButton(ui.getString(label), icon) {
+            if (active && !detailShowing) run()
+        })
+    }
+
     private fun lineBar() = LinearLayout(ui).apply {
         id = R.id.library_bar
         gravity = Gravity.CENTER_VERTICAL
         setPaddingRelative(ui.dp(8), 0, ui.dp(8), 0)
         addView(ui.lineIconButton(ui.getString(R.string.library_back), Signs.drawable.line_icon_back, onTap = ::back))
         addView(pageHeading, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(lineShortcuts, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         if (!inlineSearch) addView(searchButton)
         addView(ui.lineIconButton(ui.getString(R.string.library_more_options), Signs.drawable.line_icon_more) {
             if (detail == null) showActions(topActions()) else closeDetail()
@@ -352,6 +360,7 @@ internal abstract class LibraryScreen(
         detailVisibility = (listOf(controls, search, belowSearch) +
             (0 until body.childCount).map { body.getChildAt(it) }).map { it to it.visibility }
         detailVisibility.forEach { (view, _) -> view.visibility = View.GONE }
+        lineShortcuts?.visibility = View.GONE
         detail = content
         detailClosed = onClosed
         pageHeading.setText(title)
@@ -366,6 +375,7 @@ internal abstract class LibraryScreen(
         hideKeyboard()
         root.requestFocus()
         body.removeView(view)
+        lineShortcuts?.visibility = View.VISIBLE
         detail = null
         detailVisibility.forEach { (hidden, visibility) -> hidden.visibility = visibility }
         detailVisibility = emptyList()
@@ -401,7 +411,7 @@ internal abstract class LibraryScreen(
                 if (active) undoActions.restore()
             }) else null
             val owner = activity.window.decorView.lineHost()
-            if (owner != null) LibraryNotes(owner, lineNote).note(noticeText.text, label, undo)
+            if (owner != null) OverlayNotes(owner, lineNote).note(noticeText.text, label, undo)
             else lineNote.show(noticeText.text, label, undo)
         } else {
             undoButton.visibility = if (undoActions.pending) View.VISIBLE else View.GONE

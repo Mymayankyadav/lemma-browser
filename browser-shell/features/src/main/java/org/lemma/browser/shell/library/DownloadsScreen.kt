@@ -42,6 +42,7 @@ internal class DownloadsScreen(
     private val percentage = NumberFormat.getPercentInstance()
 
     override fun shown() {
+        if (line) display(emptyList(), R.string.library_loading)
         if (v12) {
             // B46 (v9-b13-downloads): one chip per category in a scrolling row; the chosen one is accent-soft.
             val row = LinearLayout(ui).apply { setPaddingRelative(ui.dp(12), ui.dp(4), ui.dp(12), 0) }

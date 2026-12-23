@@ -58,7 +58,9 @@ internal class BrowserDownloads(
                 }
             }
         }
-        if (usePrivateSheet) {
+        if (BrowserChromePreferences(activity).lineLook) {
+            request.show(activity.lineSave(download, privateMode, request::cancel, ::save))
+        } else if (usePrivateSheet) {
             val details = PrivateSaveDetails(download.name, download.totalBytes, download.mimeType.startsWith("image/"))
             request.show(PrivateSaveSheet.create(activity, details, request::cancel, ::save))
         } else {

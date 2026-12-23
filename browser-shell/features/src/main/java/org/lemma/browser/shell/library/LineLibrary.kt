@@ -10,7 +10,7 @@ import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.R
 
 /** A full-screen library has its own window, with a visible note above that window's keyboard. */
-internal class LibraryNotes(owner: LineHost, private val visible: LineNote) : LineHost by owner {
+internal class OverlayNotes(owner: LineHost, private val visible: LineNote) : LineHost by owner {
     override fun note(words: CharSequence, button: CharSequence?, onButton: (() -> Unit)?) {
         visible.show(words, button, onButton)
     }

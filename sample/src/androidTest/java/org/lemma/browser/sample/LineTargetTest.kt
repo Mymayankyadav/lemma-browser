@@ -113,6 +113,29 @@ class LineTargetTest : InstrumentationTestCase() {
         }
     }
 
+    fun testListStatesKeepTheRetryAndEmptyActionsInBounds() = matrix { c, width ->
+        for (failure in listOf(false, true)) {
+            var count = 0
+            val action = LineButtons.button(c, if (failure) "Try again" else "Open a page") { count++ }
+            val state = LineStates.state(c, "Sample", "Example list", action,
+                if (failure) R.drawable.line_sign_failed else R.drawable.line_sign_empty, failed = failure)
+            state.fit(width)
+            val box = Rect()
+            action.getDrawingRect(box)
+            state.offsetDescendantRectToMyCoords(action, box)
+            c.expect(box.left >= 0 && box.right <= state.width && box.bottom <= state.height &&
+                action.height >= c.lineDp(48), "list action within bounds, at least 48dp") {
+                "action=$box state=${state.width}x${state.height}"
+            }
+            action.performClick()
+            c.expect(count == 1, "one list action invocation") { count }
+        }
+        val loading = LineStates.waiting(c, "Loading")
+        loading.fit(width)
+        c.expect(loading.height >= c.lineDp(28) && !loading.isClickable,
+            "noninteractive loading marker at least 28dp high") { "${loading.height}px clickable=${loading.isClickable}" }
+    }
+
     fun testEachAvailableSettingOccursOnce() = parts { activity ->
         val link = BrowserSettingsLink({ "Sample" }, {})
         val options = BrowserSettingsHost(

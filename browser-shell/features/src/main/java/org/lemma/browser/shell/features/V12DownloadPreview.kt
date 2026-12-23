@@ -2,6 +2,9 @@
 package org.lemma.browser.shell.features
 
 import android.app.Activity
+import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.library.libraryLook
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import android.app.Dialog
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -38,6 +41,7 @@ import kotlin.math.roundToInt
 internal fun showV12DownloadPreview(activity: Activity, record: DownloadRecord, uri: Uri, openWith: () -> Boolean): Boolean {
     if (activity.isFinishing || activity.isDestroyed || uri.scheme != "content" ||
         record.state != DownloadState.COMPLETE || !record.isPdf || record.risk != null) return false
+    val line = BrowserChromePreferences(activity).lineLook
     val palette = V12Tokens.palette(activity)
     val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     val dialog = Dialog(activity, if (night) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
@@ -50,7 +54,7 @@ internal fun showV12DownloadPreview(activity: Activity, record: DownloadRecord, 
     var pending = false
     var rendered: Bitmap? = null
     val status = TextView(activity).apply {
-        v12Text(palette.muted, 14f)
+        if (line) lineAppearance(LineTypes.second, LineWords.quiet) else v12Text(palette.muted, 14f)
         setText(R.string.library_loading)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
@@ -68,7 +72,7 @@ internal fun showV12DownloadPreview(activity: Activity, record: DownloadRecord, 
     }
     fun button(label: Int, kind: V12ButtonKind, run: () -> Unit) = Button(activity).apply {
         setText(label)
-        v12Button(palette, kind)
+        if (line) libraryLook(kind == V12ButtonKind.PRIMARY) else v12Button(palette, kind)
         setOnClickListener { run() }
     }
     val previous = button(R.string.b47h_pdf_previous, V12ButtonKind.OUTLINED) {}
@@ -131,7 +135,7 @@ internal fun showV12DownloadPreview(activity: Activity, record: DownloadRecord, 
     val content = LinearLayout(activity).apply {
         id = R.id.b47h_pdf_preview_root
         orientation = LinearLayout.VERTICAL
-        setBackgroundColor(palette.page)
+        setBackgroundColor(if (line) LineFill.ground.of(activity) else palette.page)
         addView(LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(v12IconButton(activity, palette, V12Icon.CLOSE, activity.getString(R.string.b43_close)) {
@@ -139,7 +143,7 @@ internal fun showV12DownloadPreview(activity: Activity, record: DownloadRecord, 
             }, LinearLayout.LayoutParams(activity.v12Px(48), activity.v12Px(48)))
             addView(TextView(activity).apply {
                 text = heading
-                v12Text(palette.text, 17f, 600)
+                if (line) lineAppearance(LineTypes.section) else v12Text(palette.text, 17f, 600)
                 maxLines = 2
                 gravity = Gravity.CENTER_VERTICAL
             }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -152,13 +156,16 @@ internal fun showV12DownloadPreview(activity: Activity, record: DownloadRecord, 
                 setPaddingRelative(inset, activity.v12Px(16), inset, activity.v12Px(24))
                 addView(TextView(activity).apply {
                     text = heading
-                    v12Text(palette.text, if (V12Sheet.wide(activity)) 38f else 30f)
-                    typeface = Typeface.SERIF
+                    if (line) lineAppearance(LineType(30f, 36f, 600, serif = true))
+                    else {
+                        v12Text(palette.text, if (V12Sheet.wide(activity)) 38f else 30f)
+                        typeface = Typeface.SERIF
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isAccessibilityHeading = true
                 })
                 addView(TextView(activity).apply {
                     setText(R.string.b47h_pdf_preview)
-                    v12Text(palette.muted, 14f)
+                    if (line) lineAppearance(LineTypes.second, LineWords.quiet) else v12Text(palette.muted, 14f)
                     setPadding(0, activity.v12Px(8), 0, activity.v12Px(8))
                 })
                 addView(button(R.string.library_downloads, V12ButtonKind.OUTLINED) { dialog.dismiss() },
