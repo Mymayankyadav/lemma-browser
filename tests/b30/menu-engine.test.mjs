@@ -645,6 +645,55 @@ test('B36 can begin a screened direct transfer above the ordinary menu resource 
   assert.equal(channel.cancelled, -1);
 });
 
+test('B69 Line media holds the final response before its first byte and never replays it', async () => {
+  for (const length of [101_000_000, -1]) {
+    const e = engine();
+    const [result] = await e.media('b36-list');
+    const replies = await e.media('b36-download', { ...result.media[0], wifiGate: true });
+    const [channel] = e.channels;
+    channel.contentLength = length;
+    channel.listener.onStartRequest(channel);
+    assert.equal(replies[0].held, true);
+    assert.equal(replies[0].size, length > 0 ? length : null);
+    assert.equal(channel.suspends, 1);
+    await e.media('b36-resource-wait');
+    await e.command('resource-ack');
+    await e.media('b36-resource-ack', { request: 2 });
+    assert.equal(channel.resumes, 0);
+    assert.equal(e.bodyReadCount, 0);
+    await e.media('b36-resource-ack');
+    await e.media('b36-resource-ack');
+    assert.equal(channel.resumes, 1);
+    channel.listener.onDataAvailable(channel, 'data', 0, 4);
+    assert.equal(channel.suspends, 2);
+    await e.media('b36-resource-wait');
+    e.node.mediaKeys = {};
+    await e.media('b36-resource-ack');
+    assert.equal(channel.cancelled, -1);
+    assert.equal(replies.at(-1).ok, false);
+    assert.equal(e.channels.length, 1);
+  }
+});
+
+test('B69 only the active media bridge forwards a wait and page departure cancels suspension', async () => {
+  const doc = startBridge(mediaBridge, { media: true });
+  await doc.ports[0].receive({ operation: 'b36-resource-wait', request: 1 });
+  doc.fire('pagehide');
+  await doc.ports[0].receive({ operation: 'b36-resource-wait', request: 1 });
+  assert.deepEqual(doc.commands, ['b36-resource-wait', 'b36-release']);
+  const e = engine();
+  const [result] = await e.media('b36-list');
+  const replies = await e.media('b36-download', { ...result.media[0], wifiGate: true });
+  const [channel] = e.channels;
+  channel.listener.onStartRequest(channel);
+  await e.media('b36-resource-wait');
+  await e.media('b36-release');
+  await e.media('b36-resource-ack');
+  assert.equal(channel.cancelled, -1);
+  assert.equal(replies.at(-1).ok, false);
+  assert.equal(e.bodyReadCount, 0);
+});
+
 test('B36 waits for the phone to approve each classified redirect destination', async () => {
   const e = engine();
   const [result] = await e.media('b36-list');

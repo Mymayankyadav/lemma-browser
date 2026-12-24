@@ -10,7 +10,8 @@ internal const val DOWNLOAD_WIFI_THRESHOLD = 100_000_000L
 
 /** One owner's Now action applies only to this transfer, never to later downloads. */
 internal class DownloadWifiRule(private val enabled: Boolean) {
-    private var ownerOverride = false
+    var ownerOverride = false
+        private set
 
     fun needsWifi(totalBytes: Long?, copied: Long = 0): Boolean = enabled && !ownerOverride &&
         ((totalBytes ?: 0) > DOWNLOAD_WIFI_THRESHOLD || copied > DOWNLOAD_WIFI_THRESHOLD)

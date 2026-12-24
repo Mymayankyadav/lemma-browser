@@ -438,9 +438,18 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       this.releaseMedia();
       return;
     }
+    if (operation === 'b36-resource-wait') {
+      // Only a suspended Line owner download can wait for a connection change.
+      const resource = this.resource;
+      if (resource?.gated && resource.waiting && resource.request === request) {
+        if (!resource.current()) this.cancelResource();
+        else { resource.wifiWait = true; clearTimeout(resource.timer); }
+      }
+      return;
+    }
     if (operation === 'b36-resource-ack' || operation === 'b36-resource-cancel') {
       if (this.resource?.media && this.resource.request === request) {
-        await this.command({ operation: operation.slice(4), request }, reply);
+        await this.command({ operation: operation.slice(4), request }, reply, true);
       }
       return;
     }
@@ -660,7 +669,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     if (this.resource?.media) this.cancelResource();
   }
 
-  async command(command, reply) {
+  async command(command, reply, media = false) {
     if (command.operation === 'release') { this.release(); return; }
     if (command.operation === 'resource-cancel') {
       if (this.resource?.request === command.request) this.cancelResource();
@@ -668,7 +677,12 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
     }
     if (command.operation === 'resource-ack') {
       const resource = this.resource;
-      if (resource && resource.request === command.request && resource.waiting) {
+      if (resource && Boolean(resource.media) === media && resource.request === command.request && resource.waiting) {
+        if (resource.gated) {
+          if (resource.wifiWait && !resource.current()) { this.cancelResource(); return; }
+          resource.wifiWait = false;
+          resource.refresh();
+        }
         resource.waiting = false;
         resource.channel.resume();
       }
@@ -942,12 +956,17 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
       securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_INCLUDE,
       contentPolicyType: Ci.nsIContentPolicy.TYPE_SAVEAS_DOWNLOAD });
     const resource = this.resource = { channel, request: command.request, waiting: false, size: 0, reply, media: Boolean(mediaEntry) };
+    resource.gated = Boolean(mediaEntry) && command.wifiGate === true;
+    const offer = offeredAddress && mediaEntry?.links?.[command.index]?.link;
     const limit = mediaEntry ? MEDIA_LIMIT : LIMIT;
     const emit = data => reply({ resource: true, ...data });
     const valid = () => this.resource === resource && (mediaEntry ?
       this.liveMedia(mediaEntry) && mediaEntry.node.isEncrypted === false && !mediaEntry.node.mediaKeys &&
         !mediaEntry.node.srcObject && !mediaEntry.node.mozMediaSourceObject :
       this.state(target));
+    if (resource.gated) resource.current = () => valid() &&
+      (!offeredAddress || (offer?.isConnected && downloadAddress(offer) === offeredAddress)) &&
+      licenceHint(document, mediaEntry.source) === command.licence;
     let redirects = 0;
     const loadContext = this.docShell.QueryInterface(Ci.nsILoadContext);
     channel.notificationCallbacks = {
@@ -976,6 +995,7 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
         if (this.resource === resource) this.cancelResource();
       }, 30_000);
     };
+    if (resource.gated) resource.refresh = refreshDeadline;
     refreshDeadline();
     channel.asyncOpen({
       QueryInterface: ChromeUtils.generateQI(['nsIStreamListener', 'nsIRequestObserver']),
@@ -989,12 +1009,21 @@ export class LemmaOwnerMenuChild extends JSWindowActorChild {
           const header = name => { try { return http.getResponseHeader(name).slice(0, 8192); } catch { return ''; } };
           if (http.contentLength > limit) throw new Error('Too large');
           if (mediaEntry) refreshDeadline();
+          // Retain this exact response, including a one-use site download. No
+          // content enters the native staging file until the first admission.
+          if (resource.gated) {
+            if (!resource.current()) throw new Error('Changed player');
+            resource.channel.suspend();
+            resource.waiting = true;
+          }
           emit({ phase: 'start', url: http.URI.spec, mime: http.contentType,
+            ...(resource.gated ? { held: true, size: Number.isSafeInteger(http.contentLength) &&
+              http.contentLength >= 0 ? http.contentLength : null } : {}),
             disposition: header('Content-Disposition') });
         } catch { resource.channel.cancel(Cr.NS_ERROR_ABORT); }
       },
       onDataAvailable: (_request, input, _offset, count) => {
-        if (!valid() || count > 256 * 1024 || resource.size + count > limit) {
+        if (!valid() || (resource.gated && resource.waiting) || count > 256 * 1024 || resource.size + count > limit) {
           resource.channel.cancel(Cr.NS_ERROR_ABORT); return;
         }
         resource.size += count;
