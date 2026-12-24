@@ -16,7 +16,11 @@ enum class WorkflowPhase { RUNNING, WAITING, PAUSED, STOPPED, COMPLETED }
 
 data class WorkflowFile(val tabRef: String, val resourceId: String, val epoch: Long)
 
-data class WorkflowRun(
+/** Only the native editor can identify who started this particular run. */
+enum class WorkflowStartedBy { YOU }
+
+// The seven-argument constructor is also the existing Android selected-run adapter's reflection boundary.
+data class WorkflowRun @JvmOverloads constructor(
     val id: String,
     val revision: Long,
     val owner: WorkflowOwner,
@@ -24,6 +28,9 @@ data class WorkflowRun(
     val stepLabel: String,
     val phase: WorkflowPhase,
     val file: WorkflowFile? = null,
+    val routineName: String? = null,
+    val runNumber: Long? = null,
+    val startedBy: WorkflowStartedBy? = null,
 )
 
 /** A new selection revision is required on each participant, tab, lease or permission transition. */
@@ -81,7 +88,17 @@ data class WorkflowStatus internal constructor(
     val file: WorkflowFileStatus?,
     val canResume: Boolean,
     val history: List<WorkflowHistoryItem>,
-)
+) {
+    // An opaque run or plan identifier, lease version and step number are not display metadata.
+    private val boundRun get() = run?.takeIf { !lostBinding && it.binding.tab.profile == DriveTabProfile.PERSONAL }
+    val routineName get() = boundRun?.routineName?.trim()?.takeIf { name ->
+        name.isNotEmpty() && name != run?.id && name.none {
+            it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt()
+        }
+    }
+    val runNumber get() = boundRun?.runNumber?.takeIf { it > 0 }
+    val startedBy get() = boundRun?.startedBy
+}
 
 /** One link is shared by Companion and the Drive bar. Every tap compares the complete live selection. */
 class DriveWorkflowLink(
