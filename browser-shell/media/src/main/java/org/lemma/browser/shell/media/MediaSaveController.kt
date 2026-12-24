@@ -161,6 +161,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
             val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             val heading = if (media.video) R.string.line_file_video else R.string.line_file_audio
             val sheet = LineSheet(activity, activity.getString(heading), body)
+            var requestSize: (() -> Unit)? = null
             val copy = if (media.video && MediaOption.SAVE_FILE !in options) page.question() else null
             options.indices.filterNot {
                 copy != null && (options[it] == MediaOption.WHY || options[it] == MediaOption.LOOKUP)
@@ -194,12 +195,29 @@ internal class MediaSaveController(private val activity: Activity, private val h
                     MediaOption.WHY -> activity.getString(R.string.browser_media_stream_explanation)
                     else -> null
                 }
-                body.addView(LineRows.row(activity, label, detail, icon, onTap = {
+                val tap = {
                     if (dialog === sheet && page.current() && !closed) {
                         sheet.dismiss()
                         select(index)
                     }
-                }))
+                }
+                val row = LineRows.row(activity, label, detail, icon, onTap = tap)
+                body.addView(row)
+                if (option == MediaOption.SAVE_FILE) requestSize = {
+                    page.request("b36-size", media.request()) { reply ->
+                        val size = org.lemma.browser.shell.features.downloadSize(reply)
+                        if (size != null && dialog === sheet && page.current() && !closed &&
+                            BrowserChromePreferences(activity).lineLook) {
+                            val position = body.indexOfChild(row)
+                            if (position >= 0) {
+                                val words = activity.getString(R.string.line_file_with_size, label,
+                                    android.text.format.Formatter.formatShortFileSize(activity, size))
+                                body.removeViewAt(position)
+                                body.addView(LineRows.row(activity, words, detail, icon, onTap = tap), position)
+                            }
+                        }
+                    }
+                }
                 if (media.video && option == MediaOption.SAVE_FILE) {
                     body.addView(LineRows.row(activity, activity.getString(R.string.line_file_sound), null,
                         Signs.drawable.line_icon_ear, onTap = {
@@ -231,6 +249,7 @@ internal class MediaSaveController(private val activity: Activity, private val h
                     }))
             }
             showDialog(sheet)
+            requestSize?.invoke()
             return
         }
         if (v12DialogsOn(activity)) {
@@ -623,6 +642,13 @@ internal class MediaSaveController(private val activity: Activity, private val h
             } else return null
         }
         return activity.getString(label)
+    }
+
+    /** This is still a one-use site response. A generic retry would repeat the owner's request. */
+    fun failedWait(title: String) {
+        val row = LineRows.row(activity, title, activity.getString(R.string.library_failed))
+        val done = LineButtons.button(activity, activity.getText(android.R.string.ok)) { dismiss() }
+        showDialog(LineSheet(activity, activity.getText(R.string.browser_download_failed), row, footer = done))
     }
 
     private fun showDialog(next: Dialog) {

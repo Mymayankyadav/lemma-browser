@@ -7,6 +7,21 @@ import org.lemma.browser.approvals.look.TutorNote
 import org.lemma.browser.approvals.look.Undo
 
 class LineAnswerActionsTest {
+    @Test fun oneRequestWaitsForAnAppliedMarkOrTwentySeconds() {
+        var now = 100L
+        val where = MarkQuestion<Any> { now }
+        val answer = Any()
+        assertTrue(where.begin(answer))
+        assertFalse(where.begin(answer))
+        now += 19_999
+        assertEquals(MarkQuestion.State.WAITING, where.state(answer))
+        now++
+        assertEquals(MarkQuestion.State.MISSED, where.state(answer))
+        assertTrue(where.begin(answer))
+        where.clear()
+        assertEquals(MarkQuestion.State.READY, where.state(answer))
+    }
+
     @Test fun aDraftIsPreparedOnlyOnceAndNeverForAReplacementRecipient() {
         val open = mutableListOf<String>()
         val words = "This video can’t be saved here: the site streams it in pieces. Is there a copy that may be saved, from its maker or an archive?"

@@ -13,7 +13,7 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.Locale
 import java.net.URI
 
-enum class DownloadState { DOWNLOADING, PAUSED, COMPLETE, FAILED, CANCELLED }
+enum class DownloadState { DOWNLOADING, PAUSED, COMPLETE, FAILED, CANCELLED, WAITING_WIFI }
 enum class DownloadCategory { ALL, DOCUMENTS, IMAGES, VIDEO, AUDIO, OTHER }
 enum class DownloadRisk { APK, SCRIPT }
 enum class DownloadFileAction { OPEN, OPEN_WITH, SHARE, SHOW_IN_FOLDER, DELETE }
@@ -130,7 +130,7 @@ internal class DownloadStore(private val file: File) {
     /** Active transfers can supply controls even after their persisted history has been cleared. */
     fun records(active: Collection<DownloadEntry> = emptyList()): List<DownloadRecord> =
         (visible.values.asSequence().map { it.record } + active.asSequence().map { it.record }.filter {
-            it.state == DownloadState.DOWNLOADING || it.state == DownloadState.PAUSED
+            it.state == DownloadState.DOWNLOADING || it.state == DownloadState.PAUSED || it.state == DownloadState.WAITING_WIFI
         }).distinctBy { it.id }
             .sortedWith(compareByDescending<DownloadRecord> { it.createdAtMillis }.thenByDescending { it.id })
             .toList()

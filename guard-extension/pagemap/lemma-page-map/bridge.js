@@ -1075,6 +1075,8 @@ function connectCompanion(retries = 8) {
       }
       let data;
       switch (operation) {
+        case 'guide-map': data = lemmaPageMap.guideMap(); break;
+        case 'guide-proof': case 'guide-locate': case 'guide-edit': case 'guide-stop': data = lemmaPageMap.guideStep(operation, options); break;
         case 'label': {
           const secrets = lemmaPageMap.companionSecrets('map');
           data = secrets && lemmaPageMap.companionLabels(secrets);

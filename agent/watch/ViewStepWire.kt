@@ -18,6 +18,14 @@ object ViewStepWire {
     }
 
     private fun parse(raw: JSONObject): ViewStep = when (raw.opt("kind")) {
+        "guide" -> {
+            raw.only("kind", "boxes")
+            val entries = raw.array("boxes")
+            if (entries.length() !in 1..40) refuse()
+            val boxes = entries.entries { guideBox(obj(it)) }
+            if (boxes.distinctBy { it.elementId }.size != boxes.size) refuse()
+            ViewStep.Guide(boxes)
+        }
         "say" -> {
             raw.only("kind", "text", "refs")
             val text = raw.text("text", 1, 4000)
@@ -52,6 +60,31 @@ object ViewStepWire {
             ViewStep.Overlay(operation, ids.entries { id(opt(it)) }, raw.optionalText("reason", 80))
         }
         else -> refuse()
+    }
+
+    private fun JSONObject.plain(key: String, limit: Int): String =
+        text(key, 1, limit).takeIf { validMarkLabel(it, limit) } ?: refuse(ViewRefusal.LABEL)
+
+    private fun guideBox(raw: JSONObject): GuideBox {
+        raw.only("element_id", "from", "title", "text", "words", "link")
+        val from = GuideFrom.entries.firstOrNull { it.name.lowercase() == raw.opt("from") } ?: refuse()
+        if ((from == GuideFrom.LEMMA) != raw.has("words")) refuse()
+        val words = if (raw.has("words")) raw.plain("words", 2000) else null
+        val link = if (raw.has("link")) {
+            val item = raw.optJSONObject("link") ?: refuse()
+            item.only("label", "tab_ref", "url", "seek_seconds")
+            if (item.has("tab_ref") == item.has("url")) refuse()
+            val tab = item.optionalText("tab_ref", 128)
+            if (tab != null && !Regex("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}").matches(tab)) refuse()
+            val address = item.optionalText("url", 2048)
+            if (address != null) {
+                val uri = runCatching { java.net.URI(address) }.getOrNull() ?: refuse()
+                if (uri.host == null || uri.rawUserInfo != null || uri.scheme !in setOf("http", "https")) refuse()
+            }
+            GuideLink(item.plain("label", 40), tab, address,
+                if (item.has("seek_seconds")) item.integer("seek_seconds", 0) else null)
+        } else null
+        return GuideBox(raw.elementId(), from, raw.plain("title", 60), raw.plain("text", 200), words, link)
     }
 
     private fun mark(raw: JSONObject): PageMark {

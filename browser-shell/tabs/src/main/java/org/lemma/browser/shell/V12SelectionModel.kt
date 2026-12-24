@@ -42,3 +42,14 @@ internal object V12SelectionBar {
         return if (available <= 0) frame else minOf(frame, available)
     }
 }
+
+/** Bounds in the visible page, inclusive. The card never overlaps the selected lines. */
+internal fun answerSlot(page: Int, top: Int, bottom: Int, minimum: Int): IntRange? {
+    if (page < 3 || bottom < top) return null
+    val below = page - bottom.coerceIn(0, page)
+    val above = top.coerceIn(0, page)
+    val limit = (page * 0.4).toInt()
+    val height = minOf(limit, if (below >= minimum || above == 0) below else above)
+    if (height <= 0) return null
+    return if (below >= minimum || above == 0) page - height until page else 0 until height
+}

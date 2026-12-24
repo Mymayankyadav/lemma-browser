@@ -584,6 +584,7 @@ class ManualTabView private constructor(
     private var menuSheet: BrowserMenuSheet? = null
     private var selectionToolbar: HorizontalScrollView? = null
     private var activeSelection: Selection? = null
+    internal fun selectedWordsBounds() = activeSelection?.screenRect?.let { android.graphics.RectF(it) }
     private var bookmarkEdit: AlertDialog? = null
     private var bookmarkSnackbar: View? = null
     private val privateMenuImages = mutableSetOf<File>()
@@ -722,10 +723,13 @@ class ManualTabView private constructor(
         } else if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return null
         val snapshot = tabs.snapshot
         if (snapshot.switchRecovery != null) return null
-        val group = snapshot.groups.singleOrNull { it.id == id } ?: return null
-        val entries = snapshot.tabs.filter { it.groupId == id }.map { tab ->
-            if (tabProfiles[tab.id]?.kind != TabProfileKind.PERSONAL) return null
+        val placement = snapshot.readingPlacement(id) ?: return null
+        val entries = placement.members.map { tab ->
             val page = activePages[tab.id]
+            if (placement.away.any { it.value.id == tab.id }) {
+                // These durable rows belong only to the Personal store. They have no live profile.
+                if (page != null || tab.id in tabProfiles) return null
+            } else if (tabProfiles[tab.id]?.kind != TabProfileKind.PERSONAL) return null
             if (page?.switchingProfile == true || page?.session?.settings?.usePrivateMode == true) return null
             val address = tab.address ?: return null
             if (page?.actionAddress?.let { it != address } == true || store?.addressFor(address) == null) return null
@@ -735,7 +739,21 @@ class ManualTabView private constructor(
         if (entries.isEmpty()) return null
         val room = store?.persistence as? PersonalRoomTabStore ?: return null
         val layer = if (watched) activity.findViewById<FrameLayout>(android.R.id.content) ?: return null else panes
-        return ReadingSource(activity, layer, room.database(), group, entries, snapshot.selected)
+        return ReadingSource(activity, layer, room.database(), placement, entries)
+    }
+
+    internal fun finishReading(source: ReadingSource, ask: ReadQuestion, rows: List<PageFinding>): Boolean {
+        if (!canReceivePersonalTab() || !readingForeground(source) || !source.visible()) return false
+        val returned = source.placement.afterwards(tabs, ask, rows) ?: return false
+        if (returned.isNotEmpty()) {
+            // Publish identities and counts only. syncViews() can reactivate or retry the selected page.
+            returned.forEach { profileForTab(it) }
+            if (isAttachedToWindow) {
+                if (switcherOpen) switcher.refresh()
+                updateToolbar()
+            }
+        }
+        return true
     }
 
     internal fun allowsGroupRead(address: String): Boolean =
@@ -743,7 +761,12 @@ class ManualTabView private constructor(
             navigationRules.denialReason(address) == null
 
     internal fun selectReadingPage(group: String, page: ReadingTarget) {
-        if (groupSource(group, false)?.pages?.contains(page) == true && selectFullTab(page.handle)) closeSwitcher()
+        val source = groupSource(group, false)?.takeIf { it.visible() && page in it.pages } ?: return
+        if (source.placement.away.any { it.value.id == page.handle }) {
+            var restored = false
+            if (!change { restored = tabs.bringBack(setOf(page.handle)) } || !restored) return
+        }
+        if (selectFullTab(page.handle)) closeSwitcher()
     }
 
     internal fun ownerReadingGroups(): List<ReadingGroup> {
@@ -821,6 +844,12 @@ class ManualTabView private constructor(
 
     internal fun selectedPersonalSession(tab: SelectedTab): GeckoSession? =
         attached?.session?.takeIf { selectedPersonalTab() == tab && it.isOpen && !it.settings.usePrivateMode }
+
+    /** Borrow a single page-owned upload for the local pen review only. */
+    internal fun penDocument(session: GeckoSession): File? = attached?.takeIf {
+        !closed && !privateMode && !it.released && it.session === session && session.isOpen &&
+            !session.settings.usePrivateMode && it.hasWebDocument && it.tabId == tabs.snapshot.selected
+    }?.features?.prompts?.singleGivenPdf()
 
     /** Stage a new shared-text/photo Hand-off on the UI thread. Only the owner's Send transmits it. */
     fun openCompanionHandoff(text: String, jpeg: ByteArray): Boolean = CompanionHandoff.open(
@@ -2063,9 +2092,26 @@ class ManualTabView private constructor(
     private fun canAskPrivateContext(context: MenuContext): Boolean {
         val page = attached ?: return false
         val tab = currentPrivateCompanionTab() ?: return false
+        if (context.target == MenuTarget.LINK && (!chromePreferences.lineLook ||
+                privateLinkWords(context.linkText, context.linkUrl) == null)) return false
         return context.isPrivate && page.hasWebDocument && context.url == page.actionAddress &&
             privateCompanionBinding.current?.let { it.ready && it.tab == tab } == true &&
             privateCapture?.isReady == true
+    }
+
+    /** Page authority stays on the phone. Never pass the private source page, title or context to the relay. */
+    private fun askPrivateLink(context: MenuContext) {
+        val page = attached ?: return
+        val stamp = PageStamp(page)
+        val tab = currentPrivateCompanionTab() ?: return
+        val bridge = privateCompanionBinding.current?.takeIf { it.ready && it.tab == tab } ?: return
+        val words = privateLinkWords(context.linkText, context.linkUrl) ?: return
+        val uri = webUri(page.actionAddress ?: return) ?: return
+        val origin = java.net.URI(uri.scheme, null, uri.host, uri.port, null, null, null).toASCIIString()
+        val panel = showPrivateCompanion() ?: return
+        if (!bridge.authorizePage(tab, origin) || !stamp.isCurrent() || !canAskPrivateContext(context) ||
+            privateCompanionBinding.current !== bridge ||
+            !bridge.send(tab, PrivateCompanionEventKind.MESSAGE, words)) panel.unavailable()
     }
 
     private fun stagePrivateContext(kind: PrivateCompanionEventKind, quote: String?) {
@@ -2818,9 +2864,12 @@ class ManualTabView private constructor(
     private fun registerMenuActions() {
         registerLineServices()
         if (privateMode) {
+            menuHost.privateLine = { chromePreferences.lineLook }
             menuHost.privateCompanionCanAsk = ::canAskPrivateContext
             menuHost.privateCompanionAsk = { request ->
-                if (canAskPrivateContext(request.context)) {
+                if (request.context.target == MenuTarget.LINK) {
+                    if (canAskPrivateContext(request.context)) askPrivateLink(request.context)
+                } else if (canAskPrivateContext(request.context)) {
                     val selection = request.context.target == MenuTarget.SELECTION
                     stagePrivateContext(if (selection) PrivateCompanionEventKind.SELECTION else PrivateCompanionEventKind.ASK_PAGE,
                         if (selection) request.context.quote else null)
@@ -3214,6 +3263,11 @@ class ManualTabView private constructor(
                 } else if (stamp.isCurrent()) menuRegistry.perform(action.id, decisionContext)
             }
         }
+        if (chromePreferences.lineLook && context.target == MenuTarget.IMAGE) {
+            stamp.page.menuImageSize(context) { bytes ->
+                if (menuSheet === result && stamp.isCurrent() && chromePreferences.lineLook) result.fileSize(bytes)
+            }
+        }
         return result
     }
 
@@ -3262,7 +3316,9 @@ class ManualTabView private constructor(
                     // here races that read and silently discards the transient attachment.
                     // Remove the action bar, but leave Gecko's selection until the read settles.
                     val awaitingPrivateCapture = privateMode && action.id == MenuIds.SelectionAsk
-                    removeSelectionToolbar(clear = !awaitingPrivateCapture)
+                    val besideWords = !privateMode && chromePreferences.lineLook && action.id in
+                        setOf(MenuIds.SelectionAsk, MenuIds.SelectionExplain, MenuIds.SelectionDefine)
+                    removeSelectionToolbar(clear = !awaitingPrivateCapture && !besideWords)
                 }
             }
         }
@@ -4431,6 +4487,7 @@ class ManualTabView private constructor(
 
         private fun requestMenu(
             target: MenuEngineTarget, operation: String, options: JSONObject = JSONObject(),
+            deadlineMillis: Long = 31_000,
             received: (JSONObject) -> Boolean,
         ) {
             if (target.port !in menuPorts || target.revision != documentRevision || !target.live) {
@@ -4446,7 +4503,17 @@ class ManualTabView private constructor(
             }
             menuUi.postDelayed({
                 menuRequests.remove(request)?.second?.invoke(JSONObject().put("ok", false).put("request", request))
-            }, 31_000)
+            }, deadlineMillis)
+        }
+
+        fun menuImageSize(context: MenuContext, received: (Long?) -> Unit) {
+            val target = targetFor(context)?.takeIf { it.type == "image" }
+            if (target == null) { received(null); return }
+            requestMenu(target, "file-size", deadlineMillis =
+                org.lemma.browser.shell.features.DOWNLOAD_SIZE_DEADLINE_MILLIS) { result ->
+                received(if (targetFor(context) === target) org.lemma.browser.shell.features.downloadSize(result) else null)
+                true
+            }
         }
 
         fun inspectMenuTarget(context: MenuContext, received: (MenuContext?) -> Unit) {

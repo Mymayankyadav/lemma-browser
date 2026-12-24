@@ -63,6 +63,7 @@ internal class BrowserMenuSheet(
     var loading = false
     var following = false
     var siteInfo: String? = null
+    fun fileSize(bytes: Long?) { line?.fileSize(bytes) }
     private val line = if (BrowserChromePreferences(activity).lineLook && header.title != R.string.browser_search_image)
         LineActionSheet(activity, secure, header) { onDismiss?.invoke() } else null
 

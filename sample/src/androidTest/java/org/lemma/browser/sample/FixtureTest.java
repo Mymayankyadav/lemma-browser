@@ -173,6 +173,10 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         }
     }
 
+    public void testB69NamedGroupSendsOneQuestionAndGuideUsesTheCoreContract() {
+        new org.lemma.browser.shell.companion.GroupAskFixture().readingOnly();
+    }
+
     public void testB69LongerSearchNamesConfirmedPagesAndWaitsForOwnerControls() {
         B69LongerSearch.run(getActivity(), getInstrumentation());
     }
@@ -516,6 +520,11 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     public void testB30GeckoContextMenusAndOwnerActions() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B30MenuFixture.contextMenus(activity, getInstrumentation()));
+    }
+
+    public void testB69ImageSizeAndUnknownSizeLeaveNoGap() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.lineImageSizes(activity, getInstrumentation()));
     }
 
     public void testB30OrdinaryAttachmentAndFixtureCookieScope() throws Exception {

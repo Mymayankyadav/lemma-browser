@@ -63,7 +63,15 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
     private val selectedFiles = mutableListOf<Uri>()
 
     private var fileRequest: OwnerInteraction.Request? = null
-    fun retireFile() { fileRequest?.cancel() }
+    // Never retain a second copy. These references borrow the existing owner-selected upload lifetime.
+    private val givenDocuments = mutableListOf<File>()
+    internal fun singleGivenPdf(): File? = givenDocuments.singleOrNull()?.takeIf {
+        it.extension.equals("pdf", true) && it.parentFile?.parentFile == File(activity.cacheDir, "lemma-uploads")
+    }
+    fun retireFile() {
+        fileRequest?.cancel()
+        givenDocuments.clear()
+    }
 
     var fileLimit: ((reply: (Long?) -> Unit) -> Unit)? = null
     var currentSite: () -> String? = { null }
@@ -278,7 +286,11 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
                             val response = prompt.confirm(activity.applicationContext, uri)
                             val file = File(requireNotNull(uri.path))
                             if (file.parentFile?.name == "lemma-camera") captureFiles.add(file)
-                            else selectedFiles.add(uri)
+                            else {
+                                selectedFiles.add(uri)
+                                // Two confirmed documents are already ambiguous. A new document clears this scope.
+                                if (givenDocuments.size < 2) givenDocuments.add(file)
+                            }
                             result.complete(response)
                             true
                         } catch (_: SecurityException) {
@@ -564,6 +576,7 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         captureFiles.clear()
         selectedFiles.forEach(BrowserSystemActivity::removeUpload)
         selectedFiles.clear()
+        givenDocuments.clear()
     }
 
     private companion object {

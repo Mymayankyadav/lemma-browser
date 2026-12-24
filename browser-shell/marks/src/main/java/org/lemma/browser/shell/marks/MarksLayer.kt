@@ -72,6 +72,11 @@ internal class MarksLayer(
     }
 
     private fun paintMark(canvas: Canvas, mark: PageMark, box: RectF) {
+        if (mark.type in setOf(MarkType.BOX, MarkType.UNDERLINE, MarkType.ARROW) &&
+            org.lemma.browser.shell.omnibox.BrowserChromePreferences(context).lineLook) {
+            penStroke(context, canvas, mark.type, box, height.toFloat())
+            return
+        }
         val density = resources.displayMetrics.density
         val tokens = marksColors(context)
         val save = canvas.save()

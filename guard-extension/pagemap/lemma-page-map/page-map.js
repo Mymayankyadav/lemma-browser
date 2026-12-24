@@ -3335,7 +3335,138 @@ const lemmaPageMap = (() => {
       liveRevision: credentials.liveRevision, targets, point: true, dialog: credentials.dialog });
     return { snapshot: id, ref };
   }
-  return { mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
+  // Private to the packaged, top-level content script. No window/message or page event can mint a ticket.
+  let pen = null;
+
+  function guideDate(value, label, today = new Date()) {
+    const dayFirst = /\b(?:day\s*\/\s*month|dd\s*\/\s*mm)\b/i.test(label);
+    const monthFirst = /\b(?:month\s*\/\s*day|mm\s*\/\s*dd)\b/i.test(label);
+    if (dayFirst === monthFirst) return null;
+    const match = /^(\d{1,2})(\s*\/\s*)(\d{1,2})(\s*\/\s*)(\d{4})$/.exec(value);
+    if (!match) return null;
+    const year = +match[5], a = +match[1], b = +match[3];
+    function date(day, month) {
+      const result = new Date(year, month - 1, day);
+      return result.getFullYear() === year && result.getMonth() === month - 1 && result.getDate() === day ? result : null;
+    }
+    const normal = dayFirst ? date(a, b) : date(b, a);
+    const other = dayFirst ? date(b, a) : date(a, b);
+    if (!normal && !other) return null;
+    return { reversed: !normal, future: (normal || other) > today,
+      replacement: !normal ? match[3] + match[2] + match[1] + match[4] + match[5] : null };
+  }
+
+  function guideScan() {
+    if (window !== window.top || document.visibilityState !== 'visible' || !document.documentElement) return null;
+    const secrets = companionSecrets('map');
+    if (!secrets) return null;
+    const root = document.documentElement;
+    const { nodes, limited } = scan(root, []);
+    if (limited) return null;
+    const runs = renderedRuns(nodes, secrets, false, limited);
+    const boxes = [], choices = new Map();
+    const ownerLabel = /\b(?:password|passcode|pin|otp|code|card|cvv|cvc|ccv|token|payment|account number|iban|upi|secret)\b/i;
+    for (const { node, role, frames } of nodes) {
+      if (node.nodeType !== Node.ELEMENT_NODE || !node.matches('input,textarea,select') ||
+          node.matches(':disabled,[readonly],[inert],[aria-disabled="true"],[aria-readonly="true"]') ||
+          ['submit', 'button', 'image', 'reset', 'hidden'].includes(node.type) ||
+          node.getRootNode() !== node.ownerDocument || !visiblePageRect(node, frames)) continue;
+      const reason = companionFieldReason(node);
+      const kind = reason || (node.localName === 'select' ? 'select' : node.type);
+      const framed = frames.length > 0;
+      const label = nameOf(node, role, false, secrets, runs).slice(0, 160);
+      const hints = [node.name, node.id, node.autocomplete, label].join(' ').normalize('NFKC')
+        .replace(/[\p{Cf}\p{Mn}]/gu, '').replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
+      const secure = framed || Boolean(reason) || pagePrivacy.sensitive(node) || pagePrivacy.sensitiveMarker(node) ||
+        pagePrivacy.credentialLabel(hints) || ownerLabel.test(hints) || !label || label.includes(pagePrivacy.MASK);
+      const editable = !secure && ['text', 'search', 'textarea'].includes(kind) &&
+        !node.hasAttribute('is') && !node.isContentEditable && !node.closest('[contenteditable]');
+      const filled = kind === 'checkbox' || kind === 'radio' ? node.checked :
+        kind === 'file' ? node.files.length > 0 : node.value !== '';
+      const date = editable && filled ? guideDate(node.value, label) : null;
+      const field = { id: mediaElementId(node), kind, label: secure ? '' : label,
+        secure, framed, editable, filled, required: node.required || node.getAttribute('aria-required') === 'true',
+        checkedBefore: !secure && kind === 'checkbox' && node.defaultChecked && node.checked,
+        reversed: date?.reversed === true, future: date?.future === true };
+      const group = kind === 'password' ? 'password' : kind === 'radio' && node.name ? 'radio:' + node.name : null;
+      const key = group && mediaElementId(node.form || node.ownerDocument) + ':' + group;
+      if (key && choices.has(key)) {
+        const first = choices.get(key);
+        first.filled = kind === 'password' ? first.filled && filled : first.filled || filled;
+        first.required ||= field.required;
+        continue;
+      }
+      if (key) choices.set(key, field);
+      // Borrow a single file identity for the lifetime of this owner scan. Never project a name or file contents.
+      const file = kind === 'file' && !node.multiple && node.files.length === 1 ? node.files[0] : null;
+      boxes.push({ field, node, form: node.form, date, file });
+      if (boxes.length > 40) return null;
+    }
+    return boxes;
+  }
+
+  function guideMap() {
+    pen = null;
+    const boxes = guideScan();
+    if (!boxes?.length) return null;
+    const ticket = documentId + ':' + (++sequence);
+    pen = { ticket, root: document.documentElement, address: location.href, boxes };
+    return { ticket, boxes: boxes.map(item => item.field) };
+  }
+
+  function guideStep(operation, options) {
+    const offer = pen;
+    if (!offer || options.ticket !== offer.ticket) return null;
+    pen = null; // Consume even a refusal. A caller cannot replay a Put against a replacement box.
+    if (operation === 'guide-stop') return { stopped: true };
+    if (offer.address !== location.href || offer.root !== document.documentElement) return null;
+    const boxes = guideScan();
+    if (!boxes || boxes.length !== offer.boxes.length || boxes.some((item, i) => item.node !== offer.boxes[i].node ||
+        item.form !== offer.boxes[i].form || item.field.id !== offer.boxes[i].field.id)) return null;
+    const index = boxes.findIndex(item => item.field.id === options.id);
+    if (index < 0) return null;
+    const before = offer.boxes[index], { field, node, date } = boxes[index];
+    if (JSON.stringify(field) !== JSON.stringify(before.field) || field.framed) return null;
+    if (operation === 'guide-proof') {
+      const file = before.file;
+      if (!file || file !== boxes[index].file || field.kind !== 'file' || !field.filled ||
+          boxes.filter(item => item.field.kind === 'file' && item.field.filled).length !== 1 ||
+          file.size !== options.size || file.lastModified !== options.modified || file.name !== options.name) return null;
+      pen = offer;
+      return { same: true };
+    }
+    if (operation === 'guide-locate') {
+      node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      const view = viewport();
+      const rect = field.secure ? null : viewportRect(node, [], view);
+      pen = offer;
+      return { width: view.width, height: view.height, ...(rect && { rect }) };
+    }
+    if (operation !== 'guide-edit' || field.secure || !node.isConnected || node.ownerDocument !== document ||
+        !document.hasFocus() || document.visibilityState !== 'visible' || hiddenAncestry(node)) return null;
+    const rect = node.getBoundingClientRect();
+    if (document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) !== node) return null;
+    const edit = options.edit;
+    if (edit === 'untick' && field.checkedBefore && field.kind === 'checkbox') {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked').set.call(node, false);
+      return { applied: !node.checked };
+    }
+    if (!field.editable) return null;
+    const words = options.words;
+    let replacement;
+    if (edit === 'put' && !field.filled && typeof words === 'string' && words.trim() && Array.from(words).length <= 2000 &&
+        !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/u.test(words) &&
+        !/[^\S ]/u.test(words) && (node.maxLength < 0 || words.length <= node.maxLength)) replacement = words;
+    if (edit === 'turn' && date?.reversed && date.replacement === before.date?.replacement) replacement = date.replacement;
+    if (edit === 'remove' && typeof words === 'string' && words === node.value && field.filled) replacement = '';
+    if (replacement === undefined) return null;
+    // Only the native value property of this exact ordinary input. Never dispatch, click, synthesize a key, or submit.
+    const prototype = node.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value').set.call(node, replacement);
+    return { applied: node.value === replacement };
+  }
+
+  return { guideMap, guideStep, guideDate, mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
     frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets, nestedRepeats,
     viewport, viewportRect, hiddenAncestry, roleOf, clickableRole, liveNames, unprovedNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,
