@@ -237,6 +237,25 @@ class CompanionBrowser private constructor(
         override fun notes(page: CompanionTab, answer: CompanionSay) { host.saveToNotes?.invoke(page, answer.text) }
         override fun reopenChat() { reopenTurn() }
     }).apply { visibility = GONE }
+    private val callChooser = host.calls?.let {
+        LineCallOwnerView(activity, this, browser, host, main, ::callPage, ::thread,
+            wordsOnly = { !localDrafts.handOff && chips.isEmpty() && !sending && !preparing && !picking &&
+                tab?.let { thread(it).pendingAsk(Instant.now()) } == null },
+            draftChanged = { if (expanded) panelDraft() },
+            modal = { open ->
+                if (expanded) panel.importantForAccessibility = if (open) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    else IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                if (!expanded && open && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerBack()
+                if (!expanded && !open) unregisterBack()
+                if (!open) dismissKeyboard()
+            },
+            task = if (driveHost == null) null else ({
+                if (driveHost != null) {
+                    if (!expanded) openWith("", defaultContext = false)
+                    if (!showingDriveTask) showDriveSetup()
+                }
+            }))
+    }
     private val poll = object : Runnable {
         override fun run() {
             if (closed || !isAttachedToWindow) return
@@ -273,6 +292,7 @@ class CompanionBrowser private constructor(
                 insetTop = bars.top
                 insetBottom = bars.bottom
                 insetEnd = if (layoutDirection == LAYOUT_DIRECTION_RTL) bars.left else bars.right
+                callChooser?.insets(insetTop, insetBottom, insetEnd)
                 layoutPanel()
                 insets
             }
@@ -350,12 +370,21 @@ class CompanionBrowser private constructor(
         if (browser.onAssistant === openAssistant && browser.assistant != null) browser.assistant = null
     }
 
+    private fun callPage(page: CompanionTab): Boolean {
+        if (closed || !lineLook || !ownerCanListen() || !hasWindowFocus() || tab != page ||
+            browser.onAssistant !== openAssistant || access.refusal(page) != null || selectedPage() != page) return false
+        val shown = browser.page ?: return false
+        return !shown.isPrivate && shown.id == page.id && shown.address == page.address &&
+            shown.session === gecko?.session && shown.session?.settings?.usePrivateMode == false
+    }
+
     private fun refreshRecipient(now: Instant) {
         if (browser.onAssistant == null) browser.onAssistant = openAssistant
-        if (browser.onAssistant !== openAssistant) return
         val page = tab
+        callChooser?.refresh(page)
+        if (browser.onAssistant !== openAssistant) return
         val assistant = lineRecipient(
-            page?.group?.let { threads[it]?.presence?.current(now) }, now,
+            callChooser?.state.presence(page?.group?.let { threads[it]?.presence?.current(now) }), now,
             personal = gecko?.session?.settings?.usePrivateMode == false,
             visible = ownerCanListen() && page != null && page == selectedPage(),
             eligible = access.refusal(page) == null && !closed,
@@ -369,15 +398,24 @@ class CompanionBrowser private constructor(
         refreshRecipient(Instant.now())
         val active = driveHost?.let { binding -> runCatching { binding.snapshot() }.getOrNull() }
             ?.takeUnless { it.task == stoppedTask }
-        if (browser.assistant != null || active != null) open() else chooseAssistant()
+        val groupListener = tab?.group?.let { threads[it]?.presence?.current(Instant.now()) } as? CompanionPresence.Listening
+        if (active != null || browser.assistant != null && groupListener?.attachment?.assistant == browser.assistant) open()
+        else chooseAssistant()
     }
 
     private fun chooseAssistant() {
-        if (closed || !lineLook || !ownerCanListen() || whoSheet != null) return
+        if (closed || !lineLook || !ownerCanListen() || whoSheet != null || callChooser?.open == true) return
         syncPage(refreshGroups = true)
         if (gecko?.session?.settings?.usePrivateMode == true) return
         val page = tab
         val transport = host.transport
+        if (page != null && callChooser != null && host.calls?.invoke() != null && access.refusal(page) == null) {
+            if (conversationSheet != null) {
+                hide()
+                post { if (page == tab && selectedPage() == page) callChooser.show(page) }
+            } else callChooser.show(page)
+            return
+        }
         val stamp = generation
         var waiting = false
         lateinit var sheet: org.lemma.browser.approvals.look.LineSheet
@@ -588,6 +626,7 @@ class CompanionBrowser private constructor(
 
     /** Handles Back before the browser host closes, including the native picker. */
     fun back(): Boolean {
+        if (callChooser?.dismiss() == true) return true
         if (composerV12 && expanded && imeVisible()) {
             dismissKeyboard()
             return true
@@ -630,7 +669,7 @@ class CompanionBrowser private constructor(
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (expanded && event.keyCode == KeyEvent.KEYCODE_BACK && !event.isCanceled) {
+        if ((expanded || callChooser?.open == true) && event.keyCode == KeyEvent.KEYCODE_BACK && !event.isCanceled) {
             if (event.action == KeyEvent.ACTION_UP) back()
             return true
         }
@@ -677,6 +716,7 @@ class CompanionBrowser private constructor(
         val previous = tab
         if (next == previous) return
         tab = next
+        callChooser?.retire()
         whoSheet?.dismiss()
         if (previous != null && (previous.group != next?.group || access.refusal(next) != null)) stopGroup(previous.group)
         generation++
@@ -951,6 +991,9 @@ class CompanionBrowser private constructor(
         driveSetup?.dismiss()
         lateinit var dialog: Dialog
         val picker = SetupPicker().also { setupPicker = it }
+        fun current() = !closed && expanded && dialog.isShowing &&
+            (dialog as? LineSheet)?.acceptingInput != false && driveHost === binding && ownerCanListen()
+        fun personal() = current() && browser.canReceivePersonalTab() && gecko?.session?.settings?.usePrivateMode != true
         val setup = DriveTaskSetup.view(activity, binding.operations, pickFile = { done ->
             picker.ask()
             binding.pickFile { file ->
@@ -958,8 +1001,25 @@ class CompanionBrowser private constructor(
                 done(file)
             }
         }, binding.viewSettings,
-            stillOpen = { !closed && expanded && dialog.isShowing && (dialog as? LineSheet)?.acceptingInput != false && driveHost === binding && ownerCanListen() },
+            stillOpen = ::current,
             abandon = binding.stopTask, recipient = browser.assistant, sheetHeading = lineLook,
+            pickPart = binding.pickPart?.takeIf { lineLook && binding.stageReviewed != null }?.let { pick ->
+                { name, task, keep, done ->
+                    if (!personal()) done(null) else {
+                        picker.ask()
+                        pick(name, task, { personal() && keep() }) { file ->
+                            handler.post(picker::answered)
+                            done(file?.takeIf { personal() && keep() })
+                        }
+                    }
+                }
+            },
+            stageReviewed = binding.stageReviewed?.takeIf { lineLook }?.let { stage ->
+                { task, file, keep, done ->
+                    val active = { personal() && keep() && dialog.window?.decorView?.hasWindowFocus() == true }
+                    if (active()) stage(task, file, active, done) else done(null)
+                }
+            },
         ) { _, _, failed ->
             dialog.dismiss()
             if (failed > 0) Toast.makeText(activity, "$failed file(s) not staged.", Toast.LENGTH_LONG).show()
@@ -1333,6 +1393,12 @@ class CompanionBrowser private constructor(
         if (v12Look && thread.pendingAsk(Instant.now()) != null) return
         val question = localDrafts.question(thread.draft)
         if (!validQuestion(question)) return
+        // An ordinary Personal draft cannot implicitly issue a code or start a hand-off.
+        val useCalls = lineLook && host.calls != null && !localDrafts.handOff
+        if (useCalls && destination == null && thread.presence.current(Instant.now()) !is CompanionPresence.Listening) {
+            chooseAssistant()
+            return
+        }
         if (destination != null) {
             if (destination != mountedDestination || !destination.accepts(page, lineAttachment(), Instant.now()) ||
                 host.transport == null || activity.lineOffline()) return refreshHeader()
@@ -1408,7 +1474,7 @@ class CompanionBrowser private constructor(
                 return@whenCompleteAsync
             }
             sending = false
-            if (destination == null && failure != null && persistenceFailure == null &&
+            if (!useCalls && destination == null && failure != null && persistenceFailure == null &&
                 handoffFallbackApplies(failure) && access.refusal(page) == null) {
                 // B45: Lemma could not carry the question. It still reaches Claude, through the hand-off link.
                 handOffToClaude(page, thread, question, drafts, labels)
@@ -1537,6 +1603,7 @@ class CompanionBrowser private constructor(
             runCatching { host.transport?.ownerVisibility(visible) }
         }
         if (!visible) {
+            callChooser?.retire()
             whoSheet?.dismiss()
             withdrawSheet()
             clearRecipient()
@@ -1564,6 +1631,7 @@ class CompanionBrowser private constructor(
         activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
     private fun deactivateAll() {
+        callChooser?.retire()
         whoSheet?.dismiss()
         clearRecipient()
         lastVisibility = false
@@ -2241,7 +2309,7 @@ class CompanionBrowser private constructor(
     private fun refreshHeader() {
         lineTasks?.refresh()
         val now = Instant.now()
-        if (lineLook) refreshRecipient(now)
+        if (lineLook) refreshRecipient(now) else callChooser?.retire()
         if (!expanded) return
         if (refreshDriveTask(now)) return
         if (lineLook && (lineAttachment(now) != mountedAttachment ||
@@ -2259,7 +2327,9 @@ class CompanionBrowser private constructor(
         val page = tab
         val refusal = access.refusal(page)
         val thread = page?.let(::thread)
-        val presence = thread?.presence?.current(now) ?: CompanionPresence.HandOff
+        val groupPresence = thread?.presence?.current(now)
+        val presence = if (groupPresence is CompanionPresence.Listening) groupPresence
+            else callChooser?.state.presence(groupPresence) ?: CompanionPresence.HandOff
         if (thread?.attachOffer?.expiresAt?.let { it <= now } == true) {
             thread.attachOffer = null
             status(null)
@@ -2274,6 +2344,10 @@ class CompanionBrowser private constructor(
         } else when (refusal) {
             CaptureRefusal.NEVER_ASK -> activity.getString(R.string.companion_never)
             null -> if (localDrafts.handOff) activity.getString(R.string.companion_shared_handoff) else when (presence) {
+                CompanionPresence.Waiting -> activity.getString(R.string.line_call_waiting)
+                is CompanionPresence.Joined -> activity.getString(R.string.line_call_here, presence.assistant.displayName(activity))
+                CompanionPresence.Nobody -> activity.getString(R.string.line_call_nobody)
+                CompanionPresence.Left -> activity.getString(R.string.line_call_left)
                 is CompanionPresence.HandOff -> activity.getString(R.string.companion_handoff)
                 is CompanionPresence.Listening -> activity.getString(R.string.companion_listening,
                     ((Duration.between(now, presence.attachment.expiresAt).seconds + 59) / 60).coerceAtLeast(1))
@@ -2342,6 +2416,7 @@ class CompanionBrowser private constructor(
         pageMarks?.close()
         pageMarks = null
         deactivateAll()
+        callChooser?.close()
         runCatching { subscription?.close() }
         privateRelayRegistration?.close()
         activity.application.unregisterActivityLifecycleCallbacks(lifecycle)

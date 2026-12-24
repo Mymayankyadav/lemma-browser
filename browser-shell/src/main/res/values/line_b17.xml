@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_research_title">Look into it</string>
+    <string name="line_research_depth">How deep</string>
+    <string name="line_research_normal">Normal</string>
+    <string name="line_research_budget">%1$d pages, %2$d min</string>
+    <string name="line_research_sites">Choose sites</string>
+    <string name="line_research_read_as">Read as</string>
+    <string name="line_research_public">Signed out, looking only</string>
+    <string name="line_research_public_explanation">Only public pages can be read. Your sign-in and open tabs are not shared.</string>
+    <string name="line_research_show">Show me while it reads</string>
+    <string name="line_research_who">Who does it</string>
+    <string name="line_research_connected">%1$s, connected now</string>
+    <string name="line_research_connect">Open the assistant on this page. Choose an app and wait for it to connect, then come back here.</string>
+    <string name="line_research_more">Tell %1$s what else matters</string>
+    <string name="line_research_more_limit">Add up to 300 characters before you start.</string>
+    <string name="line_research_start">Start</string>
+    <string name="line_research_back">Back</string>
+    <string name="line_research_done">Done</string>
+    <string name="line_research_actions">Add a page, skip this site, or stop</string>
+    <string name="line_research_add">Add a page</string>
+    <string name="line_research_skip">Skip %1$s</string>
+    <string name="line_research_so_far">So far</string>
+    <string name="line_research_reading">Page %1$d of %2$d, about %3$d min left</string>
+    <string name="line_research_resume">Go on</string>
+    <string name="line_research_wait">Waiting for %1$s</string>
+    <string name="line_research_without_preview">You’ll see the pages when the search ends.</string>
+    <string name="line_research_agree">Two pages agree</string>
+    <string name="line_research_own_page">From its own page</string>
+    <string name="line_research_differs">The pages differ</string>
+    <string name="line_research_closed">The page wouldn’t open</string>
+    <string name="line_research_blocked">This page wasn’t used</string>
+    <string name="line_research_leaving">Stop this search to close it, or go back to keep reading.</string>
+    <string name="line_research_report">Enough, write it up</string>
+    <string name="line_research_asked">Asked %1$s to write it up.</string>
+    <string name="line_research_late">It has not started writing.</string>
+    <string name="line_research_again">Ask again</string>
+    <string name="line_research_unjoined">No app is connected to this search.</string>
+    <string name="line_research_choose">Who should answer?</string>
+</resources>

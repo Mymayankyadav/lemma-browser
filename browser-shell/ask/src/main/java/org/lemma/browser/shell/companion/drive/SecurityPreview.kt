@@ -15,7 +15,8 @@ object SecurityPreview {
     )
 
     fun view(context: Context, preview: SecurityCasePreview, host: DriveTaskHost, now: () -> Instant,
-             current: () -> Boolean, claim: () -> Boolean, keepLocal: (() -> Unit)? = null): LinearLayout =
+             current: () -> Boolean, claim: () -> Boolean, keepLocal: (() -> Unit)? = null,
+             takeOver: (() -> Unit)? = null, drop: (() -> Unit)? = null): LinearLayout =
         driveCard(context).apply {
             line("Ask Security?", true)
             fields(preview).forEach { (label, value) -> line("$label · $value") }
@@ -46,6 +47,10 @@ object SecurityPreview {
                     }
                 }
                 actions.control("Keep review on this device") { run { keepLocal?.invoke() ?: host.handleCaseMyself(preview.ref) } }
+                if (org.lemma.browser.shell.omnibox.BrowserChromePreferences(context).lineLook) {
+                    if (takeOver != null) actions.control("Take over") { run(takeOver) }
+                    if (drop != null) actions.control("Drop this step") { run(drop) }
+                }
                 actions.retireWhen { submitted || now() >= preview.endsAt || !current() }
             }
         }

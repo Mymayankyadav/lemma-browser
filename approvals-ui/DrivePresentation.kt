@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.approvals
 
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.format.DateTimeFormatter
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveAuditEvent
 import org.lemma.browser.agent.DriveMode
@@ -11,11 +15,35 @@ import org.lemma.browser.agent.approval.b48ActionLabel
 
 internal enum class DriveBandAction { TAKE_OVER, GIVE_BACK }
 
+/** The measured container, excluding insets, must have room for both Stop controls. */
+internal data class DriveTaskColumns(val page: Int, val chat: Int) {
+    companion object {
+        fun measure(width: Int, density: Float): DriveTaskColumns? {
+            if (density <= 0 || !density.isFinite() || width < 840 * density) return null
+            val chat = minOf(width / 2, (428 * density).toInt())
+            return DriveTaskColumns(width - chat, chat)
+        }
+    }
+}
+
+/** Display metadata from the authenticated task channel. Never an instruction or a permission. */
+data class DriveStepProgress(val step: Int, val total: Int, val title: String, val line: String) {
+    init {
+        require(total in 1..60 && step in 1..total)
+        require(title.isNotBlank() && title.codePointCount(0, title.length) <= 40)
+        require(line.isNotBlank() && line.codePointCount(0, line.length) <= 80)
+        require((title + line).none { it.isISOControl() || it in '\u2028'..'\u202e' || it in '\u2066'..'\u2069' })
+    }
+
+    override fun toString() = "Task step $step of $total"
+}
+
 internal data class DriveBandPresentation(
     val title: String,
     val detail: String,
     val amber: Boolean = false,
     val action: DriveBandAction? = null,
+    val progress: DriveStepProgress? = null,
 ) {
     val announcement: String get() = listOf(title, detail).filter(String::isNotBlank).joinToString(" · ")
 }
@@ -43,15 +71,22 @@ internal fun driveBandPresentation(
     DriveMode.STOPPED -> null
 }
 
-/** Starts once per owner handoff. The caller uses the runner's existing pause command on expiry. */
+/** Only a working strip can display a host step. Blocked, waiting and owner text stays local. */
+internal fun DriveBandPresentation.withStep(progress: DriveStepProgress?): DriveBandPresentation =
+    if (progress == null || amber || action != DriveBandAction.TAKE_OVER) this
+    else copy(title = progress.title, detail = if (progress.total > 6) {
+        "${progress.step} of ${progress.total} · ${progress.line}"
+    } else progress.line, progress = progress)
+
+/** Starts once per owner handoff. A refresh cannot extend the deadline. */
 internal class YourTurnTimeout {
     private var waiting = false
     private var deadline: Long? = null
 
-    fun update(waiting: Boolean, now: Long) {
+    fun update(waiting: Boolean, now: Long, line: Boolean = false) {
         if (this.waiting == waiting) return
         this.waiting = waiting
-        deadline = if (waiting) now + 600_000L else null
+        deadline = if (waiting) now + (if (line) 1_800_000L else 600_000L) else null
     }
 
     fun expired(now: Long): Boolean {
@@ -94,6 +129,7 @@ internal class ApprovalCountdown(remainingMillis: Long) {
 internal data class DriveActivityEntry(
     val kind: StepKind, val origin: String?, val outcome: StepOutcome,
     val key: DriveKey? = null, val localizedLabel: String? = null,
+    val time: String? = null, val repetitions: Int = 1,
 ) {
     val label: String get() = when (kind) {
         StepKind.NAVIGATE -> "Open page"
@@ -114,7 +150,34 @@ internal data class DriveActivityEntry(
         StepKind.POINT_SCROLL, StepKind.WAIT -> localizedLabel ?: checkNotNull(b48ActionLabel(kind, key))
     }
 
-    val detail: String get() = listOfNotNull(origin, when (outcome) {
+    val description: String get() = if (time == null) label else {
+        val words = when (kind) {
+            StepKind.NAVIGATE -> "Opened the page"
+            StepKind.BACK -> "Went back"
+            StepKind.FORWARD -> "Went forward"
+            StepKind.RELOAD -> "Loaded it again"
+            StepKind.TAB_OPEN -> "Opened a page"
+            StepKind.TAB_SWITCH -> "Went to this page"
+            StepKind.TAB_CLOSE -> "Closed a page"
+            StepKind.CLICK -> "Pressed a button"
+            StepKind.TYPE, StepKind.TYPE_FOCUSED -> if (outcome == StepOutcome.FILLED) "Filled a field" else "Typed in a field"
+            StepKind.SELECT -> "Chose an option"
+            StepKind.CHECK -> "Ticked a box"
+            StepKind.SCROLL -> "Scrolled"
+            StepKind.DOWNLOAD -> "Downloaded a file"
+            StepKind.READ_MAP -> "Read the page"
+            StepKind.KEY -> "Pressed a key"
+            StepKind.POINT_TAP -> "Tapped the page"
+            StepKind.POINT_DRAG -> "Dragged on the page"
+            StepKind.POINT_SCROLL -> "Scrolled a part"
+            StepKind.WAIT -> "Waited"
+        }
+        // A blocked or failed step did not happen.
+        val action = if (outcome == StepOutcome.APPLIED || outcome == StepOutcome.FILLED) words else label
+        if (repetitions == 1) action else "$action, $repetitions times"
+    }
+
+    private val status: String? get() = when (outcome) {
         StepOutcome.APPLIED, StepOutcome.FILLED -> null
         StepOutcome.BLOCKED -> "Blocked"
         StepOutcome.PAUSED -> "Paused"
@@ -122,18 +185,51 @@ internal data class DriveActivityEntry(
         StepOutcome.FAILED -> "Failed"
         StepOutcome.DECLINED -> "Declined"
         StepOutcome.EXPIRED -> "Expired"
-    }).joinToString(" · ")
+    }
+    val detail: String get() = listOfNotNull(time, origin, status).joinToString(" · ")
+    internal val pageLine: String get() = listOfNotNull(time, description, status).joinToString(" · ")
 }
 
 /** Mirrors the host's What Claude saw audit for the current Drive session. Use on the Drive UI thread. */
-class DriveActivityLog(private val audit: DriveAudit) : DriveAudit {
-    private val entries = mutableListOf<DriveActivityEntry>()
+class DriveActivityLog internal constructor(private val clock: Clock, private val audit: DriveAudit) : DriveAudit {
+    constructor(audit: DriveAudit) : this(Clock.systemDefaultZone(), audit)
+
+    private data class Timed(val tab: String?, val at: Instant, val step: DriveActivityEntry)
+    private val entries = mutableListOf<Timed>()
+    private val formatter = DateTimeFormatter.ofPattern("H:mm").withZone(clock.zone)
     private val listeners = mutableSetOf<() -> Unit>()
     private var opened = 0
     private var read = 0
     private var typed = 0
 
-    internal val steps: List<DriveActivityEntry> get() = entries.toList()
+    internal val steps: List<DriveActivityEntry> get() = entries.map { it.step }
+    internal val blocked: Boolean get() = entries.lastOrNull()?.step?.outcome == StepOutcome.BLOCKED
+
+    /** The list and per-page rows use the same accepted audit events, including their original time. */
+    internal fun timeline(tab: String? = null): List<DriveActivityEntry> = buildList<DriveActivityEntry> {
+        var previous: Timed? = null
+        for (entry in entries) {
+            if (tab != null && entry.tab != tab) continue
+            if (previous?.tab == entry.tab && previous?.step == entry.step) {
+                val last = removeAt(lastIndex)
+                add(last.copy(repetitions = last.repetitions + 1))
+            } else add(entry.step.copy(time = formatter.format(entry.at)))
+            previous = entry
+        }
+    }
+
+    internal val elapsed: String get() {
+        val start = entries.firstOrNull()?.at ?: return "0 minutes"
+        val minutes = Duration.between(start, entries.last().at).toMinutes().coerceAtLeast(0)
+        return if (minutes == 1L) "1 minute" else "$minutes minutes"
+    }
+
+    internal val coverage: String? get() {
+        val pages = entries.mapNotNull { it.tab }.distinct().size
+        val sites = entries.mapNotNull { it.step.origin }.distinct().size
+        if (pages == 0 || sites == 0) return null
+        return "$pages ${if (pages == 1) "page" else "pages"} on $sites ${if (sites == 1) "site" else "sites"}"
+    }
 
     internal val summary: String get() = listOfNotNull(
         opened.takeIf { it > 0 }?.let { "Opened $it ${if (it == 1) "tab" else "tabs"}" },
@@ -155,7 +251,7 @@ class DriveActivityLog(private val audit: DriveAudit) : DriveAudit {
             StepKind.TYPE -> typed++
             else -> Unit
         }
-        entries += DriveActivityEntry(event.kind, event.origin, event.outcome, key)
+        entries += Timed(event.tabId, clock.instant(), DriveActivityEntry(event.kind, event.origin, event.outcome, key))
         // Presentation failure cannot replace any result from the underlying audit.
         listeners.toList().forEach { listener -> runCatching(listener) }
     }
@@ -187,9 +283,10 @@ data class DriveOrderConfirmation(
 }
 
 /** Native group inventory. Private titles and previews are never exposed by this presentation. */
-data class DriveGroupRow(
+data class DriveGroupRow @JvmOverloads constructor(
     val ref: String, val number: String, val profile: org.lemma.browser.agent.tabs.DriveTabProfile,
     val selected: Boolean, val loading: Boolean, val opener: String?, val activity: String?,
+    val history: String? = null,
 ) {
     val badge: String get() = "${if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) "Private" else "Personal"} $number"
     val preview: String get() = if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) "Preview hidden" else ""
@@ -198,7 +295,7 @@ data class DriveGroupRow(
 
     /** The words of the tab's tile and of its row in Drive activity, with the page [title] after the number when there is one. */
     fun tileWords(title: String? = null) = words(badge, plainTitle(title), preview, state)
-    fun activityWords(title: String? = null) = words(badge, plainTitle(title), state)
+    fun activityWords(title: String? = null) = listOfNotNull(words(badge, plainTitle(title), state), history).joinToString("\n")
     private fun words(vararg parts: String?) = parts.filterNot { it.isNullOrEmpty() }.joinToString(" · ")
     companion object {
         /** A page can put anything in its title. It is shown as one line of plain text, or not at all. */
@@ -214,6 +311,11 @@ data class DriveGroupPresentation(val task: String, val rows: List<DriveGroupRow
     val privateCount get() = rows.count { it.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE }
     val personalCount get() = rows.size - privateCount
     val heading get() = "$task · ${rows.size} ${if (rows.size == 1) "tab" else "tabs"} · $privateCount Private · $personalCount Personal"
+
+    /** The page picker keeps compact titles. Only the separate activity list expands the audit. */
+    internal fun withHistory(log: DriveActivityLog) = copy(rows = rows.map { row ->
+        row.copy(history = log.timeline(row.ref).joinToString("\n") { it.pageLine }.ifEmpty { null })
+    })
 
     companion object {
         fun from(task: String, tabs: List<org.lemma.browser.agent.DriveTab>, activity: Map<String, String> = emptyMap()) =

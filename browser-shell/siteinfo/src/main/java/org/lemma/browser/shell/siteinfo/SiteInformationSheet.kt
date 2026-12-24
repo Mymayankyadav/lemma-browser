@@ -409,7 +409,9 @@ internal class SiteInformationSheet(
             })
         } else sectionRows.addView(heading(if (line) R.string.line_site_use else R.string.b32_siteinfo_permissions))
         sectionRows.addView(text(R.string.b32_siteinfo_capture_stop))
-        siteInformationPermissions.forEach { permission ->
+        val showNotices = line && !backend.privateMode
+        val visiblePermissions = if (showNotices) siteInformationPermissions + SitePermission.NOTIFICATIONS else siteInformationPermissions
+        visiblePermissions.forEach { permission ->
             if (!line && permission == SitePermission.POP_UPS) {
                 if (v12) v12NotificationsRow() else {
                     sectionRows.addView(heading(SitePermission.NOTIFICATIONS.label, 16f))
@@ -417,7 +419,7 @@ internal class SiteInformationSheet(
                 }
             }
             val control = PermissionSwitch(activity).apply {
-                text = activity.getString(permission.label)
+                text = activity.getString(if (permission == SitePermission.NOTIFICATIONS) R.string.line_notice_while_open else permission.label)
                 textOn = activity.getString(R.string.b32_siteinfo_on)
                 showText = true
                 minHeight = dp(48)
@@ -483,12 +485,15 @@ internal class SiteInformationSheet(
             } else applyChange(changes, success)
         }
         reset.setOnClickListener {
-            change(resettableSitePermissions.associateWith { null }, R.string.b32_siteinfo_permissions_reset)
+            val cleared = if (showNotices) resettableSitePermissions + SitePermission.NOTIFICATIONS else resettableSitePermissions
+            change(cleared.associateWith { null }, R.string.b32_siteinfo_permissions_reset)
         }
         for ((permission, control) in permissions) {
             control.setOnClickListener {
                 if (!backend.matches(site)) return@setOnClickListener
-                val states = PermissionState.entries
+                val states = if (permission == SitePermission.NOTIFICATIONS) {
+                    listOf(PermissionState.ASK, PermissionState.OFF)
+                } else PermissionState.entries
                 val names = states.map { activity.getString(it.label) }.toTypedArray()
                 val current = control.visibleState
                 if (line) {

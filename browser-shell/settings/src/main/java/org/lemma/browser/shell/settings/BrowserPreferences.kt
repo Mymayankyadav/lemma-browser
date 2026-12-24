@@ -234,6 +234,13 @@ class BrowserPreferences internal constructor(
         fun permissionDefault(permission: SitePermission): BrowserPreferenceKey<PermissionState> =
             permissionDefaults.getValue(permission)
 
+        /** Same storage key as the old settings page. Only an absent value defaults to Ask. */
+        internal val LineNoticeDefault = permissionDefault(SitePermission.NOTIFICATIONS).let { prior ->
+            BrowserPreferenceKey(prior.id, PermissionState.ASK, decode = { raw ->
+                if (raw == null) PermissionState.ASK else prior.decode(raw) ?: PermissionState.OFF
+            }, encode = prior.encode)
+        }
+
         fun permissionExceptions(permission: SitePermission): BrowserPreferenceKey<SitePermissionExceptions> =
             permissionOverrides.getValue(permission)
 

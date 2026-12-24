@@ -10,11 +10,12 @@ enum class FileAccess(val wire: String, val label: String) {
     UPLOAD_ONLY("upload", "Upload only"),
 }
 
-data class DriveTaskFile(
+data class DriveTaskFile @JvmOverloads constructor(
     val uri: Uri,
     val name: String,
     val size: Long,
     val access: FileAccess = FileAccess.UPLOAD_ONLY,
+    val mime: String? = null,
 ) {
     init {
         require(name.isNotBlank() && name.codePointCount(0, name.length) <= 120)

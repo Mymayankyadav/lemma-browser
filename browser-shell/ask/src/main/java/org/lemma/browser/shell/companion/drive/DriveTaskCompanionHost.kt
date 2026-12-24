@@ -54,6 +54,13 @@ class DriveTaskCompanionHost(
     val useHere: ((DecisionRequest) -> Unit)? = null,
     val cancelCase: ((CaseRef) -> Unit)? = null,
     val keepReviewOnDevice: ((CaseRef) -> Unit)? = null,
+    /** Only the live host can confirm who reads each exact file. A missing entry is unknown. */
+    val fileReaders: ((DriveTaskSnapshot) -> Map<String, Set<ParticipantRef>>)? = null,
+    val setReader: ((DriveTaskRef, StagedFile, ParticipantRef, Boolean, (DecisionOutcome) -> Unit) -> Unit)? = null,
+    val pickPart: ((String, String, () -> Boolean, (DriveTaskFile?) -> Unit) -> Unit)? = null,
+    /** Check the sheet lease on the owner thread before each upload boundary. */
+    val stageReviewed: ((DriveTaskRef, DriveTaskFile, () -> Boolean, (StagedFile?) -> Unit) -> Unit)? = null,
+    val handOverProgress: ((DriveTaskSnapshot) -> org.lemma.browser.approvals.DriveStepProgress?)? = null,
 ) {
     internal var workflows: DriveWorkflowLink? = null
         private set

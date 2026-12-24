@@ -72,6 +72,7 @@ object DecisionCard {
             return DecisionBinding.presentation(request, live, currentReceipt(live), presses.pressed(request), now())
         }
         var last: DecisionPresentation? = null
+        var lastReplacement: DecisionRequest? = null
         fun actionLabel(): String = if (request.tier == DecisionTier.TAP_ONCE) "Allow" else when (request.effect) {
             DecisionEffect.EXPORT, DecisionEffect.SAVE -> "Unlock to save"
             DecisionEffect.READ_ACCESS -> "Unlock to allow"
@@ -100,8 +101,11 @@ object DecisionCard {
         fun refresh() {
             countdown.text = "Ends · ${timeLeft(now(), request.endsAt)}"
             val next = presentation()
-            if (next == last) return
+            val replacement = if (modern && next == DecisionPresentation.REPLACED)
+                DecisionBinding.replacement(request, snapshot(), now()) else null
+            if (next == last && replacement == lastReplacement) return
             last = next
+            lastReplacement = replacement
             actions.removeAllViews()
             stateLine.text = when (next) {
                 DecisionPresentation.WAITING -> "Waiting"
@@ -143,11 +147,21 @@ object DecisionCard {
                     }
                 }
                 DecisionPresentation.REPLACED -> {
-                    if (reviewVersion != null) actions.control("Review version ${request.replacementRevision ?: request.revision + 1}") {
-                        if (presentation() == DecisionPresentation.REPLACED) reviewVersion()
-                    }
-                    if (compareVersions != null) actions.control("Compare versions") {
-                        if (presentation() == DecisionPresentation.REPLACED) compareVersions()
+                    if (!modern) {
+                        if (reviewVersion != null) actions.control("Review version ${request.replacementRevision ?: request.revision + 1}") {
+                            if (presentation() == DecisionPresentation.REPLACED) reviewVersion()
+                        }
+                        if (compareVersions != null) actions.control("Compare versions") {
+                            if (presentation() == DecisionPresentation.REPLACED) compareVersions()
+                        }
+                    } else if (replacement != null) {
+                        fun stillCurrent() = DecisionBinding.replacement(request, snapshot(), now()) == replacement
+                        if (reviewVersion != null) actions.control(context.getString(R.string.line_task_review_version, replacement.revision)) {
+                            if (stillCurrent()) reviewVersion()
+                        }
+                        if (compareVersions != null) actions.control(context.getString(R.string.line_task_compare_versions)) {
+                            if (stillCurrent()) compareVersions()
+                        }
                     }
                 }
                 else -> Unit

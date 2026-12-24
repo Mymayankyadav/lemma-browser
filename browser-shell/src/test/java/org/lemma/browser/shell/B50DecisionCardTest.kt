@@ -23,6 +23,47 @@ class B50DecisionCardTest {
     private val receipt = DriveTaskEvent.Receipt(scope.copy(sequence = 2), request.ref, 1, request.digest,
         ReceiptState.CONFIRMED, "photo.png", 2, request.site, "fixture-receipt")
 
+    @Test fun replacementReviewRequiresTheExactLiveRevisionEvenWhenNumbersSkip() {
+        val old = request.copy(state = DecisionState.REPLACED)
+        val next = request.copy(revision = 5, digest = "b".repeat(64))
+        val current = event.copy(scope = scope.copy(sequence = 2), request = next)
+        val prior = event.copy(request = old)
+        val view = snapshot.copy(events = listOf(prior, current))
+        assertEquals(next, DecisionBinding.replacement(old, view, now))
+        assertNull(DecisionBinding.replacement(old, snapshot.copy(events = listOf(prior)), now))
+        assertNull(DecisionBinding.replacement(old, view.copy(events = view.events + current), now))
+        assertNull(DecisionBinding.replacement(old, view.copy(sessionRef = "changed"), now))
+        assertNull(DecisionBinding.replacement(old, view.copy(liveTabs = emptyList()), now))
+        assertNull(DecisionBinding.replacement(old, view, next.endsAt))
+        val advertised = old.copy(replacementRevision = 2)
+        assertNull(DecisionBinding.replacement(advertised,
+            view.copy(events = listOf(event.copy(request = advertised), current)), now))
+        for (wrong in listOf(current.copy(request = next.copy(digest = old.digest)),
+            current.copy(scope = current.scope.copy(expiresAt = now)),
+            current.copy(scope = current.scope.copy(tabRef = "other")),
+            current.copy(scope = current.scope.copy(generation = 9L)))) {
+            assertNull(DecisionBinding.replacement(old, view.copy(events = listOf(prior, wrong)), now))
+        }
+        val received = receipt.copy(scope = scope.copy(sequence = 3), revision = 5, digest = next.digest)
+        assertNull(DecisionBinding.replacement(old, view.copy(events = view.events + received), now))
+    }
+
+    @Test fun onlyTheFinalLivePersonalHandOverReservesTheLastPart() {
+        val step = org.lemma.browser.approvals.DriveStepProgress(5, 5, "Application", "Review")
+        val page = tab.copy(profile = TabProfileKind.PERSONAL)
+        val handover = DriveTaskEvent.HandOver(scope.copy(transient = false, profile = page.profile,
+            tabVersion = page.version), listOf("One item"), "Ready")
+        val live = snapshot.copy(liveTabs = listOf(page), events = listOf(handover))
+        assertEquals(5, HandOverCard.lastPart(live, handover, step))
+        assertNull(HandOverCard.lastPart(live, handover, null))
+        assertNull(HandOverCard.lastPart(live, handover, step.copy(step = 4)))
+        assertNull(HandOverCard.lastPart(live.copy(sessionRef = "new"), handover, step))
+        assertNull(HandOverCard.lastPart(live.copy(liveTabs = listOf(tab)), handover, step))
+        assertNull(HandOverCard.lastPart(live.copy(liveTabs = listOf(page.copy(version = 5))), handover, step))
+        assertNull(HandOverCard.lastPart(live.copy(events = listOf(handover, receipt)), handover, step))
+        assertNull(HandOverCard.lastPart(live.copy(events = listOf(handover, handover)), handover, step))
+    }
+
     @Test fun staleBindingNeverClaimsAndOnePressOnly() {
         val gate = DecisionPresses()
         for (wrong in listOf(tab.copy(version = 5), tab.copy(profile = TabProfileKind.PERSONAL),

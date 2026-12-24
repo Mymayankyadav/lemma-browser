@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Activity
+import android.app.Dialog
 import android.app.Instrumentation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
@@ -21,10 +22,15 @@ import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
 import android.widget.EditText
 import android.widget.TextView
+import androidx.room.Room
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
 import org.json.JSONObject
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryDatabase
+import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.SiteRequest
+import org.lemma.browser.shell.siteinfo.B32PermissionFixture
 import org.lemma.browser.shell.settings.AddressBarPosition
 import org.lemma.browser.shell.settings.AutoplayMode
 import org.lemma.browser.shell.settings.SecureDnsMode
@@ -96,6 +102,33 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             }
         } finally {
             onMain { preferences.set(key, before) }
+        }
+    }
+
+    fun verifyDeferredPermissionActivity() {
+        val database = Room.inMemoryDatabaseBuilder(activity, HistoryDatabase::class.java).build()
+        try {
+            val site = checkNotNull(BrowserOrigin.parse("https://camera.invalid"))
+            database.history().writeRequest(SiteRequest(site.value, SitePermission.CAMERA.name,
+                System.currentTimeMillis(), PermissionState.OFF.name, null, 0))
+            val history = HistoryStore.fromDatabase(database)
+            val body = onMain { B32PermissionFixture.detachedCamera(activity, history) }.get(8, TimeUnit.SECONDS)
+            val dialog = onMain {
+                check(!body.isAttachedToWindow)
+                Dialog(activity).apply {
+                    setContentView(body)
+                    show()
+                }
+            }
+            try {
+                requireNode(activity.getString(R.string.line_site_lately))
+                requireNode(activity.getString(R.string.line_site_and_permission, site.host,
+                    activity.getString(R.string.b32_siteinfo_camera)))
+            } finally {
+                onMain { dialog.dismiss() }
+            }
+        } finally {
+            database.close()
         }
     }
 
@@ -193,6 +226,62 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                 onMain { preferences.set(key, previous) }
                 try { geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_PERMISSION) } }
                 finally { geckoResult { GeckoPreferenceController.clearGeckoUserPref(FAKE_MEDIA_DEVICES) } }
+            }
+        }
+    }
+
+    fun verifyPageMessages() = B32SiteFixture().use { fixture ->
+        val session = onMain { checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session) }
+        repeat(2) { load ->
+            onMain { session.loadUri("${fixture.origin}/b32/messages?document$load") }
+            awaitTitle("B32 messages")
+            click("Open messages")
+            requireNode("First message", matchesLabel = { it?.contains("First message") == true })
+            assertTrue("The first message cannot be muted",
+                appNodes(allWindows = false).none { it.text?.toString() == "No more of these" })
+            click("OK")
+            requireNode("Second message", matchesLabel = { it?.contains("Second message") == true })
+            click("No more of these")
+            awaitTitle("B32 three messages finished")
+            assertTrue("A third message escaped suppression",
+                appNodes(allWindows = false).none { it.text?.contains("Third message") == true })
+        }
+    }
+
+    fun verifyWebsiteNotices() = B32SiteFixture().use { fixture ->
+        B32SiteFixture().use { away ->
+            if (Build.VERSION.SDK_INT >= 33) {
+                automation.grantRuntimePermission(activity.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+            val manager = activity.getSystemService(android.app.NotificationManager::class.java)
+            val session = onMain { checkNotNull(activity.window.decorView.descendants().filterIsInstance<GeckoView>().single().session) }
+            val key = BrowserPreferences.permissionExceptions(SitePermission.NOTIFICATIONS)
+            val previous = BrowserPreferences.from(activity)[key]
+            val site = checkNotNull(BrowserOrigin.parse(fixture.origin))
+            fun posted() = manager.activeNotifications.singleOrNull {
+                it.tag?.startsWith("lemma-site-notice:") == true && it.notification.channelId == "lemma_browser_websites" &&
+                    it.notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString() == site.host
+            }
+            try {
+                onMain {
+                    BrowserPreferences.from(activity).update(key) { it.remove(site) }
+                    session.loadUri("${fixture.origin}/b32/notices")
+                }
+                awaitTitle("B32 notices")
+                click("Send fixture notice")
+                requireNode("May it send notices while it’s open?")
+                click("While this page is open")
+                await("A website notice must identify the requesting site", 8000) { posted() != null }
+                checkNotNull(posted()).notification.contentIntent.send()
+                awaitTitle("B32 notice clicked")
+                click("Send fixture notice")
+                await("This open page still has its grant", 8000) { posted() != null }
+                onMain { session.loadUri("${away.origin}/b32/languages") }
+                awaitTitle("B32 language fixture")
+                await("No notice may outlive its origin", 8000) { posted() == null }
+                assertTrue(BrowserPreferences.from(activity)[key].entries[site] != PermissionState.ON)
+            } finally {
+                onMain { BrowserPreferences.from(activity).set(key, previous) }
             }
         }
     }

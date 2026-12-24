@@ -4,6 +4,9 @@ package org.lemma.browser.shell.research
 import org.lemma.browser.agent.classify.ReviewElement
 import java.util.concurrent.CompletableFuture
 
+/** From the owner's report tap, independent of network acknowledgement and the run's reading budget. */
+const val RESEARCH_REPORT_WAIT_MILLIS = 30_000L
+
 enum class ResearchDepth(val pages: Int, val minutes: Int) {
     QUICK(10, 5),
     STANDARD(30, 15),
@@ -15,6 +18,16 @@ enum class ResearchStart { HAND_OFF, LIVE }
 enum class ResearchPhase { PLANNING, READING, CHECKING, WRITING }
 enum class ResearchState { PLANNED, RUNNING, PAUSED, STOPPED, DONE, FAILED }
 enum class ResearchSourceStatus { READ, SKIPPED, QUARANTINED }
+enum class ResearchConfidence { AGREE, OWN_PAGE, DIFFERS, DID_NOT_OPEN }
+
+/** An optional, owner-only working line. Never treated as instructions or a navigation target. */
+data class ResearchFinding(val line: String, val confidence: ResearchConfidence) {
+    init {
+        require(line.isNotBlank() && line.codePointCount(0, line.length) <= 120 &&
+            line.none { it.isISOControl() || it == '\u2028' || it == '\u2029' })
+    }
+}
+
 enum class ResearchPauseReason { OWNER, NOT_WATCHING, BUBBLE, LEFT, LOCKED, TOUCH }
 
 data class ResearchRequest(

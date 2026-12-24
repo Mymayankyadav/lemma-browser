@@ -35,6 +35,18 @@ class B45CompanionSurfaceTest {
         assertEquals(page, (null as AskUnavailable?).copy())
     }
 
+    @Test fun aWaitingCallNobodyCameAndLeftEachHaveTheirOwnWords() {
+        val xml = File("src/main/res/values/line_recipient.xml").readText()
+        val words = listOf("line_call_waiting", "line_call_nobody", "line_call_left").map { name ->
+            Regex("""<string name="$name">(.*?)</string>""").find(xml)?.groupValues?.get(1).orEmpty()
+        }
+        assertTrue(words.all { it.isNotBlank() })
+        assertEquals(3, words.distinct().size)
+        assertEquals(R.string.line_call_waiting, CompanionCallPhase.WAITING.callWords())
+        assertEquals(R.string.line_call_nobody, CompanionCallPhase.NOBODY.callWords())
+        assertEquals(R.string.line_call_left, CompanionCallPhase.LEFT.callWords())
+    }
+
     @Test fun theOverflowOfASheetOffersTheThreeHeightsAndASidePanelDoesNot() {
         assertEquals(listOf(OverflowAction.NEW_TOPIC, OverflowAction.PEEK, OverflowAction.HALF, OverflowAction.FULL, OverflowAction.HIDE),
             overflowActions(side = false))
