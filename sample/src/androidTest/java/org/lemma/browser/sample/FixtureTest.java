@@ -514,6 +514,11 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
                 B30MenuFixture.contextMenus(activity, getInstrumentation()));
     }
 
+    public void testB69ImageSizeAndUnknownSizeLeaveNoGap() throws Exception {
+        withFreshPersonalTabs((activity, context, snapshot) ->
+                B30MenuFixture.lineImageSizes(activity, getInstrumentation()));
+    }
+
     public void testB30OrdinaryAttachmentAndFixtureCookieScope() throws Exception {
         withFreshPersonalTabs((activity, context, snapshot) ->
                 B30MenuFixture.ordinaryAttachment(activity, getInstrumentation()));
