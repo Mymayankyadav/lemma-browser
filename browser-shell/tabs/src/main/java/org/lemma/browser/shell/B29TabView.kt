@@ -5202,6 +5202,16 @@ class ManualTabView private constructor(
             siteInformation = GeckoSiteInformation(activity, session, browserPreferences, features::unselect) {
                 view.session === session && ownsVisiblePage()
             }.also {
+                if (chromePreferences.lineLook && !privateMode && tabId != null) {
+                    it.openNoticePage = {
+                        if (closed || released || retainedForUndo || privateLocked || !activity.hasWindowFocus() ||
+                            !isAttachedToWindow || !isShown || activePages[tabId] !== this) false
+                        else {
+                            if (attached !== this) selectSuggestedTab(tabId)
+                            ownsVisiblePage()
+                        }
+                    }
+                }
                 it.refreshPolicy(firstAddress)
             }
             browserSettings = GeckoBrowserSettings(session, browserPreferences,
