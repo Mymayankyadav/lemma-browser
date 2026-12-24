@@ -25,7 +25,7 @@ internal object PageFact {
     private val price = Regex("""(?<![\p{L}\d])(?:$MONEY\s*$NUMBER|$NUMBER\s*$MONEY)(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
     private val number = Regex("""(?<![\p{L}\d])$NUMBER(?![\p{L}\d])""")
     private val word = Regex("""[\p{L}\p{N}]+""")
-    private data class Candidate(val span: IntRange, val value: String)
+    data class Candidate(val span: IntRange, val value: String)
 
     private fun parse(match: MatchResult, today: LocalDate): LocalDate? {
         val parts = match.groupValues
@@ -42,8 +42,11 @@ internal object PageFact {
         return null
     }
 
-    fun value(text: String, what: String, near: String?, today: LocalDate): String? {
-        if (what == "price") return price.find(text)?.value
+    fun value(text: String, what: String, near: String?, today: LocalDate): String? =
+        find(text, what, near, today)?.value
+
+    fun find(text: String, what: String, near: String?, today: LocalDate): Candidate? {
+        if (what == "price") return price.find(text)?.let { Candidate(it.range, it.value) }
         val anchor = when (what) {
             "date" -> closing
             "word" -> if (near.isNullOrBlank()) return null else
@@ -62,7 +65,7 @@ internal object PageFact {
             values += number.findAll(text).map { Candidate(it.range, it.value) }
             values.sortWith(compareBy<Candidate> { it.span.first }.thenByDescending { it.span.last })
         }
-        var best: String? = null
+        var best: Candidate? = null
         var distance = 81
         var consumed = -1
         for ((span, value) in values) {
@@ -78,7 +81,7 @@ internal object PageFact {
             val gap = minOf(before, next)
             if (gap < distance) {
                 distance = gap
-                best = value
+                best = Candidate(span, value)
             }
         }
         return best

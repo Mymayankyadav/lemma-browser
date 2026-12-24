@@ -50,6 +50,16 @@ class PageFactTest {
         assertNull(PageFact.value("250", "price", null, today))
     }
 
+    @Test fun watchMarksThePrintedWordsOfTheWinningFact() {
+        val page = "Opens 4 Jan 2027. Apply by 15.01.2027. Orientation 1 February."
+        val deadline = checkNotNull(PageFact.find(page, "date", null, today))
+        assertEquals("2027-01-15", deadline.value)
+        assertEquals("15.01.2027", page.substring(deadline.span))
+        val fees = "Seats 20. Fee ₹1,240.50 due now."
+        val amount = checkNotNull(PageFact.find(fees, "word", "fee", today))
+        assertEquals("₹1,240.50", fees.substring(amount.span))
+    }
+
     @Test fun anythingNewRequiresMoreThanTwoPercentDifferentWords() {
         val original = (1..100).map(Int::toString)
         val first = PageFact.signature(original.joinToString(" "))

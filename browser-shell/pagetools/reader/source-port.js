@@ -104,17 +104,19 @@ function readerSourcePort(native) {
     native.postMessage({type: 'fileLimit', id: message.id, url: message.url, bytes});
   }
   // The native reader selects one temporary, top-level document after Start.
+  const groupIgnore = 'form,input,textarea,select,button,output,object,embed,iframe,frame,template,' +
+    'script,style,noscript,nav,header,footer,aside,[contenteditable],[hidden],[aria-hidden="true"],' +
+    '[role="form"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="spinbutton"]';
+  let groupPage;
   function readGroup(message) {
     if (retired || document.hidden || window.top !== window || !message.id || message.url !== location.href) return;
+    groupPage = undefined;
     let text = null, signIn = false;
     try {
       const copy = document.cloneNode(true);
       signIn = !!copy.querySelector('input[type="password"]');
       if (!signIn) {
-        copy.querySelectorAll('form,input,textarea,select,button,output,object,embed,iframe,frame,template,' +
-          'script,style,noscript,nav,header,footer,aside,[contenteditable],[hidden],[aria-hidden="true"],' +
-          '[role="form"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="spinbutton"]')
-          .forEach(node => node.remove());
+        copy.querySelectorAll(groupIgnore).forEach(node => node.remove());
         const main = copy.querySelector('main,article,[role="main"]')?.textContent;
         let article;
         if (typeof Readability === 'function') article = new Readability(copy, {maxElemsToParse: 25000}).parse();
@@ -123,8 +125,40 @@ function readerSourcePort(native) {
       }
     } catch { return; }
     if (!retired && !document.hidden && message.url === location.href) {
+      if (text && !signIn) groupPage = {id: message.id, url: message.url};
       native.postMessage({type: 'groupText', id: message.id, url: message.url, text, signIn});
     }
+  }
+  // Watch requests the bounds of just the matching words. No selections, scrolling or page writes.
+  function groupLine(message) {
+    if (retired || document.hidden || window.top !== window || !groupPage || message.url !== location.href ||
+        message.url !== groupPage.url || message.id !== groupPage.id || typeof message.words !== 'string' ||
+        !message.words.length || message.words.length > 96) return;
+    groupPage = undefined;
+    let line = null;
+    try {
+      const root = document.querySelector('main,article,[role="main"]') || document.body;
+      const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const width = window.innerWidth, height = window.innerHeight;
+      for (let i = 0; i < 25000; ++i) {
+        const node = nodes.nextNode();
+        if (!node) break;
+        if (!node.parentElement || node.parentElement.closest(groupIgnore)) continue;
+        const start = node.data.indexOf(message.words);
+        if (start < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + message.words.length);
+        const rect = range.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= width &&
+            rect.top >= 0 && rect.bottom < height) {
+          line = [rect.left / width, rect.right / width, rect.bottom / height];
+          break;
+        }
+      }
+    } catch { /* Still finish the reading if the words have moved. */ }
+    if (!retired && !document.hidden && message.url === location.href)
+      native.postMessage({type: 'groupLine', id: message.id, url: message.url, line});
   }
   // One explicit owner request. Never load a picture or read form contents to prepare a printout.
   function printArticle(message) {
@@ -306,6 +340,7 @@ function readerSourcePort(native) {
           else if (message.action === 'documentStatus') documentStatus(message);
           else if (message.action === 'fileLimit') fileLimit(message);
           else if (message.action === 'readGroup') readGroup(message);
+          else if (message.action === 'groupLine') groupLine(message);
           else if (message.action === 'printArticle') printArticle(message);
           else if (message.action === 'readPosition') reading(message);
           else if (message.action === 'forgetReading') { if (forget) forget(); }

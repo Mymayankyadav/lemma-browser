@@ -17,6 +17,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
+import org.lemma.browser.shell.pagetools.PageFact
 
 /** One foreground reading owns both Watch and List. Changing the view never starts another read. */
 internal class GroupReadingWindow(
@@ -135,9 +136,12 @@ internal class GroupReadingWindow(
         question = ask
         watch = false
         val previous = runCatching { source.previous(ask) }.getOrElse { return false }
-        val run = ReadingRun(selected, ask, previous, LocalDate.now(), SystemClock::elapsedRealtime,
+        val today = LocalDate.now()
+        val run = ReadingRun(selected, ask, previous, today, SystemClock::elapsedRealtime,
             ::same, ::watching, { page, answer ->
-                GroupReadingPage(frame, page, { url -> watching() && same() && allowed(url) }, answer).start()
+                GroupReadingPage(frame, page, { url -> watching() && same() && allowed(url) }, { watch }, { words ->
+                    PageFact.find(words, ask.what, ask.word, today)?.let { words.substring(it.span) }
+                }, answer).start()
             }, ::progress, ::finish)
         runner = run
         progress()
@@ -164,7 +168,8 @@ internal class GroupReadingWindow(
             display.setBackgroundColor(0)
             display.addView(View(activity), LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             display.addView(LineStrip(activity, LineStrip.State.READ, caption,
-                current[index].title + " · " + looking, text(R.string.line_read_list), change, stop), wide())
+                current[index].title + " · " + looking, text(R.string.line_read_list), change, stop,
+                LineStrip.progress(activity, LineStrip.State.READ, index, current.size, caption, change)), wide())
             return
         }
         val body = column()
