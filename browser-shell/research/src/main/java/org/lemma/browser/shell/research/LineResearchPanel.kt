@@ -6,6 +6,7 @@ import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.InputMethodManager
@@ -15,6 +16,7 @@ import android.widget.ScrollView
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.ask.companionEntry
 
 /** In the Personal window. A second dialog window would take focus away from the selected app. */
 fun mountLineResearch(activity: Activity, place: FrameLayout, host: LineResearchHost): AutoCloseable {
@@ -26,6 +28,7 @@ internal class LineResearchPanel(val activity: Activity, private val host: LineR
     private var closed = false
     private var run: LineResearchRun? = null
     private var releaseBack: AutoCloseable? = null
+    private var reportTimer: Runnable? = null
     private var extra: View? = null
     private val frame = object : FrameLayout(activity) {
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -36,7 +39,7 @@ internal class LineResearchPanel(val activity: Activity, private val host: LineR
 
         override fun onDetachedFromWindow() {
             super.onDetachedFromWindow()
-            close()
+            finish(remove = false)
         }
     }.apply {
         setBackgroundColor(LineFill.ground.of(context))
@@ -44,20 +47,40 @@ internal class LineResearchPanel(val activity: Activity, private val host: LineR
         isFocusableInTouchMode = true
         isSaveEnabled = false
         filterTouchesWhenObscured = true
+        if (Build.VERSION.SDK_INT >= 30) {
+            setOnApplyWindowInsetsListener { _, insets ->
+                val area = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                setPadding(area.left, area.top, area.right, area.bottom)
+                insets
+            }
+        }
     }
-    val appName = host.appName
+    val appName get() = host.appName.takeIf { host.joined() }
+    private var connected = host.joined()
     private val content = column()
     private var progress: LineResearchProgress? = null
     private val validity = object : Runnable {
         override fun run() {
             if (closed) return
-            if (!host.current()) close() else frame.postDelayed(this, 500)
+            if (!host.current()) return close()
+            val now = host.joined()
+            if (connected != now) {
+                connected = now
+                dismiss()
+                if (run == null) {
+                    content.removeAllViews()
+                    LineResearchSetup(this@LineResearchPanel).show(content)
+                } else progress?.refresh()
+            }
+            progress?.updateMinutes()
+            frame.postDelayed(this, 500)
         }
     }
 
     fun mount(place: FrameLayout) {
         frame.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         place.addView(frame, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        frame.requestApplyInsets()
         frame.requestFocus()
         if (Build.VERSION.SDK_INT >= 33) {
             val dispatcher = activity.onBackInvokedDispatcher
@@ -78,6 +101,30 @@ internal class LineResearchPanel(val activity: Activity, private val host: LineR
         content.removeAllViews()
         progress = LineResearchProgress(this, next, content).also { it.refresh() }
         return true
+    }
+
+    fun afterReportWait(millis: Long, elapsed: () -> Unit) {
+        reportTimer?.let { frame.removeCallbacks(it) }
+        if (closed) return
+        val task = Runnable {
+            reportTimer = null
+            elapsed()
+        }
+        reportTimer = task
+        frame.postDelayed(task, millis)
+    }
+
+    fun chooser(): View? {
+        val place = frame.parent as? FrameLayout ?: return null
+        fun choice() = place.findViewById<View>(R.id.browser_ask)?.companionEntry?.choose
+        val action = choice() ?: return null
+        return button(R.string.line_research_choose) {
+            if (!closed && host.current() && !host.joined() && action === choice()) {
+                hideKeyboard()
+                if (run == null) close()
+                action()
+            }
+        }
     }
 
     fun back() {
@@ -144,14 +191,18 @@ internal class LineResearchPanel(val activity: Activity, private val host: LineR
         activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(frame.windowToken, 0)
     }
 
-    override fun close() {
+    override fun close() = finish(remove = true)
+
+    private fun finish(remove: Boolean) {
         if (closed) return
         closed = true
         run?.retire()
         releaseBack?.close()
         frame.removeCallbacks(validity)
+        reportTimer?.let { frame.removeCallbacks(it) }
+        reportTimer = null
         hideKeyboard()
-        (frame.parent as? FrameLayout)?.removeView(frame)
+        if (remove) (frame.parent as? FrameLayout)?.removeView(frame)
         host.close()
     }
 }

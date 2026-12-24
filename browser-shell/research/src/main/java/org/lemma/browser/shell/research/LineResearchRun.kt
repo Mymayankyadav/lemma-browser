@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.research
 
+import java.net.URI
 import java.time.Instant
 import java.util.UUID
 
@@ -12,12 +13,23 @@ data class LineResearchPage(
     val address: String,
     val status: ResearchSourceStatus,
     val finding: ResearchFinding? = null,
-)
+) {
+    internal fun valid() = title.isNotBlank() && title.codePointCount(0, title.length) <= 500 &&
+        address.length in 1..2048 && runCatching {
+            val uri = URI(address)
+            uri.scheme in setOf("https", "http") && uri.host != null && uri.userInfo == null &&
+                uri.fragment == null && uri.port in -1..65535
+        }.getOrDefault(false)
+}
 
 /** The app owns both the originally chosen call and the current Personal document. */
 interface LineResearchHost : AutoCloseable {
     val appName: String?
     fun current(): Boolean
+    fun joined(): Boolean
+    /** The app supplies the report wait. An absent policy offers no early report action. */
+    val reportWaitMillis: Long?
+    fun report(runId: String, receipt: (Boolean) -> Unit)
     fun start(draft: Map<String, Any>, updates: LineResearchUpdates)
     fun pause(runId: String)
     fun resume(runId: String)
@@ -43,6 +55,15 @@ internal class LineResearchRun(
     private val draft = ResearchContractAdapter.draft(id, request)
     private var started = false
     private var ended = false
+    private var attempt = 0L
+    enum class Report { NONE, ASKED, UNCONFIRMED, LATE }
+    var report = Report.NONE
+        private set
+    val connected get() = current() && host.joined()
+    val reportWait get() = host.reportWaitMillis?.takeIf { it == RESEARCH_REPORT_WAIT_MILLIS }
+    val awaitingReport get() = report == Report.ASKED || report == Report.UNCONFIRMED
+    val reading get() = state == ResearchState.RUNNING &&
+        (phase == ResearchPhase.READING || phase == ResearchPhase.CHECKING)
     var state = ResearchState.PLANNED
         private set
     var phase = ResearchPhase.PLANNING
@@ -58,7 +79,7 @@ internal class LineResearchRun(
     private fun active() = current() && started && !finished
 
     fun start(): Boolean {
-        if (!current() || started || host.appName.isNullOrBlank() || request.seedUrl != null ||
+        if (!connected || started || host.appName.isNullOrBlank() || request.seedUrl != null ||
             request.start != ResearchStart.LIVE || ResearchContractAdapter.decode(draft) == null) return false
         started = true
         host.start(draft, this)
@@ -67,7 +88,7 @@ internal class LineResearchRun(
 
     override fun sources(runId: String, pages: List<LineResearchPage>): Boolean {
         if (!active() || runId != id || pages.size > request.depth.pages ||
-            pages.distinctBy { it.id }.size != pages.size) return false
+            pages.any { !it.valid() } || pages.distinctBy { it.id }.size != pages.size) return false
         // A poll replaces the snapshot, so a corrected finding cannot append a second line for its source.
         this.pages = pages.sortedWith(compareBy({ it.fetchedAt }, { it.id.toString() }))
         return true
@@ -85,6 +106,7 @@ internal class LineResearchRun(
         if (used != pagesUsed || next != phase || state != update.state || lastShown != shown) {
             state = update.state
             phase = next
+            if (phase == ResearchPhase.WRITING || finished) report = Report.NONE
             pagesUsed = used
             lastShown = shown
             changed()
@@ -94,12 +116,33 @@ internal class LineResearchRun(
 
     private var lastShown = emptyList<LineResearchPage>()
 
+    /** Only a tap can enqueue this request. A receipt can never establish Writing. */
+    fun requestReport(afterWait: (millis: Long, elapsed: () -> Unit) -> Unit) {
+        val waitMillis = reportWait ?: return
+        if (!active() || !connected || !reading || awaitingReport) return
+        val ticket = ++attempt
+        report = Report.ASKED
+        afterWait(waitMillis) {
+            if (ticket == attempt && active() && awaitingReport) {
+                report = Report.LATE
+                changed()
+            }
+        }
+        changed()
+        host.report(id) { accepted ->
+            if (!accepted && ticket == attempt && active() && awaitingReport) {
+                report = Report.UNCONFIRMED
+                changed()
+            }
+        }
+    }
+
     fun pause() {
         if (active() && state != ResearchState.PAUSED) host.pause(id)
     }
 
     fun resume() {
-        if (active() && state == ResearchState.PAUSED) host.resume(id)
+        if (active() && connected && state == ResearchState.PAUSED) host.resume(id)
     }
 
     fun stop() {
@@ -107,13 +150,13 @@ internal class LineResearchRun(
     }
 
     fun add(raw: String): Boolean {
-        if (!active() || state != ResearchState.RUNNING) return false
+        if (!active() || !connected || state != ResearchState.RUNNING) return false
         val address = ResearchSitePolicy.DEFAULT.sourceUrl(raw) ?: return false
         return host.add(id, address)
     }
 
     fun skip(page: LineResearchPage) {
-        if (!active() || page !in shown || page.status == ResearchSourceStatus.QUARANTINED) return
+        if (!active() || !connected || page !in shown || page.status == ResearchSourceStatus.QUARANTINED) return
         val address = ResearchSitePolicy.DEFAULT.sourceUrl(page.address) ?: return
         host.skip(id, sourceOrigin(address))
     }

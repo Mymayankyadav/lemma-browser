@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
+import android.app.Activity
 import android.app.Instrumentation
 import android.view.View
 import android.view.ViewGroup
@@ -15,7 +16,7 @@ import org.lemma.browser.shell.research.*
 /** A deterministic stand-in for the selected app. No account, public lookup or network connection. */
 internal object B69LongerSearch {
     @JvmStatic
-    fun run(activity: MainActivity, instrumentation: Instrumentation) {
+    fun run(activity: Activity, instrumentation: Instrumentation) {
         val remote = StandIn()
         lateinit var place: FrameLayout
         lateinit var panel: AutoCloseable
@@ -32,6 +33,12 @@ internal object B69LongerSearch {
             place = FrameLayout(activity)
             activity.findViewById<ViewGroup>(android.R.id.content).addView(place,
                 ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            val disconnected = StandIn(null)
+            mountLineResearch(activity, place, disconnected).use {
+                check(activity.getString(R.string.line_research_connect) in words())
+                check(place.findViewById<View>(R.id.research_start_button) == null)
+                check(disconnected.events.isEmpty())
+            }
             panel = mountLineResearch(activity, place, remote)
         }
         try {
@@ -64,6 +71,26 @@ internal object B69LongerSearch {
                 check(remote.events == listOf("start", "pause", "resume", "stop"))
                 check(activity.getString(R.string.research_stopped) in words())
             }
+            val next = StandIn()
+            ui {
+                panel.close()
+                panel = mountLineResearch(activity, place, next)
+                place.findViewById<EditText>(R.id.research_question).setText("Which dates?")
+                tap(R.id.research_depth_quick)
+                tap(R.id.research_start_button)
+                next.page("January 31", "Second page")
+                tap(R.id.research_report_button)
+            }
+            ui {
+                check(next.events == listOf("start", "report"))
+                check(activity.getString(R.string.line_research_asked, next.appName) in words())
+                check(activity.getString(R.string.research_writing) !in words())
+                next.writing()
+            }
+            ui {
+                check(activity.getString(R.string.research_writing) in words())
+                check(place.findViewById<View>(R.id.research_report_button) == null)
+            }
         } finally {
             ui {
                 panel.close()
@@ -79,14 +106,20 @@ internal object B69LongerSearch {
         }
     }
 
-    private class StandIn : LineResearchHost {
-        override val appName = "Fixture app"
+    private class StandIn(override val appName: String? = "Fixture app") : LineResearchHost {
         private var closed = false
         private lateinit var draft: Map<String, Any>
         private lateinit var updates: LineResearchUpdates
         private val pages = mutableListOf<LineResearchPage>()
         val events = mutableListOf<String>()
         override fun current() = !closed
+        override fun joined() = !closed && appName != null
+        override val reportWaitMillis = RESEARCH_REPORT_WAIT_MILLIS
+        override fun report(runId: String, receipt: (Boolean) -> Unit) {
+            check(runId == draft["run_id"])
+            events += "report"
+            receipt(true)
+        }
         override fun start(draft: Map<String, Any>, updates: LineResearchUpdates) {
             check(draft["question"] == "Which dates?" && draft["depth"] == "quick" && draft["visible"] == true)
             check(draft["sources"] == emptyList<Any>())
@@ -104,6 +137,9 @@ internal object B69LongerSearch {
                 ResearchFinding(line, ResearchConfidence.OWN_PAGE))
             check(updates.sources(draft["run_id"] as String, pages.reversed()))
             reply("running")
+        }
+        fun writing() {
+            check(updates.accept(draft + mapOf("state" to "running", "phase" to "writing", "pages_used" to pages.size)))
         }
         private fun control(id: String, event: String, state: String) {
             check(draft["run_id"] == id)
