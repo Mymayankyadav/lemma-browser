@@ -931,7 +931,7 @@ object B34CompanionFixture {
     internal fun withHttpsPage(activity: MainActivity, test: Instrumentation, run: (Bf4PasskeyTlsFixture, String) -> Unit) =
         withHttpsPageFor(activity, test, activity.companion, run)
 
-    private fun withHttpsPageFor(activity: MainActivity, test: Instrumentation, wrapper: CompanionBrowser,
+    internal fun withHttpsPageFor(activity: MainActivity, test: Instrumentation, wrapper: CompanionBrowser,
                                  run: (Bf4PasskeyTlsFixture, String) -> Unit) {
         Bf4PasskeyTlsFixture().use { tls ->
             tls.verifyHandshake()
