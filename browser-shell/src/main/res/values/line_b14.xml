@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_pen_open">Fill one by one</string>
+    <string name="line_pen_ask">Ask %1$s about this form</string>
+    <string name="line_pen_request">Guide me through these boxes. Give them in page order. Never give words for a password, a code or a card.</string>
+    <string name="line_pen_boxes">%1$s boxes here</string>
+    <string name="line_pen_box">One box here</string>
+    <string name="line_pen_ready">%1$d are in Lemma already</string>
+    <string name="line_pen_own">%1$d only you can know</string>
+    <string name="line_pen_optional">%1$d can stay empty</string>
+    <string name="line_pen_scope">It looks at this page while the pen is out. Nothing is filled in unless you press.</string>
+    <string name="line_pen_timeout">%1$s did not answer. The pen can still take you from box to box.</string>
+    <string name="line_pen_retry">Ask again</string>
+    <string name="line_pen_owner">This one is yours.</string>
+    <string name="line_pen_look_away">I’m not looking now. I’ll be back when you press Next. Cards, codes and passwords are never read.</string>
+    <string name="line_pen_list">As a list</string>
+    <string name="line_pen_read">Read each one aloud</string>
+    <string name="line_pen_own_label">Only you</string>
+    <string name="line_pen_next">Next</string>
+    <string name="line_pen_next_box">Next box</string>
+    <string name="line_pen_put">Put it in</string>
+    <string name="line_pen_typed">I’ll type it</string>
+    <string name="line_pen_copy">Copy it</string>
+    <string name="line_pen_done">It’s in the box</string>
+    <string name="line_pen_once">Read it once more. The next box waits for your next tap.</string>
+    <string name="line_pen_remove">Take it out</string>
+    <string name="line_pen_date">Day and month are the wrong way round.</string>
+    <string name="line_pen_turn">Turn it round</string>
+    <string name="line_pen_checked">This was ticked for you</string>
+    <string name="line_pen_untick">Untick it</string>
+    <string name="line_pen_keep">Keep it</string>
+    <string name="line_pen_leave">Leave it</string>
+    <string name="line_pen_end">Sending is yours. I stop here.</string>
+    <string name="line_pen_empty">%1$s is still empty.</string>
+    <string name="line_pen_future">%1$s is still to come.</string>
+    <string name="line_pen_short">Page %1$d of %2$s is nearly empty.</string>
+    <string name="line_pen_ok">Nothing looks odd.</string>
+    <string name="line_pen_rule">A browser rule stops this change.</string>
+    <string name="line_pen_record">Lemma couldn’t write this down, so nothing went in.</string>
+    <string name="line_pen_hidden">These words have hidden signs in them. Type them yourself.</string>
+    <string name="line_pen_close">Put the pen away</string>
+    <string name="line_pen_stopped">The pen could not read this form.</string>
+    <string-array name="line_pen_numbers">
+        <item>Zero</item><item>One</item><item>Two</item><item>Three</item><item>Four</item><item>Five</item>
+        <item>Six</item><item>Seven</item><item>Eight</item><item>Nine</item><item>Ten</item><item>Eleven</item><item>Twelve</item>
+    </string-array>
+</resources>

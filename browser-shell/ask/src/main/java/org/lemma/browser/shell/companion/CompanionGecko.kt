@@ -171,6 +171,12 @@ internal class CompanionGecko(
     private fun objectReply(tab: CompanionTab, operation: String, options: JSONObject = JSONObject()) =
         ask(tab, operation, options).thenApply { it as? JSONObject ?: throw CaptureRefused(CaptureRefusal.UNAVAILABLE) }
 
+    fun guide(tab: CompanionTab, operation: String, options: JSONObject): CompletableFuture<JSONObject> {
+        if (operation !in setOf("guide-map", "guide-locate", "guide-edit", "guide-stop") ||
+            session.settings.usePrivateMode || access.captureRefusal(tab) != null) return unavailable()
+        return objectReply(tab, operation, options)
+    }
+
     fun label(tab: CompanionTab): CompletableFuture<PageLabel> =
         objectReply(tab, "label").thenApply(::labels)
 

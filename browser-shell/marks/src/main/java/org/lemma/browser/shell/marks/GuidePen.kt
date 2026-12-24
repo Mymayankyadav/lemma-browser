@@ -15,6 +15,7 @@ internal data class PenBox(
     val framed: Boolean = false, val secure: Boolean = false, val checkedBefore: Boolean = false,
     val reversed: Boolean = false, val future: Boolean = false, val editable: Boolean = false,
 ) {
+    val ordinaryInput get() = editable && kind in setOf("text", "search", "textarea") && !ownerOnly
     val ownerOnly get() = secure || framed || secretKind.matches(kind) ||
         secretLabel.containsMatchIn(Normalizer.normalize(label, Normalizer.Form.NFKC)
             .replace(Regex("[\\p{Cf}\\p{Mn}]"), "").replace(Regex("[_-]"), " "))
@@ -55,7 +56,7 @@ internal class GuidePen(
         if (received.size != guide.boxes.size || received.size !in 1..40) return ViewRefusal.REGION
         for ((id, item) in received) {
             val box = boxes.singleOrNull { it.id == id } ?: return ViewRefusal.REGION
-            if ((box.ownerOnly || !box.editable) && item.words != null) return ViewRefusal.SECURE_FIELD
+            if (!box.ordinaryInput && item.words != null) return ViewRefusal.SECURE_FIELD
         }
         guidance = received
         version++
@@ -73,13 +74,13 @@ internal class GuidePen(
     fun offer(box: PenBox, action: PenEdit, ownerWords: String? = null): PenTap? {
         if (closed || privatePage || !current() || box !in boxes || box.ownerOnly) return null
         val words = when (action) {
-            PenEdit.PUT -> (ownerWords ?: help(box)?.words)?.takeIf { box.editable && !box.filled && it.isNotBlank() }
+            PenEdit.PUT -> (ownerWords ?: help(box)?.words)?.takeIf { box.ordinaryInput && !box.filled && it.isNotBlank() }
                 ?: return null
-            PenEdit.TURN -> if (box.reversed) null else return null
+            PenEdit.TURN -> if (box.ordinaryInput && box.reversed) null else return null
             PenEdit.UNTICK -> if (box.checkedBefore && box.kind == "checkbox") null else return null
-            PenEdit.REMOVE -> if (box.editable) null else return null
+            PenEdit.REMOVE -> if (box.ordinaryInput && box.filled) ownerWords ?: return null else return null
         }
-        return PenTap(box, action, words, ownerWords != null, version).also { displayed = it }
+        return PenTap(box, action, words, action == PenEdit.PUT && ownerWords != null, version).also { displayed = it }
     }
 
     /** Consume before any callback. A stalled write, a re-entrant tap or a failed audit cannot reuse this offer. */
@@ -96,6 +97,7 @@ internal class GuidePen(
         if (!runCatching { host.record(tab, origin, currentBox.label, now()) }.getOrDefault(false)) return PenResult.RECORD
         if (!current() || closed || version != receipt.version) return PenResult.CHANGED
         if (!runCatching { host.permits(tab, origin) }.getOrDefault(false)) return PenResult.RULE
+        if (!current() || closed || version != receipt.version) return PenResult.CHANGED
         write(receipt)
         return PenResult.APPLIED
     }

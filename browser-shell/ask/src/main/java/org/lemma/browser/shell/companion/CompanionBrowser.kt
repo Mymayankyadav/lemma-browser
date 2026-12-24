@@ -34,6 +34,11 @@ import android.widget.Toast
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.ViewPageState
 import org.lemma.browser.shell.answerSlot
+import org.lemma.browser.agent.watch.ViewStepWire
+import org.lemma.browser.agent.watch.ViewStepDecode
+import org.lemma.browser.agent.watch.ViewStep
+import org.lemma.browser.shell.marks.GuideWindow
+import org.lemma.browser.shell.marks.PenDocument
 import org.lemma.browser.agent.watch.ViewRefusal
 import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.agent.watch.WatchAction
@@ -112,6 +117,7 @@ class CompanionBrowser private constructor(
     private val markQuestion = MarkQuestion<CompanionSay>(android.os.SystemClock::elapsedRealtime)
     private val markTimeout = Runnable { if (!closed && expanded) refreshMessages() }
     private var groupSend: GroupSend? = null
+    private var penWindow: GuideWindow? = null
     private val reminders = java.util.IdentityHashMap<CompanionSay, Unit>()
     private val replySender = host.transport?.let { CompanionSender(it, main, Instant::now) }
     private val chips get() = localDrafts.chips
@@ -162,7 +168,10 @@ class CompanionBrowser private constructor(
         ?.getTag(R.id.companion_omnibox) as? OmniboxOverlay
     private val groupStore = if (omnibox != null && host.groupForTab == null) PersonalTabStore.personal(activity, "") else null
     private val toolbarAsk = browser.findViewById<View>(R.id.browser_ask)
-    private val askEntry = CompanionEntry(host.transport != null, ::open, ::chooseAssistant) {
+    private var cameraLook: org.lemma.browser.shell.features.CameraLook? = null
+    private val askEntry = CompanionEntry(host.transport != null, ::open, ::chooseAssistant,
+        camera = if (lineLook && activity.packageManager.hasSystemFeature(
+            android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) ::camera else null) {
         syncPage()
         if (v12Look) ownerCanListen() && access.refusal(tab) == null
         else access.refusal(tab) != CaptureRefusal.NEVER_ASK
@@ -236,6 +245,7 @@ class CompanionBrowser private constructor(
             }
         }
         override fun study(message: CompanionMessage) = studyAnswer(message)
+        override fun pen() = offerPen()
         override fun markState(message: CompanionMessage) =
             message.answer?.takeIf { liveAnswer(message) != null }?.let(markQuestion::state)
         override fun showWhere(message: CompanionMessage) = requestMark(message)
@@ -680,6 +690,7 @@ class CompanionBrowser private constructor(
     fun hide(): Boolean {
         if (!expanded) return false
         endGroupSend()
+        endPen()
         driveSetup?.dismiss()
         drivePane?.clear(retire = false)
         panel.taskSurface(false, null)
@@ -711,6 +722,7 @@ class CompanionBrowser private constructor(
 
     /** Handles Back before the browser host closes, including the native picker. */
     fun back(): Boolean {
+        cameraLook?.let { it.close(); return true }
         if (callChooser?.dismiss() == true) return true
         if (composerV12 && expanded && imeVisible()) {
             dismissKeyboard()
@@ -803,6 +815,8 @@ class CompanionBrowser private constructor(
         wordsBounds = null
         retireMark()
         endGroupSend()
+        endPen()
+        cameraLook?.close()
         tab = next
         callChooser?.retire()
         whoSheet?.dismiss()
@@ -876,6 +890,7 @@ class CompanionBrowser private constructor(
                 onDrawingClosed = ::restoreDrawingPanel,
                 onDocumentChanged = {
                     wordsBounds = null
+                    endPen()
                     retireMark()
                     if (chips.containsKey(CompanionChip.DRAWING)) {
                         localDrafts.remove(CompanionChip.DRAWING)
@@ -884,7 +899,7 @@ class CompanionBrowser private constructor(
                     }
                 })
         }
-        pageMarks?.refresh()
+        if (penWindow?.lookingAway != true) pageMarks?.refresh()
     }
 
     private fun selectedPage(): CompanionTab? = browser.selectedPersonalTab()?.let {
@@ -1062,6 +1077,129 @@ class CompanionBrowser private constructor(
             chooser = dialog
             dialog.show()
         }, main)
+    }
+
+    /** The system permission result never restores a listener lost while a platform prompt was covering it. */
+    private fun camera() {
+        if (!lineLook || closed || expanded || !ownerCanListen() || cameraLook != null) return
+        syncPage()
+        val page = tab
+        val original = page?.let { bridge(it)?.document() }
+        val stamp = generation
+        val listener = (page?.let { threads[it.group]?.presence?.current(Instant.now()) }
+            as? CompanionPresence.Listening)?.attachment
+        fun current() = !closed && lineLook && !expanded && ownerCanListen() && stamp == generation &&
+            tab == page && page == selectedPage() && original?.invoke() != false
+        fun connected() = current() && original != null && page != null && listener != null &&
+            browser.assistant == listener.assistant && access.captureRefusal(page) == null &&
+            (threads[page.group]?.presence?.current(Instant.now()) as? CompanionPresence.Listening)?.attachment == listener &&
+            !sending && !preparing && threads[page.group]?.pendingAsk(Instant.now()) == null
+        org.lemma.browser.shell.features.BrowserSystemActivity.permit(activity, arrayOf(android.Manifest.permission.CAMERA)) { allowed ->
+            if (allowed && current() && cameraLook == null && activity.hasWindowFocus()) {
+                val camera = org.lemma.browser.shell.features.CameraLook(activity, ::current, ::connected,
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q, { address, privateTab ->
+                        if (current()) {
+                            if (privateTab) org.lemma.browser.shell.PrivateTabsActivity.open(activity, address)
+                            else browser.openPersonalAddress(address)
+                        }
+                    }, { photo, mode ->
+                        if (connected() && page != null) {
+                            openWith("", defaultContext = false)
+                            if (lineAttachment() == listener && page == tab && canCompose() && chips.isEmpty()) {
+                                putChip(CompanionChip.FILE, listOf(CaptureDraft(page, CaptureKind.FILE,
+                                    safeTitle = "Photo", jpeg = photo)))
+                                if (thread(page).draft.isBlank()) {
+                                    thread(page).draft = activity.getString(when (mode) {
+                                        R.string.line_camera_words -> R.string.line_camera_words_question
+                                        R.string.line_camera_maths -> R.string.line_camera_maths_question
+                                        else -> R.string.line_camera_thing_question
+                                    })
+                                    panelDraft()
+                                }
+                            }
+                        }
+                    }) {
+                    cameraLook?.let { browser.coverBar(it, false) }
+                    cameraLook = null
+                }
+                cameraLook = camera
+                browser.coverBar(camera, true)
+                addView(camera, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+                    topMargin = insetTop
+                    bottomMargin = insetBottom
+                })
+            }
+        }
+    }
+
+    private fun offerPen(): (() -> Unit)? {
+        val policy = host.pen ?: return null
+        val page = tab ?: return null
+        val attachment = lineAttachment()?.takeIf { it.mode in setOf(ViewSessionMode.LIVE, ViewSessionMode.WATCH) } ?: return null
+        val transport = host.transport ?: return null
+        val origin = webUri(page.address)?.takeIf { it.scheme == "https" }?.let(::policyOrigin)?.value ?: return null
+        val source = bridge(page)?.takeIf { it.isReady && !it.session.settings.usePrivateMode } ?: return null
+        val document = PenDocument(source, page)
+        val view = gecko ?: return null
+        val stamp = generation
+        fun current() = lineLook && generation == stamp && !closed && document.current() &&
+            attachment == lineAttachment() && view === gecko && source.session === view.session &&
+            ownerCanListen() && selectedPage() == page && access.captureRefusal(page) == null && groupSend == null
+        fun allowed(): Boolean {
+            val guards = drawingAuthority(page, view)
+            return current() && activity.hasWindowFocus() && guards.viewAllowed && !guards.privateTab &&
+                !guards.sheetOpen && !guards.approvalWaiting && !guards.neverAsk && guards.attachmentId == attachment.marksId
+        }
+        if (!current()) return null
+        return opening@{
+            if (penWindow != null || !canCompose() || !current()) return@opening
+            val window = GuideWindow(activity, view, page.id, origin, attachment.assistant, document, policy, main, ::allowed,
+                request = request@{ form, ready, shared ->
+                    val fields = form.boxes.filterNot { it.ownerOnly }
+                    if (fields.isEmpty() || !ready() || !allowed()) return@request
+                    val words = activity.getString(R.string.line_pen_request)
+                    val marks = pageMarks ?: return@request
+                    source.label(page).thenComposeAsync({ label ->
+                        check(ready() && allowed() && marks === pageMarks)
+                        val draft = CaptureDraft(page, CaptureKind.PAGE, label.url, "", form.metadata(),
+                            elementIds = fields.map { it.id }, elementNames = fields.associate { it.id to it.label })
+                        marks.prepareSend(attachment, listOf(draft)).thenComposeAsync({
+                            val permission = checkNotNull(marks.pageState().inputPermit)
+                            fun live() = ready() && allowed() && marks === pageMarks && marks.pageState().inputPermit === permission
+                            check(live())
+                            CompanionSender(transport, main, Instant::now).send(page, words, listOf(draft), attachment,
+                                PageLabel("", ""), { sent ->
+                                    if (live() && sent.singleOrNull()?.draft === draft) {
+                                        marks.shared(attachment, sent)
+                                        shared()
+                                    }
+                                }, ::live)
+                        }, main)
+                    }, main)
+                }, away = { pageMarks?.stop() }, stop = { stopGroup(page.group); hide() })
+            penWindow = window
+            dismissKeyboard()
+            withdrawSheet()
+            addView(window, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+                topMargin = insetTop
+                bottomMargin = insetBottom
+            })
+            val until = android.os.SystemClock.elapsedRealtime() + 500
+            fun start() {
+                if (penWindow !== window) return
+                if (current() && allowed()) window.start()
+                else if (current() && !activity.hasWindowFocus() && android.os.SystemClock.elapsedRealtime() < until)
+                    handler.postDelayed(::start, 16)
+                else hide()
+            }
+            handler.post(::start)
+        }
+    }
+
+    private fun endPen() {
+        val window = penWindow ?: return
+        penWindow = null
+        window.close()
     }
 
     private fun groupTask(page: CompanionTab): CompanionTask? {
@@ -1524,7 +1662,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun canCompose(): Boolean =
-        expanded && !closed && !showingDriveTask && !sending && !preparing && access.refusal(tab) == null
+        expanded && !closed && !showingDriveTask && !sending && !preparing && penWindow == null && access.refusal(tab) == null
 
     private fun otherTabChipsAllowed(page: CompanionTab): Boolean = !composerV12 ||
         chips[CompanionChip.ANOTHER_TAB].orEmpty().all { draft ->
@@ -1755,6 +1893,7 @@ class CompanionBrowser private constructor(
             runCatching { host.transport?.ownerVisibility(visible) }
         }
         if (!visible) {
+            cameraLook?.close()
             callChooser?.retire()
             whoSheet?.dismiss()
             withdrawSheet()
@@ -1792,7 +1931,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun stopGroup(group: String, cancelOffer: Boolean = true) {
-        if (group == tab?.group) { endGroupSend(); retireMark(); clearRecipient() }
+        if (group == tab?.group) { endGroupSend(); endPen(); retireMark(); clearRecipient() }
         if (group == pageMarks?.tab?.group) pageMarks?.stop()
         val thread = threads[group] ?: return
         val active = thread.presence.deactivate(Instant.now())
@@ -1846,7 +1985,7 @@ class CompanionBrowser private constructor(
                 val confirmed = (thread.presence.current(Instant.now()) as? CompanionPresence.Listening)?.attachment
                 if (previous != confirmed && event.group == tab?.group) {
                     if (previous != null && !previous.sameViewSession(confirmed)) pageMarks?.attachmentChanged()
-                    pageMarks?.refresh()
+                    if (penWindow?.lookingAway != true) pageMarks?.refresh()
                 }
                 if (!ownerInForeground() || !eligible) stopGroup(event.group)
                 else if (event.state != null && thread.presence.current(Instant.now()) is CompanionPresence.Listening) {
@@ -1905,6 +2044,19 @@ class CompanionBrowser private constructor(
         }
         val step = runCatching { JSONObject(event.stepJson) }.getOrNull()
         if (step == null) event.result(ViewRefusal.REGION.wireResult)
+        else if (step.optString("kind") == "guide") {
+            val window = penWindow
+            val state = marks.pageState()
+            if (window == null || !lineLook || window.lookingAway || !state.viewAllowed || state.inputPermit == null ||
+                state.privateTab || state.approvalWaiting || state.sheetOpen || active != lineAttachment()) {
+                event.result(ViewRefusal.DENIED.wireResult)
+                return
+            }
+            val decoded = ViewStepWire.decode(step)
+            val guide = (decoded as? ViewStepDecode.Valid)?.step as? ViewStep.Guide
+            if (guide == null) event.result(ViewRefusal.REGION.wireResult)
+            else event.result(window.receive(guide)?.wireResult ?: "applied")
+        } else if (penWindow != null || groupSend != null) event.result(ViewRefusal.DENIED.wireResult)
         else marks.applyViewStep(step, active).whenCompleteAsync({ result, _ ->
             if (result != null && result.refusal == null && step.optString("kind") == "annotate" &&
                 tab == page && lineAttachment() == active) {
@@ -2363,7 +2515,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun layoutPanel() {
-        if (groupSend != null) return
+        if (groupSend != null || penWindow != null) return
         browser.coverBar(barOwner, lineLook && expanded && !drawingFromPanel && !closed)
         val live = if (drawingFromPanel || picking) null else lineAttachment()
         if (live != null && isAttachedToWindow && !activity.isDestroyed) {
@@ -2467,7 +2619,7 @@ class CompanionBrowser private constructor(
 
     private fun panelChips() {
         chipNames.keys.retainAll(chips.keys)
-        panel.chips(chips, previewPhotos = localDrafts.handOff, displayNames = if (composerV12) chipNames else emptyMap())
+        panel.chips(chips, previewPhotos = localDrafts.handOff || lineLook && lineAttachment() != null, displayNames = if (composerV12) chipNames else emptyMap())
     }
     private fun panelDraft() {
         panel.draft(tab?.let { thread(it).draft }.orEmpty(), sending || preparing, preserveWhitespace = localDrafts.handOff)
@@ -2478,7 +2630,7 @@ class CompanionBrowser private constructor(
         val now = Instant.now()
         if (lineLook) refreshRecipient(now) else callChooser?.retire()
         if (!expanded) return
-        if (groupSend != null) {
+        if (groupSend != null || penWindow != null) {
             if (lineAttachment(now) == null || !ownerCanListen()) hide()
             return
         }
@@ -2579,6 +2731,7 @@ class CompanionBrowser private constructor(
 
     override fun close() {
         if (closed) return
+        cameraLook?.close()
         hide()
         drivePane?.clear()
         closed = true

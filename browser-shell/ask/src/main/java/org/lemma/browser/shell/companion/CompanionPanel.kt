@@ -164,6 +164,10 @@ internal class CompanionPanel(
             }))
             starters.addView(LineRows.row(context, context.getString(R.string.line_ask_draw),
                 icon = Signs.drawable.line_icon_pencil, onTap = { if (!busy) actions.draw() }))
+            actions.pen()?.let { open ->
+                starters.addView(LineRows.row(context, context.getString(R.string.line_pen_open),
+                    icon = Signs.drawable.line_icon_pencil, onTap = { if (!busy) open() }))
+            }
             next.draft(question.text.toString(), busy)
         } else question.id = R.id.companion_compose
         restyleSurface()
@@ -202,6 +206,7 @@ internal class CompanionPanel(
         fun study(message: CompanionMessage): (() -> Unit)? = null
         fun card(page: CompanionTab, answer: CompanionSay)
         fun notes(page: CompanionTab, answer: CompanionSay)
+        fun pen(): (() -> Unit)? = null
         fun markState(message: CompanionMessage): MarkQuestion.State? = null
         fun showWhere(message: CompanionMessage) = Unit
         fun canRemind(message: CompanionMessage): Boolean = false
@@ -850,6 +855,9 @@ internal class CompanionPanel(
             message.answer?.let { answer ->
                 if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page,
                     message.linkTabs, if (inBubble) actions.study(message) else null, inBubble && message.numbered)
+                if (inBubble && message === thread.lastOrNull { it.answer != null }) actions.pen()?.let { open ->
+                    messages.addView(LineButtons.button(context, context.getText(R.string.line_pen_open), onTap = open))
+                }
                 if (inBubble) actions.markState(message)?.let { state ->
                     val label = context.getText(R.string.line_show_where)
                     if (state == MarkQuestion.State.WAITING) {

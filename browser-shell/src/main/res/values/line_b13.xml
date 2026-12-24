@@ -18,4 +18,16 @@
     <string-array name="line_group_counts">
         <item>none</item><item>one</item><item>two</item><item>three</item><item>four</item><item>five</item>
     </string-array>
+    <string name="line_camera_look">Point the camera at something</string>
+    <string name="line_camera_link">A link on paper</string>
+    <string name="line_camera_private">Privately</string>
+    <string name="line_camera_open">Open it</string>
+    <string name="line_camera_codes">Codes</string>
+    <string name="line_camera_words">Words</string>
+    <string name="line_camera_maths">Maths</string>
+    <string name="line_camera_thing">A thing</string>
+    <string name="line_camera_take">Take a picture</string>
+    <string name="line_camera_words_question">What do these words say?</string>
+    <string name="line_camera_maths_question">Explain this maths.</string>
+    <string name="line_camera_thing_question">What is this?</string>
 </resources>
