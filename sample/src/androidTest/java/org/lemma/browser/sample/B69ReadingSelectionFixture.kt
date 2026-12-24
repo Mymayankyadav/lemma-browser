@@ -70,8 +70,7 @@ internal object B69ReadingSelectionFixture {
 
             fun chooseThree() {
                 ui(instrumentation) { view.openTabSwitcher() }
-                waitFor("Pages menu") { ui(instrumentation) { descriptionButton(context.getString(R.string.line_list_pages)) != null } }
-                assertTrue(ui(instrumentation) { checkNotNull(descriptionButton(context.getString(R.string.line_list_pages))).performClick() })
+                pressWhenReady(instrumentation, "Pages menu") { descriptionButton(context.getString(R.string.line_list_pages)) }
                 tap(instrumentation, context.getString(R.string.line_choose_pages))
                 documents.titles.forEach { tap(instrumentation, it) }
                 waitFor("three selected pages") {
@@ -147,8 +146,7 @@ internal object B69ReadingSelectionFixture {
             fun text(id: Int, vararg args: String) = context.getString(id, *args)
             fun openSheet() {
                 val share = text(R.string.line_address_share)
-                waitFor("address action") { ui(instrumentation) { descriptionButton(share) != null } }
-                assertTrue(ui(instrumentation) { checkNotNull(descriptionButton(share)).performClick() })
+                pressWhenReady(instrumentation, "address action") { descriptionButton(share) }
                 waitFor("device choices") { ui(instrumentation) {
                     offered.take(3).all { label(text(R.string.line_send_page_to, it.name), visible = false) != null }
                 } }
@@ -163,11 +161,10 @@ internal object B69ReadingSelectionFixture {
 
             openSheet()
             val tracking = text(R.string.line_without_tracking)
-            waitFor("tracking switch") { ui(instrumentation) {
+            pressWhenReady(instrumentation, "tracking switch") {
                 label(tracking, false)?.let { it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), true) }
-                descriptionButton(tracking) != null
-            } }
-            assertTrue(ui(instrumentation) { checkNotNull(descriptionButton(tracking)).performClick() })
+                descriptionButton(tracking)
+            }
             tap(instrumentation, text(R.string.line_give_page))
             waitFor("tutor handoff") { ui(instrumentation) { label(text(R.string.line_tutor_done)) != null } }
             assertEquals(listOf(title to address), ui(instrumentation) { gifts.single().pages })
@@ -372,13 +369,19 @@ internal object B69ReadingSelectionFixture {
     }
 
     private fun tap(instrumentation: Instrumentation, words: String) {
-        waitFor("control $words") {
-            ui(instrumentation) {
-                label(words, visible = false)?.let { it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), true) }
-                button(words) != null
-            }
+        pressWhenReady(instrumentation, "control $words") {
+            label(words, visible = false)?.let { it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), true) }
+            button(words)
         }
-        assertTrue(ui(instrumentation) { checkNotNull(button(words)).performClick() })
+    }
+
+    // A window can lose focus between main-thread calls. Retry only the lookup, never the press.
+    private fun pressWhenReady(instrumentation: Instrumentation, what: String, resolve: () -> View?) {
+        waitFor(what) { ui(instrumentation) {
+            val control = resolve() ?: return@ui false
+            assertTrue(control.performClick())
+            true
+        } }
     }
 
     private fun isVisible(view: View): Boolean = view.isShown && view.getGlobalVisibleRect(Rect())
