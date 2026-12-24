@@ -48,6 +48,22 @@ class B50DecisionCardTest {
         assertNull(DecisionBinding.replacement(old, view.copy(events = view.events + received), now))
     }
 
+    @Test fun onlyTheFinalLivePersonalHandOverReservesTheLastPart() {
+        val step = org.lemma.browser.approvals.DriveStepProgress(5, 5, "Application", "Review")
+        val page = tab.copy(profile = TabProfileKind.PERSONAL)
+        val handover = DriveTaskEvent.HandOver(scope.copy(transient = false, profile = page.profile,
+            tabVersion = page.version), listOf("One item"), "Ready")
+        val live = snapshot.copy(liveTabs = listOf(page), events = listOf(handover))
+        assertEquals(5, HandOverCard.lastPart(live, handover, step))
+        assertNull(HandOverCard.lastPart(live, handover, null))
+        assertNull(HandOverCard.lastPart(live, handover, step.copy(step = 4)))
+        assertNull(HandOverCard.lastPart(live.copy(sessionRef = "new"), handover, step))
+        assertNull(HandOverCard.lastPart(live.copy(liveTabs = listOf(tab)), handover, step))
+        assertNull(HandOverCard.lastPart(live.copy(liveTabs = listOf(page.copy(version = 5))), handover, step))
+        assertNull(HandOverCard.lastPart(live.copy(events = listOf(handover, receipt)), handover, step))
+        assertNull(HandOverCard.lastPart(live.copy(events = listOf(handover, handover)), handover, step))
+    }
+
     @Test fun staleBindingNeverClaimsAndOnePressOnly() {
         val gate = DecisionPresses()
         for (wrong in listOf(tab.copy(version = 5), tab.copy(profile = TabProfileKind.PERSONAL),

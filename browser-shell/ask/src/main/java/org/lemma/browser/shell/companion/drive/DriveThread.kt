@@ -26,6 +26,7 @@ internal class DriveThread(
     private var assistant = Assistant.OTHER
     private var task: DriveTaskRef? = null
     private var session: String? = null
+    private var previousPart: Int? = null
     private var previousEvents: List<DriveTaskEvent> = emptyList()
     private var previousParticipants: List<DriveParticipant> = emptyList()
     private var previousBindings: List<DriveLiveTab> = emptyList()
@@ -208,7 +209,10 @@ internal class DriveThread(
             }
         }
         val participants = RolePicker.eligible(snapshot.participants, now)
-        if (visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings ||
+        val finalEvent = visible.lastOrNull() as? DriveTaskEvent.HandOver
+        val lastPart = if (modern && finalEvent != null && binding.takeOver != null)
+            HandOverCard.lastPart(snapshot, finalEvent, binding.handOverProgress?.invoke(snapshot)) else null
+        if (lastPart != previousPart || visible != previousEvents || participants != previousParticipants || snapshot.liveTabs != previousBindings ||
             modern && assistant != snapshot.assistant) {
             assistant = snapshot.assistant
             sheet?.dismissTaskSheet()
@@ -253,8 +257,13 @@ internal class DriveThread(
                             })) }
                     }
                     is DriveTaskEvent.HandOver -> cards.addView(HandOverCard.content(context, event,
-                        current = { currentEvent(event) }, stop = if (modern) null else snapshot.taskAction(stop),
-                        takeOver = binding.takeOver?.let { snapshot.taskAction(it) }))
+                        current = {
+                            currentEvent(event) && (event != finalEvent || lastPart == null || current()?.let { live ->
+                                HandOverCard.lastPart(live, event, binding.handOverProgress?.invoke(live)) == lastPart
+                            } == true)
+                        }, stop = if (modern) null else snapshot.taskAction(stop),
+                        takeOver = binding.takeOver?.let { snapshot.taskAction(it) },
+                        lastPart = lastPart.takeIf { event == finalEvent }))
                     is DriveTaskEvent.Decision -> {
                         val request = event.request
                         val receipt = visible.filterIsInstance<DriveTaskEvent.Receipt>()
@@ -281,6 +290,7 @@ internal class DriveThread(
                 }
             }
         }
+        previousPart = lastPart
         previousEvents = visible
         previousParticipants = participants
         previousBindings = snapshot.liveTabs
@@ -293,6 +303,7 @@ internal class DriveThread(
             session = null
             state.clear()
         } else state.discardEvents()
+        previousPart = null
         previousEvents = emptyList()
         previousParticipants = emptyList()
         previousBindings = emptyList()
