@@ -18,12 +18,25 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import kotlin.LazyKt;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
+import org.json.JSONObject;
 import org.lemma.browser.shell.R;
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences;
 
 /** Real controller, store and copy workers; synthetic responses and a fixture connection only. */
 @SuppressWarnings("deprecation")
 public final class B69DownloadWifiTest extends InstrumentationTestCase {
+    public void testOnlySuccessfulExactLengthsBecomeVisibleSizeWords() throws Exception {
+        assertEquals(Long.valueOf(340_000L), DownloadSizeKt.downloadSize(new JSONObject().put("ok", true).put("size", 340_000)));
+        assertEquals(Long.valueOf(0L), DownloadSizeKt.downloadSize(new JSONObject().put("ok", true).put("size", 0)));
+        assertEquals(1_500L, DownloadSizeKt.DOWNLOAD_SIZE_DEADLINE_MILLIS);
+        assertNull(DownloadSizeKt.downloadSize(null));
+        assertNull(DownloadSizeKt.downloadSize(new JSONObject().put("ok", false).put("size", 340_000)));
+        assertNull(DownloadSizeKt.downloadSize(new JSONObject().put("ok", true)));
+        for (Object value : new Object[]{-1L, "340000", 3.5, 9_007_199_254_740_992L, JSONObject.NULL}) {
+            assertNull(DownloadSizeKt.downloadSize(new JSONObject().put("ok", true).put("size", value)));
+        }
+    }
+
     public void test101MBWaitsNowIsPerTransferAndWifiStartsTheOtherFile() throws Exception {
         Context context = getInstrumentation().getTargetContext();
         BrowserChromePreferences preferences = new BrowserChromePreferences(context);
