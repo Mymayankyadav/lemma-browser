@@ -88,8 +88,8 @@ internal class GroupReadingWindow(
     fun same(): Boolean {
         if (closed || host.readingWindow !== this || host.services !== services) return false
         val active = host.groupSource(group.id, parked) ?: return false
-        return active.group == group && active.pages == pages && active.db === source.db &&
-            active.selected == source.selected && (!parked || pages.all { allowed(it.address) })
+        return active.placement == source.placement && active.pages == pages && active.db === source.db &&
+            (!parked || pages.all { allowed(it.address) })
     }
     fun watching() = !closed && source.visible() && frame.isShown && host.readingForeground(source) &&
         source.layer.indexOfChild(frame) == source.layer.childCount - 1 && present()
@@ -131,7 +131,8 @@ internal class GroupReadingWindow(
     }
 
     fun begin(selected: List<ReadingTarget>, ask: ReadQuestion): Boolean {
-        if (!watching() || !same() || runner != null || !pages.containsAll(selected) || selected.size !in 1..5) return false
+        if (!watching() || !same() || runner != null || !pages.containsAll(selected) || selected.size !in 1..5 ||
+            !source.placement.fits(ask, selected)) return false
         current = selected
         question = ask
         watch = false
@@ -232,7 +233,10 @@ internal class GroupReadingWindow(
             done?.invoke(null, false)
             return
         }
-        if (runCatching { source.record(question, rows) }.isFailure) {
+        if (runCatching {
+            source.record(question, rows)
+            if (done != null) check(same() && watching() && host.finishReading(source, question, rows))
+        }.isFailure) {
             close()
             host.note(text(R.string.line_read_record_error))
             done?.invoke(null, false)

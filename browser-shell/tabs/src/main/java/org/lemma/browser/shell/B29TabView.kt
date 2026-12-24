@@ -722,10 +722,13 @@ class ManualTabView private constructor(
         } else if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return null
         val snapshot = tabs.snapshot
         if (snapshot.switchRecovery != null) return null
-        val group = snapshot.groups.singleOrNull { it.id == id } ?: return null
-        val entries = snapshot.tabs.filter { it.groupId == id }.map { tab ->
-            if (tabProfiles[tab.id]?.kind != TabProfileKind.PERSONAL) return null
+        val placement = snapshot.readingPlacement(id) ?: return null
+        val entries = placement.members.map { tab ->
             val page = activePages[tab.id]
+            if (placement.away.any { it.value.id == tab.id }) {
+                // These durable rows belong only to the Personal store. They have no live profile.
+                if (page != null || tab.id in tabProfiles) return null
+            } else if (tabProfiles[tab.id]?.kind != TabProfileKind.PERSONAL) return null
             if (page?.switchingProfile == true || page?.session?.settings?.usePrivateMode == true) return null
             val address = tab.address ?: return null
             if (page?.actionAddress?.let { it != address } == true || store?.addressFor(address) == null) return null
@@ -735,7 +738,21 @@ class ManualTabView private constructor(
         if (entries.isEmpty()) return null
         val room = store?.persistence as? PersonalRoomTabStore ?: return null
         val layer = if (watched) activity.findViewById<FrameLayout>(android.R.id.content) ?: return null else panes
-        return ReadingSource(activity, layer, room.database(), group, entries, snapshot.selected)
+        return ReadingSource(activity, layer, room.database(), placement, entries)
+    }
+
+    internal fun finishReading(source: ReadingSource, ask: ReadQuestion, rows: List<PageFinding>): Boolean {
+        if (!canReceivePersonalTab() || !readingForeground(source) || !source.visible()) return false
+        val returned = source.placement.afterwards(tabs, ask, rows) ?: return false
+        if (returned.isNotEmpty()) {
+            // Publish identities and counts only. syncViews() can reactivate or retry the selected page.
+            returned.forEach { profileForTab(it) }
+            if (isAttachedToWindow) {
+                if (switcherOpen) switcher.refresh()
+                updateToolbar()
+            }
+        }
+        return true
     }
 
     internal fun allowsGroupRead(address: String): Boolean =
@@ -743,7 +760,12 @@ class ManualTabView private constructor(
             navigationRules.denialReason(address) == null
 
     internal fun selectReadingPage(group: String, page: ReadingTarget) {
-        if (groupSource(group, false)?.pages?.contains(page) == true && selectFullTab(page.handle)) closeSwitcher()
+        val source = groupSource(group, false)?.takeIf { it.visible() && page in it.pages } ?: return
+        if (source.placement.away.any { it.value.id == page.handle }) {
+            var restored = false
+            if (!change { restored = tabs.bringBack(setOf(page.handle)) } || !restored) return
+        }
+        if (selectFullTab(page.handle)) closeSwitcher()
     }
 
     internal fun ownerReadingGroups(): List<ReadingGroup> {
