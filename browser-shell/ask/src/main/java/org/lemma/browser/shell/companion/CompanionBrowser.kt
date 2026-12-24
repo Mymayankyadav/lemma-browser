@@ -1139,7 +1139,7 @@ class CompanionBrowser private constructor(
         val transport = host.transport ?: return null
         val origin = webUri(page.address)?.takeIf { it.scheme == "https" }?.let(::policyOrigin)?.value ?: return null
         val source = bridge(page)?.takeIf { it.isReady && !it.session.settings.usePrivateMode } ?: return null
-        val document = PenDocument(source, page)
+        val document = PenDocument(source, page) { browser.penDocument(source.session) }
         val view = gecko ?: return null
         val stamp = generation
         fun current() = lineLook && generation == stamp && !closed && document.current() &&

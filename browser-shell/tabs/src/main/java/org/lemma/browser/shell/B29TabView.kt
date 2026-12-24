@@ -845,6 +845,12 @@ class ManualTabView private constructor(
     internal fun selectedPersonalSession(tab: SelectedTab): GeckoSession? =
         attached?.session?.takeIf { selectedPersonalTab() == tab && it.isOpen && !it.settings.usePrivateMode }
 
+    /** Borrow a single page-owned upload for the local pen review only. */
+    internal fun penDocument(session: GeckoSession): File? = attached?.takeIf {
+        !closed && !privateMode && !it.released && it.session === session && session.isOpen &&
+            !session.settings.usePrivateMode && it.hasWebDocument && it.tabId == tabs.snapshot.selected
+    }?.features?.prompts?.singleGivenPdf()
+
     /** Stage a new shared-text/photo Hand-off on the UI thread. Only the owner's Send transmits it. */
     fun openCompanionHandoff(text: String, jpeg: ByteArray): Boolean = CompanionHandoff.open(
         (parent as? CompanionBrowser)?.takeIf { it.browser === this && !closed }?.handoff,

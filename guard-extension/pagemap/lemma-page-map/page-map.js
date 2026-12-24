@@ -3397,7 +3397,9 @@ const lemmaPageMap = (() => {
         continue;
       }
       if (key) choices.set(key, field);
-      boxes.push({ field, node, form: node.form, date });
+      // Borrow a single file identity for the lifetime of this owner scan. Never project a name or file contents.
+      const file = kind === 'file' && !node.multiple && node.files.length === 1 ? node.files[0] : null;
+      boxes.push({ field, node, form: node.form, date, file });
       if (boxes.length > 40) return null;
     }
     return boxes;
@@ -3425,6 +3427,14 @@ const lemmaPageMap = (() => {
     if (index < 0) return null;
     const before = offer.boxes[index], { field, node, date } = boxes[index];
     if (JSON.stringify(field) !== JSON.stringify(before.field) || field.framed) return null;
+    if (operation === 'guide-proof') {
+      const file = before.file;
+      if (!file || file !== boxes[index].file || field.kind !== 'file' || !field.filled ||
+          boxes.filter(item => item.field.kind === 'file' && item.field.filled).length !== 1 ||
+          file.size !== options.size || file.lastModified !== options.modified || file.name !== options.name) return null;
+      pen = offer;
+      return { same: true };
+    }
     if (operation === 'guide-locate') {
       node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       const view = viewport();

@@ -34,6 +34,12 @@
     <string name="line_pen_end">Sending is yours. I stop here.</string>
     <string name="line_pen_empty">%1$s is still empty.</string>
     <string name="line_pen_future">%1$s is still to come.</string>
+    <string name="line_pen_checking">Checking the file on this phone</string>
+    <string name="line_pen_unchecked">I couldn’t check the file on this phone.</string>
+    <string name="line_pen_pdf">your PDF</string>
+    <string name="line_pen_open_page">Open page %1$d</string>
+    <string name="line_pen_page">Page %1$d of your PDF</string>
+    <string name="line_pen_review">Back to the form check</string>
     <string name="line_pen_short">Page %1$d of %2$s is nearly empty.</string>
     <string name="line_pen_ok">Nothing looks odd.</string>
     <string name="line_pen_rule">A browser rule stops this change.</string>
