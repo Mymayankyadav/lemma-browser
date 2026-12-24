@@ -53,7 +53,12 @@ function linePictureScroll(native) {
       if (rect.top <= 1) header = Math.max(header, rect.bottom);
       else if (rect.bottom >= view.height - 1) footer = Math.max(footer, view.height - rect.top);
     }
-    reply(id, { top: view.pageTop, height: view.height, full: root.scrollHeight, header, footer });
+    // scrollHeight rounds to whole CSS pixels. Gecko also exposes the actual
+    // fractional range, so the last strip can end on a reachable bitmap row.
+    const maximum = root.scrollTopMax;
+    if (maximum !== undefined && !Number.isFinite(maximum)) return reply(id, {});
+    reply(id, { top: view.pageTop, height: view.height, full: root.scrollHeight, header, footer,
+      ...(maximum !== undefined && { maximum }) });
   }
   return { receive, close, get moving() { return !!origin; } };
 }
