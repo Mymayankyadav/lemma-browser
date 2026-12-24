@@ -1164,6 +1164,31 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     @android.annotation.TargetApi(Build.VERSION_CODES.Q)
     public void testB69LinePrintWaitsForOwnerBeforePublishingPdf() throws Exception {
         var instrumentation = getInstrumentation();
+        withFreshLineTabs((activity, context, snapshot) -> {
+            var previous = b31PdfDownloads(context);
+            B69ReadingSelectionFixture.openPdfOffer(activity, instrumentation, CATALOGUE);
+            assertEquals("A preview must not publish a file", previous, b31PdfDownloads(context));
+            clickTabControl(context.getString(android.R.string.cancel));
+            awaitActivityFocus(activity, "return from cancelling the PDF");
+            assertEquals(previous, b31PdfDownloads(context));
+
+            B69ReadingSelectionFixture.openPdfOffer(activity, instrumentation, CATALOGUE);
+            assertEquals("Only the owner can confirm the download", previous, b31PdfDownloads(context));
+            B33DownloadFixture.prepareFirstNotificationRequest(activity, instrumentation);
+            clickTabControl(context.getString(org.lemma.browser.shell.R.string.line_file_save_here));
+            B33DownloadFixture.allowNotificationsIfRequested(activity, instrumentation);
+            assertPublishedPagePdf(context, previous);
+        });
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    public void testB69LinePageMenuStarPersistsUntilRemoved() throws Exception {
+        withFreshLineTabs((activity, context, snapshot) ->
+                B69ReadingSelectionFixture.pageStar(activity, getInstrumentation()));
+    }
+
+    private void withFreshLineTabs(PersonalTabsFixture.Check check) throws Exception {
+        var instrumentation = getInstrumentation();
         var chrome = instrumentation.getTargetContext().getSharedPreferences(
                 BrowserChromePreferences.FILE_NAME, Context.MODE_PRIVATE);
         var before = chrome.getAll();
@@ -1172,21 +1197,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             var enable = chrome.edit();
             for (String key : keys) enable.putBoolean(key, true);
             enable.apply();
-            withFreshPersonalTabs((activity, context, snapshot) -> {
-                var previous = b31PdfDownloads(context);
-                B69ReadingSelectionFixture.openPdfOffer(activity, instrumentation, CATALOGUE);
-                assertEquals("A preview must not publish a file", previous, b31PdfDownloads(context));
-                clickTabControl(context.getString(android.R.string.cancel));
-                awaitActivityFocus(activity, "return from cancelling the PDF");
-                assertEquals(previous, b31PdfDownloads(context));
-
-                B69ReadingSelectionFixture.openPdfOffer(activity, instrumentation, CATALOGUE);
-                assertEquals("Only the owner can confirm the download", previous, b31PdfDownloads(context));
-                B33DownloadFixture.prepareFirstNotificationRequest(activity, instrumentation);
-                clickTabControl(context.getString(org.lemma.browser.shell.R.string.line_file_save_here));
-                B33DownloadFixture.allowNotificationsIfRequested(activity, instrumentation);
-                assertPublishedPagePdf(context, previous);
-            });
+            withFreshPersonalTabs(check);
         } finally {
             var restore = chrome.edit();
             for (String key : keys) {

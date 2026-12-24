@@ -177,14 +177,56 @@ internal object B69ReadingSelectionFixture {
         }
     }
 
-    /** Stop at the separate device-save decision. The caller chooses whether to cancel or publish. */
-    @JvmStatic
-    fun openPdfOffer(activity: MainActivity, instrumentation: Instrumentation, address: String) {
-        B30MenuFixture.awaitPrintablePage(activity, instrumentation, address)
+    private fun openMenu(activity: MainActivity, instrumentation: Instrumentation) {
         fun menu() = activity.findViewById<View>(R.id.browser_menu)
             ?.takeIf { it.hasWindowFocus() && isVisible(it) && it.isEnabled }
         waitFor("page menu") { ui(instrumentation) { menu() != null } }
         assertTrue(ui(instrumentation) { checkNotNull(menu()).performClick() })
+    }
+
+    @JvmStatic
+    fun pageStar(activity: MainActivity, instrumentation: Instrumentation) = Documents().use { documents ->
+        val store = HistoryStore.personal(activity)
+        val address = documents.addresses.first()
+        fun saved() = await<Boolean> { store.isBookmarked(address, it) }
+        fun showStar(expected: Boolean, toggle: Boolean) {
+            openMenu(activity, instrumentation)
+            val words = activity.getString(if (expected) R.string.line_menu_starred else R.string.line_menu_bookmark)
+            // A tile starts disabled until the store returns. Only the tile can make this decision.
+            fun tile() = (label(words)?.parent as? View)?.takeIf { it.isClickable && it.isEnabled }
+            waitFor("enabled $words tile") { ui(instrumentation) { tile() != null } }
+            assertEquals(expected, saved())
+            ui(instrumentation) {
+                val star = checkNotNull(tile())
+                assertEquals(expected, star.isSelected)
+                if (toggle) assertTrue(star.performClick())
+            }
+        }
+        try {
+            assertTrue(ui(instrumentation) { activity.tray.openPersonalAddress(address) })
+            waitFor("new Personal page") {
+                await<List<HistoryEntry>> { store.historyEntries(documents.token, it) }
+                    .any { it.address == address && it.title == documents.titles.first() }
+            }
+            showStar(expected = false, toggle = true)
+            waitFor("stored star") { saved() }
+            showStar(expected = true, toggle = true)
+            waitFor("removed star") { !saved() }
+            showStar(expected = false, toggle = false)
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        } finally {
+            if (saved()) await<Boolean> { store.toggleBookmark(address, documents.titles.first(), it) }
+            val visits = await<List<HistoryEntry>> { store.historyEntries(documents.token, it) }
+                .filter { it.address == address }.map { it.id }
+            if (visits.isNotEmpty()) await<List<HistoryEntry>> { store.deleteVisits(visits, it) }
+        }
+    }
+
+    /** Stop at the separate device-save decision. The caller chooses whether to cancel or publish. */
+    @JvmStatic
+    fun openPdfOffer(activity: MainActivity, instrumentation: Instrumentation, address: String) {
+        B30MenuFixture.awaitPrintablePage(activity, instrumentation, address)
+        openMenu(activity, instrumentation)
         tap(instrumentation, activity.getString(R.string.line_menu_more_tools))
         tap(instrumentation, activity.getString(R.string.line_menu_print))
         val save = activity.getString(R.string.line_print_save)
