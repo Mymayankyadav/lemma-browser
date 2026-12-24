@@ -56,6 +56,10 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
             error("The selected files require ordinary reviewed Send")
     }
 
+    // JUnit 3 takes every method without parameters whose name begins with "test" for a case.
+    // An empty block written inside the case compiles to such a method, so it lives here.
+    private val nothingToClose = AutoCloseable {}
+
     private fun View.tree(): List<View> = buildList {
         if (isShown) {
             add(this@tree)
@@ -98,7 +102,7 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
                 owner.companion.close()
                 prefs.edit().apply { keys.forEach { putBoolean(it, true) } }.apply()
                 CompanionBrowser.personal(owner, CATALOGUE, CompanionHost(transport = relay, calls = { calls },
-                    videoFiles = { api = it; AutoCloseable {} })).also {
+                    videoFiles = { api = it; nothingToClose })).also {
                     it.browser.pages.add(object : PageEvents.Listener {
                         override fun loaded(page: PageRef) { loaded = page }
                     })

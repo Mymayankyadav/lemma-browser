@@ -47,7 +47,10 @@ class B69PhoneFieldsTest : GuardedBrowserFixtureTest() {
                     ui {
                         assertNotNull(label(R.string.line_filled_another))
                         assertNotNull(label(R.string.line_filled_next))
-                        check(checkNotNull(label(R.string.line_filled_clear)).performClick())
+                        // The words sit inside their button. The button owns the tap.
+                        val clear = generateSequence(label(R.string.line_filled_clear)) { it.parent as? View }
+                            .firstOrNull { it.hasOnClickListeners() }
+                        check(checkNotNull(clear).performClick())
                     }
                     await { owner.title.toString() == "Both clear" && label(R.string.line_filled_clear) == null }
                 }
