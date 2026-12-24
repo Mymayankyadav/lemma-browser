@@ -391,6 +391,7 @@ internal class BrowserToolbar(
         elevation = dp(6).toFloat()
     }
 
+    @JvmOverloads
     fun place(position: AddressBarPosition, shortcut: ToolbarShortcut, wide: Boolean, tabStrip: View, v12: Boolean = false, line: Boolean = false) {
         val layout = Triple(position, wide, v12)
         this.shortcut = shortcut
