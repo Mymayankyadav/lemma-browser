@@ -177,6 +177,28 @@ internal object B69ReadingSelectionFixture {
         }
     }
 
+    /** Stop at the separate device-save decision. The caller chooses whether to cancel or publish. */
+    @JvmStatic
+    fun openPdfOffer(activity: MainActivity, instrumentation: Instrumentation, address: String) {
+        B30MenuFixture.awaitPrintablePage(activity, instrumentation, address)
+        fun menu() = activity.findViewById<View>(R.id.browser_menu)
+            ?.takeIf { it.hasWindowFocus() && isVisible(it) && it.isEnabled }
+        waitFor("page menu") { ui(instrumentation) { menu() != null } }
+        assertTrue(ui(instrumentation) { checkNotNull(menu()).performClick() })
+        tap(instrumentation, activity.getString(R.string.line_menu_more_tools))
+        tap(instrumentation, activity.getString(R.string.line_menu_print))
+        val save = activity.getString(R.string.line_print_save)
+        PersonalTabsFixture.awaitWindow(activity, {
+            label(activity.getString(R.string.line_print_keep), false) != null &&
+                (label(save, false)?.parent as? View)?.isEnabled == true
+        }, "render the PDF preview and enable Save")
+        tap(instrumentation, save)
+        waitFor("PDF save confirmation") { ui(instrumentation) {
+            label(activity.getString(R.string.line_file_pdf)) != null &&
+                button(activity.getString(R.string.line_file_save_here)) != null
+        } }
+    }
+
     private fun tap(instrumentation: Instrumentation, words: String) {
         waitFor("control $words") {
             ui(instrumentation) {

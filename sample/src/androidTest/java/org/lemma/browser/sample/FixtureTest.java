@@ -84,6 +84,7 @@ import org.lemma.browser.shell.companion.CompanionBrowser;
 import org.lemma.browser.shell.features.B40MediaSurfaceFixture;
 import org.lemma.browser.shell.features.MediaPlaybackService;
 import org.lemma.browser.shell.features.PrivateMediaPlaybackService;
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences;
 import org.lemma.browser.shell.pagetools.NarrationCommands;
 import org.lemma.browser.shell.pagetools.PageToolPreferences;
 
@@ -1156,29 +1157,70 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             clickDialogButton("SAVE");
             // This may be the process's first Save. Finish its one-time system prompt before closing the activity.
             B33DownloadFixture.allowNotificationsIfRequested(activity, getInstrumentation());
-            var resolver = context.getContentResolver();
-            long deadline = SystemClock.elapsedRealtime() + 15_000;
-            do {
-                for (Uri file : b31PdfDownloads(context)) {
-                    if (previous.contains(file)) continue;
-                    try {
-                        try (var input = resolver.openInputStream(file)) {
-                            assertNotNull(input);
-                            assertEquals("%PDF-", new String(input.readNBytes(5), StandardCharsets.US_ASCII));
-                        }
-                        try (var descriptor = resolver.openFileDescriptor(file, "r");
-                             var pdf = new android.graphics.pdf.PdfRenderer(descriptor)) {
-                            assertTrue("Gecko's saved PDF should have a rendered page", pdf.getPageCount() > 0);
-                        }
-                    } finally {
-                        resolver.delete(file, null, null);
-                    }
-                    return;
-                }
-                SystemClock.sleep(100);
-            } while (SystemClock.elapsedRealtime() < deadline);
-            fail("The owner-confirmed PDF was not published in Downloads");
+            assertPublishedPagePdf(context, previous);
         });
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    public void testB69LinePrintWaitsForOwnerBeforePublishingPdf() throws Exception {
+        var instrumentation = getInstrumentation();
+        var chrome = instrumentation.getTargetContext().getSharedPreferences(
+                BrowserChromePreferences.FILE_NAME, Context.MODE_PRIVATE);
+        var before = chrome.getAll();
+        var keys = List.of(BrowserChromePreferences.KEY_V12_LOOK, BrowserChromePreferences.KEY_LINE_LOOK);
+        try {
+            var enable = chrome.edit();
+            for (String key : keys) enable.putBoolean(key, true);
+            enable.apply();
+            withFreshPersonalTabs((activity, context, snapshot) -> {
+                var previous = b31PdfDownloads(context);
+                B69ReadingSelectionFixture.openPdfOffer(activity, instrumentation, CATALOGUE);
+                assertEquals("A preview must not publish a file", previous, b31PdfDownloads(context));
+                clickTabControl(context.getString(android.R.string.cancel));
+                awaitActivityFocus(activity, "return from cancelling the PDF");
+                assertEquals(previous, b31PdfDownloads(context));
+
+                B69ReadingSelectionFixture.openPdfOffer(activity, instrumentation, CATALOGUE);
+                assertEquals("Only the owner can confirm the download", previous, b31PdfDownloads(context));
+                B33DownloadFixture.prepareFirstNotificationRequest(activity, instrumentation);
+                clickTabControl(context.getString(org.lemma.browser.shell.R.string.line_file_save_here));
+                B33DownloadFixture.allowNotificationsIfRequested(activity, instrumentation);
+                assertPublishedPagePdf(context, previous);
+            });
+        } finally {
+            var restore = chrome.edit();
+            for (String key : keys) {
+                if (before.containsKey(key)) restore.putBoolean(key, (Boolean) before.get(key));
+                else restore.remove(key);
+            }
+            restore.apply();
+        }
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private static void assertPublishedPagePdf(Context context, List<Uri> previous) throws IOException {
+        var resolver = context.getContentResolver();
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            for (Uri file : b31PdfDownloads(context)) {
+                if (previous.contains(file)) continue;
+                try {
+                    try (var input = resolver.openInputStream(file)) {
+                        assertNotNull(input);
+                        assertEquals("%PDF-", new String(input.readNBytes(5), StandardCharsets.US_ASCII));
+                    }
+                    try (var descriptor = resolver.openFileDescriptor(file, "r");
+                         var pdf = new android.graphics.pdf.PdfRenderer(descriptor)) {
+                        assertTrue("Gecko's saved PDF should have a rendered page", pdf.getPageCount() > 0);
+                    }
+                } finally {
+                    resolver.delete(file, null, null);
+                }
+                return;
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("The owner-confirmed PDF was not published in Downloads");
     }
 
     private boolean engineSupportsHindiToEnglish() throws InterruptedException {
