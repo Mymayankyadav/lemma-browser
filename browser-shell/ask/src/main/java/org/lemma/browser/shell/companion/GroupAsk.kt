@@ -147,7 +147,8 @@ internal class GroupSend : AutoCloseable {
                         doc.readText().thenApply { capture ->
                             check(allowed() && capture.page == doc.tab && capture.kind == CaptureKind.PAGE &&
                                 capture.jpeg == null && capture.video == null && capture.drawing == null)
-                            collected + capture.copy(safeTitle = "${index + 1}. ${doc.tab.title}")
+                            // Only the page map has removed protected words from the title.
+                            collected + capture.copy(safeTitle = "${index + 1}. ${capture.safeTitle}".trimEnd())
                         }
                     }, main)
                 }

@@ -56,7 +56,7 @@ class GroupAskFixture {
         val docs = listOf(one, two).map { page ->
             GroupDocument(page, { true }) {
                 order += page.id
-                CompletableFuture.completedFuture(CaptureDraft(page, CaptureKind.PAGE, page.address, page.title,
+                CompletableFuture.completedFuture(CaptureDraft(page, CaptureKind.PAGE, page.address, "[redacted]",
                     text = "untrusted", elementIds = listOf("pm:${page.id}")))
             }
         }
@@ -67,6 +67,10 @@ class GroupAskFixture {
         }
         assertEquals(listOf("p1", "p2"), order)
         assertEquals(3, events.size)
+        assertEquals(listOf("1. [redacted]", "2. [redacted]"), events.take(2).map {
+            JSONObject(it).getJSONObject("capture").getString("title")
+        })
+        assertFalse(events.any { one.title in it || two.title in it })
         assertTrue(events.last().contains("owner_message"))
         assertFalse(grant.open)
         assertEquals(listOf(one, two), route?.tabs)
