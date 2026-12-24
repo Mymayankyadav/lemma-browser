@@ -73,22 +73,18 @@ class GroupAskTest {
         val docs = listOf(one, two).map { page ->
             GroupDocument(page, { true }) {
                 order += page.id
-                CompletableFuture.completedFuture(CaptureDraft(page, CaptureKind.PAGE, page.address, page.title,
-                    text = "untrusted", elementIds = listOf("pm:${page.id}")))
+                if (page == two) grant.close()
+                CompletableFuture.completedFuture(CaptureDraft(page, CaptureKind.PAGE, page.address, page.title))
             }
         }
-        var route: CompanionAnswerRoute? = null
+        var refused = false
         send.start(one, listener, 0, question, docs, { _, _, done -> done(grant) }, sender, executor, { true }) {
-            route = it
+            refused = it == null
             send.close()
         }
         assertEquals(listOf("p1", "p2"), order)
-        assertEquals(3, events.size)
-        assertTrue(events.last().contains("owner_message"))
-        assertFalse(grant.open)
-        assertEquals(listOf(one, two), route?.tabs)
-        val answer = CompanionSay("First\nSecond", listOf(CompanionReference(1, "pm:p1"), CompanionReference(2, "pm:p2")))
-        assertEquals(listOf(1 to "First", 2 to "Second"), groupSentences(answer, checkNotNull(route).sources, listOf(one, two)))
+        assertTrue(refused)
+        assertTrue(events.isEmpty())
     }
     @Test fun onceOnly() {
         val list = GroupAsk(pages)
