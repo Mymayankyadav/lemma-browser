@@ -4,6 +4,9 @@ package org.lemma.browser.shell.research
 import org.lemma.browser.agent.classify.ReviewElement
 import java.util.concurrent.CompletableFuture
 
+/** From the owner's report tap, independent of network acknowledgement and the run's reading budget. */
+const val RESEARCH_REPORT_WAIT_MILLIS = 30_000L
+
 enum class ResearchDepth(val pages: Int, val minutes: Int) {
     QUICK(10, 5),
     STANDARD(30, 15),

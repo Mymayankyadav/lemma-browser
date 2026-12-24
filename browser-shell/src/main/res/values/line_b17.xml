@@ -32,4 +32,10 @@
     <string name="line_research_closed">The page wouldn’t open</string>
     <string name="line_research_blocked">This page wasn’t used</string>
     <string name="line_research_leaving">Stop this search to close it, or go back to keep reading.</string>
+    <string name="line_research_report">Enough, write it up</string>
+    <string name="line_research_asked">Asked %1$s to write it up.</string>
+    <string name="line_research_late">It has not started writing.</string>
+    <string name="line_research_again">Ask again</string>
+    <string name="line_research_unjoined">No app is connected to this search.</string>
+    <string name="line_research_choose">Who should answer?</string>
 </resources>

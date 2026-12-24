@@ -60,7 +60,15 @@ internal class LineResearchSetup(private val panel: LineResearchPanel) {
             addView(option(R.string.line_research_who, activity.lineWords(who, LineTypes.second, LineWords.quiet)), full())
         }
         content.addView(scroll(form))
-        val app = appName ?: return@with
+        val app = appName
+        if (app == null) {
+            chooser()?.let { content.addView(it, full(8).apply {
+                marginStart = dp(20)
+                marginEnd = dp(20)
+                bottomMargin = dp(16)
+            }) }
+            return@with
+        }
         val bar = LineBar(activity)
         val more = text(R.string.line_research_more, app)
         val assistant = Assistant.entries.firstOrNull { it.name.equals(app, ignoreCase = true) } ?: Assistant.OTHER

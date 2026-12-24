@@ -16,6 +16,7 @@ internal class LineResearchProgress(
     content: LinearLayout,
 ) {
     private val started = SystemClock.elapsedRealtime()
+    private var shownMinute = 0L
     private val header = panel.column()
     private val rows = panel.column().apply { id = R.id.research_progress_sources }
     private val footer = panel.column()
@@ -55,12 +56,17 @@ internal class LineResearchProgress(
         }
     }
 
+    fun updateMinutes() {
+        if (search.reading && (SystemClock.elapsedRealtime() - started) / 60_000 != shownMinute) refresh()
+    }
+
     fun refresh() = with(panel) {
         if (search.finished) dismiss()
         more.visibility = if (search.finished) View.GONE else View.VISIBLE
         val total = search.request.depth.pages
         val count = search.pagesUsed.coerceIn(0, total)
         val elapsed = (SystemClock.elapsedRealtime() - started) / 60_000
+        shownMinute = elapsed
         val left = (search.request.depth.minutes - elapsed).coerceAtLeast(0)
         val caption = when (search.state) {
             ResearchState.PLANNED -> text(R.string.line_research_wait, appName.orEmpty())
@@ -98,13 +104,53 @@ internal class LineResearchProgress(
             else -> button(R.string.research_pause, LineButtons.Style.SECOND, search::pause)
                 .apply { id = R.id.research_pause_button }
         }
-        footer.addView(command, full())
+        fun notice(id: Int, vararg args: Any) {
+            footer.addView(activity.lineWords(text(id, *args), LineTypes.second).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }, full().apply { bottomMargin = dp(8) })
+        }
+        fun stop() = button(R.string.research_stop, LineButtons.Style.SECOND, search::stop).apply {
+            id = R.id.research_stop_button
+        }
+        when {
+            search.finished -> footer.addView(command, full())
+            !search.connected -> {
+                notice(R.string.line_research_unjoined)
+                val choose = chooser()
+                footer.addView(if (choose == null) stop() else LineButtons.pair(activity, choose, stop()), full())
+            }
+            !search.reading || search.reportWait == null -> footer.addView(command, full())
+            search.awaitingReport -> {
+                val message = if (search.report == LineResearchRun.Report.ASKED) R.string.line_research_asked
+                    else R.string.line_research_wait
+                notice(message, appName.orEmpty())
+                footer.addView(LineButtons.pair(activity, command, stop()), full())
+            }
+            else -> {
+                val late = search.report == LineResearchRun.Report.LATE
+                if (late) notice(R.string.line_research_late)
+                val ask = button(if (late) R.string.line_research_again else R.string.line_research_report) {
+                    search.requestReport(::afterReportWait)
+                }.apply { id = R.id.research_report_button }
+                val other = if (late) stop() else command
+                val pair = if (activity.lineLarge || activity.resources.configuration.screenWidthDp < 360) {
+                    column().apply { addView(ask, full()); addView(other, full(8)) }
+                } else row().apply {
+                    addView(ask, weight())
+                    addView(other, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(10) })
+                }
+                footer.addView(pair, full())
+            }
+        }
     }
 
     private fun source(page: LineResearchPage) = with(panel) {
         val blocked = page.status == ResearchSourceStatus.QUARANTINED
         val read = page.status == ResearchSourceStatus.READ
         val finding = page.finding.takeUnless { blocked }
+        val title = tidyLabel(page.title, 1_000) ?: sourceOrigin(page.address)
+        val line = tidyLabel(finding?.line, 240)
         val confidence = when (finding?.confidence) {
             ResearchConfidence.AGREE -> R.string.line_research_agree
             ResearchConfidence.OWN_PAGE -> R.string.line_research_own_page
@@ -114,11 +160,11 @@ internal class LineResearchProgress(
         }
         val first = when {
             blocked -> text(R.string.line_research_blocked)
-            finding != null -> finding.line
+            line != null -> line
             !read -> text(R.string.line_research_closed)
-            else -> page.title
+            else -> title
         }
-        val second = if (finding == null && read || blocked) sourceOrigin(page.address) else page.title
+        val second = if ((line == null && read) || blocked) sourceOrigin(page.address) else title
         row().apply {
             minimumHeight = dp(64)
             setPadding(0, dp(8), 0, dp(8))

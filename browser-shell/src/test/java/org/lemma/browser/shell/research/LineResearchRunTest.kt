@@ -13,7 +13,16 @@ class LineResearchRunTest {
         val actions = mutableListOf<String>()
         lateinit var draft: Map<String, Any>
         lateinit var updates: LineResearchUpdates
+        override var reportWaitMillis: Long? = RESEARCH_REPORT_WAIT_MILLIS
+        var joined = true
+        var receipt: ((Boolean) -> Unit)? = null
         override fun current() = visible
+        override fun joined() = joined
+        override fun report(runId: String, receipt: (Boolean) -> Unit) {
+            assertEquals(draft["run_id"], runId)
+            actions += "report"
+            this.receipt = receipt
+        }
         override fun start(draft: Map<String, Any>, updates: LineResearchUpdates) {
             actions += "start"
             this.draft = draft
@@ -44,6 +53,8 @@ class LineResearchRunTest {
         val pages = listOf(page(3, 10), page(2, 20), page(1, 10))
         assertFalse(app.updates.sources("foreign", pages))
         assertFalse(app.updates.sources(run.id, pages + pages.first()))
+        assertFalse(app.updates.sources(run.id, listOf(page(9, 1).copy(address = "file:///private"))))
+        assertFalse(app.updates.sources(run.id, listOf(page(9, 1).copy(title = ""))))
         assertTrue(app.updates.sources(run.id, pages))
         assertTrue(app.received("running"))
         assertEquals(listOf("January 1", "January 3", "January 2"), run.shown.map { it.finding?.line })
@@ -123,5 +134,89 @@ class LineResearchRunTest {
         assertTrue(run.add("https://paper.example/next"))
         assertEquals(listOf("start", "open https://paper.example/1", "skip https://paper.example",
             "add https://paper.example/next"), app.actions)
+    }
+
+    @Test fun onlyAnExplicitTapCanAskAndOnlyServerProgressMeansWriting() {
+        val app = App()
+        val run = app.run()
+        assertTrue(run.start())
+        var wait: (() -> Unit)? = null
+        fun tap() = run.requestReport { millis, elapsed ->
+            assertEquals(RESEARCH_REPORT_WAIT_MILLIS, millis)
+            wait = elapsed
+        }
+        tap()
+        assertNull(wait)
+        val reading = app.draft + mapOf("state" to "running", "phase" to "reading")
+        assertTrue(app.updates.accept(reading))
+        app.reportWaitMillis = null
+        tap()
+        app.reportWaitMillis = 0L
+        tap()
+        app.reportWaitMillis = RESEARCH_REPORT_WAIT_MILLIS
+        app.joined = false
+        tap()
+        assertEquals(listOf("start"), app.actions)
+        app.joined = true
+        assertEquals(LineResearchRun.Report.NONE, run.report)
+        tap()
+        tap()
+        assertEquals(listOf("start", "report"), app.actions)
+        assertEquals(LineResearchRun.Report.ASKED, run.report)
+        val firstWait = checkNotNull(wait)
+        checkNotNull(app.receipt)(true)
+        assertEquals(ResearchPhase.READING, run.phase)
+        firstWait()
+        assertEquals(LineResearchRun.Report.LATE, run.report)
+        assertEquals(listOf("start", "report"), app.actions)
+        tap()
+        firstWait()
+        assertEquals(LineResearchRun.Report.ASKED, run.report)
+        assertEquals(listOf("start", "report", "report"), app.actions)
+        assertTrue(app.updates.accept(reading + ("phase" to "writing")))
+        checkNotNull(wait)()
+        assertEquals(LineResearchRun.Report.NONE, run.report)
+        assertEquals(ResearchPhase.WRITING, run.phase)
+        tap()
+        assertEquals(3, app.actions.size)
+    }
+
+    @Test fun waitStartsAtTapEvenForADelayedReceiptAndLateWritingClearsTheNotice() {
+        class Clock {
+            var now = 91L
+            var deadline = Long.MAX_VALUE
+            var action: (() -> Unit)? = null
+            fun after(millis: Long, run: () -> Unit) { deadline = now + millis; action = run }
+            fun advance(millis: Long) {
+                now += millis
+                if (now >= deadline) {
+                    val fire = action
+                    action = null
+                    fire?.invoke()
+                }
+            }
+        }
+        for (accepted in listOf(true, false)) {
+            val clock = Clock()
+            val app = App()
+            val run = app.run()
+            assertTrue(run.start())
+            val reading = app.draft + mapOf("state" to "running", "phase" to "reading")
+            assertTrue(app.updates.accept(reading))
+            run.requestReport(clock::after)
+            assertEquals(LineResearchRun.Report.ASKED, run.report)
+            clock.advance(29_999L)
+            checkNotNull(app.receipt)(accepted)
+            assertTrue(run.awaitingReport)
+            assertEquals(ResearchPhase.READING, run.phase)
+            clock.advance(1L)
+            assertEquals(LineResearchRun.Report.LATE, run.report)
+            clock.advance(1_000L)
+            assertEquals(listOf("start", "report"), app.actions)
+            assertTrue(app.updates.accept(reading + ("phase" to "writing")))
+            assertEquals(LineResearchRun.Report.NONE, run.report)
+            assertFalse(run.awaitingReport)
+            assertEquals(ResearchPhase.WRITING, run.phase)
+        }
     }
 }
