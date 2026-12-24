@@ -205,6 +205,9 @@ internal class PageTools(
 
     fun onHostFocus() { refresh() }
 
+    fun pictureOwnsViewport(document: Document?): Boolean =
+        (dialog as? PageShot)?.ownsViewport(document) == true
+
     fun setChromeVisible(visible: Boolean) {
         if (chromeVisible == visible) return
         chromeVisible = visible

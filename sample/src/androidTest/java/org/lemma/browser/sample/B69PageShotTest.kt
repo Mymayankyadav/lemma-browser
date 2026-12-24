@@ -119,7 +119,15 @@ class B69PageShotTest : GuardedBrowserFixtureTest() {
     private fun await(condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 45_000
         while (!ui(condition)) {
-            check(SystemClock.elapsedRealtime() < deadline) { "Picture did not reach the requested state" }
+            check(SystemClock.elapsedRealtime() < deadline) {
+                ui {
+                    "Picture did not reach the requested state" +
+                        " allSelected=${label(R.string.shot_all)?.isSelected}" +
+                        " shareEnabled=${label(R.string.shot_share)?.isEnabled}" +
+                        " capturing=${label(R.string.b45_draw_capturing) != null}" +
+                        " unavailable=${label(R.string.b35_capture_unavailable) != null}"
+                }
+            }
             SystemClock.sleep(45)
         }
     }
