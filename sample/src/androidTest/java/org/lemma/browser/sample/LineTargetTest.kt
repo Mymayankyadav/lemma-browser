@@ -17,6 +17,10 @@ import org.lemma.browser.shell.companion.CompanionCallPhase
 import org.lemma.browser.shell.companion.LineCallTarget
 import org.lemma.browser.shell.settings.*
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.companion.drive.DriveFileVersion
+import org.lemma.browser.shell.companion.drive.DriveSourceLine
+import org.lemma.browser.shell.companion.drive.DriveVersionPair
+import org.lemma.browser.shell.companion.drive.TaskFileTarget
 import org.lemma.browser.shell.settings.ToolbarShortcut
 import kotlin.math.abs
 
@@ -449,6 +453,40 @@ class LineTargetTest : InstrumentationTestCase() {
             returns == 2 && stops == 1, "separate Back to the list, progress and Stop actions") {
             "$back, $end, returns=$returns, stops=$stops"
         }
+    }
+
+    fun testTaskFileComparisonAndSourcesRemainReadableAndActionable() = matrix { c, width ->
+        val actions = mutableListOf<String>()
+        val lines = listOf(
+            DriveSourceLine("Send a letter", "Guide.pdf", 3) { actions += "open" },
+            DriveSourceLine("Check the date", "Notes.pdf", 5),
+        )
+        val pair = DriveVersionPair(DriveFileVersion("Checklist", 4, "Letter"),
+            DriveFileVersion("Checklist", 5, "Letter\nDate"))
+        fun checkPage(page: ViewGroup, labels: List<String>) {
+            page.fit(width - 16)
+            val targets = page.tree().filter { it.isClickable }
+            c.expect(targets.size == labels.size, "only the available file actions") { targets.cellSizes() }
+            val boxes = targets.zip(labels).map { (control, title) ->
+                val box = Rect(0, 0, control.width, control.height)
+                page.offsetDescendantRectToMyCoords(control, box)
+                c.expect(control.getTag(R.id.line_box) == title && box.width() >= c.lineDp(48) &&
+                    box.height() >= c.lineDp(48) && box.left >= 0 && box.top >= 0 &&
+                    box.right <= page.width && box.bottom <= page.height, "reachable $title") { box }
+                c.expect(control.isEnabled && control.performClick(), "clickable $title") { control }
+                box
+            }
+            c.expect(boxes.zipWithNext().none { (a, b) -> Rect.intersects(a, b) }, "non-overlapping targets") { boxes }
+            page.tree().filterIsInstance<TextView>().forEach { words ->
+                c.expect(words.layout != null && (0 until words.lineCount).none { words.layout.getEllipsisCount(it) > 0 },
+                    "untruncated task file labels") { words.text }
+            }
+        }
+        checkPage(TaskFileTarget.versions(c, pair) { actions += "save" },
+            listOf(c.getString(org.lemma.browser.shell.R.string.line_task_files_save, 5)))
+        checkPage(TaskFileTarget.sources(c, lines) { actions += "pdf" },
+            listOf(lines.first().text, c.getString(org.lemma.browser.shell.R.string.line_task_files_pdf)))
+        c.expect(actions == listOf("save", "open", "pdf"), "one tap for each supplied action") { actions }
     }
 
     fun testOnlyThe320WideOpenBarWithTextUsesStopAlone() = parts { activity ->
