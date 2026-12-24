@@ -58,6 +58,7 @@ class DriveTaskCompanionHost(
     val fileReaders: ((DriveTaskSnapshot) -> Map<String, Set<ParticipantRef>>)? = null,
     val setReader: ((DriveTaskRef, StagedFile, ParticipantRef, Boolean, (DecisionOutcome) -> Unit) -> Unit)? = null,
     val pickPart: ((String, String, () -> Boolean, (DriveTaskFile?) -> Unit) -> Unit)? = null,
+    val stageReviewed: ((DriveTaskRef, DriveTaskFile, (StagedFile?) -> Unit) -> Unit)? = null,
 ) {
     internal var workflows: DriveWorkflowLink? = null
         private set
