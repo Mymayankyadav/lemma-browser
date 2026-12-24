@@ -77,7 +77,15 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
                         ContentBlocking.AntiTracking.ANALYTIC, 0, 0, true)
                     delegate.onContentBlocked(session, event)
                 }
-                check(activity.findViewById<View>(R.id.browser_site_chip).performClick())
+            }
+            // Gecko can report the title while the loading bar still has no site chip.
+            await("The loaded page did not show the site chip", 8_000) {
+                onMain {
+                    val chip = activity.findViewById<View>(R.id.browser_site_chip) ?: return@onMain false
+                    if (!chip.isShown || !chip.isEnabled) return@onMain false
+                    check(chip.performClick())
+                    true
+                }
             }
             click("3 things kept out", scroll = true)
             requireNode("Three things stayed outside")
@@ -110,18 +118,22 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             }
             awaitTitle("B32 camera fixture")
             click("Request fixture camera")
-            requireNode("May it use your camera?")
-            click("Yes, only now")
+            requireNode(activity.getString(R.string.line_camera_question))
+            click(activity.getString(R.string.line_permission_once))
             awaitTitle("B32 camera granted")
+            assertEquals(PermissionState.ASK, preferences[key].entries[site])
             val loads = fixture.captureLoads
             onMain {
                 preferences.update(key) { it.set(site, PermissionState.ON) }
                 activity.tray.showBrowserSettings()
             }
-            searchSettings("Camera")
-            click("Camera", scroll = true)
-            requireNode("Lately asked for", scroll = true)
-            click("Take everything back", scroll = true)
+            val camera = activity.getString(R.string.b32_settings_permission_camera)
+            searchSettings(camera)
+            click(camera, scroll = true)
+            requireNode(activity.getString(R.string.line_site_lately), scroll = true)
+            requireNode(activity.getString(R.string.line_site_and_permission, site.host,
+                activity.getString(R.string.b32_siteinfo_camera)), scroll = true)
+            click(activity.getString(R.string.line_site_revoke_all), scroll = true)
             awaitTitle("B32 camera stopped with note intact")
             assertEquals(loads, fixture.captureLoads)
             await("No camera grant may survive while refusal remains", 8_000) {
