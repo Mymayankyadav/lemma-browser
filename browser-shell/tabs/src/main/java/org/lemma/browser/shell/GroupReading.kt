@@ -12,8 +12,10 @@ import org.lemma.browser.shell.tabs.TabDatabase
 
 internal class ReadingSource(
     val activity: Activity, val layer: FrameLayout, val db: TabDatabase,
-    val group: TabGroup, val pages: List<ReadingTarget>, val selected: String?,
+    val placement: ReadingPlacement, val pages: List<ReadingTarget>,
 ) {
+    val group get() = placement.group
+    val selected get() = placement.selected
     fun visible() = activity.hasWindowFocus() && foreground()
 
     fun foreground() = layer.isShown && layer.windowVisibility == View.VISIBLE &&
@@ -31,7 +33,7 @@ internal class ReadingSource(
     fun record(ask: ReadQuestion, rows: List<PageFinding>) {
         val dao = db.snapshot()
         db.runInTransaction(Runnable {
-            check(dao.groups().any { it.id == group.id && it.putAwayAt == null })
+            check(dao.groups().any { it.id == group.id && it.putAwayAt == placement.storedGroup?.putAwayAt })
             val time = System.currentTimeMillis()
             val entries = rows.mapIndexedNotNull { index, row ->
                 if (row.state == "skipped") null else TabDatabase.Finding(group.id, time, index,
@@ -77,8 +79,8 @@ object GroupReading {
     fun run(host: ManualTabView, group: String, ask: Ask, done: (List<Row>?, Boolean) -> Unit): AutoCloseable? =
         begin(host, group, false, ask, ask.watching, host::allowsGroupRead, done)
 
-    /** A live routine has its own foreground seat in this Activity. Its suspended Personal view
-     * supplies the ordered handles. It cannot open a tab, borrow its session or return addresses. */
+    /** A live routine has its own foreground seat in this Activity. It may return the owner's
+     * put-away rows after an explicit Start, but never borrows a session or returns addresses. */
     class Watched internal constructor(
         private val host: ManualTabView, private val present: () -> Boolean, private val permitsRead: (URI) -> Boolean,
     ) {

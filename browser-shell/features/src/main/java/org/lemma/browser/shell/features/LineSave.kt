@@ -22,8 +22,7 @@ internal fun Activity.lineSave(
         else -> R.string.browser_download
     }
     val size = file.totalBytes?.takeIf { it >= 0 }?.let { Formatter.formatFileSize(this, it) }
-        ?: getString(R.string.b49_unknown_size)
-    val detail = if (privateMode) size else listOfNotNull(size, file.sourceHost).joinToString(" · ")
+    val detail = if (privateMode) size else listOfNotNull(size, file.sourceHost).joinToString(" · ").takeIf(String::isNotEmpty)
     val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     body.addView(LineRows.row(this, file.name, detail,
         if (image) Signs.drawable.line_icon_image else Signs.drawable.line_icon_file))

@@ -15,6 +15,7 @@ import android.widget.Toast
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.BrowserNavigationRules
 import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.mozilla.geckoview.GeckoSession
 import java.io.File
 import java.io.IOException
@@ -33,6 +34,8 @@ class DownloadController private constructor(private val context: Context) {
     private val ui = Handler(Looper.getMainLooper())
     private val notifications = DownloadNotifications(context)
     private val active = mutableMapOf<String, DownloadTransfer>()
+    private val wifiRules = mutableMapOf<String, DownloadWifiRule>()
+    private val network: DownloadConnection by lazy { DownloadNetwork(context) { disk.execute(::networkChanged) } }
     private val regenerating = mutableSetOf<String>()
     private val linkingOffline = mutableSetOf<String>()
     private val listeners = CopyOnWriteArrayList<(List<DownloadRecord>) -> Unit>()
@@ -49,7 +52,8 @@ class DownloadController private constructor(private val context: Context) {
                 for (row in store.records()) {
                     val recovered = when {
                         row.offlineLinkPending -> row
-                        row.state == DownloadState.DOWNLOADING || row.state == DownloadState.PAUSED ->
+                        row.state == DownloadState.DOWNLOADING || row.state == DownloadState.PAUSED ||
+                            row.state == DownloadState.WAITING_WIFI ->
                             runCatching { files.recoverInterrupted(row) }.getOrElse { row.copy(state = DownloadState.FAILED) }
                         row.state == DownloadState.CANCELLED -> {
                             if (row.location == null) continue
@@ -85,6 +89,7 @@ class DownloadController private constructor(private val context: Context) {
 
     fun pause(id: String) = control(id, DownloadCommand.PAUSE)
     fun resume(id: String) = control(id, DownloadCommand.RESUME)
+    fun now(id: String) = control(id, DownloadCommand.NOW)
     fun cancel(id: String) = control(id, DownloadCommand.CANCEL)
 
     internal fun control(id: String, command: DownloadCommand) {
@@ -96,12 +101,38 @@ class DownloadController private constructor(private val context: Context) {
             }
             val next = when (command) {
                 DownloadCommand.PAUSE -> if (transfer.pause(::discardBody)) DownloadState.PAUSED else null
-                DownloadCommand.RESUME -> if (transfer.resume()) DownloadState.DOWNLOADING else null
+                DownloadCommand.RESUME -> if (transfer.resume(needsWifi(transfer) && !network.unmetered()))
+                    transfer.currentState else null
+                DownloadCommand.NOW -> if (transfer.currentState == DownloadState.WAITING_WIFI &&
+                    wifiRules[id]?.now() == true && transfer.wifiAvailable()) {
+                    wifiRules.remove(id)
+                    network.observe(wifiRules.isNotEmpty())
+                    DownloadState.DOWNLOADING
+                } else null
                 DownloadCommand.CANCEL -> if (transfer.cancel(::discardBody)) DownloadState.CANCELLED else null
             } ?: return@execute
             val previous = transfer.entry.record
             updateTransfer(transfer, previous.copy(state = next, bytesDownloaded = transfer.bytes, restarted = false))
+            if (next == DownloadState.CANCELLED) {
+                wifiRules.remove(id)
+                network.observe(wifiRules.isNotEmpty())
+            }
         }
+    }
+
+    private fun needsWifi(transfer: DownloadTransfer): Boolean = wifiRules[transfer.entry.record.id]
+        ?.needsWifi(transfer.entry.record.totalBytes, transfer.bytes) == true
+
+    private fun networkChanged() {
+        val unmetered = network.unmetered()
+        for (transfer in active.values) applyNetwork(transfer, unmetered)
+    }
+
+    private fun applyNetwork(transfer: DownloadTransfer, unmetered: Boolean = network.unmetered()) {
+        if (!needsWifi(transfer)) return
+        val changed = if (unmetered) transfer.wifiAvailable() else transfer.waitForWifi(::discardBody)
+        if (changed) updateTransfer(transfer, transfer.entry.record.copy(state = transfer.currentState,
+            bytesDownloaded = transfer.bytes, restarted = false))
     }
 
     fun retry(activity: Activity, id: String,
@@ -125,7 +156,8 @@ class DownloadController private constructor(private val context: Context) {
                         }
                     }
                     if (prepareRetry(entry, canPause = downloadAddress(prior.retryAddress) != null)) {
-                        start(entry, ::finishNotice, reopen = replay)
+                        start(entry, ::finishNotice, reopen = replay,
+                            networkTransfer = downloadAddress(prior.retryAddress) != null)
                     } else finishNotice(false)
                 }
                 prior.generatedPdf && prior.sourceAddress != null && regeneratePdf != null ->
@@ -305,7 +337,10 @@ class DownloadController private constructor(private val context: Context) {
                 return@execute
             }
             publish()
-            start(entry, result, response, replay)
+            // Verified media and already generated documents contain local bytes. Their network
+            // admission belongs before staging, never at this final publication step.
+            start(entry, result, response, replay,
+                networkTransfer = networkDownload && canReplay && downloadAddress(address) != null)
         }
     }
 
@@ -314,9 +349,15 @@ class DownloadController private constructor(private val context: Context) {
         result: (Result<DownloadRecord>) -> Unit,
         initialResponse: DownloadResponse? = null,
         reopen: OpenDownload? = null,
+        networkTransfer: Boolean = false,
     ) {
         val initial = entry.record
         val transfer = register(entry, initialInput = initialResponse?.body)
+        if (networkTransfer && BrowserChromePreferences(context).lineLook) {
+            wifiRules[initial.id] = DownloadWifiRule(enabled = true)
+            network.observe(true)
+            applyNetwork(transfer)
+        }
         downloadWorkers.execute { transferFile(transfer, initial, initialResponse, result, reopen) }
     }
 
@@ -370,8 +411,10 @@ class DownloadController private constructor(private val context: Context) {
                         sourceHost = input.sourceHost ?: row.sourceHost,
                         declaredRisk = downloadRisk(input.name, input.mimeType) ?: row.declaredRisk,
                         fileIdentity = destination.fileIdentity))
+                    applyNetwork(transfer)
                 }.get()
                 var lastUpdate = 0L
+                var checkedUnknownSize = false
                 val replay = reopen?.let { openAgain ->
                     { attempt: Long, offset: Long, range: DownloadRange? ->
                         resumeDownload(input, initial.retryAddress, offset, range, { transfer.isObsolete(attempt) }) { headers ->
@@ -381,37 +424,52 @@ class DownloadController private constructor(private val context: Context) {
                 }
                 transfer.copy(input.copyInput(initial.retryAddress), destination::output, replay, generation,
                     resumedWith = { attempt, resumed ->
-                        disk.execute {
-                            if (transfer.isObsolete(attempt)) return@execute
+                        disk.submit<Unit> {
+                            if (transfer.isObsolete(attempt)) return@submit
                             val row = transfer.entry.record
                             updateTransfer(transfer, row.copy(
                                 bytesDownloaded = if (resumed.append) transfer.bytes else 0,
                                 totalBytes = resumed.totalBytes, restarted = !resumed.append,
                                 sourceHost = resumed.sourceHost ?: row.sourceHost,
                             ))
-                        }
+                            applyNetwork(transfer)
+                        }.get()
                     },
                     outputClosed = {
                         val identity = destination.fileIdentity
                         if (identity != null) disk.execute {
                             val row = transfer.entry.record
                             if (active[row.id] === transfer &&
-                                (row.state == DownloadState.PAUSED || row.state == DownloadState.CANCELLED)) {
+                                (row.state == DownloadState.PAUSED || row.state == DownloadState.CANCELLED ||
+                                    row.state == DownloadState.WAITING_WIFI)) {
                                 updateTransfer(transfer, row.copy(fileIdentity = identity))
                             }
                         }
                     },
                 ) {
                     val now = SystemClock.elapsedRealtime()
-                    if (now - lastUpdate >= 750) {
+                    val crossedUnknownSize = !checkedUnknownSize && input.totalBytes == null &&
+                        transfer.bytes > DOWNLOAD_WIFI_THRESHOLD
+                    if (crossedUnknownSize || now - lastUpdate >= 750) {
+                        if (crossedUnknownSize) checkedUnknownSize = true
                         lastUpdate = now
                         val identity = runCatching { destination.snapshotIdentity() }.getOrNull()
-                        disk.execute { checkpoint(transfer, identity) }
+                        if (crossedUnknownSize) disk.submit<Unit> { checkpoint(transfer, identity) }.get()
+                        else disk.execute { checkpoint(transfer, identity) }
                     }
                 }
             }
             // A later Retry cannot recreate an owner's publication callback after process death.
             canRetryPublication = input.beforePublish == null
+            disk.submit<Unit> {
+                if (wifiRules.remove(initial.id) != null) {
+                    network.observe(wifiRules.isNotEmpty())
+                    // Publication contains no network reads. A late connectivity callback must
+                    // not turn a fully copied local file into another Wi-Fi wait.
+                    if (transfer.wifiAvailable()) updateTransfer(transfer,
+                        transfer.entry.record.copy(state = DownloadState.DOWNLOADING))
+                }
+            }.get()
             transfer.beginPublishing()
             val destination = checkNotNull(pending)
             disk.submit<Unit> {
@@ -501,6 +559,8 @@ class DownloadController private constructor(private val context: Context) {
         disk.execute {
             val previous = transfer.entry.record
             active.remove(previous.id)
+            wifiRules.remove(previous.id)
+            network.observe(wifiRules.isNotEmpty())
             val file = saved.getOrNull()
             val finished = when {
                 file != null -> previous.copy(name = file.name, state = DownloadState.COMPLETE,
@@ -553,6 +613,7 @@ class DownloadController private constructor(private val context: Context) {
         val record = transfer.entry.record
         if (active[record.id] === transfer && record.state == DownloadState.DOWNLOADING) {
             updateTransfer(transfer, record.copy(bytesDownloaded = transfer.bytes, fileIdentity = identity ?: record.fileIdentity))
+            applyNetwork(transfer)
         }
     }
 

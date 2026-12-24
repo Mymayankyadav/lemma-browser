@@ -723,10 +723,13 @@ class ManualTabView private constructor(
         } else if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return null
         val snapshot = tabs.snapshot
         if (snapshot.switchRecovery != null) return null
-        val group = snapshot.groups.singleOrNull { it.id == id } ?: return null
-        val entries = snapshot.tabs.filter { it.groupId == id }.map { tab ->
-            if (tabProfiles[tab.id]?.kind != TabProfileKind.PERSONAL) return null
+        val placement = snapshot.readingPlacement(id) ?: return null
+        val entries = placement.members.map { tab ->
             val page = activePages[tab.id]
+            if (placement.away.any { it.value.id == tab.id }) {
+                // These durable rows belong only to the Personal store. They have no live profile.
+                if (page != null || tab.id in tabProfiles) return null
+            } else if (tabProfiles[tab.id]?.kind != TabProfileKind.PERSONAL) return null
             if (page?.switchingProfile == true || page?.session?.settings?.usePrivateMode == true) return null
             val address = tab.address ?: return null
             if (page?.actionAddress?.let { it != address } == true || store?.addressFor(address) == null) return null
@@ -736,7 +739,21 @@ class ManualTabView private constructor(
         if (entries.isEmpty()) return null
         val room = store?.persistence as? PersonalRoomTabStore ?: return null
         val layer = if (watched) activity.findViewById<FrameLayout>(android.R.id.content) ?: return null else panes
-        return ReadingSource(activity, layer, room.database(), group, entries, snapshot.selected)
+        return ReadingSource(activity, layer, room.database(), placement, entries)
+    }
+
+    internal fun finishReading(source: ReadingSource, ask: ReadQuestion, rows: List<PageFinding>): Boolean {
+        if (!canReceivePersonalTab() || !readingForeground(source) || !source.visible()) return false
+        val returned = source.placement.afterwards(tabs, ask, rows) ?: return false
+        if (returned.isNotEmpty()) {
+            // Publish identities and counts only. syncViews() can reactivate or retry the selected page.
+            returned.forEach { profileForTab(it) }
+            if (isAttachedToWindow) {
+                if (switcherOpen) switcher.refresh()
+                updateToolbar()
+            }
+        }
+        return true
     }
 
     internal fun allowsGroupRead(address: String): Boolean =
@@ -744,7 +761,12 @@ class ManualTabView private constructor(
             navigationRules.denialReason(address) == null
 
     internal fun selectReadingPage(group: String, page: ReadingTarget) {
-        if (groupSource(group, false)?.pages?.contains(page) == true && selectFullTab(page.handle)) closeSwitcher()
+        val source = groupSource(group, false)?.takeIf { it.visible() && page in it.pages } ?: return
+        if (source.placement.away.any { it.value.id == page.handle }) {
+            var restored = false
+            if (!change { restored = tabs.bringBack(setOf(page.handle)) } || !restored) return
+        }
+        if (selectFullTab(page.handle)) closeSwitcher()
     }
 
     internal fun ownerReadingGroups(): List<ReadingGroup> {
@@ -3235,6 +3257,11 @@ class ManualTabView private constructor(
                 } else if (stamp.isCurrent()) menuRegistry.perform(action.id, decisionContext)
             }
         }
+        if (chromePreferences.lineLook && context.target == MenuTarget.IMAGE) {
+            stamp.page.menuImageSize(context) { bytes ->
+                if (menuSheet === result && stamp.isCurrent() && chromePreferences.lineLook) result.fileSize(bytes)
+            }
+        }
         return result
     }
 
@@ -4454,6 +4481,7 @@ class ManualTabView private constructor(
 
         private fun requestMenu(
             target: MenuEngineTarget, operation: String, options: JSONObject = JSONObject(),
+            deadlineMillis: Long = 31_000,
             received: (JSONObject) -> Boolean,
         ) {
             if (target.port !in menuPorts || target.revision != documentRevision || !target.live) {
@@ -4469,7 +4497,17 @@ class ManualTabView private constructor(
             }
             menuUi.postDelayed({
                 menuRequests.remove(request)?.second?.invoke(JSONObject().put("ok", false).put("request", request))
-            }, 31_000)
+            }, deadlineMillis)
+        }
+
+        fun menuImageSize(context: MenuContext, received: (Long?) -> Unit) {
+            val target = targetFor(context)?.takeIf { it.type == "image" }
+            if (target == null) { received(null); return }
+            requestMenu(target, "file-size", deadlineMillis =
+                org.lemma.browser.shell.features.DOWNLOAD_SIZE_DEADLINE_MILLIS) { result ->
+                received(if (targetFor(context) === target) org.lemma.browser.shell.features.downloadSize(result) else null)
+                true
+            }
         }
 
         fun inspectMenuTarget(context: MenuContext, received: (MenuContext?) -> Unit) {
