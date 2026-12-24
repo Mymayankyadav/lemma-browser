@@ -183,7 +183,8 @@ internal class LineCallOwnerView(
 
     private fun render() {
         val page = session.page ?: return
-        sheet?.render(state, thread(page).draft, wordsOnly(), host.transport != null, session.pending)
+        sheet?.render(state, thread(page).draft, wordsOnly(), host.transport != null, session.pending,
+            offline = activity.lineOffline())
     }
 
     private fun changed() {
