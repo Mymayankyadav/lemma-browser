@@ -5180,7 +5180,7 @@ class ManualTabView private constructor(
                     if (attached === this) updateToolbar()
                 },
                 scroll = { scrollY ->
-                    val hide = scroll.update(scrollY)
+                    val hide = scroll.update(scrollY, picture = attached === this && pageTools.pictureOwnsViewport(tools))
                     if (hide != null && attached === this) setAutoHidden(hide)
                 },
                 overscroll = {

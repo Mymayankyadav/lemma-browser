@@ -71,10 +71,16 @@ internal class ChromeScroll(private val threshold: Int) {
         scrollingDown = false
     }
 
-    fun update(scrollY: Int): Boolean? {
+    fun update(scrollY: Int, picture: Boolean = false): Boolean? {
         val next = scrollY.coerceAtLeast(0)
         val delta = next - position
         position = next
+        // A capture scroll is not owner travel. Collapsing here resizes the bitmap and dismisses
+        // the sheet. Keep the real position so the next owner gesture starts at the restored line.
+        if (picture) {
+            resetMovement()
+            return null
+        }
         if (next == 0) {
             travel = 0
             scrollingDown = false

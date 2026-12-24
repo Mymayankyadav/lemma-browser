@@ -86,6 +86,10 @@ internal class PageShot(
     private fun valid() = isShowing && selected() && page.generation == generation &&
         page.url == address && access.valid() && !page.session.settings.usePrivateMode
 
+    /** Whole-page capture moves Gecko between strips, then restores the original offset. */
+    fun ownsViewport(document: PageTools.Document?) = document === page && whole && capture != null &&
+        frame.hasWindowFocus() && valid()
+
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
