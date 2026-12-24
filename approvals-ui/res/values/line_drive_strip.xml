@@ -8,4 +8,11 @@
     <string name="line_drive_step_count">%1$d of %2$d</string>
     <string name="line_drive_another">Another way</string>
     <string name="line_drive_another_unavailable">Couldn’t send the message. Check the task.</string>
+    <string name="line_drive_step_blocked">Step blocked</string>
+    <string name="line_drive_local_picture">Picture taken at %1$s. Kept here until you close the task.</string>
+    <string name="line_drive_write_message">I’ll write it</string>
+    <string name="line_drive_page_closed">This page closed</string>
+    <string name="line_drive_page_lost">The page stopped responding</string>
+    <string name="line_drive_paused">Paused</string>
+    <string name="line_drive_open_again">Open it again</string>
 </resources>

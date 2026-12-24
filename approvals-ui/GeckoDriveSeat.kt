@@ -9,6 +9,9 @@ import android.widget.FrameLayout
 import org.lemma.browser.agent.AndroidDriveScheduler
 import org.lemma.browser.agent.DriveAudit
 import org.lemma.browser.agent.DriveAuditEvent
+import org.lemma.browser.agent.ElementRef
+import org.lemma.browser.agent.approval.PasskeyChoice
+import org.lemma.browser.agent.approval.PasskeyPrompt
 import org.lemma.browser.agent.DriveGeckoView
 import org.lemma.browser.agent.DriveGuard
 import org.lemma.browser.agent.DriveLifecycle
@@ -240,7 +243,14 @@ class GeckoDriveSeat @JvmOverloads constructor(
                 val job = running
                 if (job?.bindRenewed == null || job.reply.isDone || closed) null else reviewReferences.renew(original)
             }, approvalAuthority = approvalAuthority)
-        if (taskTabsEnabled) configureTaskGroup({ emptyList() }, {})
+        if (taskTabsEnabled) {
+            configureTaskGroup({ emptyList() }, {})
+            browser.onTaskPageEnded = { reason, reopen ->
+                if (started && !closed && view.lineQuestions && payment?.prompt == null &&
+                    runner.state.mode == DriveMode.YOU_ARE_DRIVING)
+                    view.pageEnded(reason == GeckoDriveBrowser.TabEnd.CLOSED, reopen)
+            }
+        }
         if (paymentHandover == null) {
             view.setBrowserView(gecko)
             browser.openOwnerPage(initialPage)
@@ -595,7 +605,18 @@ class GeckoDriveSeat @JvmOverloads constructor(
         val current = publication?.takeIf { it.snapshot === page?.snapshotProof && authorizedRead(job) }
         if (current == null) runCatching { job.lease?.cancel() }
         try {
-            visibleAudit.completeMapRead(job.binding.context, page, current, job.reply, payment?.publishedStatus, browser::publishedPage)
+            val index = activityLog.nextIndex
+            visibleAudit.completeMapRead(job.binding.context, page, current, job.reply, payment?.publishedStatus) { accepted ->
+                browser.publishedPage(accepted).also { published ->
+                    val shot = published.visual
+                    if (shot != null && current?.localPicture == true && current.snapshot === published.snapshotProof &&
+                        payment?.prompt == null && !closed && activityLog.readRecorded(index, shot.tabId) &&
+                        shot.tabId == job.binding.context.tabId && browser.readBinding() == job.binding &&
+                        browser.currentTabBinding()?.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PERSONAL) {
+                        runCatching { view.rememberPicture(index, shot.pixels) }
+                    }
+                }
+            }
         } catch (_: RuntimeException) {
             runner.stop()
         }
@@ -701,7 +722,24 @@ class GeckoDriveSeat @JvmOverloads constructor(
 
     fun onPictureInPictureModeChanged(active: Boolean) = lifecycle.onPictureInPictureModeChanged(active)
 
+    private var ownerCursor: Pair<ElementRef, () -> Unit>? = null
+
+    private fun writeMessage(prompt: PasskeyPrompt) {
+        val state = runner.state
+        if (closed || state.mode != DriveMode.WAITING_FOR_YOU || state.passkeyApproval !== prompt ||
+            payment?.prompt != null || !view.ownerWrites(prompt) || !prompt.canChoose(PasskeyChoice.YOUR_TURN)) return
+        val target = state.passkeyTarget
+        val ref = prompt.summary.element
+        ownerCursor = if (target != null && target.ref == ref && !target.sensitive && target.frameOrigin == null &&
+            target.frameReceiver == null && target.frameAncestors.isEmpty()) {
+            browser.reserveMessageFocus(ref, prompt.summary.tabId)?.let { ref to it }
+        } else null
+        // Use the existing decline-and-handover transition. No focus operation runs until it has paused.
+        if (!prompt.choose(PasskeyChoice.YOUR_TURN)) ownerCursor = null
+    }
+
     private fun display(state: DriveState) {
+        if (state.mode != DriveMode.YOUR_TURN) ownerCursor = null
         if (state.mode == DriveMode.STOPPED) observations?.close()
         else if (state.mode != DriveMode.DRIVING) observations?.invalidate(DriveInvalidation.UNAVAILABLE)
         if (state.mode in setOf(DriveMode.YOUR_TURN, DriveMode.YOU_ARE_DRIVING, DriveMode.STOPPED)) {
@@ -732,6 +770,7 @@ class GeckoDriveSeat @JvmOverloads constructor(
     }
 
     private fun renderState(state: DriveState) {
+        view.writeMessage = if (state.mode == DriveMode.STOPPED) null else ::writeMessage
         val target = reading?.takeIf { it.state === state }?.target
         // B48 Part F: a point or key approval is presented with its crop and key, bound to this exact approval.
         state.approval?.let { approval ->
@@ -762,6 +801,11 @@ class GeckoDriveSeat @JvmOverloads constructor(
         view.update(if (target == null) state else state.copy(activeTarget = target), client, task, endAt, payment?.prompt) {
             payment?.retryCheckout()
         }
+        val cursor = ownerCursor
+        ownerCursor = null
+        if (cursor != null && !closed && view.lineQuestions && state.mode == DriveMode.YOUR_TURN &&
+            cursor.first == state.handOff?.target?.ref && payment?.prompt == null)
+            runCatching { cursor.second() }
     }
 
     private fun updatePaymentWindow() {

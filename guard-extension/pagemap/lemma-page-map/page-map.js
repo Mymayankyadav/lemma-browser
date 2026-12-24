@@ -254,6 +254,8 @@ const lemmaPageMap = (() => {
     // Otherwise removing a private control could reveal its echo on the next
     // public read. Finish the same bounded walk, without accepting any paint.
     let blockedPaint = paint && !documentPaintIsOrdinary(document);
+    // Local retention needs a complete top-level walk, including every possible editor.
+    let localPicture = window === window.top && !!paint;
     // A credential can be echoed in visible text even when its input lives in a hidden subtree.
     const secrets = new Set();
     let dialog;
@@ -274,6 +276,7 @@ const lemmaPageMap = (() => {
       }
       const node = next.value;
       inspected++;
+      if (localPicture && node.matches('iframe,frame,object,embed')) localPicture = false;
       // Top-layer paint can escape hidden DOM ancestors. This walk visits
       // every connected author tree independently of the visible paint walk.
       if (paint && !outside && !blockedPaint && node.isConnected) {
@@ -331,7 +334,7 @@ const lemmaPageMap = (() => {
       liveRevision++;
     }
     if (blockedPaint) return null;
-    return { dialog, secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision };
+    return { dialog, localPicture: localPicture && knownSecrets.size === 0, secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision };
   }
 
   function redactionSecrets(paint, keySnapshot) {
@@ -2261,8 +2264,26 @@ const lemmaPageMap = (() => {
     const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify({ ...entry, where: undefined, rect: undefined })]));
     if (personalProof && !personalProof()) throw new Error('personal-read-expired');
     const baseline = snapshots.get(sinceLast);
-    snapshots.set(map.id, { scope, semanticOnly, personal: Boolean(personalProof), element: map.element, serialized, targets, frameRoutes, dialog,
-      root: document.documentElement, url: location.href, historyRevision, liveRevision });
+    const messageFields = new Map(), sendButtons = new Map();
+    if (!semanticOnly && !companion) {
+      for (const [id, item] of targets) {
+        if (item.frames?.length !== 0 || item.node?.nodeType !== Node.ELEMENT_NODE) continue;
+        const node = item.node;
+        if (node.matches('button[type="submit" i],input[type="submit" i],button:not([type])') &&
+            node.form && !node.matches(':disabled') && !pagePrivacy.sensitive(node)) {
+          const field = soleMessageField(node.form);
+          if (field) sendButtons.set(id, { node, form: node.form,
+            submission: JSON.stringify(pagePrivacy.formDetails(node.form, node)), field });
+        }
+        if (node.matches('textarea, input[type="text" i]') && ordinaryMessageField(node)) {
+          messageFields.set(id, { ref: id, node, form: node.form, name: node.name, type: node.type, id: node.id });
+        }
+      }
+    }
+    snapshots.set(map.id, { scope, semanticOnly, personal: Boolean(personalProof), element: map.element, serialized,
+      messageFields, sendButtons, targets, frameRoutes, dialog,
+      root: document.documentElement, url: location.href, historyRevision, liveRevision,
+      localPicture: !semanticOnly && !companion && credentials.localPicture === true });
     trimReadSnapshots();
     if (baseline?.scope === scope && baseline.element === map.element && baseline.semanticOnly === semanticOnly) {
       const delta = {
@@ -2283,11 +2304,57 @@ const lemmaPageMap = (() => {
       document.lemmaInputBoundary?.captures() === true;
   }
 
-  function validateRead(snapshot) {
+  function validateRead(snapshot, local = false) {
     if (!snapshots.has(snapshot)) return null;
     const credentials = credentialState('drive');
     if (!matchesCredentialSnapshot(snapshot, credentials)) return null;
-    return { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, credentials.secrets)) };
+    const result = { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, credentials.secrets)) };
+    // Only the private validation reply reaches the native seat. The published map never carries this evidence.
+    if (local) result.localPicture = snapshots.get(snapshot).pixelProof === true && credentials.localPicture === true;
+    return result;
+  }
+
+  function soleMessageField(form) {
+    const list = pagePrivacy.formProperty(form, 'elements');
+    if (list.length > 128) return null;
+    const fields = [...list].filter(field => field.localName === 'textarea' && field.form === form);
+    return fields.length === 1 ? fields[0] : null;
+  }
+
+  function ordinaryMessageField(node) {
+    return node.ownerDocument === document && node.getRootNode() === document &&
+      node.matches('textarea, input[type="text" i]') && !node.hasAttribute('is') &&
+      !node.matches(':disabled,[readonly],[inert],[aria-disabled="true"],[aria-readonly="true"]') &&
+      !node.closest('[inert],[contenteditable]') && !pagePrivacy.sensitive(node) &&
+      !pagePrivacy.sensitiveMarker(node) && !companionFieldReason(node) && !hiddenAncestry(node);
+  }
+
+  // A native Owner handover can place a cursor only. Never takes a value, clicks, or submits.
+  function focusOwnerMessage(snapshot, ref) {
+    const version = snapshots.get(snapshot);
+    if (!version?.messageFields || window !== window.top || document.visibilityState !== 'visible' ||
+        !validateRead(snapshot)) return false;
+    const target = currentTarget(ref, snapshot);
+    if (!target || target.frames.length !== 0 || target.node.getRootNode() !== document) return false;
+    const anchor = target.node;
+    let source = version.messageFields.get(ref);
+    if (!source) {
+      if (!anchor.matches('button[type="submit" i],input[type="submit" i],button:not([type])') ||
+          !anchor.form || anchor.disabled || pagePrivacy.sensitive(anchor)) return false;
+      const trigger = version.sendButtons.get(ref);
+      if (!trigger || trigger.node !== anchor || trigger.form !== anchor.form ||
+          trigger.submission !== JSON.stringify(pagePrivacy.formDetails(anchor.form, anchor)) ||
+          anchor.matches(':disabled')) return false;
+      const candidates = [...version.messageFields.values()].filter(field =>
+        field.form === anchor.form && field.node.localName === 'textarea');
+      if (candidates.length !== 1 || candidates[0].node !== trigger.field || soleMessageField(anchor.form) !== trigger.field) return false;
+      source = candidates[0];
+    }
+    const field = source.node;
+    if (currentTarget(source.ref, snapshot)?.node !== field || !field.isConnected || field.form !== source.form || field.type !== source.type ||
+        field.name !== source.name || field.id !== source.id || !ordinaryMessageField(field)) return false;
+    field.focus();
+    return document.activeElement === field;
   }
 
   function heldRedactionSecrets(snapshot) {
@@ -2631,6 +2698,10 @@ const lemmaPageMap = (() => {
     if (!credentials) return null;
     screenshotFailure = 'snapshot';
     if (readSnapshot !== undefined && !matchesCredentialSnapshot(readSnapshot, credentials)) return null;
+    if (readSnapshot !== undefined && !crop && !companion) {
+      const version = snapshots.get(readSnapshot);
+      version.pixelProof = version.pixelProof !== false && version.localPicture === true && credentials.localPicture === true;
+    }
     screenshotFailure = 'secrets';
     const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
     if (!secrets) return null;
@@ -3466,7 +3537,7 @@ const lemmaPageMap = (() => {
     return { applied: node.value === replacement };
   }
 
-  return { guideMap, guideStep, guideDate, mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
+  return { guideMap, guideStep, guideDate, mediaInfo, mediaDownloadProof, read, review, validateRead, focusOwnerMessage, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
     frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets, nestedRepeats,
     viewport, viewportRect, hiddenAncestry, roleOf, clickableRole, liveNames, unprovedNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,

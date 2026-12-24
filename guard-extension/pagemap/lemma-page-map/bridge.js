@@ -773,7 +773,10 @@ function connectLemmaPage() {
           frameDetail = detail;
         });
       }
-      else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
+      else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot, true);
+      else if (operation === 'owner-message-focus') {
+        data = lemmaPageMap.focusOwnerMessage(options.snapshot, options.ref);
+      }
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
       else if (operation === 'capture-begin') data = options.requestCrop === true ? await beginRequestCrop(options.crop) :
         await lemmaPageCapture.begin(options.crop, options.readSnapshot);

@@ -176,7 +176,12 @@ class PageMapper(
             .put("revision", revision.toString()).put("until", System.currentTimeMillis() + remaining)
     }
 
-    internal class ReadPublication(val snapshot: SnapshotProof, val sourceProof: DisplayOriginProof?)
+    internal class ReadPublication(
+        val snapshot: SnapshotProof,
+        val sourceProof: DisplayOriginProof?,
+        /** Only internal read validation can authorize a local picture. The untrusted map cannot. */
+        val localPicture: Boolean = false,
+    )
     internal class SecureDelivery(
         val source: WebExtension.Port, val ticket: Int, documentKey: String, finalCodeDigit: Boolean,
     ) {
@@ -447,8 +452,21 @@ class PageMapper(
             ) {
                 if (port === active) updateOrigin(null)
                 null
-            } else ReadPublication(proof, updateOrigin(URI(proof.document).screenedDriveOrigin(visible)))
+            } else ReadPublication(proof, updateOrigin(URI(proof.document).screenedDriveOrigin(visible)),
+                page.visual != null && data?.opt("localPicture") == true)
         }
+    }
+
+    /** Device-only cursor placement. The fixed operation accepts an existing reference, never words. */
+    internal fun focusOwnerMessage(field: ElementRef, document: URI, epoch: Long): CompletableFuture<Boolean> {
+        val active = port ?: return CompletableFuture.completedFuture(false)
+        if (closed || epoch != documentEpoch || currentDocument?.invoke()?.let { it != document } == true)
+            return CompletableFuture.completedFuture(false)
+        return send(active, "owner-message-focus", JSONObject().put("snapshot", field.snapshotId).put("ref", field.ref))
+            .handle { reply, error ->
+                error == null && port === active && documentEpoch == epoch && !closed &&
+                    reply?.opt("document") == document.toString() && reply?.opt("data") == true
+            }
     }
 
     internal fun proofFor(origin: String?): DisplayOriginProof? = originProof?.takeIf { it.origin == origin }
