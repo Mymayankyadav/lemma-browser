@@ -426,6 +426,18 @@ test('B69 size probe preserves the selected Private image profile and an active 
   e.actor.cancelResource();
 });
 
+test('B69 media size reaches the actor only over its current Personal port', async () => {
+  const doc = startBridge(mediaBridge, { media: true });
+  const port = doc.ports[0];
+  const request = { operation: 'b36-size', id: 'owner-player', source: 'https://fixture.invalid/video.mp4', request: 9 };
+  await port.receive(request);
+  await port.receive({ ...request, operation: 'b36-size-other' });
+  doc.fire('pagehide');
+  await port.receive(request);
+  assert.deepEqual(doc.commands, ['b36-size', 'b36-release']);
+  assert.equal(startBridge(mediaBridge, { media: true, privateMode: true }).ports.length, 0);
+});
+
 test('B69 direct media size is bound to its listed player and never becomes an audio-track estimate', async () => {
   const e = engine();
   const [list] = await e.media('b36-list');
