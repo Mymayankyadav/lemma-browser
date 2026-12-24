@@ -390,6 +390,7 @@ internal class CompanionPanel(
     private var unavailable: AskUnavailable? = null
     private var busy = false
     private var hasChips = false
+    private var reviewingPictures = false
     private var listening = false
     private var canKeep = true
     private var canStop = false
@@ -745,6 +746,7 @@ internal class CompanionPanel(
         chips.findViewById<CompanionPhotoChip>(R.id.companion_photo_chip)?.setEditable(!sending)
         for (index in 0 until chips.childCount) {
             (chips.getChildAt(index) as? CompanionImageChip)?.setEditable(!sending)
+            (chips.getChildAt(index) as? CompanionPhotoChip)?.setEditable(!sending)
         }
         send.isEnabled = !sending && validQuestion(if (preserveWhitespace) text else text.trim())
         send.alpha = if (v12 && !send.isEnabled) 0.4f else 1f
@@ -752,9 +754,23 @@ internal class CompanionPanel(
     }
 
     fun chips(selected: Map<CompanionChip, List<CaptureDraft>>, previewPhotos: Boolean = false,
-              displayNames: Map<CompanionChip, String> = emptyMap()) {
+              displayNames: Map<CompanionChip, String> = emptyMap(), videoPictures: Boolean = false) {
+        reviewingPictures = videoPictures
+        live?.reviewingPictures(videoPictures)
+        starters.visibility = if (videoPictures) GONE else VISIBLE
         chips.removeAllViews()
         for ((chip, drafts) in selected) {
+            if (videoPictures && chip == CompanionChip.FILE) {
+                drafts.forEachIndexed { index, draft ->
+                    chips.addView(CompanionPhotoChip(context, checkNotNull(draft.jpeg)) {
+                        if (!busy) actions.dismissChip(chip)
+                    }.apply {
+                        number(index + 1, drafts.size)
+                        setEditable(!busy)
+                    })
+                }
+                continue
+            }
             val drawing = drafts.singleOrNull()?.drawing
             if (drawing != null) {
                 chips.addView(DrawingChip(context, drawing.attachment, drawing.expanded, actions::drawingSize) {
@@ -973,7 +989,7 @@ internal class CompanionPanel(
         head.visibility = if (p != null && !showingPeek) VISIBLE else GONE
         header.visibility = if ((searchable || p == null) && !questionPeek) VISIBLE else GONE
         stop.visibility = if (searchable && canStop) VISIBLE else GONE
-        more.visibility = if (searchable || p == null) VISIBLE else GONE
+        more.visibility = if (!reviewingPictures && (searchable || p == null)) VISIBLE else GONE
         scroll.visibility = if (body) VISIBLE else GONE
         empty.visibility = if (!searchable && !showingPeek) VISIBLE else GONE
         lastLine.visibility = if (searchable && showingPeek && lastLine.text.isNotEmpty()) VISIBLE else GONE
