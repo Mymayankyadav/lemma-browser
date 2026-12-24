@@ -16,6 +16,8 @@ import android.widget.ImageView
 import android.widget.TextView
 import org.json.JSONObject
 import org.lemma.browser.approvals.look.Assistant
+import org.lemma.browser.approvals.look.PageEvents
+import org.lemma.browser.approvals.look.PageRef
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.companion.*
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
@@ -29,6 +31,8 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
     private class Calls : CompanionCalls {
         val listener = CompanionRecipient(Assistant.OTHER, UUID.randomUUID())
         val choices = mutableListOf<CompanionRecipient>()
+        val cancellations = mutableListOf<UUID>()
+        var requestedFrom: Pair<String, String>? = null
         var publish: ((CompanionCallStatus) -> Unit)? = null
 
         override fun observe(tab: String, group: String, receive: (CompanionCallStatus) -> Unit): AutoCloseable {
@@ -36,8 +40,16 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
             receive(CompanionCallStatus(CompanionCallPhase.NONE, offers = listOf(listener)))
             return AutoCloseable { if (publish === receive) publish = null }
         }
-        override fun call(tab: String, group: String, recipient: CompanionRecipient) = choices.add(recipient)
-        override fun cancel(tab: String, group: String, id: UUID) = error("No call cancellation requested")
+        override fun call(tab: String, group: String, recipient: CompanionRecipient): Boolean {
+            requestedFrom = tab to group
+            return choices.add(recipient)
+        }
+        override fun cancel(tab: String, group: String, id: UUID): Boolean {
+            check(requestedFrom == (tab to group))
+            cancellations.add(id)
+            checkNotNull(publish)(CompanionCallStatus(CompanionCallPhase.CANCELLED, id, offers = listOf(listener)))
+            return true
+        }
         override fun useCode() = error("A video cannot request a copy")
         override fun send(tab: String, group: String, words: String, done: (Boolean) -> Unit) =
             error("The selected files require ordinary reviewed Send")
@@ -78,12 +90,19 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
             val saved = prefs.all
             val relay = SampleCompanion()
             val calls = Calls()
+            val call = UUID.randomUUID()
+            var loaded: PageRef? = null
             lateinit var api: CompanionVideoFiles
             val wrapper = B34CompanionFixture.onUi(test) {
                 owner.companion.close()
                 prefs.edit().apply { keys.forEach { putBoolean(it, true) } }.apply()
                 CompanionBrowser.personal(owner, CATALOGUE, CompanionHost(transport = relay, calls = { calls },
-                    videoFiles = { api = it; AutoCloseable {} })).also { owner.setContentView(it) }
+                    videoFiles = { api = it; AutoCloseable {} })).also {
+                    it.browser.pages.add(object : PageEvents.Listener {
+                        override fun loaded(page: PageRef) { loaded = page }
+                    })
+                    owner.setContentView(it)
+                }
             }
             fun waitFor(wanted: String, ready: () -> Boolean) {
                 val deadline = SystemClock.elapsedRealtime() + 15_000
@@ -114,7 +133,7 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
             fun review(frames: List<Int>) {
                 val images = frames.map(::jpeg)
                 B34CompanionFixture.onUi(test) {
-                    check(api.review(images, question, { true }, { dropped++ }))
+                    check(api.review(images, question, call, { true }, { dropped++ }))
                     images.forEach { it.fill(0) }
                 }
                 waitFor("the exact numbered list, Watch and Stop") {
@@ -133,17 +152,18 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
             try {
                 B34CompanionFixture.withHttpsPageFor(owner, test, wrapper) { _, address ->
                     waitFor("the active Personal document") {
-                        owner.hasWindowFocus() && wrapper.browser.page?.let { !it.isPrivate && it.address == address } == true
+                        val shown = wrapper.browser.page
+                        owner.hasWindowFocus() && shown != null && !shown.isPrivate && shown.address == address &&
+                            shown.session != null && shown.session === loaded?.session && loaded?.address == address
                     }
                     B34CompanionFixture.onUi(test) {
                         check(calls.choices.isEmpty() && wrapper.browser.assistant == null && requests == 0)
-                        check(!api.review(listOf(jpeg(2)), question, { true }, { error("No lease") }))
+                        check(!api.review(listOf(jpeg(2)), question, call, { true }, { error("No lease") }))
                         check(api.choose({ requests++ }, { dropped++ }))
                         check(has(R.string.line_who_title) && requests == 0 && !has(R.string.line_video_active))
                         press(R.string.line_call_use)
                         check(calls.choices == listOf(calls.listener))
                         val publish = checkNotNull(calls.publish)
-                        val call = UUID.randomUUID()
                         publish(CompanionCallStatus(CompanionCallPhase.WAITING, call, selected = true))
                         check(requests == 0 && !has(R.string.line_video_active))
                         publish(CompanionCallStatus(CompanionCallPhase.JOINED, call, calls.listener.assistant, true))
@@ -154,16 +174,24 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
                         noSend()
                         press(R.string.line_video_watch)
                         check(requests == 1 && dropped == 0)
-                        check(api.offer(relay.offerAttachCode("ungrouped").get(), { dropped++ }))
-                        check(!api.review(listOf(jpeg(2)), question, { true }, { error("No attachment") }))
+                        val code = relay.offerAttachCode("ungrouped").get()
+                        check(!api.offer(code, UUID.randomUUID()) { error("Wrong call") })
+                        check(api.offer(code, call) { dropped++ })
+                        check(!api.review(listOf(jpeg(2)), question, call, { true }, { error("No attachment") }))
                         noSend()
                         relay.confirm()
                     }
                     waitFor("the confirmed listener") { watchVisible() }
+                    B34CompanionFixture.onUi(test) {
+                        check(!api.review(listOf(jpeg(2)), question, UUID.randomUUID(), { true }, { error("Wrong call") }))
+                        check(watchVisible() && pictures().isEmpty())
+                        noSend()
+                    }
                     review(listOf(2))
                     B34CompanionFixture.onUi(test) {
                         press(R.string.line_video_drop)
                         check(dropped == 1 && pictures().isEmpty())
+                        check(calls.cancellations.isEmpty() && relay.stopped.isEmpty())
                         noSend()
                     }
                     review(chosen)
@@ -191,13 +219,17 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
                             val image = checkNotNull(BitmapFactory.decodeByteArray(raw, 0, raw.size))
                             try { checkFrame(chosen[index], image) } finally { image.recycle() }
                         }
+                        check(watchVisible())
                         check(wrapper.hide())
+                        check(calls.cancellations.isEmpty() && relay.stopped.isEmpty())
                     }
                     review(listOf(14))
                     B34CompanionFixture.onUi(test) {
                         press(R.string.companion_stop)
                         check(dropped == 3 && relay.stopped.size == 1 && pictures().isEmpty())
-                        check(!api.review(listOf(jpeg(14)), question, { true }, { error("Stopped") }))
+                        check(calls.cancellations == listOf(call))
+                        check(!has(R.string.line_video_active) && wrapper.browser.assistant == null)
+                        check(!api.review(listOf(jpeg(14)), question, call, { true }, { error("Stopped") }))
                         check(relay.authorizations == 1 && relay.messages.size == 1 && relay.captureRequests.size == chosen.size)
                     }
                 }
