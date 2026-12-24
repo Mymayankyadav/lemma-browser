@@ -40,11 +40,10 @@ internal class GroupReadingPage(
     private var temporary: GroupReadSession? = null
     private var reader: ReaderSource? = null
     private var closed = false
-    private var started = false
-    private var loaded = false
+    private val progress = ReadingProgress(target.address, ::permitted)
     private var requested = false
     private var pen: View? = null
-    private var address = target.address
+    private val address get() = progress.address
 
     private fun permitted(location: String): Boolean {
         if (closed || !target.personal || !allowed(location)) return false
@@ -58,7 +57,7 @@ internal class GroupReadingPage(
     }
 
     private fun inspect() {
-        if (!loaded || requested || !permitted(address)) return
+        if (!progress.loaded || requested || !permitted(address)) return
         val current = address
         val source = reader ?: return
         requested = source.readGroup(current) { words, signIn, id ->
@@ -123,7 +122,7 @@ internal class GroupReadingPage(
             session.navigationDelegate = object : GeckoSession.NavigationDelegate {
                 override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                     GeckoResult<AllowOrDeny> {
-                    val ok = permitted(request.uri) && (!started || request.isRedirect)
+                    val ok = permitted(request.uri) && (!progress.started || request.isRedirect)
                     if (!ok) fail()
                     return GeckoResult.fromValue(if (ok) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
                 }
@@ -138,16 +137,12 @@ internal class GroupReadingPage(
             }
             session.progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) {
-                    if (!permitted(url) || loaded) { fail(); return }
-                    started = true
-                    address = url
+                    if (!progress.start(url)) fail()
                 }
 
                 override fun onPageStop(session: GeckoSession, success: Boolean) {
-                    if (closed || !started) return
-                    if (!success || !permitted(address)) { fail(); return }
-                    loaded = true
-                    inspect()
+                    if (closed) return
+                    if (!progress.stop(success)) fail() else if (progress.loaded) inspect()
                 }
             }
             source.install().accept({

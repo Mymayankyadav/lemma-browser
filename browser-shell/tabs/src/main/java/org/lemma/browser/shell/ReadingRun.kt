@@ -8,6 +8,35 @@ internal data class ReadingTarget(
     val handle: String, val address: String, val title: String, val personal: Boolean, val document: Long? = null,
 )
 
+/** Progress events for a single temporary session. Navigation is checked separately. */
+internal class ReadingProgress(target: String, private val permitted: (String) -> Boolean) {
+    private var initial = true
+    var address = target
+        private set
+    var started = false
+        private set
+    var loaded = false
+        private set
+
+    fun start(url: String): Boolean {
+        // Gecko announces about:blank when enabling progress. Leave started false through its stop.
+        val first = initial
+        initial = false
+        if (first && url == "about:blank") return permitted(address)
+        if (!permitted(url) || loaded) return false
+        address = url
+        started = true
+        return true
+    }
+
+    fun stop(success: Boolean): Boolean {
+        if (!started) return true
+        if (!success || !permitted(address)) return false
+        loaded = true
+        return true
+    }
+}
+
 internal data class ReadQuestion(
     val what: String = "date", val word: String? = null, val changedOnly: Boolean = true,
     val until: String = "all", val ifMissing: String = "skip", val afterwards: String = "close",
