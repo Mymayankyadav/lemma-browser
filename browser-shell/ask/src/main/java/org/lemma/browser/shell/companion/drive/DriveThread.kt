@@ -9,6 +9,7 @@ import android.text.TextWatcher
 import android.widget.EditText
 import android.widget.LinearLayout
 import org.lemma.browser.approvals.look.*
+import org.lemma.browser.shell.R
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.companion.validQuestion
 import org.lemma.browser.shell.profiles.TabProfileKind
@@ -180,6 +181,73 @@ internal class DriveThread(
             replaceSecurity = binding.replaceSecurity, assistant = assistant)
     }
 
+    private fun filePage(title: Int, opened: DriveTaskSnapshot,
+                         valid: (DriveTaskSnapshot) -> Boolean): TaskFilePage? {
+        if (!modern || !binding.enabled || !available() || !cards.isAttachedToWindow ||
+            !cards.hasWindowFocus() || opened.liveTabs.lastOrNull()?.profile == TabProfileKind.PRIVATE) return null
+        sheet?.dismissTaskSheet()
+        lateinit var page: TaskFilePage
+        page = TaskFilePage(context, context.getString(title)) {
+            sheet === page.dialog && available() && cards.isAttachedToWindow && current()?.let { live ->
+                live.task == opened.task && live.sessionRef == opened.sessionRef &&
+                    live.generation == opened.generation && live.liveTabs == opened.liveTabs && valid(live)
+            } == true
+        }
+        sheet = page.dialog
+        return page
+    }
+
+    fun sources() {
+        val load = binding.sourceList ?: return
+        val opened = current() ?: return
+        val page = filePage(R.string.line_task_files_sources, opened) { it.files == opened.files } ?: return
+        page.show {
+            load(opened, page::current) { lines ->
+                if (page.receive()) {
+                    if (lines == null) page.failed() else SourceListPage.show(page, lines)
+                }
+            }
+        }
+    }
+
+    private fun compare(event: DriveTaskEvent.Decision) {
+        val load = binding.versionPair ?: return
+        val prior = event.request
+        fun verified() = current()?.let { state.decisionSnapshot(event, it, Instant.now()) }
+        val opened = verified() ?: return
+        val next = TaskFileInputs.replacement(prior, opened, Instant.now()) ?: return
+        fun matches() = currentEvent(event) && !decisionPresses.pressed(next) &&
+            TaskFileInputs.replacement(prior, verified(), Instant.now()) == next
+        if (!matches()) return
+        val page = filePage(R.string.line_task_compare_versions, opened) { matches() } ?: return
+        val save: (() -> Unit)? = if (next.tier == DecisionTier.SCREEN_LOCK &&
+            next.effect in setOf(DecisionEffect.SAVE, DecisionEffect.EXPORT)) {
+            {
+                if (page.current() && decisionPresses.claim(next, verified(), Instant.now())) {
+                    page.dialog.dismissImmediately()
+                    binding.operations.decide(next.ref, next.revision, true) { result ->
+                        cards.post {
+                            if (result != DecisionOutcome.ACCEPTED && cards.isAttachedToWindow &&
+                                currentEvent(event) && DecisionBinding.current(next, current() ?: return@post)) {
+                                android.widget.Toast.makeText(context, R.string.line_task_files_not_confirmed,
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            }
+        } else null
+        page.show {
+            load(prior, next, page::current) { pair ->
+                if (!page.receive()) pair?.close()
+                else if (pair == null || !TaskFileInputs.matches(pair, prior, next)) {
+                    pair?.close()
+                    page.failed()
+                } else VersionCompare.show(page, pair, save)
+            }
+        }
+    }
+
     fun render(snapshot: DriveTaskSnapshot, now: Instant) {
         if (task != snapshot.task) {
             clear()
@@ -280,7 +348,12 @@ internal class DriveThread(
                                     if (latest != null && currentEvent(latest)) binding.operations.openInInbox(latest.request.ref)
                                 }
                             },
-                            compareVersions = binding.compareVersions?.let { run -> { if (currentEvent(event)) run(request) } },
+                            compareVersions = if (!modern) binding.compareVersions?.let { run ->
+                                { if (currentEvent(event)) run(request) }
+                            } else if (binding.versionPair != null &&
+                                TaskFileInputs.replacement(request, snapshot, now) != null) {
+                                { compare(event) }
+                            } else null,
                             viewReceipt = if (receipt != null) binding.viewReceipt?.let { run -> { if (currentEvent(receipt)) run(receipt) } } else null,
                             useHere = binding.useHere?.let { run -> { if (currentEvent(event)) run(request) } }))
                     }

@@ -30,6 +30,28 @@ data class DriveTaskSnapshot @JvmOverloads constructor(
     val assistant: Assistant = Assistant.OTHER,
 )
 
+/** Ownership of each local, read-only PDF descriptor passes to the receiver at completion. */
+class DriveFileVersion(
+    val name: String, val version: Int, val text: String? = null,
+    val pdf: android.os.ParcelFileDescriptor? = null,
+) : AutoCloseable {
+    override fun close() { runCatching { pdf?.close() } }
+}
+
+class DriveVersionPair(val before: DriveFileVersion, val after: DriveFileVersion) : AutoCloseable {
+    override fun close() {
+        before.close()
+        after.close()
+    }
+}
+
+/** The host binds the exact source file, version and page. Display names never act as authority. */
+class DriveSourceLine(
+    val text: String, val file: String, val page: Int,
+    /** A missing opener leaves the citation visible. Both callbacks run on the UI thread. */
+    val openSource: ((() -> Boolean, (DriveFileVersion?) -> Unit) -> Unit)? = null,
+)
+
 /** A header or hand-over can outlive a Private tab. Bind only its task ID, never its events. */
 internal fun DriveTaskSnapshot.taskAction(action: (DriveTaskRef) -> Unit): () -> Unit {
     val ref = task
@@ -61,6 +83,9 @@ class DriveTaskCompanionHost(
     /** Check the sheet lease on the owner thread before each upload boundary. */
     val stageReviewed: ((DriveTaskRef, DriveTaskFile, () -> Boolean, (StagedFile?) -> Unit) -> Unit)? = null,
     val handOverProgress: ((DriveTaskSnapshot) -> org.lemma.browser.approvals.DriveStepProgress?)? = null,
+    /** Start only on a tap. Query current and deliver once on the UI thread, including after failure. */
+    val versionPair: ((DecisionRequest, DecisionRequest, () -> Boolean, (DriveVersionPair?) -> Unit) -> Unit)? = null,
+    val sourceList: ((DriveTaskSnapshot, () -> Boolean, (List<DriveSourceLine>?) -> Unit) -> Unit)? = null,
 ) {
     internal var workflows: DriveWorkflowLink? = null
         private set

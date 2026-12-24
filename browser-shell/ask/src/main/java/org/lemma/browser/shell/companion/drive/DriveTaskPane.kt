@@ -79,6 +79,7 @@ internal class DriveTaskPane(context: Context, private val binding: DriveTaskCom
     }
 
     private var minute: Long? = null
+    private var showingSources = false
     private var liveFiles: List<StagedFile> = emptyList()
     init {
         orientation = VERTICAL
@@ -130,10 +131,15 @@ internal class DriveTaskPane(context: Context, private val binding: DriveTaskCom
         }
         val metadata = snapshot.copy(files = files, events = emptyList(), participants = emptyList(), liveTabs = emptyList())
         val choices = choices(snapshot, now)
-        if (old != metadata || minute != bucket || liveFiles != files || readerPages != choices) {
+        val sources = modern && binding.enabled && binding.sourceList != null &&
+            snapshot.liveTabs.lastOrNull()?.profile != org.lemma.browser.shell.profiles.TabProfileKind.PRIVATE
+        if (old != metadata || minute != bucket || liveFiles != files || readerPages != choices || showingSources != sources) {
             contents.removeAllViews()
             snapshot.reports.forEach { contents.addView(ResearchReportCard.view(context, it)) }
             contents.addView(TaskFilesList.view(context, files, now))
+            showingSources = sources
+            if (sources) contents.addView(LineButtons.button(context, context.getText(R.string.line_task_files_sources),
+                LineButtons.Style.SECOND, thread::sources))
             readerPages = choices
             choices.forEach { row ->
                 contents.addView(TaskFilesList.readers(context, row, snapshot.assistant) { person, requested, failed ->
@@ -150,6 +156,7 @@ internal class DriveTaskPane(context: Context, private val binding: DriveTaskCom
 
     fun clear(retire: Boolean = true) {
         previous = null
+        showingSources = false
         readerPages = emptyList()
         pending.clear()
         minute = null
