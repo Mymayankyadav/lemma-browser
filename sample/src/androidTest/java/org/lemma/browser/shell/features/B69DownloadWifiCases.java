@@ -2,6 +2,7 @@
 package org.lemma.browser.shell.features;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.SystemClock;
 import android.test.InstrumentationTestCase;
 import java.io.File;
@@ -41,15 +42,19 @@ public abstract class B69DownloadWifiCases extends InstrumentationTestCase {
 
     public void test101MBWaitsNowIsPerTransferAndWifiStartsTheOtherFile() throws Exception {
         Context context = getInstrumentation().getTargetContext();
-        BrowserChromePreferences preferences = new BrowserChromePreferences(context);
-        boolean before = preferences.getLineLook();
+        // The Line look is on only when both switches are. Keep and put back each stored value.
+        SharedPreferences looks = context.getSharedPreferences(BrowserChromePreferences.FILE_NAME, Context.MODE_PRIVATE);
+        Object lineBefore = looks.getAll().get(BrowserChromePreferences.KEY_LINE_LOOK);
+        Object v12Before = looks.getAll().get(BrowserChromePreferences.KEY_V12_LOOK);
         File folder = Files.createTempDirectory(context.getCacheDir().toPath(), "b69-wifi-").toFile();
         DownloadController controller = B33DownloadTestHooks.recover(context, folder);
         Connection connection = installConnection(controller);
         Body first = new Body();
         Body second = new Body();
         try {
-            preferences.setLineLook(true);
+            assertTrue(looks.edit().putBoolean(BrowserChromePreferences.KEY_V12_LOOK, true)
+                .putBoolean(BrowserChromePreferences.KEY_LINE_LOOK, true).commit());
+            assertTrue(new BrowserChromePreferences(context).getLineLook());
             enqueue(controller, "first.bin", first);
             enqueue(controller, "second.bin", second);
             DownloadRecord one = awaitRow(controller, "first.bin", DownloadState.WAITING_WIFI);
@@ -86,7 +91,8 @@ public abstract class B69DownloadWifiCases extends InstrumentationTestCase {
             assertFalse(connection.observing.get());
         } finally {
             cancelAll(controller, first, second);
-            preferences.setLineLook(before);
+            putBack(looks, BrowserChromePreferences.KEY_LINE_LOOK, lineBefore);
+            putBack(looks, BrowserChromePreferences.KEY_V12_LOOK, v12Before);
             B33DownloadTestHooks.stop(controller);
             removeFolder(folder);
         }
@@ -114,6 +120,12 @@ public abstract class B69DownloadWifiCases extends InstrumentationTestCase {
             B33DownloadTestHooks.stop(controller);
             removeFolder(folder);
         }
+    }
+
+    private static void putBack(SharedPreferences looks, String key, Object value) {
+        SharedPreferences.Editor editor = looks.edit();
+        if (value instanceof Boolean) editor.putBoolean(key, (Boolean) value); else editor.remove(key);
+        editor.commit();
     }
 
     private static Connection installConnection(DownloadController controller) throws Exception {
