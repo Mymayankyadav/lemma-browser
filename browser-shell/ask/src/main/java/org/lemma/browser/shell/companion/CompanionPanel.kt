@@ -198,6 +198,7 @@ internal class CompanionPanel(
         fun copy(answer: CompanionSay)
         fun pin(page: CompanionTab, answer: CompanionSay, auto: Boolean = false, button: Button? = null)
         fun pinState(page: CompanionTab, answer: CompanionSay, button: Button)
+        fun study(message: CompanionMessage): (() -> Unit)? = null
         fun card(page: CompanionTab, answer: CompanionSay)
         fun notes(page: CompanionTab, answer: CompanionSay)
         fun reopenChat()
@@ -842,7 +843,8 @@ internal class CompanionPanel(
                 }
             }
             message.answer?.let { answer ->
-                if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page, message.linkTabs)
+                if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page,
+                    message.linkTabs, if (inBubble) actions.study(message) else null)
                 if (v12) answer.ask?.let { messages.addView(askCard(message, it, peek = false)) }
                 message.cancelledAsk?.let { cancelled ->
                     messages.addView(text(13f).apply {
@@ -857,7 +859,7 @@ internal class CompanionPanel(
     }
 
     private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>, pinPage: CompanionTab,
-                       sent: List<CompanionTab>) {
+                       sent: List<CompanionTab>, study: (() -> Unit)?) {
         val p = palette
         if (p != null && !inBubble) messages.addView(text(12f).apply {
             v12Text(p.info, 12f, 600)
@@ -887,6 +889,9 @@ internal class CompanionPanel(
             for (link in answer.links.distinct().filter { actions.canOpenLink(page, it, sent) }.take(50)) {
                 messages.addView(conversationLinkButton(context, p, link) { actions.openLink(page, link, sent) })
             }
+        }
+        study?.let { open ->
+            messages.addView(LineButtons.button(context, context.getText(R.string.line_answer_tutor), onTap = open))
         }
         val row = LinearLayout(context)
         row.addView(action(R.string.ask_copy) { actions.copy(answer) })

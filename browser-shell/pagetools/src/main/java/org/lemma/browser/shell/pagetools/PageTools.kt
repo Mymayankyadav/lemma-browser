@@ -197,6 +197,7 @@ internal class PageTools(
         if (selected === document) return
         dismissDocumentTools()
         selected?.hiding?.suspendPage()
+        selected?.phoneFill?.close()
         selected = document
         explicitOffer = null
         refresh()
@@ -240,6 +241,7 @@ internal class PageTools(
                 document.appearance.show(line, document.url, document.source.partPort, document.source::applyStyle)
             }
         }
+        selected?.phoneFill?.refresh()
         if (line || selected?.hiding?.active == true) selected?.hiding?.refresh()
         if (!privateMode && !closed && (line || reading != null)) {
             // Successful loads enqueue their visit on this UI turn. Attach only after that write.
@@ -608,6 +610,7 @@ internal class PageTools(
 
     override fun close() {
         closed = true
+        selected?.phoneFill?.close()
         main.removeCallbacks(refreshReading)
         reading?.close()
         reading = null
@@ -639,6 +642,9 @@ internal class PageTools(
         val source = ReaderSource(session, runtime, privateMode, drain, { url }, ::changed)
         val hiding = HidePart(activity, this, privateMode) { line && isCurrent(this) && loaded }
         val appearance = settings.documentStyle(session.settings.usePrivateMode)
+        val phoneFill = if (privateMode) null else org.lemma.browser.shell.autofill.PhoneFillReview(
+            activity, view, session, source, { url },
+        ) { line && isCurrent(this) && loaded && view.session === session }
         val readerReady = source.install()
 
         fun startNavigation(address: String) {
@@ -681,6 +687,7 @@ internal class PageTools(
 
         override fun close() {
             if (selected === this) select(null)
+            phoneFill?.close()
             hiding.close()
             translation.close()
             source.close()

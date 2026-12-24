@@ -115,6 +115,9 @@ class MediaSaveAttachment @JvmOverloads constructor(
                 if (document != null && connection.contains(document) && authorized()) {
                     download(connection, document, parameters, details, authorized, destination)
                 }
+            }, question = {
+                if (isCurrent()) (browser.parent as? org.lemma.browser.shell.companion.CompanionBrowser)
+                    ?.copyQuestion(owner.tab) else null
             }), momentOnly)
         return true
     }

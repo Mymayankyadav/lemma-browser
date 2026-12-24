@@ -4159,6 +4159,7 @@ class ManualTabView private constructor(
         }
         init {
             features.prompts.currentSite = { displayAddress?.let(::webAddress)?.host }
+            features.prompts.fileLimit = { reply -> tools?.source?.fileLimit(reply) ?: reply(null) }
         }
         private val media = TabMediaDelegate(features.media) { engine ->
             if (!privateMode) MediaPlaybackService.clear(engine)
@@ -5423,6 +5424,7 @@ class ManualTabView private constructor(
 
         override fun onPageStart(location: String) {
             documentGeneration++
+            features.prompts.retireFile()
             if (attached === this) downloadSettings?.cancelDownload()
             if (location == GeckoChromeSession.ERROR_DOCUMENT || failure != null) return
             beforeUnloadPending = false

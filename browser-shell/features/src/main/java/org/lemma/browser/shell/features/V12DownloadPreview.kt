@@ -180,6 +180,13 @@ internal fun showV12DownloadPreview(activity: Activity, record: DownloadRecord, 
                     addView(previous, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                     addView(next, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = activity.v12Px(8) })
                 }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.v12Px(8) })
+                if (line) activity.pdfTutor(dialog, record, uri) {
+                    alive && !pending && rendered != null
+                }?.let { action ->
+                    addView(action, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                        topMargin = activity.lineDp(8)
+                    })
+                }
                 addView(button(R.string.library_open_with, V12ButtonKind.OUTLINED) {
                     if (openWith()) dialog.dismiss() else status.setText(R.string.library_file_unavailable)
                 }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = activity.v12Px(8) })

@@ -61,6 +61,10 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
     private val captureFiles = mutableListOf<File>()
     private val selectedFiles = mutableListOf<Uri>()
 
+    private var fileRequest: OwnerInteraction.Request? = null
+    fun retireFile() { fileRequest?.cancel() }
+
+    var fileLimit: ((reply: (Long?) -> Unit) -> Unit)? = null
     var currentSite: () -> String? = { null }
 
     override fun onAlertPrompt(session: GeckoSession, prompt: PromptDelegate.AlertPrompt): GeckoResult<PromptResponse>? {
@@ -255,6 +259,31 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         if (prompt.type == FilePrompt.Type.FOLDER) return GeckoResult.fromValue(prompt.dismiss())
         return present(prompt) { request, result ->
             val mimeTypes = prompt.mimeTypes.orEmpty().mapNotNull(::pickerMime).distinct()
+            val site = currentSite()
+            if (site != null && prompt.type == FilePrompt.Type.SINGLE &&
+                !session.settings.usePrivateMode && BrowserChromePreferences(activity).lineLook) {
+                val kinds = prompt.mimeTypes.orEmpty().toList()
+                fileRequest = request
+                request.whenFinished = { if (fileRequest === request) fileRequest = null }
+                LineFilePrompt(activity, session, site, request, kinds, mimeTypes,
+                    live = { !prompt.isComplete && currentSite() == site },
+                    camera = { receive -> takePhoto(request, prompt, result, receive) },
+                    confirm = { uri ->
+                        try {
+                            val response = prompt.confirm(activity.applicationContext, uri)
+                            val file = File(requireNotNull(uri.path))
+                            if (file.parentFile?.name == "lemma-camera") captureFiles.add(file)
+                            else selectedFiles.add(uri)
+                            result.complete(response)
+                            true
+                        } catch (_: SecurityException) {
+                            result.complete(if (prompt.isComplete) null else prompt.dismiss())
+                            false
+                        }
+                    },
+                ).open(fileLimit)
+                return@present
+            }
             fun documents() {
                 request.hide()
                 val choose = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).apply {
@@ -465,7 +494,10 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
         if (v12DialogsOn(activity)) v12Text(V12Tokens.palette(activity).muted, 13f)
     }
 
-    private fun takePhoto(request: OwnerInteraction.Request, prompt: FilePrompt, result: GeckoResult<PromptResponse>) {
+    private fun takePhoto(
+        request: OwnerInteraction.Request, prompt: FilePrompt, result: GeckoResult<PromptResponse>,
+        receive: ((File) -> Unit)? = null,
+    ) {
         request.hide()
         BrowserSystemActivity.permit(activity, arrayOf(CAMERA)) permission@{ granted ->
             if (!request.pending) return@permission
@@ -489,6 +521,10 @@ internal class BrowserPrompts(private val activity: Activity, private val owner:
             BrowserSystemActivity.pick(activity, camera) { accepted, _ ->
                 activity.revokeUriPermission(uri, grant)
                 if (request.pending && accepted && file.length() > 0) {
+                    if (receive != null) {
+                        receive(file)
+                        return@pick
+                    }
                     captureFiles.add(file)
                     request.finish { result.complete(prompt.confirm(activity.applicationContext, Uri.fromFile(file))) }
                 } else {

@@ -51,6 +51,7 @@ internal class MediaSavePage(
     val current: () -> Boolean,
     val request: (String, JSONObject, (JSONObject?) -> Unit) -> Unit,
     val download: (JSONObject, MediaDownloadDetails, () -> Boolean, (URI) -> Boolean) -> Unit,
+    val question: () -> Pair<Assistant, org.lemma.browser.shell.companion.CopyQuestion>? = { null },
 )
 
 private class OwnerMedia(
@@ -160,7 +161,10 @@ internal class MediaSaveController(private val activity: Activity, private val h
             val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             val heading = if (media.video) R.string.line_file_video else R.string.line_file_audio
             val sheet = LineSheet(activity, activity.getString(heading), body)
-            options.indices.sortedBy { index ->
+            val copy = if (media.video && MediaOption.SAVE_FILE !in options) page.question() else null
+            options.indices.filterNot {
+                copy != null && (options[it] == MediaOption.WHY || options[it] == MediaOption.LOOKUP)
+            }.sortedBy { index ->
                 when (options[index]) {
                     MediaOption.MOMENT -> 0
                     MediaOption.CAPTIONS -> 1
@@ -207,6 +211,25 @@ internal class MediaSaveController(private val activity: Activity, private val h
                 }
             }
             addCaptionSearch(body, sheet, page, media)
+            if (copy != null) {
+                val reason = when (media.kind) {
+                    MediaSource.PROTECTED -> R.string.line_copy_protected
+                    MediaSource.STREAM -> R.string.line_copy_stream
+                    MediaSource.DIRECT -> R.string.line_copy_policy
+                    MediaSource.UNKNOWN -> R.string.line_copy_missing
+                }
+                val question = activity.getString(R.string.line_copy_question, activity.getString(reason))
+                val detail = activity.getString(R.string.line_copy_detail, copy.first.displayName(activity, inSentence = true))
+                body.addView(LineRows.row(activity, activity.getString(R.string.line_file_why), detail,
+                    Signs.drawable.line_icon_search, onTap = {
+                        if (dialog === sheet && sheet.acceptingInput && page.current() && !closed) {
+                            sheet.dismiss()
+                            activity.window.decorView.post {
+                                if (page.current() && !closed) copy.second.open(question)
+                            }
+                        }
+                    }))
+            }
             showDialog(sheet)
             return
         }

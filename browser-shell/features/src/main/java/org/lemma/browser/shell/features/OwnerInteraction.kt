@@ -23,6 +23,7 @@ internal class OwnerInteraction(private val secureDialogs: Boolean, private val 
 
     inner class Request(private val cancelled: () -> Unit) {
         private var dialog: Dialog? = null
+        var whenFinished: (() -> Unit)? = null
         val pending: Boolean get() = current === this
 
         fun show(next: Dialog, dismissed: (() -> Unit)? = null) {
@@ -53,7 +54,9 @@ internal class OwnerInteraction(private val secureDialogs: Boolean, private val 
             if (!pending) return
             current = null
             hide()
-            complete()
+            val release = whenFinished
+            whenFinished = null
+            try { complete() } finally { release?.invoke() }
         }
 
         fun cancel() = finish(cancelled)

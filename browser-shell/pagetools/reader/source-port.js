@@ -2,6 +2,8 @@
 // Wrap only the native port in the packaged readerability script. The component calls
 // disconnect on pagehide and creates a new port on pageshow.
 function readerSourcePort(native) {
+  /* PHONE_FIELDS */
+  let boxes;
   /* PAGE_PICTURE */
   let picture;
   /* DOCUMENT_PARTS */
@@ -63,6 +65,43 @@ function readerSourcePort(native) {
           Array.from(node.childNodes).some(child => child.nodeType === 3 && /\S/.test(child.nodeValue))));
     }
     native.postMessage({type: 'documentPart', id: message.id, allowed});
+  }
+  // Read one displayed size beside the active file input. No field values or form text leave the page.
+  function fileLimit(message) {
+    if (retired || document.hidden || window.top !== window || !message.id || message.url !== location.href) return;
+    let bytes = null;
+    const input = document.activeElement;
+    if (input?.localName === 'input' && input.type === 'file' && input.isConnected && input.form) {
+      const form = input.form;
+      const one = form.querySelectorAll('input[type="file" i]').length === 1;
+      const parts = [];
+      let room = 1024;
+      const blocked = 'input,textarea,button,select,output,script,style,template,[hidden],[aria-hidden="true"],[contenteditable],[role~="textbox"]';
+      const read = (element, depth) => {
+        if (depth > 6 || room <= 0 || element.matches(blocked) || element.closest('form') !== form ||
+            element.localName === 'label' && element.control !== input) return;
+        const style = window.getComputedStyle(element);
+        if (style.display === 'none' || style.visibility !== 'visible') return;
+        for (const node of element.childNodes) {
+          if (room-- <= 0) break;
+          if (node.nodeType === 3) {
+            const text = node.nodeValue.slice(0, room);
+            room -= text.length;
+            parts.push(text);
+          } else if (node.nodeType === 1) read(node, depth + 1);
+        }
+      };
+      if (one && form.contains(input)) read(form, 0);
+      else for (const label of input.labels || []) read(label, 0);
+      if (room > 0) {
+        const sizes = Array.from(parts.join(' ').matchAll(/(?:^|[^\w.,+-])(\d{1,8}(?:\.\d{1,3})?)\s*(KB|MB)\b/gi));
+        if (sizes.length === 1) {
+          const value = Math.round(Number(sizes[0][1]) * (sizes[0][2].toUpperCase() === 'MB' ? 1000000 : 1000));
+          if (value > 0 && Number.isSafeInteger(value)) bytes = value;
+        }
+      }
+    }
+    native.postMessage({type: 'fileLimit', id: message.id, url: message.url, bytes});
   }
   // One explicit owner request. Never load a picture or read form contents to prepare a printout.
   function printArticle(message) {
@@ -208,6 +247,7 @@ function readerSourcePort(native) {
     if (retired) return;
     retired = true;
     if (forget) forget();
+    boxes?.close();
     picture?.close();
     parts?.close();
     clearStyle();
@@ -228,12 +268,20 @@ function readerSourcePort(native) {
             if (!parts && message.part !== 'clear') parts = lineHiddenParts(native);
             parts?.receive(message);
           }
+          else if (message.action === 'phoneFields') {
+            if (message.command === 'observe' || message.command === 'retire') {
+              boxes?.close();
+              boxes = message.command === 'observe' ? linePhoneFields(native) : null;
+            }
+            boxes?.receive(message);
+          }
           else if (message.action === 'pagePicture') {
             if (!picture && !message.end) picture = linePictureScroll(native);
             picture?.receive(message);
           }
           else if (message.action === 'documentPart') documentPart(message);
           else if (message.action === 'documentStatus') documentStatus(message);
+          else if (message.action === 'fileLimit') fileLimit(message);
           else if (message.action === 'printArticle') printArticle(message);
           else if (message.action === 'readPosition') reading(message);
           else if (message.action === 'forgetReading') { if (forget) forget(); }
