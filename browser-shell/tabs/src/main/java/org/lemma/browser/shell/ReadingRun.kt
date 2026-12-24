@@ -5,7 +5,7 @@ import java.time.LocalDate
 import org.lemma.browser.shell.pagetools.PageFact
 
 internal data class ReadingTarget(
-    val handle: String, val address: String, val title: String, val personal: Boolean,
+    val handle: String, val address: String, val title: String, val personal: Boolean, val document: Long? = null,
 )
 
 internal data class ReadQuestion(

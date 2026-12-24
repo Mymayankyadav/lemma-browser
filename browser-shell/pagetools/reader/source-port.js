@@ -103,6 +103,29 @@ function readerSourcePort(native) {
     }
     native.postMessage({type: 'fileLimit', id: message.id, url: message.url, bytes});
   }
+  // The native reader selects one temporary, top-level document after Start.
+  function readGroup(message) {
+    if (retired || document.hidden || window.top !== window || !message.id || message.url !== location.href) return;
+    let text = null, signIn = false;
+    try {
+      const copy = document.cloneNode(true);
+      signIn = !!copy.querySelector('input[type="password"]');
+      if (!signIn) {
+        copy.querySelectorAll('form,input,textarea,select,button,output,object,embed,iframe,frame,template,' +
+          'script,style,noscript,nav,header,footer,aside,[contenteditable],[hidden],[aria-hidden="true"],' +
+          '[role="form"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="spinbutton"]')
+          .forEach(node => node.remove());
+        const main = copy.querySelector('main,article,[role="main"]')?.textContent;
+        let article;
+        if (typeof Readability === 'function') article = new Readability(copy, {maxElemsToParse: 25000}).parse();
+        const words = (article?.textContent || main || '').trim();
+        if (words.length <= 160000) text = words;
+      }
+    } catch { return; }
+    if (!retired && !document.hidden && message.url === location.href) {
+      native.postMessage({type: 'groupText', id: message.id, url: message.url, text, signIn});
+    }
+  }
   // One explicit owner request. Never load a picture or read form contents to prepare a printout.
   function printArticle(message) {
     if (document.hidden || window.top !== window || !message.id || message.url !== location.href) return;
@@ -282,6 +305,7 @@ function readerSourcePort(native) {
           else if (message.action === 'documentPart') documentPart(message);
           else if (message.action === 'documentStatus') documentStatus(message);
           else if (message.action === 'fileLimit') fileLimit(message);
+          else if (message.action === 'readGroup') readGroup(message);
           else if (message.action === 'printArticle') printArticle(message);
           else if (message.action === 'readPosition') reading(message);
           else if (message.action === 'forgetReading') { if (forget) forget(); }

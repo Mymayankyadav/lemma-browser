@@ -40,6 +40,7 @@ internal class ReaderSource(
     private var part: PartReply? = null
     private var picture: PartReply? = null
     private var fields: PartReply? = null
+    private var group: PartReply? = null
     val partPort: Any? get() = if (closed) null else matchingPort()
     val available get() = readable && matchingPort() != null
 
@@ -65,7 +66,14 @@ internal class ReaderSource(
                             override fun onPortMessage(message: Any, candidate: WebExtension.Port) {
                                 if (candidate !== matchingPort()) return
                                 val data = message as? JSONObject ?: return
-                                if (data.optString("type") == "phoneBoxes") {
+                                if (data.optString("type") == "groupText") {
+                                    val active = group ?: return
+                                    if (privateMode || session.settings.usePrivateMode ||
+                                        active.id != data.opt("id") || active.address != currentUrl() ||
+                                        active.address != data.opt("url")) return
+                                    group = null
+                                    active.receive(data)
+                                } else if (data.optString("type") == "phoneBoxes") {
                                     val active = fields ?: return
                                     if (privateMode || session.settings.usePrivateMode || active.id != data.opt("id") ||
                                         active.address != currentUrl()) return
@@ -127,6 +135,7 @@ internal class ReaderSource(
                                 if (port === candidate) {
                                     port = null
                                     fields = null
+                                    group = null
                                     picture = null
                                     part = null
                                     readable = false
@@ -272,7 +281,21 @@ internal class ReaderSource(
             .put("id", active.id).put("url", active.address).put("revision", revision))
     }
 
+    /** A one-use request on the exact top-level port of the temporary reading session. */
+    fun readGroup(address: String, reply: (String?, Boolean) -> Unit): Boolean {
+        val target = matchingPort() ?: return false
+        if (closed || privateMode || session.settings.usePrivateMode || currentUrl() != address || group != null) return false
+        val id = UUID.randomUUID().toString()
+        group = PartReply(id, address) { data ->
+            val text = (data.opt("text") as? String)?.takeIf { it.length <= ARTICLE_LIMIT }
+            reply(text, data.opt("signIn") == true)
+        }
+        target.postMessage(JSONObject().put("action", "readGroup").put("id", id).put("url", address))
+        return true
+    }
+
     fun reset() {
+        group = null
         limit = null
         fields = null
         picture = null

@@ -688,6 +688,11 @@ internal class LinePages(
         changeMode(Mode.GROUP)
     }
 
+    private fun weekly(group: TabGroup): ManualTabView? {
+        if (privateMode || !preferences.tabGroupsEnabled) return null
+        return (lineHost() as? ManualTabView)?.takeIf { GroupReading.available(it, group.id) }
+    }
+
     private fun groupPage(group: TabGroup) {
         val members = tabs.snapshot.tabs.filter { it.groupId == group.id }
         heading(group.name)
@@ -706,6 +711,11 @@ internal class LinePages(
                 listOfNotNull(host.presentation(member).host, progressName(state.progress)).joinToString(", ")
             }
             localListRow(member, detail)
+        }
+        weekly(group)?.let { owner ->
+            inset(LineRows.row(activity, text(R.string.line_read_every), icon = Signs.drawable.line_icon_clock) {
+                GroupReading.open(owner, group.id, false)
+            })
         }
         if (!privateMode && members.any { it.host != null } && lineHost()?.services?.giveToTutor != null) {
             inset(LineRows.row(activity, text(R.string.line_multi_tutor_title), icon = Signs.drawable.line_icon_share) {
@@ -1105,6 +1115,14 @@ internal class LinePages(
         else text(R.string.line_tray_pages, number(value)).replaceFirstChar { it.titlecase() }
 
     private fun groupDetail(group: TabGroup, count: Int): String {
+        val settings = weekly(group)?.groupSource(group.id, false)?.settings()
+        if (settings?.enabled == true) {
+            val days = java.time.DayOfWeek.entries.filter { settings.weekdays and (1 shl it.ordinal) != 0 }
+            val display = days.joinToString(", ") {
+                it.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) + "s"
+            }
+            return text(R.string.line_read_summary, count, display)
+        }
         val age = TabTimeLabels.groupAge(group.madeAt, System.currentTimeMillis()) ?: return title(count)
         fun dated(pattern: String) = age.date.format(java.time.format.DateTimeFormatter.ofPattern(pattern))
         val since = when (age.kind) {
@@ -1417,6 +1435,11 @@ internal class LinePages(
     private fun groupMenu(group: TabGroup) {
         val members = tabs.snapshot.tabs.filter { it.groupId == group.id }
         sheet(group.name, groupDetail(group, members.size)) {
+            weekly(group)?.let { owner ->
+                item(text(R.string.line_read_every), Signs.drawable.line_icon_clock) {
+                    post { if (!stopped && weekly(group) === owner) GroupReading.open(owner, group.id, false) }
+                }
+            }
             if (!privateMode) item(text(R.string.line_tray_away), Signs.drawable.line_icon_down) { putAway(members, group) }
             item(text(R.string.line_group_name), Signs.drawable.line_icon_pencil) { nameGroup(group) }
             item(text(R.string.line_fold_group), Signs.drawable.line_icon_collapse, text(R.string.line_fold_note)) {
