@@ -1,26 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample;
 
+import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
-import android.media.MediaPlayer;
+import android.os.SystemClock;
 import android.test.InstrumentationTestCase;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.lemma.browser.agent.media.MediaFileCheckKt;
 import org.lemma.browser.shell.media.SoundOnly;
 
-/** Play the extracted track, comparing the packets with a synthetic silent signal.
+/** Decode the extracted track through EOS and compare every packet with the synthetic silent signal.
  * The only local server input is the same five-second video used by the media policy tests. */
 public final class B69SoundOnlyTest extends InstrumentationTestCase {
     private static final URI VIDEO = URI.create("http://127.0.0.1:8765/b36/direct.mp4");
@@ -59,7 +56,7 @@ public final class B69SoundOnlyTest extends InstrumentationTestCase {
             assertEquals("m4a", sound.getSuffix());
             assertTrue(sound.getFile().length() > 0 && sound.getFile().length() < video.length());
             assertPackets(sound.getFile());
-            assertPlays(sound.getFile());
+            assertDecodesToEnd(sound.getFile());
         } finally {
             File[] files = directory.listFiles();
             if (files != null) for (File file : files) file.delete();
@@ -122,24 +119,81 @@ public final class B69SoundOnlyTest extends InstrumentationTestCase {
         } finally { result.release(); }
     }
 
-    private static void assertPlays(File audio) throws Exception {
-        CountDownLatch done = new CountDownLatch(1);
-        AtomicBoolean error = new AtomicBoolean();
-        MediaPlayer player = new MediaPlayer();
-        try (FileInputStream input = new FileInputStream(audio)) {
-            player.setDataSource(input.getFD());
-            player.setOnErrorListener((mp, what, extra) -> {
-                error.set(true);
-                done.countDown();
-                return true;
-            });
-            player.setOnCompletionListener(mp -> done.countDown());
-            player.prepare();
-            player.setVolume(0f, 0f);
-            assertTrue(player.getDuration() > 1500);
-            player.start();
-            assertTrue("Silent signal did not finish", done.await(10, TimeUnit.SECONDS));
-            assertFalse("Audio decoder failed", error.get());
-        } finally { player.release(); }
+    /** The test needs a working decoder. A muted player also waits for an unrelated audio sink clock. */
+    private static void assertDecodesToEnd(File audio) throws Exception {
+        MediaExtractor source = new MediaExtractor();
+        try {
+            source.setDataSource(audio.getPath());
+            MediaFormat format = source.getTrackFormat(0);
+            assertTrue("The extracted track is too short", format.getLong(MediaFormat.KEY_DURATION) / 1000L > 1500);
+            assertEquals(44100, format.getInteger(MediaFormat.KEY_SAMPLE_RATE));
+            assertEquals(1, format.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+            source.selectTrack(0);
+            MediaCodec decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            try {
+                decoder.configure(format, null, null, 0);
+                decoder.start();
+                try {
+                    decode(source, decoder);
+                } finally { decoder.stop(); }
+            } finally { decoder.release(); }
+        } finally { source.release(); }
+    }
+
+    private static void decode(MediaExtractor source, MediaCodec decoder) {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        int packets = 0;
+        long samples = 0;
+        boolean inputEnded = false;
+        boolean outputEnded = false;
+        long deadline = SystemClock.elapsedRealtime() + 10_000L;
+        while (!outputEnded && SystemClock.elapsedRealtime() < deadline) {
+            // Interleave input and output. A decoder can hold input until its output buffers are drained.
+            if (!inputEnded) {
+                int index = decoder.dequeueInputBuffer(5000L);
+                if (index >= 0) {
+                    if (source.getSampleTrackIndex() < 0) {
+                        decoder.queueInputBuffer(index, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        inputEnded = true;
+                    } else {
+                        ByteBuffer input = decoder.getInputBuffer(index);
+                        assertNotNull(input);
+                        input.clear();
+                        int size = source.readSampleData(input, 0);
+                        assertEquals(SILENCE.length, size);
+                        decoder.queueInputBuffer(index, 0, size, source.getSampleTime(), 0);
+                        packets++;
+                        source.advance();
+                    }
+                }
+            }
+
+            int index = decoder.dequeueOutputBuffer(info, 5000L);
+            if (index < 0) continue; // No data yet, a format change, or a buffer change.
+            try {
+                // The last nonempty buffer may itself carry EOS. Count it before finishing.
+                if (info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    ByteBuffer pcm = decoder.getOutputBuffer(index);
+                    assertNotNull(pcm);
+                    assertTrue(pcm.remaining() >= info.size);
+                    MediaFormat raw = decoder.getOutputFormat(index);
+                    assertEquals(MediaFormat.MIMETYPE_AUDIO_RAW, raw.getString(MediaFormat.KEY_MIME));
+                    assertEquals(44100, raw.getInteger(MediaFormat.KEY_SAMPLE_RATE));
+                    int encoding = raw.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                            ? raw.getInteger(MediaFormat.KEY_PCM_ENCODING) : AudioFormat.ENCODING_PCM_16BIT;
+                    assertTrue(encoding == AudioFormat.ENCODING_PCM_16BIT || encoding == AudioFormat.ENCODING_PCM_FLOAT);
+                    int frameBytes = raw.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            * (encoding == AudioFormat.ENCODING_PCM_FLOAT ? 4 : 2);
+                    assertTrue(frameBytes > 0);
+                    assertEquals(0, info.size % frameBytes);
+                    samples += info.size / frameBytes;
+                }
+                outputEnded = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+            } finally { decoder.releaseOutputBuffer(index, false); }
+        }
+        assertEquals(FRAMES, packets);
+        assertTrue("No input EOS after the last AAC packet", inputEnded);
+        assertTrue("No decoder EOS after " + samples + " PCM frames", outputEnded);
+        assertTrue("Decoded audio is too short: " + samples + " PCM frames", samples * 1000L / 44100 > 1500);
     }
 }
