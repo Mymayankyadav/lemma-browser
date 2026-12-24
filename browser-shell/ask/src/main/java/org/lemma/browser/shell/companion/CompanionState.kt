@@ -237,7 +237,7 @@ data class CompanionSay @JvmOverloads constructor(
 /** Display and replay protection only. A cancelled question has no choices or reply authority. */
 internal data class CancelledAsk(val id: String, val question: String)
 
-internal data class CompanionMessage(
+internal data class CompanionMessage @JvmOverloads constructor(
     val question: String? = null,
     val answer: CompanionSay? = null,
     val page: CompanionTab? = null,
