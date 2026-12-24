@@ -235,7 +235,8 @@ internal class PageShot(
         if (!valid()) return dismiss()
         note.setText(R.string.b45_draw_capturing)
         lateinit var next: ShotCapture
-        next = ShotCapture(access, page.source, whole, numbers, {
+        val debug = activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        next = ShotCapture(access, page.source, whole, numbers, debug, {
             valid() && capture === next && frame.hasWindowFocus()
         }) { image, places ->
             if (next !== capture || !valid()) image?.recycle()

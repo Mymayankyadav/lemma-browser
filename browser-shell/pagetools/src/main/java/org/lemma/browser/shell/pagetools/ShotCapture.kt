@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import org.lemma.browser.shell.companion.CaptureRefused
 import org.lemma.browser.shell.companion.PictureAccess
 import org.lemma.browser.shell.companion.PictureFrame
 import java.util.UUID
@@ -18,9 +19,12 @@ internal class ShotCapture(
     private val source: ReaderSource,
     private val whole: Boolean,
     private val numbers: Boolean,
+    private val debug: Boolean,
     private val current: () -> Boolean,
     private val result: (Bitmap?, Int) -> Unit,
 ) : AutoCloseable {
+    private enum class Refusal { PORT, MOVE, POSITION, STATE, FRAME, JOIN, TIMEOUT }
+
     private val main = Handler(Looper.getMainLooper())
     private val callback = Executor { main.post(it) }
     private val key = UUID.randomUUID().toString()
@@ -29,7 +33,7 @@ internal class ShotCapture(
     private var combined: Bitmap? = null
     private var places = 0
     private var closed = false
-    private val timeout = Runnable { fail() }
+    private val timeout = Runnable { fail(Refusal.TIMEOUT) }
 
     fun start() {
         if (whole) move(0.0) else take(null)
@@ -43,23 +47,32 @@ internal class ShotCapture(
     }
 
     private fun move(y: Double) {
-        if (!active() || peer == null) return fail()
+        if (!active() || peer == null) return fail(Refusal.PORT)
         deadline()
         val queued = source.movePicture(peer, key, y) { values ->
+            val maximum = when (val value = values.opt("maximum")) {
+                null -> null
+                is Number -> value.toDouble()
+                else -> Double.NaN
+            }
             val position = ShotPosition(values.optDouble("top"), values.optDouble("height"),
-                values.optDouble("full"), values.optDouble("header"), values.optDouble("footer"))
-            if (active() && position.valid()) take(position) else fail()
+                values.optDouble("full"), values.optDouble("header"), values.optDouble("footer"), maximum)
+            when {
+                !active() -> fail(Refusal.STATE)
+                !position.valid() -> fail(Refusal.POSITION)
+                else -> take(position)
+            }
         }
-        if (!queued) fail()
+        if (!queued) fail(Refusal.MOVE)
     }
 
     private fun take(position: ShotPosition?) {
-        if (!active()) return fail()
+        if (!active()) return fail(Refusal.STATE)
         deadline()
         access.capture(numbers).whenCompleteAsync({ frame, failure ->
             if (failure != null || frame == null || !active()) {
                 frame?.image?.recycle()
-                fail()
+                fail(if (failure != null || frame == null) Refusal.FRAME else Refusal.STATE, failure)
             } else if (position == null) {
                 close()
                 result(frame.image, frame.places.size)
@@ -67,7 +80,7 @@ internal class ShotCapture(
                 val seam = runCatching { stitch(frame, position) }.getOrNull()
                 frame.image.recycle()
                 when {
-                    seam == null -> fail()
+                    seam == null -> fail(Refusal.JOIN)
                     seam.next != null -> move(seam.next)
                     else -> {
                         val image = combined
@@ -95,9 +108,21 @@ internal class ShotCapture(
         return seam
     }
 
-    private fun fail() {
+    private fun fail(reason: Refusal, failure: Throwable? = null) {
         if (closed) return
         close()
+        if (debug) {
+            // As in area capture, allow only fixed categories. Never log the exception or page data.
+            val stage = generateSequence(failure) { it.cause }.take(10)
+                .filterIsInstance<CaptureRefused>().mapNotNull { it.stage }.lastOrNull()
+            val category = when (stage) {
+                "document", "cover-unavailable", "plan", "viewport", "node-limit", "cover-insert",
+                "event", "layout", "mutated", "timeout", "paint-pending", "seal", "transaction", "retired",
+                "capture-error", "begin", "end", "mask-coverage", "not-ready", "too-large" -> stage
+                else -> reason.name
+            }
+            android.util.Log.w("B69", "Page picture refused at $category")
+        }
         result(null, 0)
     }
 

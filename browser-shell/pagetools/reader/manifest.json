@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "browser_specific_settings": { "gecko": { "id": "reader@lemma.invalid" } },
   "name": "Lemma Reader view",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],

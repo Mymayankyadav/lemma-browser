@@ -67,3 +67,30 @@ test('The five-screen scroll is bounded to its active key, reports both bars and
   assert.equal(restored, 91);
   assert.equal(moving, false);
 });
+
+test('The reader keeps the measured Gecko scroll range separate from rounded CSS height', async t => {
+  const run = await fixture(t);
+  const [first, last, invalid] = await run(`(async () => {
+    const root = document.scrollingElement;
+    const positions = [];
+    const picture = linePictureScroll({postMessage: m => positions.push(m)});
+    const move = y => picture.receive({url: location.href, id: 'position', key: 'owner', y});
+    // Chromium lacks Gecko's fractional scrollTopMax. Supply just that metric.
+    let maximum = root.scrollHeight - visualViewport.height + 0.25;
+    Object.defineProperty(root, 'scrollTopMax', { configurable: true, get: () => maximum });
+    try {
+      await move(0);
+      await move(root.scrollHeight);
+      maximum = NaN;
+      await move(0);
+      return positions;
+    } finally {
+      picture.close();
+      delete root.scrollTopMax;
+    }
+  })()`);
+  assert.equal(first.maximum, first.full - first.height + 0.25);
+  assert.equal(last.full, first.full);
+  assert.equal(last.maximum, first.maximum);
+  assert.deepEqual(invalid, { type: 'picturePosition', id: 'position' });
+});
