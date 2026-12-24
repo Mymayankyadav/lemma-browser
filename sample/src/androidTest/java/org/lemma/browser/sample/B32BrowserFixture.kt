@@ -2,6 +2,7 @@
 package org.lemma.browser.sample
 
 import android.app.Activity
+import android.app.Dialog
 import android.app.Instrumentation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
@@ -21,10 +22,15 @@ import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
 import android.widget.EditText
 import android.widget.TextView
+import androidx.room.Room
 import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertTrue
 import org.json.JSONObject
 import org.lemma.browser.shell.R
+import org.lemma.browser.shell.history.HistoryDatabase
+import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.history.SiteRequest
+import org.lemma.browser.shell.siteinfo.B32PermissionFixture
 import org.lemma.browser.shell.settings.AddressBarPosition
 import org.lemma.browser.shell.settings.AutoplayMode
 import org.lemma.browser.shell.settings.SecureDnsMode
@@ -96,6 +102,33 @@ internal class B32BrowserFixture(private val activity: MainActivity, private val
             }
         } finally {
             onMain { preferences.set(key, before) }
+        }
+    }
+
+    fun verifyDeferredPermissionActivity() {
+        val database = Room.inMemoryDatabaseBuilder(activity, HistoryDatabase::class.java).build()
+        try {
+            val site = checkNotNull(BrowserOrigin.parse("https://camera.invalid"))
+            database.history().writeRequest(SiteRequest(site.value, SitePermission.CAMERA.name,
+                System.currentTimeMillis(), PermissionState.OFF.name, null, 0))
+            val history = HistoryStore.fromDatabase(database)
+            val body = onMain { B32PermissionFixture.detachedCamera(activity, history) }.get(8, TimeUnit.SECONDS)
+            val dialog = onMain {
+                check(!body.isAttachedToWindow)
+                Dialog(activity).apply {
+                    setContentView(body)
+                    show()
+                }
+            }
+            try {
+                requireNode(activity.getString(R.string.line_site_lately))
+                requireNode(activity.getString(R.string.line_site_and_permission, site.host,
+                    activity.getString(R.string.b32_siteinfo_camera)))
+            } finally {
+                onMain { dialog.dismiss() }
+            }
+        } finally {
+            database.close()
         }
     }
 

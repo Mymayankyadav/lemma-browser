@@ -25,6 +25,10 @@ public final class B32FixtureTest extends GuardedBrowserFixtureTest {
         }
     }
 
+    public void testLinePermissionActivitySurvivesDeferredWindowAttachment() throws Exception {
+        withFreshTabs(B32BrowserFixture::verifyDeferredPermissionActivity);
+    }
+
     public void testLineTakeBackStopsCameraAndPreservesDenials() throws Exception {
         var instrumentation = getInstrumentation();
         var preferences = new BrowserChromePreferences(instrumentation.getTargetContext());

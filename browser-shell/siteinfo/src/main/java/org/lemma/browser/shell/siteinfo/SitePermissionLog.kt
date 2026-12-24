@@ -92,27 +92,28 @@ internal fun permissionDetail(activity: Activity, entry: SiteRequest, now: Insta
 
 internal fun showPermissionActivity(
     activity: Activity, body: LinearLayout, selected: SitePermission,
-    owner: GeckoSiteInformation?, complete: (Boolean) -> Unit,
+    owner: GeckoSiteInformation?, history: HistoryStore = HistoryStore.personal(activity),
+    complete: (Boolean) -> Unit,
 ) {
     val section = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     body.addView(section)
+    fun current() = section.parent === body && section.isAttachedToWindow && body.isAttachedToWindow
     if (owner != null) {
         var saving = false
         body.addView(LineRows.row(activity, activity.getString(R.string.line_site_revoke_all),
             activity.getString(R.string.line_site_ask_again), onTap = {
-                if (!saving && body.isAttachedToWindow && body.hasWindowFocus()) {
+                if (!saving && current() && body.hasWindowFocus()) {
                     saving = true
                     owner.takeBackAll { success ->
                         saving = false
-                        if (section.parent === body && body.isAttachedToWindow) complete(success)
+                        if (current()) complete(success)
                     }
                 }
             }))
     }
-    val history = HistoryStore.personal(activity)
-    history.query({ recentActivity(recentRequests()) }) { response ->
-        if (section.parent !== body || !body.isAttachedToWindow) return@query
-        val latest = response.getOrNull() ?: return@query
+    fun render(response: Result<List<SiteRequest>>) {
+        if (!current()) return
+        val latest = response.getOrNull() ?: return
         val now = Instant.now()
         val zone = ZoneId.systemDefault()
         val recent = latest.mapNotNull { request ->
@@ -130,6 +131,11 @@ internal fun showPermissionActivity(
                     face = LineRows.letter(activity, site.host)))
             }
         }
+    }
+    // Settings builds the first section before showing the sheet. A fast history callback can
+    // beat the first window traversal. Queue the read on this section's own attachment.
+    section.post {
+        if (current()) history.query({ recentActivity(recentRequests()) }, ::render)
     }
 }
 
