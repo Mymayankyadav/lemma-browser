@@ -31,6 +31,7 @@ object B40DrivePresentationCheck {
         heldClickReservesTheMapperForInput()
         ownerHandoffExpiresOnce()
         lineWaitAndProgressBelongToTheCurrentStep()
+        taskColumnsUseTheLiveWindow()
         lineTimelineUsesOneClockAndOnlyAcceptedEvents()
         countdownUsesTheExistingApprovalDeadline()
         activityUsesTheRecordedStepList()
@@ -181,6 +182,18 @@ object B40DrivePresentationCheck {
         check(runCatching { progress.copy(line = "not\none line") }.isFailure)
     }
 
+    private fun taskColumnsUseTheLiveWindow() {
+        for (density in listOf(1f, 1.5f, 2f, 3f)) {
+            val minimum = (840 * density).toInt()
+            check(DriveTaskColumns.measure(minimum - 1, density) == null)
+            val threshold = checkNotNull(DriveTaskColumns.measure(minimum, density))
+            check(threshold.page == minimum / 2 && threshold.chat == minimum / 2)
+            val width = (1180 * density).toInt()
+            val wide = checkNotNull(DriveTaskColumns.measure(width, density))
+            check(wide.chat == (428 * density).toInt() && wide.page + wide.chat == width)
+        }
+    }
+
     private fun lineTimelineUsesOneClockAndOnlyAcceptedEvents() {
         var time = java.time.Instant.parse("2026-12-24T09:41:00Z")
         val clock = object : java.time.Clock() {
@@ -203,6 +216,14 @@ object B40DrivePresentationCheck {
         log.record(DriveAuditEvent(StepKind.CLICK, "t2", "https://first.invalid", StepOutcome.BLOCKED))
         check(log.blocked && log.timeline("t2").last().detail.endsWith("Blocked"))
         check(log.timeline("t2").last().description == "Click element")
+        val rows = (1..5).map { DriveGroupRow("t$it", it.toString(),
+            org.lemma.browser.agent.tabs.DriveTabProfile.PERSONAL, false, false, null, "Working") }
+        val expanded = DriveGroupPresentation("Task", rows).withHistory(log).rows
+        check(expanded.map { it.tileWords() } == rows.map { it.tileWords() })
+        check(expanded.sumOf { it.history!!.lines().size } == log.timeline().size)
+        check(expanded.first().activityWords().endsWith("9:41 · Read the page, 2 times"))
+        check(expanded[1].activityWords().endsWith("9:46 · Click element · Blocked"))
+        check(expanded.first().activityWords().contains("Click element").not())
     }
 
     private fun countdownUsesTheExistingApprovalDeadline() {

@@ -90,7 +90,7 @@ object DriveTaskSetup {
         recipient: Assistant? = null,
         sheetHeading: Boolean = false,
         pickPart: ((String, String, () -> Boolean, (DriveTaskFile?) -> Unit) -> Unit)? = null,
-        stageReviewed: ((DriveTaskRef, DriveTaskFile, (StagedFile?) -> Unit) -> Unit)? = null,
+        stageReviewed: ((DriveTaskRef, DriveTaskFile, () -> Boolean, (StagedFile?) -> Unit) -> Unit)? = null,
         created: (DriveTaskRef, List<StagedFile>, Int) -> Unit,
     ): ScrollView {
         val palette = V12Tokens.palette(context)
@@ -268,7 +268,10 @@ object DriveTaskSetup {
                                                 }
                                             }
                                         }
-                                        if (stageReviewed != null) stageReviewed(task, file, receive)
+                                        val current = {
+                                            !answered && busy && !finished && files == selected && stillOpen()
+                                        }
+                                        if (stageReviewed != null) stageReviewed(task, file, current, receive)
                                         else host.stageFile(task, file.uri, file.access, receive)
                                     }
                                 }
