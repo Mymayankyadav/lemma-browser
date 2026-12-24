@@ -73,3 +73,38 @@ test('thirty dates including leap days, ambiguous orders and future exams', asyn
   })()`);
   assert.deepEqual(cases, [Array.from({length: 30}, (_, i) => i >= 12), false, null, true, false, '26 / 12 / 2026']);
 });
+
+test('the phone verifies a single selected PDF without projecting the file name or contents', async t => {
+  const run = await form(t);
+  const result = await run(`(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    document.querySelector('form').append(input);
+    const select = () => {
+      const list = new DataTransfer();
+      list.items.add(new File(['LocalPDFData'], 'LocalOnly.pdf', {type: 'application/pdf', lastModified: 1200}));
+      input.files = list.files;
+    };
+    select();
+    const proof = () => {
+      const map = lemmaPageMap.guideMap();
+      const file = map.boxes.find(box => box.kind === 'file');
+      if (!file || !file.secure || !file.filled || /LocalOnly|LocalPDFData/.test(JSON.stringify(map))) {
+        throw Error('private file metadata was projected');
+      }
+      return {ticket: map.ticket, id: file.id, name: 'LocalOnly.pdf', modified: 1200, size: 12};
+    };
+    const one = proof();
+    const verified = lemmaPageMap.guideStep('guide-proof', one);
+    const wrongSize = lemmaPageMap.guideStep('guide-proof', {...proof(), size: 1});
+    const wrongTime = lemmaPageMap.guideStep('guide-proof', {...proof(), modified: 1});
+    const wrongName = lemmaPageMap.guideStep('guide-proof', {...proof(), name: 'Other.pdf'});
+    const replaced = proof();
+    select();
+    const stale = lemmaPageMap.guideStep('guide-proof', replaced);
+    input.multiple = true;
+    const many = lemmaPageMap.guideStep('guide-proof', proof());
+    return {verified, wrongSize, wrongTime, wrongName, stale, many};
+  })()`);
+  assert.deepEqual(result, {verified:{same:true}, wrongSize:null, wrongTime:null, wrongName:null, stale:null, many:null});
+});

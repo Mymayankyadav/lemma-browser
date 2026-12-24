@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.lemma.browser.shell.companion.CompanionGecko
 import org.lemma.browser.shell.companion.CompanionTab
+import java.io.File
 import java.util.concurrent.CompletableFuture
 
 /** A local snapshot has exactly one operation ticket. The ticket and local findings never go to a recipient. */
@@ -35,7 +36,9 @@ internal class PenPage(val ticket: String, val boxes: List<PenBox>) {
     }
 }
 
-internal class PenDocument(private val bridge: CompanionGecko, private val page: CompanionTab) {
+internal class PenDocument(
+    private val bridge: CompanionGecko, private val page: CompanionTab, private val given: () -> File?,
+) {
     private val present = checkNotNull(bridge.document())
     fun current() = present()
     fun scan(): CompletableFuture<PenPage> =
@@ -45,6 +48,17 @@ internal class PenDocument(private val bridge: CompanionGecko, private val page:
     fun edit(scan: PenPage, tap: PenTap) = bridge.guide(page, "guide-edit",
         JSONObject().put("ticket", scan.ticket).put("id", tap.box.id)
             .put("edit", tap.action.name.lowercase()).put("words", tap.words)).thenApply { it.optBoolean("applied") }
+    fun offeredPdf(): PenPdf? = if (present()) given()?.let(PenPdf::open) else null
+
+    fun prove(scan: PenPage, box: PenBox, pdf: PenPdf): CompletableFuture<Boolean> {
+        if (!present() || box.kind != "file" || !box.filled || !pdf.same(given())) {
+            return CompletableFuture.completedFuture(false)
+        }
+        return bridge.guide(page, "guide-proof", pdf.proof(scan.ticket, box.id)).thenApply {
+            it.optBoolean("same") && present() && pdf.same(given())
+        }
+    }
+
     fun release(scan: PenPage) {
         if (present()) bridge.guide(page, "guide-stop", JSONObject().put("ticket", scan.ticket))
     }

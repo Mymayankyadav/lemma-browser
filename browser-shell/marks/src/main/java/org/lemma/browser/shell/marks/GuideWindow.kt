@@ -26,7 +26,9 @@ import org.lemma.browser.shell.pagetools.NarrationCommands
 import org.lemma.browser.shell.pagetools.NarrationNotification
 import org.lemma.browser.shell.pagetools.NarrationVoicePreferences
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /** An in-window owner control. Only its own Put/Turn/Untick buttons have a route to a single edit. */
 internal class GuideWindow(
@@ -49,6 +51,7 @@ internal class GuideWindow(
     private var quiet = false
     private var mark: RectF? = null
     private var narration: AndroidNarration? = null
+    private val documents = Executors.newSingleThreadExecutor()
     private var requestVersion = 0
     private var rendering = 0
     private val left = mutableSetOf<String>()
@@ -381,18 +384,69 @@ internal class GuideWindow(
 
     private fun finish() {
         val snapshot = scan ?: return
+        requestVersion++
+        quiet = true
+        away()
         clear()
         mark = null
         invalidate()
-        val warnings = GuidePen.review(snapshot.boxes)
-        if (warnings.isEmpty()) say(text(R.string.line_pen_ok), LineTypes.sheet)
+        val files = snapshot.boxes.filter { it.kind == "file" && it.filled }
+        if (files.isEmpty()) return review()
+        val field = files.singleOrNull()?.takeUnless { it.framed }
+        val pdf = document.offeredPdf()
+        if (field == null || pdf == null) return review(unchecked = true)
+        inspect(snapshot, field, pdf, { pdf.shortPage() ?: 0 }) { number ->
+            review(pdf, if (number > 0) mapOf(field.id to number) else emptyMap())
+        }
+    }
+
+    /** Verify the same occupied box before and after any local read. Stop cancels outstanding work. */
+    private fun <T : Any> inspect(snapshot: PenPage, field: PenBox, pdf: PenPdf, read: () -> T, show: (T) -> Unit) {
+        if (!active() || busy || !quiet) return
+        busy = true
+        clear()
+        list.addView(LineStates.waiting(context, text(R.string.line_pen_checking)))
+        document.prove(snapshot, field, pdf).thenComposeAsync({ same ->
+            check(same && active() && quiet && scan === snapshot)
+            CompletableFuture.supplyAsync({ read() }, documents)
+        }, main).thenComposeAsync({ result ->
+            check(active() && quiet && scan === snapshot)
+            document.prove(snapshot, field, pdf).thenApply { same -> check(same); result }
+        }, main).whenCompleteAsync({ result, error ->
+            busy = false
+            if (!active() || !quiet || scan !== snapshot) return@whenCompleteAsync
+            if (error != null || result == null) review(unchecked = true)
+            else show(result)
+        }, main)
+    }
+
+    private fun review(pdf: PenPdf? = null, pages: Map<String, Int> = emptyMap(), unchecked: Boolean = false) {
+        val snapshot = scan ?: return
+        clear()
+        val warnings = GuidePen.review(snapshot.boxes, pages)
+        if (unchecked) say(text(R.string.line_pen_unchecked))
+        else if (warnings.isEmpty()) say(text(R.string.line_pen_ok), LineTypes.sheet)
         warnings.forEachIndexed { i, issue ->
             val words = when (issue) {
                 is PenIssue.Future -> text(R.string.line_pen_future, issue.box.label)
                 is PenIssue.Empty -> text(R.string.line_pen_empty, issue.box.label.ifBlank { text(R.string.line_pen_own_label) })
-                is PenIssue.ShortPage -> text(R.string.line_pen_short, issue.page, issue.box.label)
+                is PenIssue.ShortPage -> text(R.string.line_pen_short, issue.page, text(R.string.line_pen_pdf))
             }
-            button("${i + 1}. $words") { go(snapshot.boxes.indexOf(issue.box), true) }
+            if (issue is PenIssue.ShortPage && pdf != null) {
+                say("${i + 1}. $words")
+                button(text(R.string.line_pen_open_page, issue.page)) {
+                    inspect(snapshot, issue.box, pdf, { pdf.preview(issue.page) }) { image ->
+                        clear()
+                        list.addView(ImageView(activity).apply {
+                            isSaveEnabled = false
+                            adjustViewBounds = true
+                            contentDescription = text(R.string.line_pen_page, issue.page)
+                            setImageBitmap(image)
+                        }, MATCH_PARENT, WRAP_CONTENT)
+                        button(text(R.string.line_pen_review)) { review(pdf, pages) }
+                    }
+                }
+            } else button("${i + 1}. $words") { go(snapshot.boxes.indexOf(issue.box), true) }
         }
         say(text(R.string.line_pen_end))
         button(text(R.string.line_pen_close), true, stop)
@@ -401,6 +455,7 @@ internal class GuideWindow(
     override fun close() {
         if (retired) return
         retired = true
+        documents.shutdownNow()
         requestVersion++
         removeCallbacks(timeout)
         scan?.let(document::release)
