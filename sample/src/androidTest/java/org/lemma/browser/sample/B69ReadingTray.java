@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import org.lemma.browser.shell.ManualTabView;
 import org.lemma.browser.shell.ManualTabs;
+import org.lemma.browser.shell.pagetools.PageTools;
 
 /** Prepare real, stored Personal rows without navigating the fixture to those pages. */
 final class B69ReadingTray {
@@ -31,6 +32,12 @@ final class B69ReadingTray {
         var pages = ManualTabView.class.getDeclaredField("activePages");
         pages.setAccessible(true);
         return new HashMap<>((Map<?, ?>) pages.get(view));
+    }
+
+    int mentions(String word) throws Exception {
+        var tools = ManualTabView.class.getDeclaredField("pageTools");
+        tools.setAccessible(true);
+        return ((PageTools) tools.get(view)).loadedMentions(tabs.getSnapshot().getSelected(), word);
     }
 
     List<String> store(String group, List<String> addresses) throws Exception {
