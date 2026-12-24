@@ -2747,6 +2747,10 @@ class ManualTabView private constructor(
         bind(MenuIds.TimeOnSites, R.string.line_menu_time_on_sites, { services.timeOnSites != null }) {
             services.timeOnSites?.invoke()
         }
+        bind(MenuIds.ResearchPage, R.string.line_menu_research_page,
+            { services.researchPage != null && it.url?.let(::webAddress) != null }) { context ->
+            context.url?.let { services.researchPage?.invoke(it, context.title.orEmpty()) }
+        }
         bind(MenuIds.Follow, R.string.line_menu_follow, { services.follow != null && it.url?.let(::webAddress) != null }) { context ->
             val address = context.url ?: return@bind
             val service = services.follow ?: return@bind

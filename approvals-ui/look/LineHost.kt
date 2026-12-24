@@ -108,6 +108,8 @@ class LineServices(
     val remindWeekly: ((reminder: WeeklyReminder, done: (Boolean) -> Unit) -> Unit)? = null,
 
     val moveInCalendar: ((title: String, from: LocalDate?, to: LocalDate) -> Unit)? = null,
+
+    val researchPage: ((address: String, title: String) -> Unit)? = null,
 )
 
 class Way(
