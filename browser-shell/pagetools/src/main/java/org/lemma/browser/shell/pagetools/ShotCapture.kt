@@ -32,6 +32,7 @@ internal class ShotCapture(
     private var plan: ShotPlan? = null
     private var combined: Bitmap? = null
     private var places = 0
+    private var again = 0
     private var closed = false
     private val timeout = Runnable { fail(Refusal.TIMEOUT) }
 
@@ -66,11 +67,17 @@ internal class ShotCapture(
         if (!queued) fail(Refusal.MOVE)
     }
 
-    private fun take(position: ShotPosition?) {
+    private fun take(position: ShotPosition?, retry: Boolean = false) {
         if (!active()) return fail(Refusal.STATE)
+        if (!retry) again = 0
         deadline()
         access.capture(numbers).whenCompleteAsync({ frame, failure ->
-            if (failure != null || frame == null || !active()) {
+            if (frame == null && again < 2 && active() && stage(failure) == "transaction") {
+                // The engine can paint once more after a scroll, for example when its scrollbar leaves.
+                // That piece was refused whole and nothing of it is kept. Take the same piece again.
+                again++
+                take(position, true)
+            } else if (failure != null || frame == null || !active()) {
                 frame?.image?.recycle()
                 fail(if (failure != null || frame == null) Refusal.FRAME else Refusal.STATE, failure)
             } else if (position == null) {
@@ -108,14 +115,15 @@ internal class ShotCapture(
         return seam
     }
 
+    private fun stage(failure: Throwable?) = generateSequence(failure) { it.cause }.take(10)
+        .filterIsInstance<CaptureRefused>().mapNotNull { it.stage }.lastOrNull()
+
     private fun fail(reason: Refusal, failure: Throwable? = null) {
         if (closed) return
         close()
         if (debug) {
             // As in area capture, allow only fixed categories. Never log the exception or page data.
-            val stage = generateSequence(failure) { it.cause }.take(10)
-                .filterIsInstance<CaptureRefused>().mapNotNull { it.stage }.lastOrNull()
-            val category = when (stage) {
+            val category = when (val stage = stage(failure)) {
                 "document", "cover-unavailable", "plan", "viewport", "node-limit", "cover-insert",
                 "event", "layout", "mutated", "timeout", "paint-pending", "seal", "transaction", "retired",
                 "capture-error", "begin", "end", "mask-coverage", "not-ready", "too-large" -> stage
