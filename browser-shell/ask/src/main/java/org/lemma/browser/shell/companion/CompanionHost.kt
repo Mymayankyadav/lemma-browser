@@ -66,4 +66,6 @@ class CompanionHost @JvmOverloads constructor(
     val driveTasks: org.lemma.browser.shell.companion.drive.DriveTaskCompanionHost? = null,
     /** Default off: only a host with an authenticated live-only relay enables Private Ask. */
     val privateRelay: PrivateCompanionRelay? = null,
+    /** Look up the authenticated Personal owner channel after the transport has mounted. */
+    val calls: (() -> CompanionCalls?)? = null,
 )
