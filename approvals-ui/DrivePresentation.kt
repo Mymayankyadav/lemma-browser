@@ -166,7 +166,7 @@ internal data class DriveActivityEntry(
         if (repetitions == 1) action else "$action, $repetitions times"
     }
 
-    val detail: String get() = listOfNotNull(time, origin, when (outcome) {
+    private val status: String? get() = when (outcome) {
         StepOutcome.APPLIED, StepOutcome.FILLED -> null
         StepOutcome.BLOCKED -> "Blocked"
         StepOutcome.PAUSED -> "Paused"
@@ -174,7 +174,9 @@ internal data class DriveActivityEntry(
         StepOutcome.FAILED -> "Failed"
         StepOutcome.DECLINED -> "Declined"
         StepOutcome.EXPIRED -> "Expired"
-    }).joinToString(" · ")
+    }
+    val detail: String get() = listOfNotNull(time, origin, status).joinToString(" · ")
+    internal val pageLine: String get() = listOfNotNull(time, description, status).joinToString(" · ")
 }
 
 /** Mirrors the host's What Claude saw audit for the current Drive session. Use on the Drive UI thread. */
@@ -270,9 +272,10 @@ data class DriveOrderConfirmation(
 }
 
 /** Native group inventory. Private titles and previews are never exposed by this presentation. */
-data class DriveGroupRow(
+data class DriveGroupRow @JvmOverloads constructor(
     val ref: String, val number: String, val profile: org.lemma.browser.agent.tabs.DriveTabProfile,
     val selected: Boolean, val loading: Boolean, val opener: String?, val activity: String?,
+    val history: String? = null,
 ) {
     val badge: String get() = "${if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) "Private" else "Personal"} $number"
     val preview: String get() = if (profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE) "Preview hidden" else ""
@@ -281,7 +284,7 @@ data class DriveGroupRow(
 
     /** The words of the tab's tile and of its row in Drive activity, with the page [title] after the number when there is one. */
     fun tileWords(title: String? = null) = words(badge, plainTitle(title), preview, state)
-    fun activityWords(title: String? = null) = words(badge, plainTitle(title), state)
+    fun activityWords(title: String? = null) = listOfNotNull(words(badge, plainTitle(title), state), history).joinToString("\n")
     private fun words(vararg parts: String?) = parts.filterNot { it.isNullOrEmpty() }.joinToString(" · ")
     companion object {
         /** A page can put anything in its title. It is shown as one line of plain text, or not at all. */
@@ -297,6 +300,11 @@ data class DriveGroupPresentation(val task: String, val rows: List<DriveGroupRow
     val privateCount get() = rows.count { it.profile == org.lemma.browser.agent.tabs.DriveTabProfile.PRIVATE }
     val personalCount get() = rows.size - privateCount
     val heading get() = "$task · ${rows.size} ${if (rows.size == 1) "tab" else "tabs"} · $privateCount Private · $personalCount Personal"
+
+    /** The page picker keeps compact titles. Only the separate activity list expands the audit. */
+    internal fun withHistory(log: DriveActivityLog) = copy(rows = rows.map { row ->
+        row.copy(history = log.timeline(row.ref).joinToString("\n") { it.pageLine }.ifEmpty { null })
+    })
 
     companion object {
         fun from(task: String, tabs: List<org.lemma.browser.agent.DriveTab>, activity: Map<String, String> = emptyMap()) =

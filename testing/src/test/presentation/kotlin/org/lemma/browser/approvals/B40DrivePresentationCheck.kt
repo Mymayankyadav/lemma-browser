@@ -203,6 +203,14 @@ object B40DrivePresentationCheck {
         log.record(DriveAuditEvent(StepKind.CLICK, "t2", "https://first.invalid", StepOutcome.BLOCKED))
         check(log.blocked && log.timeline("t2").last().detail.endsWith("Blocked"))
         check(log.timeline("t2").last().description == "Click element")
+        val rows = (1..5).map { DriveGroupRow("t$it", it.toString(),
+            org.lemma.browser.agent.tabs.DriveTabProfile.PERSONAL, false, false, null, "Working") }
+        val expanded = DriveGroupPresentation("Task", rows).withHistory(log).rows
+        check(expanded.map { it.tileWords() } == rows.map { it.tileWords() })
+        check(expanded.sumOf { it.history!!.lines().size } == log.timeline().size)
+        check(expanded.first().activityWords().endsWith("9:41 · Read the page, 2 times"))
+        check(expanded[1].activityWords().endsWith("9:46 · Click element · Blocked"))
+        check(expanded.first().activityWords().contains("Click element").not())
     }
 
     private fun countdownUsesTheExistingApprovalDeadline() {

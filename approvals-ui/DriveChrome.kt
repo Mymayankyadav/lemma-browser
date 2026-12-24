@@ -210,15 +210,8 @@ class DriveChrome(
         if (!taskGroupShowing || state.mode == DriveMode.STOPPED) return
         val tabs = host.tabs()
         taskActivity = taskActivity.filterKeys { ref -> tabs.any { it.id == ref } }
-        val byPage = if (!surfaceOptions.line) taskActivity else tabs.associate { tab ->
-            val actions = activity?.timeline(tab.id).orEmpty()
-            val named = actions.joinToString("\n") { step ->
-                val outcome = if (step.outcome == org.lemma.browser.agent.StepOutcome.BLOCKED) " · Blocked" else ""
-                "${step.time} · ${step.description}$outcome"
-            }
-            tab.id to listOfNotNull(taskActivity[tab.id], named.takeIf { it.isNotEmpty() }).joinToString("\n")
-        }
-        val model = DriveGroupPresentation.from(task, tabs, byPage)
+        val pages = DriveGroupPresentation.from(task, tabs, taskActivity)
+        val model = if (surfaceOptions.line) activity?.let(pages::withHistory) ?: pages else pages
         fun inspect(ref: String) {
             takeOver()
             if (host.select(ref)) {
