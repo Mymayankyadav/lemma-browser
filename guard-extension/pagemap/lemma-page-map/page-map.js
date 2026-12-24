@@ -254,6 +254,8 @@ const lemmaPageMap = (() => {
     // Otherwise removing a private control could reveal its echo on the next
     // public read. Finish the same bounded walk, without accepting any paint.
     let blockedPaint = paint && !documentPaintIsOrdinary(document);
+    // Local retention needs a complete top-level walk, including every possible editor.
+    let localPicture = window === window.top && !!paint;
     // A credential can be echoed in visible text even when its input lives in a hidden subtree.
     const secrets = new Set();
     let dialog;
@@ -274,6 +276,7 @@ const lemmaPageMap = (() => {
       }
       const node = next.value;
       inspected++;
+      if (localPicture && node.matches('iframe,frame,object,embed')) localPicture = false;
       // Top-layer paint can escape hidden DOM ancestors. This walk visits
       // every connected author tree independently of the visible paint walk.
       if (paint && !outside && !blockedPaint && node.isConnected) {
@@ -331,7 +334,7 @@ const lemmaPageMap = (() => {
       liveRevision++;
     }
     if (blockedPaint) return null;
-    return { dialog, secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision };
+    return { dialog, localPicture: localPicture && knownSecrets.size === 0, secrets: [...knownSecrets].sort((a, b) => b.length - a.length), historyRevision: knownSecrets.size, liveRevision };
   }
 
   function redactionSecrets(paint, keySnapshot) {
@@ -2261,8 +2264,26 @@ const lemmaPageMap = (() => {
     const serialized = new Map(map.elements.map(entry => [entry.ref, JSON.stringify({ ...entry, where: undefined, rect: undefined })]));
     if (personalProof && !personalProof()) throw new Error('personal-read-expired');
     const baseline = snapshots.get(sinceLast);
-    snapshots.set(map.id, { scope, semanticOnly, personal: Boolean(personalProof), element: map.element, serialized, targets, frameRoutes, dialog,
-      root: document.documentElement, url: location.href, historyRevision, liveRevision });
+    const messageFields = new Map(), sendButtons = new Map();
+    if (!semanticOnly && !companion) {
+      for (const [id, item] of targets) {
+        if (item.frames?.length !== 0 || item.node?.nodeType !== Node.ELEMENT_NODE) continue;
+        const node = item.node;
+        if (node.matches('button[type="submit" i],input[type="submit" i],button:not([type])') &&
+            node.form && !node.matches(':disabled') && !pagePrivacy.sensitive(node)) {
+          const field = soleMessageField(node.form);
+          if (field) sendButtons.set(id, { node, form: node.form,
+            submission: JSON.stringify(pagePrivacy.formDetails(node.form, node)), field });
+        }
+        if (node.matches('textarea, input[type="text" i]') && ordinaryMessageField(node)) {
+          messageFields.set(id, { ref: id, node, form: node.form, name: node.name, type: node.type, id: node.id });
+        }
+      }
+    }
+    snapshots.set(map.id, { scope, semanticOnly, personal: Boolean(personalProof), element: map.element, serialized,
+      messageFields, sendButtons, targets, frameRoutes, dialog,
+      root: document.documentElement, url: location.href, historyRevision, liveRevision,
+      localPicture: !semanticOnly && !companion && credentials.localPicture === true });
     trimReadSnapshots();
     if (baseline?.scope === scope && baseline.element === map.element && baseline.semanticOnly === semanticOnly) {
       const delta = {
@@ -2283,11 +2304,108 @@ const lemmaPageMap = (() => {
       document.lemmaInputBoundary?.captures() === true;
   }
 
-  function validateRead(snapshot) {
+  function validateRead(snapshot, local = false) {
     if (!snapshots.has(snapshot)) return null;
     const credentials = credentialState('drive');
     if (!matchesCredentialSnapshot(snapshot, credentials)) return null;
-    return { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, credentials.secrets)) };
+    const result = { snapshot, originVisible: Boolean(pagePrivacy.safeUrl(location.origin, null, credentials.secrets)) };
+    // Only the private validation reply reaches the native seat. The published map never carries this evidence.
+    if (local) result.localPicture = snapshots.get(snapshot).pixelProof === true && credentials.localPicture === true;
+    return result;
+  }
+
+  function soleMessageField(form) {
+    const list = pagePrivacy.formProperty(form, 'elements');
+    if (list.length > 128) return null;
+    const fields = [...list].filter(field => field.localName === 'textarea' && field.form === form);
+    return fields.length === 1 ? fields[0] : null;
+  }
+
+  function ordinaryMessageField(node) {
+    return node.ownerDocument === document && node.getRootNode() === document &&
+      node.matches('textarea, input[type="text" i]') && !node.hasAttribute('is') &&
+      !node.matches(':disabled,[readonly],[inert],[aria-disabled="true"],[aria-readonly="true"]') &&
+      !node.closest('[inert],[contenteditable]') && !pagePrivacy.sensitive(node) &&
+      !pagePrivacy.sensitiveMarker(node) && !companionFieldReason(node) && !hiddenAncestry(node);
+  }
+
+  // A native Owner handover can place a cursor only. Never takes a value, clicks, or submits.
+  function focusOwnerMessage(snapshot, ref) {
+    const version = snapshots.get(snapshot);
+    if (!version?.messageFields || window !== window.top || document.visibilityState !== 'visible' ||
+        !validateRead(snapshot)) return false;
+    const target = currentTarget(ref, snapshot);
+    if (!target || target.frames.length !== 0 || target.node.getRootNode() !== document) return false;
+    const anchor = target.node;
+    let source = version.messageFields.get(ref);
+    if (!source) {
+      if (!anchor.matches('button[type="submit" i],input[type="submit" i],button:not([type])') ||
+          !anchor.form || anchor.disabled || pagePrivacy.sensitive(anchor)) return false;
+      const trigger = version.sendButtons.get(ref);
+      if (!trigger || trigger.node !== anchor || trigger.form !== anchor.form ||
+          trigger.submission !== JSON.stringify(pagePrivacy.formDetails(anchor.form, anchor)) ||
+          anchor.matches(':disabled')) return false;
+      const candidates = [...version.messageFields.values()].filter(field =>
+        field.form === anchor.form && field.node.localName === 'textarea');
+      if (candidates.length !== 1 || candidates[0].node !== trigger.field || soleMessageField(anchor.form) !== trigger.field) return false;
+      source = candidates[0];
+    }
+    const field = source.node;
+    if (currentTarget(source.ref, snapshot)?.node !== field || !field.isConnected || field.form !== source.form || field.type !== source.type ||
+        field.name !== source.name || field.id !== source.id || !ordinaryMessageField(field)) return false;
+    field.focus();
+    return document.activeElement === field;
+  }
+
+  // Owner review only. Read visible labelled text on this document without consulting the
+  // payment state, frames, hidden markup, input values or an assistant's map.
+  function ownerOrder() {
+    if (window !== window.top || document.visibilityState !== 'visible' || !document.body) return null;
+    const credentials = credentialState('drive');
+    if (!credentials) return null;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const labels = /^(order(?: number| no\.?)?|shop|sold by|merchant|from|arrives|arrival|delivery date|estimated delivery)\s*(?:(?:[:#]\s*|\s+)(.+))?$/i;
+    const result = {}, seen = new Set();
+    let pending, count = 0;
+    function safeReceiptText(element) {
+      for (let at = element; at; at = at.parentElement) {
+        if (pagePrivacy.editable(at) || pagePrivacy.sensitive(at) || pagePrivacy.sensitiveMarker(at) ||
+            pagePrivacy.masksText(getComputedStyle(at)) || at.matches('label,output,button,input,select,textarea,[contenteditable]')) return false;
+      }
+      return true;
+    }
+    function add(key, value) {
+      if (seen.has(key)) { delete result[key]; return; }
+      seen.add(key);
+      const safe = pagePrivacy.clean(value, credentials.secrets, 121);
+      if (safe.includes(pagePrivacy.MASK) || !safe || safe.length > 120 ||
+          /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(safe)) return;
+      if (key === 'order' && !/^(?=[A-Za-z0-9._/-]{2,64}$)(?=.*\d)[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(safe)) return;
+      if (key === 'shop' && !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,&'’-]{0,99}$/u.test(safe)) return;
+      if (key === 'arrival' && !/^(?:\d{4}-\d\d-\d\d|[\p{L}\p{M}0-9 ,.-]{2,48})$/u.test(safe)) return;
+      result[key] = safe;
+    }
+    while (walker.nextNode()) {
+      if (++count > 4000) return null;
+      const node = walker.currentNode, parent = node.parentElement;
+      if (!parent || !node.data.trim()) continue;
+      if (node.data.length > 180 || parent.closest('input,textarea,select,button,[contenteditable],script,style,noscript,template') ||
+          !safeReceiptText(parent) || hiddenAncestry(parent) || !visiblePageRect(node, [])) { pending = null; continue; }
+      const words = node.data.trim().replace(/\s+/g, ' ');
+      const line = words.match(labels);
+      if (line) {
+        const name = line[1].toLowerCase();
+        const key = name.startsWith('order') ? 'order' : /^(arriv|delivery|estimated)/.test(name) ? 'arrival' : 'shop';
+        pending = null;
+        if (line[2]) add(key, line[2]);
+        else pending = { key, parent };
+      } else if (pending) {
+        const from = pending.parent;
+        if (from === parent || from.nextElementSibling === parent || from.contains(parent)) add(pending.key, words);
+        pending = null;
+      }
+    }
+    return result;
   }
 
   function heldRedactionSecrets(snapshot) {
@@ -2631,6 +2749,10 @@ const lemmaPageMap = (() => {
     if (!credentials) return null;
     screenshotFailure = 'snapshot';
     if (readSnapshot !== undefined && !matchesCredentialSnapshot(readSnapshot, credentials)) return null;
+    if (readSnapshot !== undefined && !crop && !companion) {
+      const version = snapshots.get(readSnapshot);
+      version.pixelProof = version.pixelProof !== false && version.localPicture === true && credentials.localPicture === true;
+    }
     screenshotFailure = 'secrets';
     const secrets = companion ? companionSecrets(undefined, credentials.secrets) : credentials.secrets;
     if (!secrets) return null;
@@ -3466,7 +3588,7 @@ const lemmaPageMap = (() => {
     return { applied: node.value === replacement };
   }
 
-  return { guideMap, guideStep, guideDate, mediaInfo, mediaDownloadProof, read, review, validateRead, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
+  return { guideMap, guideStep, guideDate, mediaInfo, mediaDownloadProof, read, review, validateRead, focusOwnerMessage, ownerOrder, heldRedactionSecrets, screenshotMask, maskFailureReason: () => screenshotFailure, currentTarget,
     frameRoute, frameBoxes, frameContentBox, frameClip, embeddingFrames, routedFrame, registerPointTarget, publicationRoutes, publishSnapshot, retirePersonalReads, hasSnapshot, fileTargets, nestedRepeats,
     viewport, viewportRect, hiddenAncestry, roleOf, clickableRole, liveNames, unprovedNames, confirmedEditorName,
     companionSecrets, companionLabels, companionSelection, rememberCompanionSelection, companionMap, companionPicker, companionDetails, companionPlan, companionReveal,

@@ -8,4 +8,25 @@
     <string name="line_drive_step_count">%1$d of %2$d</string>
     <string name="line_drive_another">Another way</string>
     <string name="line_drive_another_unavailable">Couldn’t send the message. Check the task.</string>
+    <string name="line_drive_step_blocked">Step blocked</string>
+    <string name="line_drive_local_picture">Picture taken at %1$s. Kept here until you close the task.</string>
+    <string name="line_drive_write_message">I’ll write it</string>
+    <string name="line_drive_page_closed">This page closed</string>
+    <string name="line_drive_page_lost">The page stopped responding</string>
+    <string name="line_drive_paused">Paused</string>
+    <string name="line_drive_open_again">Open it again</string>
+    <string name="line_order_title">Your order</string>
+    <string name="line_order_paid">I’ve paid</string>
+    <string name="line_order_not_yet">Not yet</string>
+    <string name="line_order_give_back">Give it back</string>
+    <string name="line_order_done">Done</string>
+    <string name="line_order_check">Check these details</string>
+    <string name="line_order_reading">Reading this page…</string>
+    <string name="line_order_empty">No order details found on this page.</string>
+    <string name="line_order_number">Order</string>
+    <string name="line_order_shop">From</string>
+    <string name="line_order_arrival">Arrives</string>
+    <string name="line_order_remind">Remind me on %1$s</string>
+    <string name="line_order_undo">Undo reminder</string>
+    <string name="line_order_unknown">Reminder not confirmed</string>
 </resources>

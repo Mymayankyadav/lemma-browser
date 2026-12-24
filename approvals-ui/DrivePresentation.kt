@@ -130,6 +130,7 @@ internal data class DriveActivityEntry(
     val kind: StepKind, val origin: String?, val outcome: StepOutcome,
     val key: DriveKey? = null, val localizedLabel: String? = null,
     val time: String? = null, val repetitions: Int = 1,
+    val localPicture: Int? = null,
 ) {
     val label: String get() = when (kind) {
         StepKind.NAVIGATE -> "Open page"
@@ -205,15 +206,24 @@ class DriveActivityLog internal constructor(private val clock: Clock, private va
     internal val steps: List<DriveActivityEntry> get() = entries.map { it.step }
     internal val blocked: Boolean get() = entries.lastOrNull()?.step?.outcome == StepOutcome.BLOCKED
 
+    /** The claim is captured before audit and redeemed only by the matching accepted read. */
+    internal val nextIndex: Int get() = entries.size
+    internal val retainedPictures = mutableSetOf<Int>()
+    internal fun readRecorded(index: Int, tab: String): Boolean =
+        index == entries.lastIndex && entries.lastOrNull()?.let {
+            it.tab == tab && it.step.kind == StepKind.READ_MAP && it.step.outcome == StepOutcome.APPLIED
+        } == true
+
     /** The list and per-page rows use the same accepted audit events, including their original time. */
     internal fun timeline(tab: String? = null): List<DriveActivityEntry> = buildList<DriveActivityEntry> {
         var previous: Timed? = null
-        for (entry in entries) {
+        for ((index, entry) in entries.withIndex()) {
             if (tab != null && entry.tab != tab) continue
-            if (previous?.tab == entry.tab && previous?.step == entry.step) {
+            val slot = index.takeIf { it in retainedPictures }
+            if (previous?.tab == entry.tab && previous?.step == entry.step && slot == null && last().localPicture == null) {
                 val last = removeAt(lastIndex)
-                add(last.copy(repetitions = last.repetitions + 1))
-            } else add(entry.step.copy(time = formatter.format(entry.at)))
+                add(last.copy(repetitions = last.repetitions + 1, localPicture = slot))
+            } else add(entry.step.copy(time = formatter.format(entry.at), localPicture = slot))
             previous = entry
         }
     }
@@ -270,6 +280,18 @@ data class DriveOrderConfirmation(
     val orderNumber: String? = null,
     val delivery: String? = null,
 ) {
+    companion object {
+        /** Never guess the year or weekday of an unlabelled or partial arrival date. */
+        internal fun arrivalDate(words: String?): java.time.LocalDate? {
+            if (words == null) return null
+            val named = DateTimeFormatter.ofPattern("EEEE d MMMM uuuu", java.util.Locale.ENGLISH)
+                .withResolverStyle(java.time.format.ResolverStyle.STRICT)
+            return sequenceOf(DateTimeFormatter.ISO_LOCAL_DATE, named).mapNotNull { format ->
+                runCatching { java.time.LocalDate.parse(words, format) }.getOrNull()
+            }.firstOrNull()
+        }
+    }
+
     internal fun visibleFor(mode: DriveMode, paymentActive: Boolean): Boolean =
         !paymentActive && (mode == DriveMode.STOPPED || mode == DriveMode.YOU_ARE_DRIVING)
 

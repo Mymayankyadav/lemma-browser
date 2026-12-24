@@ -133,7 +133,11 @@ internal fun DriveChrome.createPasskeySheet(
         restyled -> "Approve with fingerprint"
         else -> "Approve with passkey"
     }
-    val yourTurnLabel = if (fill) "I'll type it" else "I'll do it myself"
+    val yourTurnLabel = when {
+        ownerWrites(prompt) -> context.getString(R.string.line_drive_write_message)
+        fill -> "I'll type it"
+        else -> "I'll do it myself"
+    }
     val blockLabel = if (fill) "Not my request" else "Don't"
     val approve = button(approveLabel, "$approveLabel. $title", primary = true) {
         choose(PasskeyChoice.APPROVE)

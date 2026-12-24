@@ -213,7 +213,9 @@ object B40DrivePresentationCheck {
         check(log.timeline().first().time == "9:41")
         check(log.timeline("t1").single().description == "Read the page, 2 times")
         check(log.timeline("t6").isEmpty())
+        check(log.readRecorded(9, "t5") && !log.readRecorded(8, "t5") && !log.readRecorded(9, "t4"))
         log.record(DriveAuditEvent(StepKind.CLICK, "t2", "https://first.invalid", StepOutcome.BLOCKED))
+        check(!log.readRecorded(9, "t5") && !log.readRecorded(10, "t2"))
         check(log.blocked && log.timeline("t2").last().detail.endsWith("Blocked"))
         check(log.timeline("t2").last().description == "Click element")
         val rows = (1..5).map { DriveGroupRow("t$it", it.toString(),
@@ -281,6 +283,12 @@ object B40DrivePresentationCheck {
     }
 
     private fun confirmationUsesMerchantDetails() {
+        val saturday = java.time.LocalDate.of(2026, 12, 26)
+        check(DriveOrderConfirmation.arrivalDate("2026-12-26") == saturday)
+        check(DriveOrderConfirmation.arrivalDate("Saturday 26 December 2026") == saturday)
+        for (date in listOf(null, "Saturday", "26 December", "Sunday 26 December 2026", "2026-02-30")) {
+            check(DriveOrderConfirmation.arrivalDate(date) == null)
+        }
         val order = DriveOrderConfirmation("shop.fixture.invalid", listOf("Kettle", "Filter"), "₹849", "Q21", "Bengaluru")
         check(!order.visibleFor(DriveMode.DRIVING, paymentActive = false))
         check(!order.visibleFor(DriveMode.YOU_ARE_DRIVING, paymentActive = true))
