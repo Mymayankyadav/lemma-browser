@@ -44,7 +44,8 @@ class B69TaskFilesTest : GuardedBrowserFixtureTest() {
 
     private fun action(root: View, label: String): View? =
         b50Views(root).filterIsInstance<TextView>().firstOrNull { it.isShown && it.text.toString() == label }?.let { text ->
-            generateSequence<View>(text) { it.parent as? View }.firstOrNull { it.isClickable }
+            // LineSheet consumes background taps. Only a row or button with a listener is an action.
+            generateSequence<View>(text) { it.parent as? View }.firstOrNull { it.isClickable && it.hasOnClickListeners() }
         }
 
     private fun decision(host: B50FixtureHost): Triple<DecisionRequest, DecisionRequest, DriveTaskSnapshot> {
@@ -166,7 +167,8 @@ class B69TaskFilesTest : GuardedBrowserFixtureTest() {
                 val labels = b50Labels(list)
                 check(requests == 1 && "No source" !in labels && "Check the date" in labels)
                 check(owner.getString(R.string.line_task_files_source, "Notes.pdf", 5) in labels)
-                check(action(list, rows[1].text) == null && action(list, owner.getString(R.string.line_task_files_pdf)) != null)
+                check(action(list, rows[1].text) == null) { "A source without a reader must have no open action" }
+                check(action(list, owner.getString(R.string.line_task_files_pdf)) != null) { "Missing PDF action" }
                 val line = checkNotNull(action(list, rows.first().text))
                 check(line.performClick())
                 line.performClick()

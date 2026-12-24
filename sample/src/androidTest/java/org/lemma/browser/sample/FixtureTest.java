@@ -523,7 +523,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
     }
 
     public void testB69ImageSizeAndUnknownSizeLeaveNoGap() throws Exception {
-        withFreshPersonalTabs((activity, context, snapshot) ->
+        withFreshLineTabs((activity, context, snapshot) ->
                 B30MenuFixture.lineImageSizes(activity, getInstrumentation()));
     }
 
