@@ -2,6 +2,9 @@
 package org.lemma.browser.shell.library
 
 import android.app.Activity
+import org.lemma.browser.shell.newtab.BookmarkPlace
+import org.lemma.browser.shell.newtab.NewTabPreferences
+import org.lemma.browser.shell.newtab.NewTabShortcutMode
 import org.lemma.browser.core.R as Signs
 import org.lemma.browser.approvals.look.*
 import android.content.Intent
@@ -53,6 +56,28 @@ internal class BookmarksScreen(
     private var folderCounts = emptyMap<String, Int>()
     private var readingCount: Int? = null
     private var countRequest = 0
+    private var preparing = emptyList<ReadySet>()
+    private var preparingFor: LineServices? = null
+    private var setsRequest = 0
+
+    private fun loadSets() {
+        val generation = ++setsRequest
+        val owner = activity.window.decorView.lineHost() ?: return
+        val services = owner.services
+        val sets = services.sets ?: return
+        if (services.openSet == null || owner.page?.isPrivate == true) return
+        sets { rows ->
+            activity.runOnUiThread {
+                if (active && generation == setsRequest && activity.window.decorView.lineHost() === owner &&
+                    owner.services === services && owner.page?.isPrivate != true) {
+                    preparingFor = services
+                    preparing = rows.asSequence().filter { it.id.isNotBlank() && it.title.isNotBlank() &&
+                        it.pages >= 0 && it.ready in 0..it.pages }.distinctBy { it.id }.take(3).toList()
+                    render()
+                }
+            }
+        }
+    }
 
     override fun shown() {
         if (line) lineShortcut(R.string.library_new_folder, Signs.drawable.line_icon_folder) { createFolder(folderId) }
@@ -67,6 +92,7 @@ internal class BookmarksScreen(
         }
         display(emptyList(), R.string.library_loading)
         loadFolders { loadBookmarks() }
+        if (line) loadSets()
     }
 
     override fun searchChanged() {
@@ -235,6 +261,25 @@ internal class BookmarksScreen(
                     icon = V12Icon.READING,
                     open = openReadingList,
                 ))
+                if (line && root) {
+                    val services = preparingFor
+                    val openSet = services?.openSet
+                    if (openSet != null && activity.window.decorView.lineHost()?.services === services) for (set in preparing) {
+                        add(LibraryRow.Item(
+                            title = ui.getText(R.string.line_sets_preparing),
+                            details = ui.getString(R.string.line_set_ready, set.title, set.ready, set.pages),
+                            icon = V12Icon.LAYERS,
+                            open = {
+                                val owner = activity.window.decorView.lineHost()
+                                if (active && owner != null && owner.services === services && owner.page?.isPrivate != true &&
+                                    set in preparing) {
+                                    dismiss()
+                                    openSet(set.id)
+                                }
+                            },
+                        ))
+                    }
+                }
                 if (v12 && root && bookmarks.isNotEmpty())
                     add(LibraryRow.Heading(ui.getString(R.string.library_recently_saved)))
             }
@@ -360,6 +405,9 @@ internal class BookmarksScreen(
         var chosen = row?.folderId ?: folderId
         var saving = false
         var formActive = true
+        val placement = if (line && NewTabPreferences.shortcutMode(ui) != NewTabShortcutMode.HIDE)
+            runCatching { BookmarkPlace(ui, originalAddress) }.getOrNull() else null
+        var addPlace: View? = null
         val inset = ui.dp(if (V12Sheet.wide(ui)) 32 else 16)
         val title = EditText(ui).apply {
             setText(originalTitle)
@@ -442,6 +490,15 @@ internal class BookmarksScreen(
                     field(if (line) R.string.line_list_name else R.string.b47h_bookmark_name, title)
                     field(R.string.b47h_bookmark_address, address)
                     field(if (line) R.string.line_star_folder else R.string.b47h_bookmark_folder, folder)
+                    placement?.let { choice ->
+                        val label = ui.getText(R.string.line_bookmark_first)
+                        val toggle = LineButtons.toggle(ui, label, choice.selected) { on ->
+                            if (formActive && !saving && !choice.full) choice.selected = on
+                        }.apply { isEnabled = !choice.full }
+                        addPlace = toggle
+                        addView(LineRows.row(ui, label, if (choice.full) ui.getText(R.string.line_bookmark_full) else null,
+                            end = toggle))
+                    }
                     if (line) {
                         addView(LineButtons.button(ui, ui.getText(R.string.library_new_folder), LineButtons.Style.NOTE) {
                             if (!saving) createFolder(chosen) { added ->
@@ -480,9 +537,17 @@ internal class BookmarksScreen(
                         title.isEnabled = false
                         address.isEnabled = false
                         folder.isEnabled = false
+                        addPlace?.isEnabled = false
+                        val finalTitle = title.text.toString()
                         val completed: (Result<Unit>) -> Unit = { result ->
                             if (active && formActive && detailShowing) {
-                                result.onSuccess { closeDetail(); loadBookmarks() }.onFailure {
+                                result.onSuccess {
+                                    val placed = placement == null || runCatching { placement.save(finalTitle, target) }.getOrDefault(false)
+                                    closeDetail()
+                                    if (!placed) failed()
+                                    loadBookmarks()
+                                }.onFailure {
+                                    addPlace?.isEnabled = placement?.full == false
                                     saving = false
                                     save.isEnabled = true
                                     cancel.isEnabled = true

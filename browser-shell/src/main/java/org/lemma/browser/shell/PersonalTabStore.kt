@@ -13,7 +13,7 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 internal class PersonalTabStore(
     private val file: File,
     private val startPage: String,
-    private val persistence: Persistence? = null,
+    internal val persistence: Persistence? = null,
     private val restoreSwitchProfile: (PersonalSwitchRecovery) -> Unit = {},
 ) : AutoCloseable {
     interface Persistence : AutoCloseable {
@@ -22,9 +22,16 @@ internal class PersonalTabStore(
     }
 
     fun addressFor(location: String): String? {
-        if (location == startPage || location.length !in 1..2048) return null
+        if (location == startPage || location.length !in 1..MAX_ADDRESS) return null
         val address = webAddress(location) ?: return null
         return location.takeIf { address.rawQuery == null && address.rawFragment == null }
+    }
+
+    // A page intentionally left out for privacy must not be described as a length failure.
+    fun tooLongForRestore(location: String): Boolean {
+        if (location == startPage || location.length <= MAX_ADDRESS) return false
+        val address = webAddress(location) ?: return false
+        return address.rawQuery == null && address.rawFragment == null
     }
 
     /** Observers may inspect groups while the owning tray has an unsettled switch. */
@@ -156,6 +163,7 @@ internal class PersonalTabStore(
 
     private fun safeSnapshot(snapshot: TabSnapshot) = snapshot.copy(
         tabs = snapshot.tabs.map(::safeTab),
+        parked = snapshot.parked.map { it.copy(value = safeTab(it.value)) },
         recentlyClosed = snapshot.recentlyClosed.map { it.copy(tabs = it.tabs.map(::safeTab)) },
         switchRecovery = snapshot.switchRecovery?.let { it.copy(tab = safeTab(it.tab)) },
     )
@@ -198,6 +206,7 @@ internal class PersonalTabStore(
     companion object {
         const val LEGACY_FILE_NAME = "manual-personal-tabs.v1"
         private const val VERSION = "lemma-tabs-v1"
+        private const val MAX_ADDRESS = 2048
         private const val MAX_BYTES = 64 * 1024L
         private val TAB_ID = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         private val disk = Any()

@@ -291,6 +291,7 @@ class MenuHost {
     var saveToLemma: ((MenuContext) -> Unit)? = null
     var openInMiniBrowser: ((MenuMiniBrowserRequest) -> Unit)? = null
     var askAbout: ((MenuAskRequest) -> Unit)? = null
+    internal var privateLine: () -> Boolean = { false }
     internal var privateCompanionAsk: ((MenuAskRequest) -> Unit)? = null
     internal var privateCompanionCanAsk: (MenuContext) -> Boolean = { false }
     var saveOptions: ((MenuContext) -> Unit)? = null
@@ -494,7 +495,12 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
     }
 
     private fun resolve(slot: MenuSlot, context: MenuContext): (() -> Unit)? {
-        if (context.isPrivate && slot.id in setOf(MenuIds.AskAboutPage, MenuIds.SelectionAsk)) {
+        if (context.isPrivate && context.target == MenuTarget.LINK) {
+            if (host.privateLine() && slot.id in setOf(MenuIds.DownloadLink, MenuIds.OpenLinkPersonalTab,
+                    MenuIds.Bookmark, MenuIds.AddToReadingList, MenuIds.SaveToLemma)) return null
+            if (slot.id == MenuIds.AskAboutLink && !host.privateLine()) return null
+        }
+        if (context.isPrivate && slot.id in setOf(MenuIds.AskAboutPage, MenuIds.SelectionAsk, MenuIds.AskAboutLink)) {
             if (!slot.visible(context) || !host.privateCompanionCanAsk(context)) return null
             return host.privateCompanionAsk?.bind(MenuAskRequest(context, MenuAskIntent.ASK))
         }
@@ -616,6 +622,8 @@ private val menuSlots = mapOf(
             row(MenuIds.PageListen, "Listen to this page")
             row(MenuIds.ReaderView, "Reader view")
             row(MenuIds.Zoom, "Zoom")
+            row(MenuIds.Picture, "A picture of the page", privateAllowed = false)
+            row(MenuIds.HidePart, "Hide a part of it")
             row(MenuIds.DesktopSite, "Desktop site")
             row(MenuIds.Print, "Print or save as PDF")
             row(MenuIds.AddToHomeScreen, "Add to Home screen", privateAllowed = false)
@@ -777,4 +785,13 @@ internal object LineMenu {
         val more = items.any { it.section == Section.MORE && it.id in offered }
         return items.filter { if (it.id == MenuIds.MoreTools) more else it.id in offered }
     }
+}
+
+/** No source address, title, page text, cookies, or selection are parameters of this operation. */
+internal fun privateLinkWords(label: String?, address: String?): String? {
+    val target = address?.takeIf { it.isMenuWebAddress() } ?: return null
+    val uri = runCatching { java.net.URI(target) }.getOrNull() ?: return null
+    if (uri.host == null || uri.rawUserInfo != null) return null
+    val words = listOfNotNull(label?.takeIf { it.isNotBlank() && it != target }, target).joinToString("\n")
+    return words.takeIf { it.codePointCount(0, it.length) <= 2_000 }
 }

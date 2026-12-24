@@ -66,4 +66,36 @@ class CompanionHost @JvmOverloads constructor(
     val driveTasks: org.lemma.browser.shell.companion.drive.DriveTaskCompanionHost? = null,
     /** Default off: only a host with an authenticated live-only relay enables Private Ask. */
     val privateRelay: PrivateCompanionRelay? = null,
+    /** Look up the authenticated Personal owner channel after the transport has mounted. */
+    val calls: (() -> CompanionCalls?)? = null,
+    /** Only an active Personal host can evaluate typing and commit its audit before the edit. */
+    val pen: GuidePenHost? = null,
+    /** A separate, live read decision for each named Personal page. */
+    val groupRead: ((ownerTab: String, tabs: List<CompanionTab>, done: (CompanionGroupReadPermit?) -> Unit) -> Unit)? = null,
+    /** Owner-only registration. The local video surface has no access to a sender or recipient. */
+    val videoFiles: ((CompanionVideoFiles) -> AutoCloseable)? = null,
 )
+
+/** UI-thread bridge from the local picker into the existing Personal file composer. */
+interface CompanionVideoFiles {
+    /** Choosing an app does not attach it. The separate Watch action needs another owner tap. */
+    fun choose(requestWatch: () -> Unit, dropped: () -> Unit): Boolean
+    /** Display the host's ordinary, still unconfirmed code. A code is never send authority. */
+    fun offer(code: CompanionAttachOffer, call: java.util.UUID, stopped: () -> Unit): Boolean
+    /** The caller owns the original JPEGs. On acceptance the composer owns a temporary copy. */
+    fun review(pictures: List<ByteArray>, question: String, call: java.util.UUID,
+               current: () -> Boolean, dropped: () -> Unit): Boolean
+    fun cancel()
+}
+
+/** No field contents, assistant words or page path enter the local audit. */
+interface GuidePenHost {
+    fun permits(tab: String, origin: String): Boolean
+    fun record(tab: String, origin: String, label: String, at: java.time.Instant): Boolean
+}
+
+
+/** Bound to this Send and its owner, login and selected document. It cannot authorize a later question. */
+interface CompanionGroupReadPermit : AutoCloseable {
+    fun current(): Boolean
+}

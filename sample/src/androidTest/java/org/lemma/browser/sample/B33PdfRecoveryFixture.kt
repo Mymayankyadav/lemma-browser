@@ -71,7 +71,7 @@ object B33PdfRecoveryFixture {
         val downloads = DownloadController.forContext(activity)
         val database = Room.databaseBuilder(activity, HistoryDatabase::class.java,
             File(activity.noBackupFilesDir, "lemma-browsing.db").absolutePath)
-            .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+            .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
         fun row() = downloads.records().firstOrNull { it.matchesSource(address) }
         try {
             database.openHelper.writableDatabase.execSQL("CREATE TRIGGER $trigger BEFORE INSERT ON reading_list " +

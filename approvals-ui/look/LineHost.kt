@@ -108,6 +108,8 @@ class LineServices(
     val remindWeekly: ((reminder: WeeklyReminder, done: (Boolean) -> Unit) -> Unit)? = null,
 
     val moveInCalendar: ((title: String, from: LocalDate?, to: LocalDate) -> Unit)? = null,
+
+    val researchPage: ((address: String, title: String) -> Unit)? = null,
 )
 
 class Way(
@@ -135,7 +137,9 @@ interface PullAside {
 
 /** Pages carry title first, then address. */
 class TutorNote(val pages: List<Pair<String, String>>, val words: String? = null, val file: Uri? = null) {
-    init { require(pages.isNotEmpty()) }
+    init {
+        require(pages.isNotEmpty() || (words == null && file?.scheme == "content" && !file.authority.isNullOrBlank()))
+    }
 }
 
 class Reminder(val day: LocalDate, val sentence: String, val address: String)

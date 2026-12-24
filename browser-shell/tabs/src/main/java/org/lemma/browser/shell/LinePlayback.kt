@@ -7,6 +7,7 @@ import android.view.View
 import android.widget.LinearLayout
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
 /** A window-local view of an existing media session. No playback state crosses profile boundaries. */
 internal class LinePlayback(
@@ -38,6 +39,14 @@ internal class LinePlayback(
         })
         seconds(R.string.line_forward_ten, 10.0)
         column.addView(row)
+        val prefs = BrowserChromePreferences(this)
+        val quiet = getString(R.string.line_quiet_study)
+        if (prefs.lineLook) {
+            val switch = LineButtons.toggle(this, quiet, prefs.quietWhenStudying) { value ->
+                if (playing() == null || !prefs.lineLook) sheet.dismiss() else prefs.quietWhenStudying = value
+            }
+            column.addView(LineRows.row(this, quiet, end = switch, style = LineRows.Style.SECOND))
+        }
         val label = getString(R.string.line_keep_playing)
         val mode = LineButtons.toggle(this, label, background) { value ->
             if (playing() == null) sheet.dismiss() else setBackground(value)

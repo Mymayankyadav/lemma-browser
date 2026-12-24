@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <resources>
+    <string name="line_download_waits_wifi">Waits for Wi-Fi</string>
+    <string name="line_download_waits_wifi_size">Waits for Wi-Fi, %1$s</string>
+    <string name="line_download_now">Now</string>
+    <string name="line_file_with_size">%1$s, %2$s</string>
     <string name="line_file_pdf">A PDF</string>
     <string name="line_file_save_here">Save it on this phone</string>
     <string name="line_file_video">Keep from this video</string>
@@ -9,6 +13,7 @@
     <string name="line_file_caption">Everything that’s said</string>
     <string name="line_file_source">The video</string>
     <string name="line_file_sound">Only the sound</string>
+    <string name="line_sound_size">Only the sound, %1$s</string>
     <string name="line_file_why">When a video can’t be saved</string>
     <string name="line_notes_page">Remembered from pages</string>
     <string name="line_notes_keep">Keep this note?</string>

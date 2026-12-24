@@ -13,7 +13,14 @@ import android.widget.LinearLayout
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
 import org.lemma.browser.shell.R
-import org.lemma.browser.shell.history.HistoryStore
+import org.lemma.browser.shell.companion.CompanionBrowser
+import org.lemma.browser.shell.history.*
+import org.lemma.browser.shell.library.readingShelf
+import android.widget.ImageView
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Locale
 import org.lemma.browser.shell.webAddress
 
 internal class LineHomeActions(
@@ -32,13 +39,14 @@ internal class LineHome(
     private val carry = column()
     private val places = column()
     private val tasks = column()
+    private var taskSubscription: AutoCloseable? = null
+    private var currentTask: LineTask? = null
     private val widgets = LineWidgets(activity)
     private val links = column()
     private var generation = 0L
     private var editor: LineSheet? = null
     private var hooks = NewTabHooks()
     private var shortcuts = emptyList<NewTabShortcut?>()
-    private var frequent = emptyList<NewTabShortcut>()
     private var canAdd = false
     private fun column() = LinearLayout(activity).apply { orientation = VERTICAL }
     private fun row() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -52,7 +60,59 @@ internal class LineHome(
         setBackgroundColor((if (privateMode) LineFill.privateGround else LineFill.ground).of(activity))
     }
 
+    private fun taskSource(): LineTaskSource? {
+        if (privateMode || !isAttachedToWindow) return null
+        val host = lineHost() as? View ?: return null
+        return (host.parent as? CompanionBrowser)?.takeIf { it.browser === host }?.lineTasks
+    }
+
+    private fun unbindTasks() {
+        taskSubscription?.close()
+        taskSubscription = null
+        currentTask = null
+        tasks.removeAllViews()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (tasks.parent === this) bindTasks()
+    }
+
+    override fun onDetachedFromWindow() {
+        unbindTasks()
+        super.onDetachedFromWindow()
+    }
+
+    private fun bindTasks() {
+        unbindTasks()
+        if (privateMode || !isAttachedToWindow) return
+        val source = taskSource()
+        if (source == null) renderTasks(null) else taskSubscription = source.listen { task ->
+            currentTask = task
+            renderTasks(source)
+        }
+    }
+
+    private fun renderTasks(source: LineTaskSource?) {
+        tasks.removeAllViews()
+        if (settings?.getBoolean(TASKS, true) == false) return
+        val live = currentTask
+        val rows = if (source != null && live != null) {
+            val name = live.assistant.displayName(context)
+            listOf(NewTabRow(live.title, name) { source.open(live) })
+        } else continueRows(false, { null }, hooks.rowProviders)
+        for (task in rows) {
+            tasks.addView(LineRows.row(activity, task.title, task.subtitle,
+                end = activity.lineIconButton(task.title, Signs.drawable.line_icon_next, tint = LineWords.onGold,
+                    onTap = task.open), tint = LineWords.onGold, onTap = task.open).apply {
+                setBackgroundColor(LineFill.marigold.of(activity))
+                setPaddingRelative(dp(20), dp(6), dp(12), dp(6))
+            })
+        }
+    }
+
     fun detach() {
+        unbindTasks()
         generation++
         editor?.dismiss()
         editor = null
@@ -60,6 +120,7 @@ internal class LineHome(
     }
 
     fun refresh(current: NewTabHooks) {
+        unbindTasks()
         hooks = current
         val request = ++generation
         removeAllViews()
@@ -79,26 +140,18 @@ internal class LineHome(
         if (settings?.getBoolean(CARRY, true) != false) {
             addView(carry, size())
             continuePage(null, null)
-            history?.recent(0L, 1) { result ->
-                if (request != generation || !isAttachedToWindow) return@recent
-                val page = result.getOrNull()?.firstOrNull()
-                continuePage(page?.title, page?.address)
+            history?.query({
+                val page = lastUnfinished()
+                page to page?.let { readingPosition(it.address) }
+            }) { result ->
+                if (request != generation || !isAttachedToWindow) return@query
+                val (page, reading) = result.getOrNull() ?: return@query
+                continuePage(page?.title, page?.address, reading)
             }
         }
         addView(places, inset(12))
-        tasks.removeAllViews()
-        if (settings?.getBoolean(TASKS, true) != false) {
-            val rows = continueRows(false, { null }, hooks.rowProviders)
-            for (task in rows) {
-                tasks.addView(LineRows.row(activity, task.title, task.subtitle,
-                    end = activity.lineIconButton(task.title, Signs.drawable.line_icon_next, tint = LineWords.onGold,
-                        onTap = task.open), tint = LineWords.onGold, onTap = task.open).apply {
-                    setBackgroundColor(LineFill.marigold.of(activity))
-                    setPaddingRelative(dp(20), dp(6), dp(12), dp(6))
-                })
-            }
-            if (tasks.childCount > 0) addView(tasks, size())
-        }
+        addView(tasks, size())
+        bindTasks()
         if (widgets.bind(actions.first(), privateMode, lineHost()?.services?.widgets)) {
             addView(widgets, size())
             addView(View(activity).apply { setBackgroundColor(LineEdge.bandLine.of(activity)) }, MATCH_PARENT, dp(8))
@@ -106,8 +159,10 @@ internal class LineHome(
         addView(links, inset(8))
         val count = current.readingList?.unreadCount?.invoke()
         links(count)
-        if (count == null) history?.readingList(false, "") { result ->
-            if (request == generation && isAttachedToWindow) links(result.getOrNull()?.size)
+        history?.query({ readingShelf() }) { result ->
+            if (request == generation && isAttachedToWindow) result.onSuccess { shelf ->
+                links(count ?: shelf.unread.size, shelf.minutes.takeIf { count == null || count == shelf.unread.size })
+            }
         }
     }
 
@@ -140,7 +195,7 @@ internal class LineHome(
         addView(item, inset(18))
     }
 
-    private fun continuePage(title: String?, address: String?) {
+    private fun continuePage(title: String?, address: String?, reading: ReadingPosition? = null) {
         carry.removeAllViews()
         carry.setBackgroundColor(LineFill.tint.of(context))
         carry.setPaddingRelative(dp(20), dp(16), dp(20), dp(18))
@@ -151,15 +206,37 @@ internal class LineHome(
             maxLines = 5
             ellipsize = TextUtils.TruncateAt.END
         })
-        carry.addView(activity.lineWords(host ?: words(R.string.line_last_read), LineType(18f, 24f, 460)))
+        val minutes = reading?.let { minutesLeft(it.words, it.percent) }
+        if (reading == null || minutes == null) {
+            carry.addView(activity.lineWords(host ?: words(R.string.line_last_read), LineType(18f, 24f, 460)))
+        } else {
+            val details = LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                orientation = if (activity.lineLarge || resources.configuration.screenWidthDp < 360) VERTICAL else HORIZONTAL
+            }
+            details.addView(activity.lineWords(activity.getString(R.string.line_minutes_left, minutes), LineType(18f, 24f, 460)),
+                if (details.orientation == VERTICAL) size() else LayoutParams(0, WRAP_CONTENT, 1f))
+            val line = LineWords.words.of(activity)
+            val indicator = ImageView(activity).apply {
+                setImageDrawable(LineLoopsDrawable(LineLoops.read(reading.percent * 8 / 100),
+                    resources.displayMetrics.density, line, line, LineFill.marigold.of(activity), line))
+                contentDescription = context.getString(R.string.line_read_percent, reading.percent)
+            }
+            details.addView(indicator, LayoutParams(dp(158), dp(32)))
+            carry.addView(details, size())
+        }
         if (address != null) carry.setOnClickListener { open(address) }
         else { carry.setOnClickListener(null); carry.isClickable = false }
     }
 
-    private fun links(unread: Int?) {
+    private fun links(unread: Int?, minutes: Int? = null) {
         links.removeAllViews()
         fun link(label: Int, icon: Int, count: Int?, action: () -> Unit) {
-            val extra = count?.takeIf { it > 0 }?.let { context.lineWords(it.toString(), LineTypes.second) }
+            val extra = count?.takeIf { it > 0 }?.let {
+                val text = if (label == R.string.line_home_reading && minutes != null)
+                    context.getString(R.string.line_unread_total, it, minutes) else it.toString()
+                context.lineWords(text, LineTypes.second)
+            }
             links.addView(LineRows.row(activity, words(label), icon = icon, end = extra, onTap = action))
         }
         link(R.string.line_open_pages, Signs.drawable.line_icon_layers, actions.count(), actions.pages)
@@ -167,10 +244,9 @@ internal class LineHome(
         link(R.string.line_menu_history, Signs.drawable.line_icon_clock, null, actions.history)
     }
 
-    fun shortcuts(tiles: List<NewTabShortcut?>, ranked: List<NewTabShortcut>, mayAdd: Boolean, visible: Boolean) {
+    fun shortcuts(tiles: List<NewTabShortcut?>, mayAdd: Boolean, visible: Boolean) {
         if (privateMode) return
         shortcuts = tiles
-        frequent = ranked
         canAdd = mayAdd
         places.removeAllViews()
         if (!visible) return
@@ -235,14 +311,30 @@ internal class LineHome(
         editor?.dismiss()
         val content = column()
         drawPlaces(content, true)
-        val available = frequent.filter { candidate -> shortcuts.none { it?.site == candidate.site } }.take(3)
-        if (canAdd && available.isNotEmpty()) {
-            content.addView(activity.lineWords(words(R.string.line_go_often), LineTypes.section))
-            for (candidate in available) content.addView(LineRows.row(activity, candidate.name, candidate.site,
-                end = LineButtons.button(activity, words(R.string.line_add), LineButtons.Style.SECOND) {
-                    save(candidate)
-                    manage()
-                }))
+        val options = column()
+        content.addView(options, size())
+        if (canAdd && history != null) {
+            val month = visitMonth(Instant.now(), ZoneId.systemDefault())
+            val held = shortcuts.mapNotNull { it?.site }.toSet()
+            val visibleFor = generation
+            history.query({ oftenVisited(visitsDuring(month.start, month.endExclusive), held) }) { result ->
+                if (!options.isAttachedToWindow || visibleFor != generation || !canAdd) return@query
+                val offered = result.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@query
+                options.addView(activity.lineWords(words(R.string.line_go_often), LineTypes.section))
+                for ((index, site) in offered.withIndex()) {
+                    val candidate = newShortcut(site.site, site.address) ?: continue
+                    val count = if (index == 0) context.getString(R.string.line_monthly_visits, site.visits,
+                        month.month.month.getDisplayName(TextStyle.FULL, Locale.getDefault()))
+                    else context.getString(R.string.line_visit_count, site.visits)
+                    options.addView(LineRows.row(activity, candidate.name, count,
+                        end = LineButtons.button(activity, words(R.string.line_add), LineButtons.Style.SECOND) {
+                            if (canAdd && shortcuts.none { it?.site == candidate.site }) {
+                                save(candidate)
+                                manage()
+                            }
+                        }))
+                }
+            }
         }
         content.addView(activity.lineWords(words(R.string.line_places_also), LineTypes.section))
         fun toggle(key: String, title: String) {
@@ -253,8 +345,8 @@ internal class LineHome(
             content.addView(LineRows.row(activity, title, end = control))
         }
         toggle(CARRY, words(R.string.line_carry_on_reading))
-        if (hooks.rowProviders.isNotEmpty()) toggle(TASKS, context.getString(R.string.line_home_tasks,
-            (lineHost()?.assistant ?: Assistant.OTHER).displayName(context, true)))
+        if (currentTask != null || hooks.rowProviders.isNotEmpty()) toggle(TASKS, context.getString(R.string.line_home_tasks,
+            (currentTask?.assistant ?: lineHost()?.assistant ?: Assistant.OTHER).displayName(context, true)))
         editor = LineSheet(activity, words(R.string.line_change_places), content)
         editor?.show()
     }

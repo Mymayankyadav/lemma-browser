@@ -7,11 +7,12 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-internal class MediaDownloadDetails(
+internal class MediaDownloadDetails @JvmOverloads constructor(
     val title: String,
     val video: Boolean,
     val pageOrigin: String,
     val licence: String?,
+    val soundOnly: Boolean = false,
 ) {
     fun record(context: Context, savedFile: String, sourceOrigin: String): AtomicFile {
         val directory = File(context.noBackupFilesDir, "media-downloads")

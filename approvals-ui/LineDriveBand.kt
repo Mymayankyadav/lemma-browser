@@ -56,6 +56,7 @@ internal fun DriveChrome.createLineBand(
     stopDescription: String,
     stop: () -> Unit,
     pausedAside: Boolean,
+    activity: () -> Unit,
 ): V8DriveBand {
     val tone = when {
         presentation.amber -> LineStrip.State.NEEDS_OWNER
@@ -69,9 +70,10 @@ internal fun DriveChrome.createLineBand(
         setPadding(dp(side), dp(6), dp(side), dp(6))
     }
     val stopButton = button("Stop", stopDescription, danger = true, press = stop).prepare(4)
+    val ring = FrameLayout(context).apply { visibility = View.GONE }
     val strip = LineStrip(
         context, tone, presentation.title, presentation.detail, null, null, stop,
-        nativeAction = action?.prepare(12), nativeStop = stopButton,
+        progress = ring, nativeAction = action?.prepare(12), nativeStop = stopButton,
     )
     strip.copy.apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -89,5 +91,19 @@ internal fun DriveChrome.createLineBand(
         }
     }
     frame.addView(strip, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    return V8DriveBand(frame, stopButton, strip.copy, strip.explanation).also { it.update(presentation) }
+    var shown: DriveStepProgress? = null
+    val title = strip.copy.getChildAt(0) as android.widget.TextView
+    return V8DriveBand(frame, stopButton, strip.copy, strip.explanation) { next ->
+        if (title.text.toString() != next.title) title.text = next.title
+        val step = next.progress
+        if (shown != step) {
+            shown = step
+            ring.removeAllViews()
+            ring.visibility = if (step == null) View.GONE else View.VISIBLE
+            if (step != null) {
+                val count = context.getString(org.lemma.browser.core.R.string.line_drive_step_count, step.step, step.total)
+                ring.addView(LineStrip.progress(context, tone, step.step - 1, step.total, count, activity))
+            }
+        }
+    }.also { it.update(presentation) }
 }

@@ -17,6 +17,7 @@ class LineTabletBar(context: Context) : LinearLayout(context) {
         val canReload: Boolean, val canBookmark: Boolean, val loading: Boolean = false,
         val backId: Int = View.NO_ID, val forwardId: Int = View.NO_ID, val reloadId: Int = View.NO_ID,
         val bookmarkId: Int = View.NO_ID, val forwardHistory: (() -> Unit)? = null,
+        val split: (() -> Unit)? = null, val splitActive: Boolean = false,
     )
 
     val assistantAnchor = FrameLayout(context)
@@ -112,9 +113,16 @@ class LineTabletBar(context: Context) : LinearLayout(context) {
             model.held?.let { held -> setOnLongClickListener { held(); true } }
         }
         addView(field, LayoutParams(0, context.lineDp(48), 1f).apply { marginEnd = context.lineDp(gap) })
-        if (!plain) add(action(R.string.line_star_it, R.drawable.line_icon_star,
-            navigation.canBookmark, navigation.bookmarkId, navigation.bookmark))
-        model.profile?.let { profile ->
+        val addressAction = model.addressAction
+        if (!plain && addressAction?.icon != R.drawable.line_icon_star) {
+            add(action(R.string.line_star_it, R.drawable.line_icon_star,
+                navigation.canBookmark, navigation.bookmarkId, navigation.bookmark))
+        }
+        if (addressAction != null) {
+            add(context.addressButton(addressAction, tablet = true).apply {
+                if (addressAction.icon == R.drawable.line_icon_star) id = navigation.bookmarkId
+            })
+        } else model.profile?.let { profile ->
             val private = model.private
             val title = context.getString(if (private) R.string.line_private else R.string.line_personal)
             val tint = if (private) LineWords.onPrivateLight else LineWords.mintLabelWords
@@ -131,7 +139,14 @@ class LineTabletBar(context: Context) : LinearLayout(context) {
                 tap(tint, profile)
             })
         }
-        model.pageList?.let { open ->
+        navigation.split?.takeUnless { model.private }?.let { toggle ->
+            val label = if (navigation.splitActive) R.string.line_one_again else R.string.line_two_pages
+            add(action(label, R.drawable.line_icon_split, true, NO_ID, toggle).apply {
+                if (navigation.splitActive) background = context.lineShape(if (plain) LineFill.tint else LineFill.raisedField, 24)
+                isSelected = navigation.splitActive
+            })
+        }
+        model.pageList?.takeUnless { plain && navigation.split != null }?.let { open ->
             val title = context.getString(if (model.pages == 1) R.string.line_one_page else R.string.line_pages, model.pages)
             add(FrameLayout(context).apply {
                 id = model.ids?.pages ?: NO_ID

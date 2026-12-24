@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string-array name="line_restore_counts">
+        <item>zero</item><item>one</item><item>two</item><item>three</item><item>four</item>
+        <item>five</item><item>six</item><item>seven</item><item>eight</item><item>nine</item><item>ten</item>
+    </string-array>
+    <string name="line_restore_all">All %1$s pages are back.</string>
+    <string name="line_restore_one">Your page is back.</string>
+    <string name="line_restore_missing_one">Your page couldn’t come back.</string>
+    <string name="line_restore_some">%1$s of %2$s pages are back.</string>
+    <string name="line_restore_single">One of %1$s pages is back.</string>
+    <string name="line_restore_when">Lemma closed by itself at %1$s. What you had typed may be gone.</string>
+    <string name="line_restore_older">Lemma closed by itself. What you had typed may be gone.</string>
+    <string name="line_restore_long">Its address was too long to save.</string>
+    <string name="line_restore_history">Its address was too long to save. It’s in your history.</string>
+    <string name="line_restore_find">Find it</string>
+    <string name="line_restore_private">Private pages don’t come back</string>
+    <string name="line_restore_means">That’s what private means</string>
+    <string name="line_restore_go">Go on</string>
+    <string name="line_restore_clean">Start with a clean page</string>
+</resources>

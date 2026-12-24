@@ -2,10 +2,15 @@
 package org.lemma.browser.shell.history
 
 import android.content.Context
+import android.content.SharedPreferences
+import org.lemma.browser.shell.pagetools.PageToolPreferences
 import android.os.Handler
 import android.os.Looper
 import androidx.room.Room
 import org.lemma.browser.shell.features.geckoWebAddress
+import org.lemma.browser.shell.memory.BrowserMemoryRuntime
+import org.lemma.browser.shell.memory.MemoryInbox
+import org.lemma.browser.shell.settings.BrowserOrigin
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -18,9 +23,18 @@ data class HistorySuggestion(val address: String, val title: String, val bookmar
 data class LibraryHistoryPage(val entries: List<HistoryEntry>, val hasMore: Boolean)
 
 /** The personal shell shares one writer queue, including across activity recreation. */
-class HistoryStore private constructor(private val database: HistoryDatabase) {
+class HistoryStore private constructor(
+    private val database: HistoryDatabase,
+    private val appearance: SharedPreferences? = null,
+    private val memories: (() -> MemoryInbox)? = null,
+) {
     private val dao = database.history()
     private val ui = Handler(Looper.getMainLooper())
+
+    init {
+        // Older v3 installations may hold several answers for a single origin and permission.
+        query({ removeSupersededRequests() }) { }
+    }
 
     internal fun visit(address: String, title: String, failed: () -> Unit): String? {
         val safeAddress = historyAddress(address) ?: return null
@@ -30,6 +44,41 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
             markBookmarksOpenedForAddress(entry.address, entry.visitedAt)
         }) { if (it.isFailure) failed() }
         return entry.id
+    }
+
+    /** Holds no article text. A deletion wins even if a page remains open when its history is cleared. */
+    internal fun writeReading(
+        address: String, words: Int, percent: Int, first: Long, last: Long, visit: String, scrolled: Boolean? = null,
+    ) {
+        val safe = historyAddress(address) ?: return
+        if (words <= 0 || percent !in 0..100 || last < first) return
+        transaction({
+            if (hasReadingVisit(visit, safe)) {
+                val previous = readingPosition(safe)
+                writePosition(ReadingPosition(safe, words, maxOf(percent, previous?.percent ?: 0),
+                    minOf(first, previous?.firstAt ?: first), maxOf(last, previous?.lastAt ?: last),
+                    mergedScroll(previous, scrolled)))
+            }
+        }) { }
+    }
+
+    internal fun recordRequest(request: SiteRequest) {
+        query({ writeRequest(request) }) { }
+    }
+
+    /** A delayed capture-stop event can only update an existing grant. */
+    internal fun usedPermission(request: SiteRequest, whenUsed: Long, minutes: Int) {
+        query({ reportUse(request.site, request.permission, request.askedAt, whenUsed, minutes) }) { }
+    }
+
+    internal fun rememberBlocked(changes: List<BlockedCount>) {
+        if (changes.isEmpty()) return
+        transaction({
+            for (entry in changes) {
+                addCounter(BlockedCount(entry.day, entry.kind, 0))
+                markBlocked(entry.day, entry.kind, entry.number)
+            }
+        }) { }
     }
 
     internal fun title(visitId: String, title: String) = query({ updateTitle(visitId, title.take(512)) }) { }
@@ -69,15 +118,50 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         query({ historyInRange(since, until) }, finished)
 
     fun clearHistory(since: Long, until: Long, finished: (Result<Int>) -> Unit) =
-        query({ HistoryPrivacy.delete { deleteHistoryInRange(since, until) } }, finished)
+        transaction({
+            HistoryPrivacy.delete {
+                memories?.invoke()?.clearSourceHistory(since, until)
+                erasePositions(since, until)
+                val all = since == Long.MIN_VALUE && until == Long.MAX_VALUE
+                val affected = if (all) emptyList() else visitedAddressesInRange(since, until)
+                if (all) eraseRequests() else eraseRequestsInRange(since, until)
+                val count = deleteHistoryInRange(since, until)
+                if (all || count > 0) {
+                    val clear = if (all) AppearanceClear.ALL else AppearanceClear.range(affected, visitedAddresses())
+                    if (clear.everything) eraseAllParts() else clear.origins.forEach { revealPartsOnSite(it) }
+                    appearance?.let { store ->
+                        val keys = clear.styleKeys(store.all.keys)
+                        if (keys.isNotEmpty()) {
+                            val editor = store.edit()
+                            keys.forEach { editor.remove(it) }
+                            check(editor.commit())
+                        }
+                    }
+                }
+                count
+            }
+        }, finished)
 
     fun deleteVisits(ids: Collection<String>, finished: (Result<List<HistoryEntry>>) -> Unit) {
         val batches = LibrarySelection.batches(ids)
         transaction({
             if (batches.isEmpty()) emptyList() else HistoryPrivacy.delete {
-                batches.flatMap { batch ->
-                    visitsById(batch).also { deleteVisitsById(batch) }
+                memories?.invoke()?.clearSourceVisits(batches.flatten().toSet())
+                val deleted = batches.flatMap { batch ->
+                    visitsById(batch).also { entries ->
+                        if (entries.isNotEmpty()) erasePositionsFor(entries.map { it.address }.distinct())
+                        deleteVisitsById(batch)
+                    }
                 }
+                val removedSites = deleted.mapNotNullTo(mutableSetOf()) { BrowserOrigin.parse(it.address)?.value }
+                if (removedSites.isNotEmpty()) {
+                    for (address in visitedAddresses()) {
+                        removedSites.remove(BrowserOrigin.parse(address)?.value)
+                        if (removedSites.isEmpty()) break
+                    }
+                    removedSites.forEach(::eraseSiteRequests)
+                }
+                deleted
             }
         }, finished)
     }
@@ -194,6 +278,63 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
             }
         }, finished)
 
+    /** Parsing a shared file never writes a star or folder. */
+    fun previewSharedBookmarks(name: String, input: () -> InputStream?, finished: (Result<SharedBookmarkFile>) -> Unit) =
+        previewSharedBookmarks({ name }, input, finished)
+
+    fun previewSharedBookmarks(name: () -> String, input: () -> InputStream?, finished: (Result<SharedBookmarkFile>) -> Unit) =
+        query({ SharedBookmarks.preview(name(), checkNotNull(input()) { "Could not open bookmarks file" }) }, finished)
+
+    /** Called only by the confirmed import action; this exact preview is applied in one transaction. */
+    fun importSharedBookmarks(preview: SharedBookmarkFile, finished: (Result<SharedBookmarkUndo>) -> Unit) = transaction({
+        val existing = bookmarkFolders().associateBy { it.parentId to it.title }.toMutableMap()
+        val resolved = mutableMapOf(BookmarkFolder.MOBILE_ID to BookmarkFolder.MOBILE_ID)
+        val addedFolders = mutableListOf<BookmarkFolder>()
+        val addedStars = mutableListOf<Bookmark>()
+        for (incoming in preview.folders) {
+            val parent = resolved.getValue(incoming.parent)
+            val key = parent to incoming.title
+            val folder = existing.getOrPut(key) {
+                insertFolder(parent, incoming.title).also(addedFolders::add)
+            }
+            resolved[incoming.id] = folder.id
+        }
+        val now = System.currentTimeMillis()
+        for (incoming in preview.links) {
+            if (bookmarkByAddress(incoming.address) == null) {
+                val row = newBookmark(incoming.address, incoming.title, incoming.savedAt ?: now,
+                    resolved.getValue(incoming.folder), incoming.openedAt)
+                bookmark(row)
+                addedStars.add(row)
+            }
+        }
+        SharedBookmarkUndo(this@HistoryStore, addedStars.toList(), addedFolders.toList())
+    }, finished)
+
+    /** Compatibility for an existing explicit import caller. The shared-file entry uses preview first. */
+    fun importSharedBookmarks(input: () -> InputStream?, finished: (Result<Int>) -> Unit) =
+        previewSharedBookmarks("bookmarks", input) { preview ->
+            preview.fold(onSuccess = { file -> importSharedBookmarks(file) { result -> finished(result.map { it.count }) } },
+                onFailure = { finished(Result.failure(it)) })
+        }
+
+    fun undoSharedBookmarks(change: SharedBookmarkUndo, finished: (Result<Int>) -> Unit) = query({
+        require(change.owner === this@HistoryStore) { "This import belongs to another library" }
+        if (change.used) 0 else {
+            val removed = database.runInTransaction(Callable {
+                val count = change.stars.sumOf { star ->
+                    removeImportedBookmark(star.id, star.title, star.savedAt, star.folderId, star.lastOpenedAt, star.targetAddress)
+                }
+                change.folders.asReversed().forEach { folder ->
+                    removeEmptyImportedFolder(folder.id, folder.title, folder.parentId)
+                }
+                count
+            })
+            change.used = true
+            removed
+        }
+    }, finished)
+
     fun exportBookmarks(output: () -> OutputStream?, finished: (Result<Unit>) -> Unit) =
         query({
             val snapshot = database.runInTransaction(Callable { bookmarkFolders() to bookmarks("", -1) })
@@ -205,6 +346,35 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
     fun readingList(read: Boolean, search: String, finished: (Result<List<ReadingListEntry>>) -> Unit) =
         query({ readingList(read, search.trim()) }, finished)
 
+    fun savedReadingCopies(finished: (Result<List<ReadingListEntry>>) -> Unit) =
+        query({ savedReadingCopies() }, finished)
+
+    /** Title/address pairs from one explicit Personal selection; existing rows stay unchanged. */
+    fun addReadingListBatch(
+        selected: List<Pair<String, String>>,
+        finished: (Result<ReadingListUndo>) -> Unit,
+    ) = transaction({
+        val saved = System.currentTimeMillis()
+        val added = selected.mapNotNull { (title, address) ->
+            val safe = historyAddress(address.trim()) ?: return@mapNotNull null
+            val entry = ReadingListEntry(safe, title.take(512), saved, null, null)
+            entry.takeIf { addReadingListIfMissing(it) != -1L }
+        }
+        ReadingListUndo(this@HistoryStore, added.toList())
+    }, finished)
+
+    fun undoReadingListBatch(change: ReadingListUndo, finished: (Result<Int>) -> Unit) = query({
+        require(change.owner === this@HistoryStore) { "This change belongs to another reading list" }
+        if (change.used) 0 else {
+            val removed = database.runInTransaction(Callable {
+                change.added.sumOf { removeUnchangedReadingAddition(it.address, it.title, it.savedAt) }
+            })
+            // A failed transaction leaves the original owner action available for Undo.
+            change.used = true
+            removed
+        }
+    }, finished)
+
     fun addReadingList(address: String, title: String, finished: (Result<Unit>) -> Unit) =
         query({
             addReadingList(ReadingListEntry(requireWebAddress(address), title.take(512),
@@ -213,6 +383,13 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
 
     fun markReadingListRead(address: String, read: Boolean, finished: (Result<Unit>) -> Unit) =
         query({ markReadingListRead(requireWebAddress(address), if (read) System.currentTimeMillis() else null) }, finished)
+
+    internal fun markShelfRead(address: String, read: Boolean, finished: (Result<Unit>) -> Unit) =
+        transaction({
+            val safe = requireWebAddress(address)
+            markReadingListRead(safe, if (read) System.currentTimeMillis() else null)
+            if (!read && (readingPosition(safe)?.percent ?: 0) >= 90) erasePositionsFor(listOf(safe))
+        }, finished)
 
     fun setReadingListOfflineCopy(address: String, copyUri: String?, finished: (Result<Unit>) -> Unit) =
         query({
@@ -239,12 +416,16 @@ class HistoryStore private constructor(private val database: HistoryDatabase) {
         /** A store backed by a caller-owned database. */
         fun fromDatabase(database: HistoryDatabase): HistoryStore = HistoryStore(database)
 
+        fun fromDatabase(database: HistoryDatabase, pagePreferences: SharedPreferences): HistoryStore =
+            HistoryStore(database, pagePreferences)
+
         fun personal(context: Context): HistoryStore = instance ?: synchronized(this) {
             instance ?: context.applicationContext.let { app ->
                 val path = File(app.noBackupFilesDir, "lemma-browsing.db").absolutePath
                 val database = Room.databaseBuilder(app, HistoryDatabase::class.java, path)
-                    .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
-                HistoryStore(database).also { instance = it }
+                    .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
+                val preferences = app.getSharedPreferences(PageToolPreferences.FILE, Context.MODE_PRIVATE)
+                HistoryStore(database, preferences) { BrowserMemoryRuntime.inbox(app) }.also { instance = it }
             }
         }
     }

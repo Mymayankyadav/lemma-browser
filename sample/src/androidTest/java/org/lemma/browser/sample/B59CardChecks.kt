@@ -284,6 +284,18 @@ internal object B59CardChecks {
             b50Button(view, label).performClick()
         }
         check(host.local == listOf(preview.ref) && host.cases == listOf(preview.ref) && kept == 1)
+        for (choice in listOf("Take over", "Drop this step")) {
+            val called = mutableListOf<String>()
+            val offer = card(DriveTaskEvent.SecurityCase(scope, preview),
+                takeOver = { called += "Take over" }, cancel = { called += "Drop this step" })
+            val take = b50Button(offer, "Take over")
+            val drop = b50Button(offer, "Drop this step")
+            (if (choice == "Take over") take else drop).performClick()
+            take.performClick()
+            drop.performClick()
+            check(called == listOf(choice))
+        }
+        check(host.local == listOf(preview.ref) && host.cases == listOf(preview.ref) && kept == 1)
         val presses = mutableListOf<String>()
         val concern = card(DriveTaskEvent.Assessment(scope, AssessmentKind.CONCERN, true, ends, reason = AssessmentReason.EXCESSIVE_DISCLOSURE,
             receivedAt = now, narrowerProposal = SecurityOperation.SAVE), { presses += "take" }, { presses += "cancel" })

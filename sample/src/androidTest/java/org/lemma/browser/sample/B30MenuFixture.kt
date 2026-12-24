@@ -33,8 +33,11 @@ import androidx.room.Room
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuAskIntent
 import org.lemma.browser.shell.MenuAskRequest
+import org.lemma.browser.shell.MenuContext
+import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuMediaSource
 import org.lemma.browser.shell.MenuQuote
+import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroupColour
 import org.lemma.browser.shell.history.Bookmark
@@ -72,6 +75,44 @@ object B30MenuFixture {
     private const val AUTH_IMAGE = "${AUTH_PATH}swatch.png"
     private const val AUTH_DOWNLOAD = "${AUTH_PATH}download.txt"
     private val apzLogModules = listOf("apz.gesture", "apz.inputqueue", "apz.controller", "apz.eventstate")
+
+    @JvmStatic
+    fun lineImageSizes(activity: MainActivity, instrumentation: Instrumentation) {
+        val preferences = org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity)
+        val previous = instrumentation.onUi { preferences.lineLook }
+        try {
+            instrumentation.onUi { preferences.lineLook = true }
+            Run(activity, instrumentation).use { run ->
+                val size = android.text.format.Formatter.formatShortFileSize(activity, 340_000L)
+                var metadataHeight = 0
+                for (known in listOf(true, false)) {
+                    run.assets.pictureSizeMode = known
+                    val requests = run.assets.sizeHeads
+                    run.openContext("image", ContextElement.TYPE_IMAGE)
+                    await("the image metadata HEAD") { (run.assets.sizeHeads > requests).takeIf { it } }
+                    val label = if (known) "127.0.0.1, $size" else "127.0.0.1"
+                    val bounds = Rect().also { run.node(label, ShellR.id.browser_menu_sheet).getBoundsInScreen(it) }
+                    check(bounds.height() > 0)
+                    if (known) metadataHeight = bounds.height() else {
+                        check(bounds.height() == metadataHeight) { "Unknown size must not reserve another line" }
+                        instrumentation.onUi {
+                            val panel = checkNotNull(findNativePanel(ShellR.id.browser_menu_sheet))
+                            check(panel.descendants().filterIsInstance<TextView>().none {
+                                it.text.toString().contains(size) ||
+                                    it.text.toString() == activity.getString(ShellR.string.b49_unknown_size)
+                            })
+                        }
+                    }
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    await("the image sheet to close") {
+                        instrumentation.onUi { (findNativePanel(ShellR.id.browser_menu_sheet) == null).takeIf { it } }
+                    }
+                }
+            }
+        } finally {
+            instrumentation.onUi { preferences.lineLook = previous }
+        }
+    }
 
     @JvmStatic
     fun contextMenus(activity: MainActivity, instrumentation: Instrumentation) =
@@ -381,7 +422,7 @@ object B30MenuFixture {
             val moved = "$url&edited=1"
             val path = File(activity.noBackupFilesDir, "lemma-browsing.db").absolutePath
             val database = Room.databaseBuilder(activity, HistoryDatabase::class.java, path)
-                .addMigrations(HistoryDatabase.MIGRATION_1_2).build()
+                .addMigrations(HistoryDatabase.MIGRATION_1_2, HistoryDatabase.MIGRATION_2_3).build()
             val dao = database.history()
             try {
                 // Migrated bookmarks keep the original URL as their ID when the Library edits the address.
@@ -706,6 +747,21 @@ object B30MenuFixture {
         instrumentation.uiAutomation.rootInActiveWindow?.descendants()?.take(192)
             ?.filter { it.isVisibleToUser && it.isClickable }?.map { it.spokenLabel() }
             ?.filter(String::isNotBlank)?.distinct()?.take(16)?.toList().orEmpty()
+
+    // A title and text can precede onPageStop. The sheet snapshots its actions when it opens.
+    @JvmStatic
+    fun awaitPrintablePage(activity: MainActivity, instrumentation: Instrumentation, address: String) {
+        await("the selected Personal document to finish loading for Print") {
+            instrumentation.onUi {
+                val tray = activity.tray
+                tray.selectedPersonalTab()?.takeIf { page ->
+                    page.address == address && tray.menuRegistry.isAvailable(
+                        MenuIds.Print, MenuContext(MenuTarget.PAGE, isPrivate = false, url = page.address),
+                    )
+                }
+            }
+        }
+    }
 
     @JvmStatic
     fun clickPageMenuItem(instrumentation: Instrumentation, label: String) {
@@ -1518,6 +1574,9 @@ object B30MenuFixture {
         val served = ConcurrentHashMap.newKeySet<String>()
         val authenticated = ConcurrentHashMap.newKeySet<String>()
         val requests = ConcurrentHashMap<String, Int>()
+        @Volatile var pictureSizeMode: Boolean? = null
+        @Volatile var sizeHeads = 0
+            private set
         @Volatile var slowServing = false
             private set
         @Volatile var authCookieOutsidePath = false
@@ -1567,7 +1626,7 @@ object B30MenuFixture {
                 output.write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                 return
             }
-            val (type, bytes) = when (path) {
+            val (type, originalBytes) = when (path) {
                 AUTH_SEED -> "text/html" to "<!doctype html><title>Fixture context auth-seed</title>Cookie seeded".toByteArray()
                 AUTH_IMAGE -> checkNotNull(resources["b30-swatch.png"])
                 "/b30-slow.png" -> {
@@ -1580,6 +1639,9 @@ object B30MenuFixture {
                 "/b30-export.gz" -> "application/gzip" to gzipExport
                 else -> resources[name] ?: return
             }
+            val pictureSize = pictureSizeMode?.takeIf { path == "/b30-swatch.png" }
+            val bytes = if (pictureSize != null) originalBytes.copyOf(340_000) else originalBytes
+            if (pictureSize != null && method == "HEAD") sizeHeads++
             val extra = when (path) {
                 AUTH_SEED -> "Set-Cookie: lemma_b30=fixture; Path=$AUTH_PATH; HttpOnly; SameSite=Lax\r\n"
                 AUTH_DOWNLOAD -> "Content-Disposition: attachment; filename=lemma-fixture-b30.txt\r\n"
@@ -1587,7 +1649,8 @@ object B30MenuFixture {
                 "/b30-export.gz" -> "Content-Disposition: attachment; filename=lemma-fixture-b30.gz\r\n"
                 else -> ""
             }
-            output.write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n" +
+            val length = if (pictureSize == false && method == "HEAD") "" else "Content-Length: ${bytes.size}\r\n"
+            output.write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\n" + length +
                 extra + "Connection: close\r\nCache-Control: no-store\r\n\r\n").toByteArray(Charsets.US_ASCII))
             if (method == "GET") {
                 output.write(bytes)

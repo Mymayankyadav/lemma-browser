@@ -13,10 +13,21 @@ import org.lemma.browser.shell.R
 import org.lemma.browser.shell.chrome.BrowserError
 import org.lemma.browser.shell.chrome.BrowserFailure
 import org.lemma.browser.shell.chrome.browserErrorPage
+import org.lemma.browser.shell.chrome.lineErrorPage
+import org.lemma.browser.shell.chrome.LineRecovery
 
 /** Compact ordinary load failure; security, rule and crash explanations retain their full existing page. */
 internal fun miniLineErrorPage(activity: Activity, failure: BrowserFailure, retry: () -> Unit,
-                              openFull: () -> Unit): View = with(activity) {
+                              openFull: () -> Unit, back: () -> Unit): View = with(activity) {
+    if (failure.type == BrowserError.CERTIFICATE) {
+        return@with lineErrorPage(activity, failure, personal = false) { choice ->
+            when (choice) {
+                LineRecovery.BACK -> back()
+                LineRecovery.RETRY -> retry()
+                else -> Unit
+            }
+        }
+    }
     if (failure.crashed || failure.type !in setOf(BrowserError.DNS, BrowserError.NETWORK)) {
         return@with browserErrorPage(this, failure, primaryAction = retry)
     }

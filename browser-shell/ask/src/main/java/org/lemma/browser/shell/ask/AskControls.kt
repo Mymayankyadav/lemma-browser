@@ -18,6 +18,7 @@ internal data class CompanionEntry(
     val canSend: Boolean,
     val open: (String) -> Unit,
     val choose: (() -> Unit)? = null,
+    val camera: (() -> Unit)? = null,
     val canOpenDraft: () -> Boolean,
 )
 

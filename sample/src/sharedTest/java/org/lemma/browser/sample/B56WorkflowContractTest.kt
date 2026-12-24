@@ -66,6 +66,52 @@ class B56Host : DriveWorkflowHost {
 }
 
 open class B56WorkflowContractTest : TestCase() {
+    fun testRoutineFieldsComeOnlyFromTheCurrentAuthenticatedPersonalRun() = with(B56Host()) {
+        val ordinary = checkNotNull(run)
+        val absent = shown()
+        assertNull(absent.routineName)
+        assertNull(absent.runNumber)
+        assertNull(absent.startedBy)
+        run = ordinary.copy(routineName = "Applications", runNumber = 3, startedBy = WorkflowStartedBy.YOU)
+        val known = shown()
+        assertEquals("Applications", known.routineName)
+        assertEquals(3L, known.runNumber)
+        assertEquals(WorkflowStartedBy.YOU, known.startedBy)
+        assertFalse(link.pause(absent))
+        run = ordinary.copy(routineName = "Applications")
+        assertNull(shown().runNumber)
+        assertNull(shown().startedBy)
+        assertFalse(link.stop(known))
+        run = ordinary.copy(routineName = ordinary.id, runNumber = 0)
+        assertNull(shown().routineName)
+        assertNull(shown().runNumber)
+        run = ordinary.copy(routineName = "A\u2066B", runNumber = -1)
+        assertNull(shown().routineName)
+        assertNull(shown().runNumber)
+        run = known.run
+        selected = selected.copy(revision = 2, current = null)
+        val lost = shown()
+        assertTrue(lost.lostBinding)
+        assertNull(lost.routineName)
+        assertNull(lost.runNumber)
+        assertNull(lost.startedBy)
+        assertTrue(commands.isEmpty())
+        enabled = false
+        assertNull(link.status())
+    }
+
+    fun testTheAndroidAdapterStillHasItsOriginalRunConstructor() {
+        val original = WorkflowRun::class.java.getConstructor(String::class.java, Long::class.javaPrimitiveType,
+            WorkflowOwner::class.java, DriveObservationBinding::class.java, String::class.java,
+            WorkflowPhase::class.java, WorkflowFile::class.java)
+        with(B56Host()) {
+            val projection = original.newInstance("opaque", 41L, owner, binding, "Read", WorkflowPhase.RUNNING, null)
+            assertNull(projection.routineName)
+            assertNull(projection.runNumber)
+            assertNull(projection.startedBy)
+        }
+    }
+
     fun testAbsentFlagRuntimeAndTaskFailClosed() = with(B56Host()) {
         enabled = false
         assertNull(link.status())

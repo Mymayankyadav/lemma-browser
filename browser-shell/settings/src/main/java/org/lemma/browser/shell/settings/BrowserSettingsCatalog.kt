@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell.settings
 
+import org.lemma.browser.shell.chrome.LineAddressChoice
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.app.Activity
 import org.lemma.browser.approvals.look.*
@@ -57,6 +58,11 @@ internal class BrowserSettingsCatalog(
             add(choice(R.string.b46_address_row, BrowserPreferences.AddressBar, options(
                 AddressBarPosition.TOP to R.string.b32_settings_top, AddressBarPosition.BOTTOM to R.string.b32_settings_bottom,
             ), keywords = listOf("omnibox", "toolbar position")))
+            if (BrowserChromePreferences(activity).lineLook) {
+                val profiles = ToolbarShortcut.PERSONAL_OR_PRIVATE to str(R.string.line_address_profiles)
+                val choices = LineAddressChoice.entries.map { it.shortcut to str(it.label) }
+                add(choice(R.string.line_address_button, BrowserPreferences.LineToolbarShortcut, listOf(profiles) + choices))
+            }
         } else {
             add(choice(R.string.b32_settings_address_bar, BrowserPreferences.AddressBar, options(
                 AddressBarPosition.BOTTOM to R.string.b32_settings_bottom, AddressBarPosition.TOP to R.string.b32_settings_top,
@@ -128,26 +134,29 @@ internal class BrowserSettingsCatalog(
             SitePermission.JAVASCRIPT to R.string.b32_settings_permission_javascript,
             SitePermission.STORAGE to R.string.b32_settings_permission_storage,
         )) {
-            if (permission == SitePermission.NOTIFICATIONS) {
+            val notices = BrowserChromePreferences(activity).lineLook && permission == SitePermission.NOTIFICATIONS
+            if (!notices && permission == SitePermission.NOTIFICATIONS) {
                 add(SettingRow(label, { str(R.string.b32_settings_notifications_unsupported) }, listOf("website push")))
                 continue
             }
-            val key = BrowserPreferences.permissionDefault(permission)
+            val shown = if (notices) str(R.string.line_notice_while_open) else label
+            val key = if (notices) BrowserPreferences.LineNoticeDefault else BrowserPreferences.permissionDefault(permission)
             val states = when (permission) {
                 SitePermission.JAVASCRIPT -> listOf(PermissionState.ON, PermissionState.OFF)
+                SitePermission.NOTIFICATIONS -> listOf(PermissionState.ASK, PermissionState.OFF)
                 else -> PermissionState.entries
             }.map { it to permissionStateLabel(activity, it) }
             val defaultValue = {
                 if (permission == SitePermission.AUTOPLAY) autoplayLabel(preferences[BrowserPreferences.Autoplay])
                 else permissionStateLabel(activity, preferences[key])
             }
-            add(SettingRow(label,
+            add(SettingRow(shown,
                 summary = defaultValue,
                 keywords = listOf("permissions", "defaults", "exceptions"),
                 open = {
-                    editors.permission(label, permission, defaultValue(), changeDefault = {
+                    editors.permission(shown, permission, defaultValue(), changeDefault = {
                         if (permission == SitePermission.AUTOPLAY) editors.choose(label, BrowserPreferences.Autoplay, autoplayOptions())
-                        else editors.choose(label, key, states)
+                        else editors.choose(shown, key, states)
                     }, states = states)
                 },
             ))

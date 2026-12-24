@@ -51,6 +51,8 @@ internal data class TabSnapshot(
     val groups: List<TabGroup> = emptyList(),
     val recentlyClosed: List<ClosedTabs> = emptyList(),
     val switchRecovery: PersonalSwitchRecovery? = null,
+    val parked: List<StoredAway<ManualTab>> = emptyList(),
+    val parkedGroups: List<StoredAway<TabGroup>> = emptyList(),
 )
 
 internal data class ClosedTabs(
@@ -62,6 +64,7 @@ internal data class ClosedTabs(
     val replacementId: String?,
     val isGroup: Boolean = false,
     val groupPositions: List<Int> = emptyList(),
+    val closedAt: Long? = null,
 )
 
 /** The Personal tray retains a start tab and persists. Private tabs are owned by the current tray. */
@@ -80,6 +83,8 @@ internal class ManualTabs(
     private val unusedReplacements = mutableSetOf<String>()
     var snapshot: TabSnapshot = (if (retainLastTab) restored else null) ?: fresh()
         private set
+
+    internal var lineLook: () -> Boolean = { false }
 
     val tabGroups = TabGroups { name, colour, badge -> createGroup(name, colour, emptyList(), badge) }
 
@@ -307,16 +312,182 @@ internal class ManualTabs(
         }
     }
 
+    fun keepOpen(ids: Set<String>) {
+        if (!retainLastTab || !lineLook() || switchPending || ids.isEmpty()) return
+        val time = now()
+        commit(snapshot.copy(tabs = snapshot.tabs.map { if (it.id in ids) it.copy(lastTouchedAt = time) else it }))
+    }
+
     fun inactiveTabs(days: Int): List<ManualTab> {
         if (days !in setOf(7, 14, 21, 30)) return emptyList()
         val cutoff = now() - days * DAY_MILLIS
         return snapshot.tabs.filter { !it.pinned && it.lastTouchedAt <= cutoff }
     }
 
-    fun createGroup(name: String, colour: TabGroupColour, ids: Collection<String>, badge: String? = null): TabGroup {
-        val group = TabGroup(UUID.randomUUID().toString(), groupName(name), colour, badge?.take(64))
+    @JvmOverloads
+    fun createGroup(
+        name: String, colour: TabGroupColour, ids: Collection<String>, badge: String? = null, fromTrail: Boolean = false,
+    ): TabGroup {
+        val group = TabGroup(UUID.randomUUID().toString(), groupName(name), colour, badge?.take(64),
+            madeAt = if (lineLook() && retainLastTab) now() else null, fromTrail = fromTrail)
         assignGroup(ids, group.id, snapshot.groups + group)
         return group
+    }
+
+    /** A move leaves the durable Personal row and its original position intact. */
+    fun putAway(ids: Set<String>, groupId: String? = null): Boolean {
+        if (!retainLastTab || !lineLook() || switchPending) return false
+        val before = snapshot
+        val members = before.tabs.filter { it.id in ids }
+        if (ids.size != members.size || (ids.isEmpty() && groupId == null)) return false
+        if (groupId != null && (before.groups.none { it.id == groupId } ||
+                before.tabs.filter { it.groupId == groupId }.mapTo(mutableSetOf(), ManualTab::id) != ids)) return false
+        val time = now()
+        val remaining = before.tabs.filterNot { it.id in ids }
+        val replacement = if (remaining.isEmpty()) fresh().tabs.single() else null
+        val open = replacement?.let(::listOf) ?: remaining
+        val selectedIndex = before.tabs.indexOfFirst { it.id == before.selected }
+        val selected = before.selected?.takeUnless(ids::contains)
+            ?: open[selectedIndex.coerceIn(0, open.lastIndex)].id
+        val affected = members.mapNotNull(ManualTab::groupId).toSet() + listOfNotNull(groupId)
+        val hiddenGroups = affected - remaining.mapNotNull(ManualTab::groupId).toSet()
+        val parked = before.allPages().mapIndexedNotNull { position, tab ->
+            if (tab.id in ids) StoredAway(tab, position, time) else null
+        }
+        val parkedGroups = before.allGroups().mapIndexedNotNull { position, group ->
+            if (group.id in hiddenGroups) StoredAway(group, position, time) else null
+        }
+        commit(before.copy(
+            tabs = open, selected = selected, groups = before.groups.filterNot { it.id in hiddenGroups },
+            parked = before.parked + parked, parkedGroups = before.parkedGroups + parkedGroups,
+        ))
+        unusedReplacements.removeAll(ids)
+        replacement?.let { unusedReplacements.add(it.id) }
+        return true
+    }
+
+    /** The old tray has no Put away surface. Reopen only the rows it can display, without
+     * choosing, touching or starting any of the returning tabs. No parked rows means no write. */
+    fun reopenWhenOff(): Boolean {
+        val before = snapshot
+        if (!retainLastTab || switchPending || before.parked.isEmpty() && before.parkedGroups.isEmpty() || lineLook()) {
+            return false
+        }
+        val available = (MAX_TABS - before.tabs.size).coerceAtLeast(0)
+        val hidden = before.parked.mapTo(mutableSetOf()) { it.value.id }
+        val ordered = before.allPages()
+        val returning = ordered.asSequence().filter { it.id in hidden }.take(available).toList()
+        val activeGroups = (before.tabs + returning).mapNotNull(ManualTab::groupId).toSet()
+        val occupied = before.parked.mapNotNull { it.value.groupId }.toSet()
+        val parkedGroups = before.parkedGroups.filter { it.value.id in occupied && it.value.id !in activeGroups }
+        if (returning.isEmpty() && parkedGroups.size == before.parkedGroups.size) return false
+        hidden.removeAll(returning.map(ManualTab::id).toSet())
+        val hiddenGroups = parkedGroups.mapTo(mutableSetOf()) { it.value.id }
+        commit(before.copy(
+            tabs = pinnedFirst(ordered.filterNot { it.id in hidden }),
+            parked = before.parked.filter { it.value.id in hidden },
+            groups = before.allGroups().filterNot { it.id in hiddenGroups },
+            parkedGroups = parkedGroups,
+        ))
+        return true
+    }
+
+    /** Do not activate restored browser sessions until the owner actually opens a page. */
+    fun bringBack(ids: Set<String>, groupId: String? = null): Boolean {
+        if (!retainLastTab || !lineLook() || switchPending) return false
+        val before = snapshot
+        val restored = before.parked.filter { it.value.id in ids }
+        if (ids.size != restored.size || (ids.isEmpty() && groupId == null)) return false
+        if (groupId != null && (before.parkedGroups.none { it.value.id == groupId } ||
+                before.parked.filter { it.value.groupId == groupId }.map { it.value.id }.toSet() != ids)) return false
+        if (before.tabs.size + ids.size > MAX_TABS) return false
+        val groups = restored.mapNotNull { it.value.groupId }.toSet() + listOfNotNull(groupId)
+        val parked = before.parked.filterNot { it.value.id in ids }
+        val hiddenPages = parked.map { it.value.id }.toSet()
+        val parkedGroups = before.parkedGroups.filterNot { it.value.id in groups }
+        val hiddenGroups = parkedGroups.map { it.value.id }.toSet()
+        val openGroups = before.allGroups().filterNot { it.id in hiddenGroups }
+        val groupIds = openGroups.map { it.id }.toSet()
+        val time = now()
+        val pages = before.allPages().filterNot { it.id in hiddenPages }.map { tab ->
+            if (tab.id !in ids) tab else tab.copy(lastTouchedAt = time, groupId = tab.groupId?.takeIf(groupIds::contains))
+        }
+        commit(before.copy(tabs = pinnedFirst(pages), groups = openGroups, parked = parked, parkedGroups = parkedGroups))
+        return true
+    }
+
+    /** Apply the owner's exact proposal once. Refuse stale previews and partial duplicate requests. */
+    fun useGroups(
+        before: TabSnapshot,
+        named: List<Pair<String, List<String>>>,
+        duplicates: List<TabSortingDuplicate> = emptyList(),
+        colour: TabGroupColour? = null,
+        fromTrail: Boolean = false,
+    ): TabGroupEdit? {
+        if (!retainLastTab || !lineLook() || switchPending || snapshot !== before) return null
+        val removing = duplicates.flatMap { it.closeIds }.toSet()
+        val assigned = named.flatMap { it.second }
+        val active = before.tabs.associateBy(ManualTab::id)
+        if (assigned.size != assigned.distinct().size || assigned.any { it !in active }) return null
+        for (copies in duplicates) {
+            val keep = active[copies.keepId]?.address?.substringBefore('#') ?: return null
+            if (copies.keepId in removing || copies.closeIds.any { active[it]?.address?.substringBefore('#') != keep }) return null
+        }
+        val groups = before.groups.toMutableList()
+        val targets = mutableMapOf<String, String>()
+        var created = 0
+        var reused: TabGroup? = null
+        for ((raw, ids) in named) {
+            val label = raw.trim().take(120).trimEnd()
+            if (label.isEmpty()) return null
+            val members = ids.filterNot(removing::contains)
+            if (ids.isNotEmpty() && members.isEmpty()) continue
+            val group = TabSorting.existingGroup(label, groups)?.also { reused = it } ?: TabGroup(
+                UUID.randomUUID().toString(), label,
+                colour ?: TabGroupColour.entries[groups.size % TabGroupColour.entries.size],
+                madeAt = now(), fromTrail = fromTrail,
+            ).also { groups.add(it); created++ }
+            members.forEach { targets[it] = group.id }
+        }
+        val pages = before.tabs.filterNot { it.id in removing }.map { page ->
+            targets[page.id]?.let { page.copy(groupId = it) } ?: page
+        }
+        if (pages.isEmpty()) return null
+        val oldGroups = before.tabs.filter { it.id in targets || it.id in removing }.mapNotNull { it.groupId }.toSet()
+        val kept = groups.filter { it.id !in oldGroups || pages.any { page -> page.groupId == it.id } }
+        val selected = duplicates.firstOrNull { before.selected in it.closeIds }?.keepId ?: before.selected
+        val closed = before.tabs.withIndex().filter { it.value.id in removing }.map { closed(listOf(it), null, null) }
+        val recent = (closed + before.recentlyClosed).take(MAX_RECENTLY_CLOSED)
+        commit(before.copy(tabs = pages, selected = selected, groups = kept, recentlyClosed = recent))
+        return TabGroupEdit(before, snapshot, created, reused)
+    }
+
+    fun keepTrail(trail: TrailPages, name: String, colour: TabGroupColour): TabGroupEdit? {
+        if (!retainLastTab || !lineLook() || switchPending) return null
+        val before = snapshot
+        val result = trail.append(before, name, colour, now(), newId) ?: return null
+        val reused = before.groups.firstOrNull { it.id == result.tabs.last().groupId }
+        commit(result)
+        return TabGroupEdit(before, snapshot, result.groups.size - before.groups.size, reused)
+    }
+
+    fun undoGrouping(edit: TabGroupEdit): Boolean {
+        if (!retainLastTab || !lineLook() || switchPending || snapshot !== edit.after) return false
+        commit(edit.before)
+        return true
+    }
+
+    /** Restore this time window as one write, leaving all entries untouched on overflow. */
+    fun restoreAll(entries: List<ClosedTabs>): Boolean {
+        if (!retainLastTab || !lineLook() || switchPending || entries.isEmpty()) return false
+        val ordered = snapshot.recentlyClosed.filter { it in entries }
+        if (ordered.size != entries.size) return false
+        val staged = ManualTabs(snapshot, true)
+        staged.unusedReplacements.addAll(unusedReplacements)
+        if (!ordered.all(staged::restore)) return false
+        commit(staged.snapshot)
+        unusedReplacements.retainAll(staged.unusedReplacements)
+        return true
     }
 
     fun groupTogether(id: String, targetId: String, name: String): TabGroup? {
@@ -377,7 +548,9 @@ internal class ManualTabs(
                 ?: remaining.lastOrNull()?.id
         }
         val affectedGroups = removed.mapNotNull { it.value.groupId }.toSet() + listOfNotNull(group?.id)
-        val liveGroups = remaining.mapNotNull(ManualTab::groupId).toSet()
+        // An overflow member still owns its group after the last visible member closes.
+        val liveGroups = remaining.mapNotNull(ManualTab::groupId).toSet() +
+            snapshot.parked.mapNotNull { it.value.groupId }
         // Keep the original row's group in the same store while recovery may still need it.
         val groups = if (switchRecovery != null) snapshot.groups else
             snapshot.groups.filter { it.id !in affectedGroups || it.id in liveGroups }
@@ -404,6 +577,7 @@ internal class ManualTabs(
             UUID.randomUUID().toString(), tabs, groups.map { it.value },
             removed.map { it.index }, snapshot.selected?.takeIf { id -> tabs.any { it.id == id } },
             replacementId, isGroup = group != null, groupPositions = groups.map { it.index },
+            closedAt = if (lineLook() && retainLastTab) now() else null,
         )
     }
 

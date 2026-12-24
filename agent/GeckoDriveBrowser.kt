@@ -548,6 +548,83 @@ class GeckoDriveBrowser(
         tab.session.loadUri(uri.toASCIIString())
     }
 
+    internal class OrderPage(
+        val origin: String?,
+        val current: () -> Boolean,
+        val read: () -> CompletableFuture<Map<String, String>?>,
+    )
+
+    /** Bind at Give back, but read nothing until the Owner separately confirms payment. */
+    internal fun orderPage(allowed: (URI) -> Boolean): OrderPage? {
+        val binding = readBinding() ?: return null
+        val tab = tabs[activeId] ?: return null
+        val site = binding.context.page
+        val original = taskTabBinding(tab.id) ?: return null
+        fun current() = mode in setOf(DriveMode.YOU_ARE_DRIVING, DriveMode.YOUR_TURN) &&
+            tabs[activeId] === tab && currentTabBinding() == original && taskTabBinding(tab.id) == original &&
+            readBinding() == binding && allowed(site)
+        if (!current()) return null
+        // Only a confirmed Personal task may offer a persistent reminder. Never pass the checkout path.
+        val origin = site.screenedDriveOrigin()?.takeIf {
+            original.profile == DriveTabProfile.PERSONAL && site.httpsDriveOrigin() != null
+        }
+        var used = false
+        return OrderPage(origin, ::current) {
+            if (used || !current()) CompletableFuture.completedFuture(null) else {
+                used = true
+                tab.mapper.ownerOrder(site, binding.documentEpoch, ::current)
+            }
+        }
+    }
+
+    internal enum class TabEnd { CLOSED, PROCESS_LOST }
+    internal var onTaskPageEnded: ((TabEnd, (() -> Boolean)?) -> Unit)? = null
+
+    /** An externally closed popup can return only through its exact surviving opener and profile. */
+    private fun tabEnded(reason: TabEnd, address: URI?, parent: Tab?, binding: DriveTabBinding?) {
+        val notify = onTaskPageEnded ?: return
+        if (closed || mode != DriveMode.YOU_ARE_DRIVING || taskTabs == null) return
+        val epoch = seatEpoch
+        val opener = parent?.let { taskTabBinding(it.id) }
+        var used = false
+        val reopen: (() -> Boolean)? = if (address != null && address.isWebUri() && allowsUri(address) &&
+            parent != null && binding != null && opener != null && opener.profile == binding.profile) {
+            open@{
+                if (used || mode != DriveMode.YOU_ARE_DRIVING || closed || !isAvailable() ||
+                    epoch != seatEpoch || activeId != parent.id || tabs[parent.id] !== parent ||
+                    taskTabBinding(parent.id) != opener || !address.isWebUri() || !allowsUri(address)) return@open false
+                used = true
+                val target = if (reason == TabEnd.CLOSED) {
+                    if (tabs.size >= StepRunner.MAX_TABS || tabs.containsKey(binding.tabRef) ||
+                        taskTabs?.openRefusal(org.lemma.browser.agent.tabs.DriveOpenSource.LINK,
+                            opener.tabRef, opener.tabVersion) != null) return@open false
+                    createTab("t${tabSequence + 1}", false, parent, nativePopup = false)
+                } else {
+                    if (parent.id != binding.tabRef || parent.uri != address || !parent.session.isOpen) return@open false
+                    parent
+                }
+                target.session.loadUri(address.toASCIIString())
+                true
+            }
+        } else null
+        notify(reason, reopen)
+    }
+
+    /** Claimed on the Owner's Send handover. A changed document, profile or tab never inherits it. */
+    internal fun reserveMessageFocus(ref: ElementRef, tabId: String): (() -> Unit)? {
+        if (mode != DriveMode.WAITING_FOR_YOU) return null
+        val binding = readBinding() ?: return null
+        val tab = tabs[tabId] ?: return null
+        if (activeId != tabId || binding.context.tabId != tabId) return null
+        var used = false
+        return {
+            if (!used && mode == DriveMode.YOUR_TURN && tabs[activeId] === tab && readBinding() == binding) {
+                used = true
+                tab.mapper.focusOwnerMessage(ref, binding.context.page, binding.documentEpoch)
+            }
+        }
+    }
+
     internal data class ReadBinding(
         val context: StepContext, val seatEpoch: Long, val documentEpoch: Long,
         val personalScope: PersonalDriveTabs.Scope?,
@@ -2262,11 +2339,26 @@ class GeckoDriveBrowser(
             override fun onCloseRequest(session: GeckoSession) {
                 val parent = tab.opener ?: return
                 if (tabs[id] !== tab || tabs.size == 1) return
+                val ended = activeId == id && mode in setOf(DriveMode.DRIVING, DriveMode.WAITING_FOR_YOU)
+                val old = taskTabBinding(id)
+                val address = tab.uri?.takeIf { tab.loaded && !tab.loading }
                 if (activeId == id) select(parent.takeIf { tabs[it.id] === it } ?: tabs.values.first { it !== tab })
                 closeTab(tab)
+                if (ended) tabEnded(TabEnd.CLOSED, address, parent, old)
             }
-            override fun onCrash(session: GeckoSession) { setTitle(tab, null); tab.mapper.invalidateDocument(); replaceTaskDocument(tab, false) }
-            override fun onKill(session: GeckoSession) { setTitle(tab, null); tab.mapper.invalidateDocument(); replaceTaskDocument(tab, false) }
+
+            private fun processLost() {
+                val ended = tabs[id] === tab && activeId == id && mode in setOf(DriveMode.DRIVING, DriveMode.WAITING_FOR_YOU)
+                val old = taskTabBinding(id)
+                val address = tab.uri?.takeIf { tab.loaded && !tab.loading }
+                setTitle(tab, null)
+                tab.mapper.invalidateDocument()
+                replaceTaskDocument(tab, false)
+                if (ended) tabEnded(TabEnd.PROCESS_LOST, address, tab, old)
+            }
+
+            override fun onCrash(session: GeckoSession) = processLost()
+            override fun onKill(session: GeckoSession) = processLost()
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val pending = download

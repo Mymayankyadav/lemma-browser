@@ -6,6 +6,7 @@ import android.os.Looper
 import org.json.JSONObject
 import org.lemma.browser.agent.media.webMediaAddress
 import org.lemma.browser.shell.MENU_EXTENSION_ID
+import org.lemma.browser.shell.features.DOWNLOAD_SIZE_DEADLINE_MILLIS
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
@@ -139,7 +140,7 @@ internal class MediaDocumentConnection(
         document: Document,
         operation: String,
         data: JSONObject,
-        timeoutMs: Long = 12_000L,
+        timeoutMs: Long = if (operation == "b36-size") DOWNLOAD_SIZE_DEADLINE_MILLIS else 12_000L,
         receive: (JSONObject?) -> Boolean,
     ): Long {
         val id = ++nextRequest

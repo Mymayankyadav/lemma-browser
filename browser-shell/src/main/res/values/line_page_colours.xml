@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_page_original">As it is</string>
+    <string name="line_page_paper">Paper</string>
+    <string name="line_page_dark">Dark</string>
+    <string name="line_page_spacing">Wider spaces between lines</string>
+    <string name="line_page_remember">Always like this on %1$s</string>
+</resources>

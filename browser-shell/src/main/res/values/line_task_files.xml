@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="line_task_files_opening">Opening…</string>
+    <string name="line_task_files_unavailable">This file or list isn’t available now.</string>
+    <string name="line_task_files_version">%1$s, version %2$d</string>
+    <string name="line_task_files_save">Save version %1$d</string>
+    <string name="line_task_files_keep">Version %1$d stays available.</string>
+    <string name="line_task_files_before">Previous</string>
+    <string name="line_task_files_after">Next</string>
+    <string name="line_task_files_page">Page %1$d of %2$d</string>
+    <string name="line_task_files_lines">Lines %1$d to %2$d</string>
+    <string name="line_task_files_sources">List with sources</string>
+    <string name="line_task_files_source">%1$s, page %2$d</string>
+    <string name="line_task_files_source_tip">Tap a line to see where it came from.</string>
+    <string name="line_task_files_empty">No lines with a source yet.</string>
+    <string name="line_task_files_pdf">Save as PDF</string>
+    <string name="line_task_files_download">Keep a copy in Downloads on this phone.</string>
+    <string name="line_task_files_saved">Saved in Downloads as %1$s</string>
+    <string name="line_task_files_failed">Couldn’t save this PDF.</string>
+    <string name="line_task_files_not_confirmed">The change wasn’t confirmed.</string>
+    <string name="line_task_files_back">Back to the list</string>
+</resources>

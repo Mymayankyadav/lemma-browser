@@ -35,6 +35,7 @@ import org.lemma.browser.shell.PrivateCompanionTab
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.R
 import org.lemma.browser.shell.TabPreferences
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.ask.AskChatTransport
 import org.lemma.browser.shell.ask.AskOwnerMessage
 import org.lemma.browser.shell.ask.AskSayAnswer
@@ -210,6 +211,91 @@ class B51PrivateCleanupFixture : GuardedBrowserFixtureTest() {
             assertAbsent(test, context, pageQuestion, pid)
             assertAbsent(test, context, selectionQuestion, pid)
             personalUnchanged()
+        }
+    }
+
+    fun testLinePrivateLinkOffersOnlyTransientActionsAndLeavesEveryRoomTableAlone() {
+        val test = instrumentation
+        PersonalTabsFixture.withFreshB49Tabs(test, this::getActivity) { activity, context, _ ->
+            val look = BrowserChromePreferences(activity)
+            val line = look.lineLook
+            val tabs = TabPreferences(context)
+            val groups = tabs.tabGroupsEnabled
+            val relay = Relay()
+            try {
+                test.runOnMainSync {
+                    look.lineLook = true
+                    tabs.tabGroupsEnabled = true
+                }
+                PrivateCompanionService.installRelay(context, relay).use {
+                    B49ProfilesFixture.RootPage().use { page ->
+                        PersonalReturn(test, activity, context).use {
+                            test.runOnMainSync { PrivateTabsActivity.open(activity, page.address + "/popup") }
+                            visible(test, "B49 popup loaded")
+                            await("The Private page has a live relay") { relay.active.get() == 1 }
+                            val room = B69RoomSnapshot(test, context)
+                            val newPage = context.getString(R.string.line_new_page)
+                            val askLink = context.getString(R.string.line_ask_link)
+                            val openHere = context.getString(R.string.line_open_here)
+                            val group = "Open in new tab in group"
+                            val copyText = "Copy link text"
+                            val copy = context.getString(R.string.line_context_copy)
+                            val share = context.getString(R.string.line_share)
+                            val rows = listOf(newPage, openHere, askLink, group, copyText, copy, share)
+                            val writes = listOf(R.string.line_as_personal, R.string.line_read_later, R.string.line_save)
+                            var source = "B49 popup loaded"
+                            fun choose(label: String) {
+                                B49DeviceControls.longPress(test, "Read this root")
+                                visible(test, newPage)
+                                for (row in rows) visible(test, row)
+                                for (id in writes) {
+                                    assertFalse("Private link offered " + context.getString(id),
+                                        PersonalTabsFixture.findControl(test, context.getString(id), false, 100, null))
+                                }
+                                click(test, label)
+                                await("Private link popup was dismissed for $label") {
+                                    !PersonalTabsFixture.findControl(test, newPage, false, 100, null)
+                                }
+                            }
+                            // Ask before navigation. The different source and destination expose an accidental page leak.
+                            choose(askLink)
+                            visible(test, relay.replyText)
+                            val event = checkNotNull(relay.sent.get())
+                            assertTrue("Only the link words and destination left the Private page",
+                                event.transient && event.kind == PrivateCompanionEventKind.MESSAGE &&
+                                    event.origin == null && event.context == null &&
+                                    event.text == "Read this root\n${page.address}/read" && relay.chatRequests.get() == 1)
+                            room.unchanged(askLink)
+                            click(test, "Close Companion")
+                            await("Closing the reply clears the transient event") {
+                                relay.active.get() == 1 && relay.sent.get() == null
+                            }
+                            for (label in listOf(copyText, copy, newPage, group, openHere)) {
+                                choose(label)
+                                if (label == group) click(test, context.getString(R.string.switcher_create_group))
+                                if (label == openHere) source = "B49 cookie=no storage=no"
+                                visible(test, source)
+                                room.unchanged(label)
+                            }
+                            choose(share)
+                            // Inspect the system chooser. Never select an external recipient.
+                            await("Share opened a system surface") {
+                                test.uiAutomation.rootInActiveWindow?.packageName?.toString()?.let {
+                                    it != context.packageName
+                                } == true
+                            }
+                            room.unchanged(share)
+                            assertTrue("Dismiss the chooser", test.uiAutomation.performGlobalAction(
+                                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+                        }
+                    }
+                }
+            } finally {
+                test.runOnMainSync {
+                    tabs.tabGroupsEnabled = groups
+                    look.lineLook = line
+                }
+            }
         }
     }
 

@@ -1,0 +1,32 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone fields fixture</title>
+<form>
+  <label>Email<input name="email" type="email" autocomplete="email"></label>
+  <label>Phone<input name="phone" type="tel" autocomplete="tel"></label>
+  <label>Room<input name="room" autocomplete="address-line2"></label>
+  <label>Card number<input name="card" autocomplete="cc-number" value="unchanged"></label>
+  <label>Password<input name="password" type="password"></label>
+</form>
+<script>
+  // Synthetic values stay in this loopback fixture. Expose only the observed outcome.
+  const [mail, phone, room, card, password] = document.querySelectorAll('input');
+  const yellow = node => getComputedStyle(node).outlineColor === 'rgb(255, 178, 26)' &&
+    getComputedStyle(node).outlineStyle === 'solid';
+  let marked = false;
+  function report() {
+    if (room.value || password.value || card.value !== 'unchanged' || [room, card, password].some(yellow)) {
+      document.title = 'Unexpected field touched';
+      return;
+    }
+    if (mail.value && phone.value && yellow(mail) && yellow(phone)) {
+      marked = true;
+      document.title = 'Two yellow boxes';
+    } else if (marked && !mail.value && !phone.value && !yellow(mail) && !yellow(phone)) {
+      document.title = 'Both clear';
+      return;
+    }
+    requestAnimationFrame(report);
+  }
+  requestAnimationFrame(report);
+</script>

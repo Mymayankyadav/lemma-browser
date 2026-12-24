@@ -80,6 +80,9 @@ public interface HistoryDao {
             + "ORDER BY bookmark.savedAt DESC, coalesce(bookmark.targetAddress, bookmark.address) LIMIT :limit")
     List<Bookmark> suggestBookmarks(String text, int limit);
 
+    @Query("SELECT COUNT(*) FROM bookmarks")
+    int countStars();
+
     @Query("SELECT * FROM bookmarks WHERE folderId = :folderId")
     List<Bookmark> bookmarksInFolder(String folderId);
 
@@ -135,6 +138,12 @@ public interface HistoryDao {
     @Query("DELETE FROM bookmarks WHERE address IN (:ids)")
     void deleteBookmarksById(List<String> ids);
 
+    /** Undo owns only rows that still exactly match what this import added. */
+    @Query("DELETE FROM bookmarks WHERE address = :id AND title = :title AND savedAt = :savedAt "
+            + "AND folderId = :folderId AND lastOpenedAt IS :openedAt AND targetAddress IS :target")
+    int removeImportedBookmark(String id, String title, long savedAt, String folderId,
+                               @Nullable Long openedAt, @Nullable String target);
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     void restoreBookmarks(List<Bookmark> entries);
 
@@ -144,9 +153,23 @@ public interface HistoryDao {
     @Query("SELECT EXISTS(SELECT 1 FROM bookmark_folders WHERE id = :id)")
     boolean bookmarkFolderExists(String id);
 
+    @Query("DELETE FROM bookmark_folders WHERE id = :id AND title = :title AND parentId IS :parent "
+            + "AND NOT EXISTS(SELECT 1 FROM bookmarks WHERE folderId = :id) "
+            + "AND NOT EXISTS(SELECT 1 FROM bookmark_folders AS child WHERE child.parentId = :id)")
+    int removeEmptyImportedFolder(String id, String title, @Nullable String parent);
+
     @Insert void createBookmarkFolder(BookmarkFolder folder);
 
     @Insert(onConflict = OnConflictStrategy.IGNORE) void addReadingList(ReadingListEntry entry);
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE) long addReadingListIfMissing(ReadingListEntry entry);
+
+    @Query("DELETE FROM reading_list WHERE address = :address AND title = :title AND savedAt = :savedAt "
+            + "AND readAt IS NULL AND offlineCopyUri IS NULL")
+    int removeUnchangedReadingAddition(String address, String title, long savedAt);
+
+    @Query("SELECT * FROM reading_list WHERE offlineCopyUri IS NOT NULL ORDER BY savedAt DESC, address")
+    List<ReadingListEntry> savedReadingCopies();
 
     @Query("SELECT * FROM reading_list WHERE ((readAt IS NOT NULL) = :read) "
             + "AND (instr(lower(address), lower(:text)) > 0 OR instr(lower(title), lower(:text)) > 0) "
@@ -161,4 +184,103 @@ public interface HistoryDao {
 
     @Query("DELETE FROM reading_list WHERE address = :address")
     void removeReadingList(String address);
+
+    @Query("SELECT address, COUNT(*) AS visits, MAX(visitedAt) AS latestVisit " +
+            "FROM history_visits WHERE visitedAt >= :start AND visitedAt < :endExclusive GROUP BY address")
+    List<HistoryAddressVisits> visitsDuring(long start, long endExclusive);
+
+    @Query("SELECT v.* FROM history_visits v LEFT JOIN reading_progress r ON v.address = r.address " +
+            "LEFT JOIN reading_list l ON v.address = l.address " +
+            "WHERE (r.percent IS NULL OR r.percent < 90) AND l.readAt IS NULL " +
+            "ORDER BY v.visitedAt DESC, v.rowid DESC LIMIT 1")
+    @Nullable HistoryEntry lastUnfinished();
+
+    @Query("SELECT id FROM history_visits WHERE address = :address ORDER BY visitedAt DESC, rowid DESC LIMIT 1")
+    @Nullable String visitForReading(String address);
+
+    @Query("SELECT EXISTS(SELECT 1 FROM history_visits WHERE id = :id AND address = :address)")
+    boolean hasReadingVisit(String id, String address);
+
+    @Query("SELECT * FROM reading_progress WHERE address = :address")
+    @Nullable ReadingPosition readingPosition(String address);
+
+    @Query("SELECT * FROM reading_progress ORDER BY lastAt DESC")
+    List<ReadingPosition> readingPositions();
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void writePosition(ReadingPosition entry);
+
+    @Query("DELETE FROM reading_progress WHERE firstAt <= :until AND lastAt >= :since")
+    void erasePositions(long since, long until);
+
+    @Query("DELETE FROM reading_progress WHERE address IN (:addresses)")
+    void erasePositionsFor(List<String> addresses);
+
+    @Query("SELECT * FROM kept_out WHERE day BETWEEN :first AND :last")
+    List<BlockedCount> blockedCounts(long first, long last);
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    void addCounter(BlockedCount count);
+
+    @Query("UPDATE kept_out SET number = number + :count WHERE day = :day AND kind = :kind")
+    void markBlocked(long day, String kind, long count);
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void insertRequest(SiteRequest request);
+
+    @Query("DELETE FROM site_requests WHERE site = :site AND permission = :kind AND askedAt < " +
+            "(SELECT MAX(askedAt) FROM site_requests WHERE site = :site AND permission = :kind)")
+    void keepNewestRequest(String site, String kind);
+
+    @Transaction
+    default void writeRequest(SiteRequest request) {
+        insertRequest(request);
+        keepNewestRequest(request.site, request.permission);
+    }
+
+    @Query("DELETE FROM site_requests WHERE askedAt BETWEEN :since AND :until " +
+            "OR lastUsedAt BETWEEN :since AND :until")
+    void eraseRequestsInRange(long since, long until);
+
+    @Query("DELETE FROM site_requests WHERE EXISTS (SELECT 1 FROM site_requests AS newer " +
+            "WHERE newer.site = site_requests.site AND newer.permission = site_requests.permission " +
+            "AND newer.askedAt > site_requests.askedAt)")
+    void removeSupersededRequests();
+
+    @Query("SELECT DISTINCT address FROM history_visits")
+    List<String> visitedAddresses();
+
+    @Query("UPDATE site_requests SET lastUsedAt = :whenUsed, minutes = :minutes " +
+        "WHERE site = :site AND permission = :kind AND askedAt = :asked AND answer = 'ON'")
+    void reportUse(String site, String kind, long asked, long whenUsed, int minutes);
+
+    @Query("SELECT * FROM site_requests ORDER BY askedAt DESC")
+    List<SiteRequest> recentRequests();
+
+    @Query("DELETE FROM site_requests")
+    void eraseRequests();
+
+    @Query("DELETE FROM site_requests WHERE site = :site")
+    void eraseSiteRequests(String site);
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void writePart(HiddenPart entry);
+
+    @Query("SELECT * FROM hidden_parts WHERE site = :site AND firstFolder = :folder")
+    List<HiddenPart> hiddenParts(String site, String folder);
+
+    @Query("DELETE FROM hidden_parts WHERE site = :site AND firstFolder = :folder AND path = :path")
+    void revealPart(String site, String folder, String path);
+
+    @Query("SELECT COUNT(*) FROM hidden_parts WHERE site = :site")
+    int hiddenPartsOnSite(String site);
+
+    @Query("DELETE FROM hidden_parts WHERE site = :site")
+    int revealPartsOnSite(String site);
+
+    @Query("DELETE FROM hidden_parts")
+    void eraseAllParts();
+
+    @Query("SELECT DISTINCT address FROM history_visits WHERE visitedAt BETWEEN :since AND :until")
+    List<String> visitedAddressesInRange(long since, long until);
 }

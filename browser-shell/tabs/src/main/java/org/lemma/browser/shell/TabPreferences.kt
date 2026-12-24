@@ -25,6 +25,12 @@ class TabPreferences(context: Context) {
             file.set(INACTIVE_TABS_DAYS, days?.toString() ?: NEVER)
         }
 
+    internal var forgottenSince: Long?
+        get() = file.read().forgottenSince
+        set(value) {
+            if (value != forgottenSince) file.set(FORGOTTEN_SINCE, value?.toString().orEmpty())
+        }
+
     /** Reserved for the host's close-tabs setting. Null represents Never. */
     var closeTabsAfter: Int?
         get() = file.read().closeTabsAfter
@@ -57,6 +63,7 @@ class TabPreferences(context: Context) {
     private fun isDeviceSecure(): Boolean = app.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 
     companion object {
+        internal const val FORGOTTEN_SINCE = "forgotten_since"
         const val INACTIVE_TABS_DAYS = "inactiveTabsDays"
         const val CLOSE_TABS_AFTER = "closeTabsAfter"
         const val LOCK_PRIVATE_TABS = "lockPrivateTabs"
@@ -67,6 +74,9 @@ class TabPreferences(context: Context) {
 }
 
 internal class TabPreferenceValues(private val properties: Properties) {
+    val forgottenSince: Long?
+        get() = properties.getProperty(TabPreferences.FORGOTTEN_SINCE)?.toLongOrNull()?.takeIf { it >= 0 }
+
     val inactiveTabsDays: Int?
         get() {
             val value = properties.getProperty(TabPreferences.INACTIVE_TABS_DAYS)

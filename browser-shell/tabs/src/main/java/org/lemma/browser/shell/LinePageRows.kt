@@ -79,3 +79,17 @@ internal fun nextLineGroupColour(groups: List<TabGroup>): TabGroupColour {
 internal fun lineTabOrder(snapshot: TabSnapshot): List<ManualTab> = snapshot.tabs.sortedWith(
     compareByDescending<ManualTab> { it.id == snapshot.selected }.thenByDescending { it.lastTouchedAt },
 )
+
+/** The task is a single non-draggable card, independent of the number of Personal pages it owns. */
+internal const val TASK_SLOT = "#owner-task"
+
+internal fun List<LinePageRows.Row>.withTask(selected: String?, columns: Int): List<LinePageRows.Row> {
+    if (selected == null || none { selected in it.refs }) return this
+    return flatMap { row ->
+        if (selected !in row.refs) return@flatMap listOf(row)
+        val refs = row.refs.toMutableList().apply { add(indexOf(selected) + 1, TASK_SLOT) }
+        refs.chunked(columns).map { section ->
+            LinePageRows.Row(row.group, section, section.size > 1)
+        }
+    }
+}

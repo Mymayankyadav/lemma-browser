@@ -195,7 +195,7 @@ object B29TabFixtures {
             awaitUndoExpired(activity, instrumentation)
             val db = Room.databaseBuilder(activity, TabDatabase::class.java,
                 File(activity.noBackupFilesDir, "manual-personal-tabs.db").absolutePath)
-                .addMigrations(TabDatabase.MIGRATION_1_2).build()
+                .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3, TabDatabase.MIGRATION_3_4).build()
             try {
                 assertFalse("Recently closed persisted a live query", db.snapshot().recent().single().payload
                     .contains("b29-live-secret"))
@@ -471,7 +471,7 @@ object B29TabFixtures {
         instrumentation.waitForIdleSync()
         val db = Room.databaseBuilder(activity, TabDatabase::class.java,
             File(activity.noBackupFilesDir, "manual-personal-tabs.db").absolutePath)
-            .addMigrations(TabDatabase.MIGRATION_1_2).build()
+            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3, TabDatabase.MIGRATION_3_4).build()
         try {
             val group = db.snapshot().groups().single { it.name == GROUP_NAME }
             val cursor = db.openHelper.readableDatabase.query(

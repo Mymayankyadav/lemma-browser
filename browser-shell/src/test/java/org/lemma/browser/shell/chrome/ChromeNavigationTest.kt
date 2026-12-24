@@ -137,6 +137,19 @@ class ChromeNavigationTest {
         assertFalse(scroll.update(780)!!)
     }
 
+    @Test fun pictureStripsAndRestoreKeepTheToolbarStillUntilTheNextGesture() {
+        val scroll = ChromeScroll(threshold = 16)
+        assertNull(scroll.update(9))
+        for (y in listOf(0, 574, 1148, 1722, 2296, 2400, 9)) {
+            assertNull(scroll.update(y, picture = true))
+            assertEquals(y == 0, scroll.atTop)
+            assertFalse(scroll.scrollingDown)
+        }
+        assertNull(scroll.update(24))
+        assertEquals(true, scroll.update(25))
+        assertEquals(false, scroll.update(0))
+    }
+
     private fun entry(index: Int) =
         NavigationState.Entry(index, "https://tab-history.example.invalid/page-$index", "Page $index")
 }

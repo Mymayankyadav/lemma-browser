@@ -16,6 +16,7 @@ import org.lemma.browser.approvals.LemmaTokens
 import org.lemma.browser.shell.companion.DriveTaskHeaderState
 import org.lemma.browser.shell.companion.drive.*
 import org.lemma.browser.shell.profiles.TabProfileKind
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 
 class B56WorkflowFixture : B56WorkflowContractTest()
 
@@ -103,6 +104,37 @@ internal object B56WorkflowSurface {
             check("Create from history" !in b50Labels(chrome))
             mounted.close()
             check(page.parent === originalParent && bar.parent == null)
+        }
+        val preferences = BrowserChromePreferences(activity)
+        val earlier = preferences.v12Look
+        preferences.v12Look = true
+        val line = preferences.lineLook
+        val original = checkNotNull(editor.run)
+        try {
+            preferences.lineLook = true
+            editor.run = original.copy(routineName = "Applications", runNumber = 3, startedBy = WorkflowStartedBy.YOU)
+            binding.mountWorkflowBar(chrome, host.task, editor.owner.sessionRef).use {
+                val bar = b50Views(chrome).filterIsInstance<DriveWorkflowBar>().single()
+                fun labels(): List<String> {
+                    bar.refresh()
+                    return b50Views(bar).filterIsInstance<TextView>().map { it.text.toString() }.toList()
+                }
+                val full = labels()
+                check("“Applications”, run 3, started by you" in full)
+                check("Open the routine" in full && "Pause" in full && "Stop" in full)
+                check(full.none { it.contains("Run 18") })
+                editor.run = original.copy(runNumber = 3)
+                check("run 3" in labels())
+                editor.run = original
+                check(labels().none { it.contains("run 3") || it.contains("Applications") || it.contains("started by") })
+                editor.enabled = false
+                check(labels().isEmpty() && bar.visibility == View.GONE)
+            }
+        } finally {
+            editor.run = original
+            editor.enabled = true
+            preferences.lineLook = line
+            preferences.v12Look = earlier
         }
         chrome.update(DriveState(DriveMode.STOPPED), "Fixture", "", 0L)
     }

@@ -31,8 +31,10 @@ internal class V8DriveBand(
     val stop: Button,
     private val copy: LinearLayout,
     private val detail: TextView,
+    private val refreshLine: ((DriveBandPresentation) -> Unit)? = null,
 ) {
     fun update(presentation: DriveBandPresentation) {
+        refreshLine?.invoke(presentation)
         if (detail.text.toString() != presentation.detail) detail.text = presentation.detail
         if (copy.contentDescription != presentation.announcement) copy.contentDescription = presentation.announcement
     }
@@ -251,7 +253,8 @@ internal fun DriveChrome.createStoppedDrivePage(
         setPadding(dp(12), dp(4), dp(12), dp(4))
         steps.forEachIndexed { index, step ->
             if (index != 0) addView(divider(), LinearLayout.LayoutParams(match, dp(1)))
-            addView(detailRow(step.label, step.detail, fallback = "Applied").apply { minimumHeight = dp(48) })
+            addView(detailRow(if (lineQuestions) step.description else step.label, step.detail, fallback = "Applied").apply { minimumHeight = dp(48) })
+            stepPicture(step)?.let { addView(it) }
         }
     }, detailPageRow())
 }
@@ -355,7 +358,16 @@ private fun DriveChrome.activityList(steps: List<DriveActivityEntry>) = ListView
         override fun isEnabled(position: Int) = false
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = getItem(position)
-            return detailRow(row.label, row.detail, fallback = "Applied").apply { minimumHeight = dp(44) }
+            val words = detailRow(row.description, row.detail, fallback = "Applied").apply {
+                minimumHeight = dp(44)
+                if (row.time != null && row.outcome == org.lemma.browser.agent.StepOutcome.BLOCKED) {
+                    for (index in 0 until childCount) {
+                        (getChildAt(index) as? TextView)?.lineAppearance(LineTypes.second, LineWords.alarmWords)
+                    }
+                }
+            }
+            val image = stepPicture(row) ?: return words
+            return stack().apply { addView(words); addView(image) }
         }
     }
 }

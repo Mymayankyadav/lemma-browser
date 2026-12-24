@@ -8,11 +8,19 @@ import android.graphics.drawable.GradientDrawable
 import android.test.InstrumentationTestCase
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R
+import org.lemma.browser.shell.R as ShellR
+import org.lemma.browser.shell.companion.CompanionCallPhase
+import org.lemma.browser.shell.companion.LineCallTarget
 import org.lemma.browser.shell.settings.*
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
+import org.lemma.browser.shell.companion.drive.DriveFileVersion
+import org.lemma.browser.shell.companion.drive.DriveSourceLine
+import org.lemma.browser.shell.companion.drive.DriveVersionPair
+import org.lemma.browser.shell.companion.drive.TaskFileTarget
 import org.lemma.browser.shell.settings.ToolbarShortcut
 import kotlin.math.abs
 
@@ -111,6 +119,95 @@ class LineTargetTest : InstrumentationTestCase() {
         } else if (expected != null) {
             context.checkColour(expected, (view.background as GradientDrawable).color!!.defaultColor)
         }
+    }
+
+    fun testWhoSheetAndCallStatesKeepDistinctReachableActions() = matrix { c, width ->
+        val viewport = c.lineDp(width + 24)
+        val height = c.lineDp(600)
+        val inset = c.lineDp(20)
+        fun measure(sheet: ViewGroup): ViewGroup {
+            sheet.measure(View.MeasureSpec.makeMeasureSpec(viewport, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            sheet.layout(0, 0, viewport, height)
+            val scroll = sheet.tree().filterIsInstance<ScrollView>().single()
+            c.expect(scroll.left >= 0 && scroll.right <= viewport && scroll.bottom == height &&
+                abs(scroll.left - (viewport - scroll.right)) <= 1, "a centred bottom sheet inside the viewport") {
+                Rect(scroll.left, scroll.top, scroll.right, scroll.bottom)
+            }
+            c.checkColour(if (c.lineNight) 0xff163a37.toInt() else 0xffffffff.toInt(),
+                (scroll.background as GradientDrawable).color!!.defaultColor)
+            val content = scroll.getChildAt(0) as ViewGroup
+            c.expect(content.height <= scroll.height || scroll.canScrollVertically(1),
+                "all chooser content visible or reachable by scrolling") { "content=${content.height} viewport=${scroll.height}" }
+            return content
+        }
+        fun bounds(parent: ViewGroup, child: View) = Rect(0, 0, child.width, child.height).apply {
+            parent.offsetDescendantRectToMyCoords(child, this)
+        }
+        fun controls(body: ViewGroup, label: Int, count: Int = 1): List<View> {
+            val name = c.getString(label)
+            val matches = body.tree().filter { it.isClickable && it.getTag(R.id.line_box) == name }
+            c.expect(matches.size == count, "$count chooser controls named $name") { matches.cellSizes() }
+            for (control in matches) {
+                val box = bounds(body, control)
+                c.expect(control.isEnabled && box.width() >= c.lineDp(48) && box.height() >= c.lineDp(48) &&
+                    box.left >= inset && box.right <= body.width - inset && box.top >= 0 && box.bottom <= body.height,
+                    "$name inside the scrollable sheet with a 48dp touch target") { "box=$box body=${body.width}x${body.height}" }
+                val text = control.label()
+                c.expect(text.text.toString() == name && text.layout != null &&
+                    (0 until text.lineCount).none { text.layout.getEllipsisCount(it) > 0 },
+                    "$name legible without truncation") { text.text }
+            }
+            return matches
+        }
+
+        val who = measure(LineCallTarget.sheet(c, CompanionCallPhase.NONE))
+        val heading = who.tree().filterIsInstance<TextView>().single { it.text.toString() == c.getString(ShellR.string.line_who_title) }
+        val titleBox = bounds(who, heading)
+        c.expect(titleBox.left == inset && titleBox.right == who.width - inset &&
+            heading.getTag(R.id.line_type) == LineTypes.sheet && heading.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE,
+            "inset chooser title announced politely") { titleBox }
+        c.checkColour(if (c.lineNight) 0xfff2f6ec.toInt() else 0xff12312f.toInt(), heading.currentTextColor)
+        val use = controls(who, ShellR.string.line_call_use).single()
+        val wake = controls(who, ShellR.string.line_call_wake).single()
+        val copies = controls(who, ShellR.string.line_who_copy, 3)
+        val recipients = listOf(ShellR.string.line_who_claude, ShellR.string.line_who_codex, ShellR.string.line_call_code)
+        val expected = recipients.map { c.getString(ShellR.string.line_call_action,
+            c.getText(ShellR.string.line_who_copy), c.getString(it)) }
+        c.expect(copies.map { it.contentDescription?.toString() } == expected,
+            "separate accessible app names and the page code last") { copies.cellSizes() }
+        val ordered = (listOf(use, wake) + copies).map { bounds(who, it) }
+        c.expect(ordered.zipWithNext().all { (first, second) -> first.bottom <= second.top } &&
+            ordered.all { it.right == who.width - inset }, "ordered, non-overlapping, end-aligned choices") { ordered }
+
+        val missing = LineCallTarget.sheet(c, CompanionCallPhase.NONE, configured = false)
+        c.expect(controls(measure(missing), ShellR.string.line_call_set_up).single().performClick(),
+            "open the setup steps") { "tap ignored" }
+        val setup = measure(missing)
+        val paste = controls(setup, ShellR.string.line_call_paste_button).single()
+        val routines = controls(setup, ShellR.string.line_call_routines).single()
+        c.expect(bounds(setup, paste).bottom <= bounds(setup, routines).top,
+            "Paste stays separate from opening Claude") { listOf(paste, routines).cellSizes() }
+
+        val waiting = measure(LineCallTarget.sheet(c, CompanionCallPhase.WAITING))
+        val marker = waiting.tree().single { it.contentDescription == c.getString(ShellR.string.line_call_waiting) }
+        val cancel = controls(waiting, ShellR.string.line_call_cancel).single()
+        c.expect(!marker.isClickable && marker.height >= c.lineDp(28) &&
+            !Rect.intersects(bounds(waiting, marker), bounds(waiting, cancel)),
+            "noninteractive waiting marker separated from Cancel") { listOf(marker, cancel).cellSizes() }
+
+        val joined = measure(LineCallTarget.sheet(c, CompanionCallPhase.JOINED))
+        val bar = joined.tree().filterIsInstance<LineBar>().single()
+        val stop = controls(joined, ShellR.string.line_call_stop).single()
+        c.expect(bounds(joined, bar).bottom <= bounds(joined, stop).top && !bar.editor.isSaveEnabled,
+            "the joined editor and Stop have separate bounds and no saved draft view") { bounds(joined, bar) }
+        c.checkColour(Assistant.CHATGPT.colour.of(c),
+            (bar.assistantAnchor.getChildAt(0).background as GradientDrawable).color!!.defaultColor)
+
+        val offline = measure(LineCallTarget.sheet(c, CompanionCallPhase.NONE, offline = true))
+        c.expect(offline.tree().filterIsInstance<TextView>().any { it.text.toString() == c.getString(ShellR.string.line_chat_offline) } &&
+            offline.tree().none { it.isClickable && it.getTag(R.id.line_box) != null },
+            "an offline explanation without recipient buttons") { offline.tree().filter { it.isClickable }.cellSizes() }
     }
 
     fun testListStatesKeepTheRetryAndEmptyActionsInBounds() = matrix { c, width ->
@@ -299,6 +396,99 @@ class LineTargetTest : InstrumentationTestCase() {
         c.expect(stopped == 1, "one Stop action") { stopped }
     }
 
+    /** These are the same paired footer controls used by setup, progress and changed dates. */
+    fun testGroupReadingButtonsAndWatchStopStayReachable() = matrix { c, width ->
+        fun bounds(root: ViewGroup, label: String): Rect {
+            val matches = root.tree().filter { it.isClickable && it.getTag(R.id.line_box) == label }
+            c.expect(matches.size == 1, "one action for $label") { matches.cellSizes() }
+            val action = matches.single()
+            val box = Rect(0, 0, action.width, action.height)
+            root.offsetDescendantRectToMyCoords(action, box)
+            val words = action.label()
+            c.expect(box.left >= 0 && box.top >= 0 && box.right <= root.width && box.bottom <= root.height &&
+                box.width() >= c.lineDp(48) && box.height() >= c.lineDp(48) && words.text.toString() == label &&
+                words.layout.lineCount > 0 && words.layout.getEllipsisCount(words.layout.lineCount - 1) == 0,
+                "whole label and 48dp target for $label") { "$box in ${root.width}x${root.height} ${words.text}" }
+            c.expect(action.isEnabled && action.performClick(), "enabled $label") { action }
+            return box
+        }
+        val stop = c.getString(R.string.line_stop)
+        val pairs = listOf(
+            c.getString(org.lemma.browser.shell.R.string.line_read_try_now) to
+                c.getString(org.lemma.browser.shell.R.string.line_read_setup),
+            c.getString(org.lemma.browser.shell.R.string.line_read_disable) to
+                c.getString(org.lemma.browser.shell.R.string.line_read_start),
+            c.getString(org.lemma.browser.shell.R.string.line_read_watch) to stop,
+            c.getString(org.lemma.browser.shell.R.string.line_read_move) to
+                c.getString(org.lemma.browser.shell.R.string.line_read_open),
+        )
+        for ((first, second) in pairs) {
+            val pressed = mutableListOf<String>()
+            val pair = LineButtons.pair(c,
+                LineButtons.button(c, first, if (first == pairs.last().first) LineButtons.Style.MAIN else LineButtons.Style.SECOND) {
+                    pressed += first
+                },
+                LineButtons.button(c, second, when {
+                    second == stop -> LineButtons.Style.STOP
+                    first == pairs.last().first -> LineButtons.Style.SECOND
+                    else -> LineButtons.Style.MAIN
+                }) { pressed += second })
+            pair.fit(width - 16)
+            val left = bounds(pair, first)
+            val right = bounds(pair, second)
+            c.expect(if (c.lineLarge) left.bottom <= right.top else left.right <= right.left,
+                "separate group actions at the current text size") { "$left, $right" }
+            c.expect(pressed == listOf(first, second), "one tap per group action") { pressed }
+        }
+        val list = c.getString(org.lemma.browser.shell.R.string.line_read_list)
+        val progress = c.getString(org.lemma.browser.shell.R.string.line_read_reading, 2, 4)
+        var stops = 0
+        var returns = 0
+        val ring = LineStrip.progress(c, LineStrip.State.READ, 1, 4, progress) { returns++ }
+        val strip = LineStrip(c, LineStrip.State.READ, progress, "East Hill", list, { returns++ }, { stops++ }, ring)
+        strip.fit(width + 24)
+        val back = bounds(strip, list)
+        val end = bounds(strip, stop)
+        c.expect(!Rect.intersects(back, end) && ring.contentDescription == progress && ring.performClick() &&
+            returns == 2 && stops == 1, "separate Back to the list, progress and Stop actions") {
+            "$back, $end, returns=$returns, stops=$stops"
+        }
+    }
+
+    fun testTaskFileComparisonAndSourcesRemainReadableAndActionable() = matrix { c, width ->
+        val actions = mutableListOf<String>()
+        val lines = listOf(
+            DriveSourceLine("Send a letter", "Guide.pdf", 3) { _, done -> actions += "open"; done(null) },
+            DriveSourceLine("Check the date", "Notes.pdf", 5),
+        )
+        val pair = DriveVersionPair(DriveFileVersion("Checklist", 4, "Letter"),
+            DriveFileVersion("Checklist", 5, "Letter\nDate"))
+        fun checkPage(page: ViewGroup, labels: List<String>) {
+            page.fit(width - 16)
+            val targets = page.tree().filter { it.isClickable }
+            c.expect(targets.size == labels.size, "only the available file actions") { targets.cellSizes() }
+            val boxes = targets.zip(labels).map { (control, title) ->
+                val box = Rect(0, 0, control.width, control.height)
+                page.offsetDescendantRectToMyCoords(control, box)
+                c.expect(control.getTag(R.id.line_box) == title && box.width() >= c.lineDp(48) &&
+                    box.height() >= c.lineDp(48) && box.left >= 0 && box.top >= 0 &&
+                    box.right <= page.width && box.bottom <= page.height, "reachable $title") { box }
+                c.expect(control.isEnabled && control.performClick(), "clickable $title") { control }
+                box
+            }
+            c.expect(boxes.zipWithNext().none { (a, b) -> Rect.intersects(a, b) }, "non-overlapping targets") { boxes }
+            page.tree().filterIsInstance<TextView>().forEach { words ->
+                c.expect(words.layout != null && (0 until words.lineCount).none { words.layout.getEllipsisCount(it) > 0 },
+                    "untruncated task file labels") { words.text }
+            }
+        }
+        checkPage(TaskFileTarget.versions(c, pair) { actions += "save" },
+            listOf(c.getString(org.lemma.browser.shell.R.string.line_task_files_save, 5)))
+        checkPage(TaskFileTarget.sources(c, lines) { actions += "pdf" },
+            listOf(lines.first().text, c.getString(org.lemma.browser.shell.R.string.line_task_files_pdf)))
+        c.expect(actions == listOf("save", "open", "pdf"), "one tap for each supplied action") { actions }
+    }
+
     fun testOnlyThe320WideOpenBarWithTextUsesStopAlone() = parts { activity ->
         for (night in listOf(false, true)) for (width in listOf(320, 360, 393, 412)) {
             val c = activity.display(width, night, 1f)
@@ -382,6 +572,58 @@ class LineTargetTest : InstrumentationTestCase() {
         bar.bind(LineBar.Model(private = true, assistantHold = { holds++ }, assistantTap = { taps++ }, submit = {}))
         c.expect(!bar.assistantAnchor.isLongClickable && !bar.assistantAnchor.isClickable,
             "private mark has no actions") { "holds=$holds, taps=$taps" }
+    }
+
+    fun testAddressButtonPicturesAndNames() = parts { activity ->
+        for (night in listOf(false, true)) for (width in listOf(320, 390, 1180)) {
+            val c = activity.display(width, night, 1f)
+            val phone = LineBar(c)
+            val tablet = LineTabletBar(c)
+            val pictures = mutableSetOf<Int>()
+            val activated = mutableListOf<String>()
+            val profile = c.getString(R.string.line_personal)
+            val options = listOf(profile to R.drawable.line_icon_user,
+                "Share" to R.drawable.line_icon_share, "Read aloud" to R.drawable.line_icon_ear,
+                "Star" to R.drawable.line_icon_star, "Draw to ask" to R.drawable.line_icon_pencil)
+            for ((title, sign) in options) {
+                val action = if (title == profile) null else LineBar.AddressAction(title, sign) { activated += title }
+                val model = LineBar.Model(label = "test.example", profile = { activated += profile },
+                    pageList = {}, menu = {}, addressAction = action, submit = {})
+                val row: View = if (width < 900) phone.apply { bind(model) } else tablet.apply {
+                    bind(model, LineTabletBar.Navigation({}, {}, {}, {}, true, true, true, true), false)
+                }
+                row.fit(width - 24)
+                val cells = row.tree().filter { it.isClickable && it.contentDescription == title }
+                c.expect(cells.size == 1, "one accessible button for $title") { cells.cellSizes() }
+                val cell = cells.single() as ViewGroup
+                val height = if (title == profile && width < 900) 56 else 48
+                c.expect(cell.width == c.lineDp(48) && cell.height == c.lineDp(height),
+                    "48dp touch width for $title") { cells.cellSizes() }
+                val disc = cell.getChildAt(0)
+                c.expect(disc.width == c.lineDp(38) && disc.height == c.lineDp(38) &&
+                    disc.left * 2 + disc.width == cell.width && disc.top * 2 + disc.height == cell.height,
+                    "centred 38dp disc for $title") { listOf(disc.left, disc.top, disc.width, disc.height) }
+                val bitmap = android.graphics.Bitmap.createBitmap(disc.width, disc.height, android.graphics.Bitmap.Config.ARGB_8888)
+                try {
+                    disc.draw(android.graphics.Canvas(bitmap))
+                    val pixels = IntArray(bitmap.width * bitmap.height)
+                    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                    c.expect(pixels.any { it != 0 } && pictures.add(pixels.contentHashCode()),
+                        "distinct visible sign for $title") { pictures.size }
+                } finally {
+                    bitmap.recycle()
+                }
+                cell.performClick()
+            }
+            c.expect(activated == options.map { it.first }, "one press per chosen button") { activated }
+            phone.bind(LineBar.Model(private = true, profile = {}, label = "test.example",
+                addressAction = LineBar.AddressAction("Draw to ask", R.drawable.line_icon_pencil) { error("Private") },
+                submit = {}))
+            phone.fit(width - 24)
+            c.expect(phone.tree().none { it.contentDescription == "Draw to ask" } &&
+                phone.tree().any { it.contentDescription == c.getString(R.string.line_private) },
+                "private switch retained") { phone.tree().cellSizes() }
+        }
     }
 
     fun testAddressIdsAndPrivateRebinding() = parts { activity ->
@@ -469,6 +711,46 @@ class LineTargetTest : InstrumentationTestCase() {
             bar.bind(LineBar.Model(private = true, submit = {}), navigation, false)
             bar.assistantAnchor.performClick()
             c.expect(called == 1 && !bar.assistantAnchor.isClickable, "private rebinding withdraws assistant action") { called }
+        }
+    }
+
+    fun testTabletSecondPageControlIsOnlyOnThePersonalBar() = parts { activity ->
+        for (alongside in listOf(false, true)) {
+            val width = if (alongside) 868 else 840
+            val c = activity.display(width, false, 1f)
+            val ids = LineBar.Ids(1101, 1102, 1103, 1104, 1105, 1106)
+            val bar = LineTabletBar(c)
+            val open = c.getString(R.string.line_two_pages)
+            val leave = c.getString(R.string.line_one_again)
+            var taps = 0
+            fun bind(active: Boolean, privateMode: Boolean) {
+                val navigation = LineTabletBar.Navigation({}, {}, {}, {}, true, true, true, true,
+                    split = { taps++ }, splitActive = active)
+                bar.bind(LineBar.Model(ids = ids, label = "example.org", private = privateMode, pages = 2,
+                    profile = {}, pageList = {}, menu = {}, submit = {}), navigation, alongside)
+                bar.fit(width)
+            }
+            fun controls() = bar.tree().filter { it.contentDescription == open || it.contentDescription == leave }
+            for (active in listOf(false, true)) {
+                bind(active, false)
+                val expected = if (active) leave else open
+                val control = controls().singleOrNull()
+                    ?: error(c.diagnostic("one $expected control", controls().cellSizes()))
+                c.expect(control.isSelected == active && control.contentDescription == expected, expected) {
+                    listOf(control.contentDescription, control.isSelected)
+                }
+                c.expect(control.width == c.lineDp(48) && control.height == c.lineDp(48), "48dp target") {
+                    controls().cellSizes()
+                }
+                val field = bar.findViewById<View>(ids.address)
+                val menu = bar.findViewById<View>(ids.menu)
+                c.expect(field.width > 0 && field.right <= control.left && control.right <= menu.left,
+                    "second page control between field and menu") { listOf(field, control, menu).cellSizes() }
+                control.performClick()
+                c.expect(taps == if (active) 2 else 1, "one tap per change") { taps }
+            }
+            bind(true, true)
+            c.expect(controls().isEmpty() && taps == 2, "no split control in Private") { controls().cellSizes() }
         }
     }
 

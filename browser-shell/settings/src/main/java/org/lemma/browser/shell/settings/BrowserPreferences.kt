@@ -144,7 +144,9 @@ class BrowserPreferences internal constructor(
                     AndroidPreferenceStorage(app.getSharedPreferences(StoreName, Context.MODE_PRIVATE)),
                     AndroidPreferenceStorage(app.getSharedPreferences(BrowserChromePreferences.FILE_NAME, Context.MODE_PRIVATE)),
                     SharedTabPreferenceFile(File(app.noBackupFilesDir, "tab-preferences")),
-                ) { app.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true }
+                    deviceIsSecure = { app.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true },
+                    lineLook = { BrowserChromePreferences(app).lineLook },
+                )
                 BrowserPreferences(backing, backing::previousSharedValues)
             }
         }
@@ -166,6 +168,7 @@ class BrowserPreferences internal constructor(
         val SearchSuggestions = boolean("searchSuggestions", false, "suggestionsEnabled")
         val AddressBar = choice("addressBarPosition", AddressBarPosition.BOTTOM, "addressBar")
         val ToolbarShortcut = choice("toolbarShortcut", Shortcut.FORWARD)
+        val LineToolbarShortcut = choice("lineToolbarShortcut", Shortcut.PERSONAL_OR_PRIVATE)
         val Homepage = BrowserPreferenceKey<HomepageValue>(
             "homepage", HomepageValue.LemmaNewTab,
             decode = { raw ->
@@ -231,6 +234,13 @@ class BrowserPreferences internal constructor(
         fun permissionDefault(permission: SitePermission): BrowserPreferenceKey<PermissionState> =
             permissionDefaults.getValue(permission)
 
+        /** Same storage key as the old settings page. Only an absent value defaults to Ask. */
+        internal val LineNoticeDefault = permissionDefault(SitePermission.NOTIFICATIONS).let { prior ->
+            BrowserPreferenceKey(prior.id, PermissionState.ASK, decode = { raw ->
+                if (raw == null) PermissionState.ASK else prior.decode(raw) ?: PermissionState.OFF
+            }, encode = prior.encode)
+        }
+
         fun permissionExceptions(permission: SitePermission): BrowserPreferenceKey<SitePermissionExceptions> =
             permissionOverrides.getValue(permission)
 
@@ -259,7 +269,7 @@ class BrowserPreferences internal constructor(
         val ScreenshotsInAsk = boolean("screenshotsInAsk", false)
 
         internal val allKeys: List<BrowserPreferenceKey<*>> = listOf(
-            SearchEngine, SearchSuggestions, AddressBar, ToolbarShortcut, Homepage, NewTabShortcuts, OpenLemmaLinksIn,
+            SearchEngine, SearchSuggestions, AddressBar, ToolbarShortcut, LineToolbarShortcut, Homepage, NewTabShortcuts, OpenLemmaLinksIn,
             TabGroupsEnabled, InactiveTabsDays, CloseTabsAfter, LockPrivateTabs, DeleteDataOnExit, SafeBrowsing, HttpsOnly,
             HttpsOnlyExceptions, TrackingProtection, TrackingExceptions, ThirdPartyCookies, GlobalPrivacyControl, SecureDns,
             DownloadLocation, AskWhereToSave, OpenPdfsIn, TextSizePercent, ForceEnableZoom, ReaderViewSuggestion, ShowCaptions,

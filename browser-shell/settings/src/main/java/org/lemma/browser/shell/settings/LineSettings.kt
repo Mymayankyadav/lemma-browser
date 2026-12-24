@@ -147,8 +147,8 @@ internal class LineSettings(
 
     private fun owner() = activity.window.decorView.lineHost()
 
-    private fun movesTitle() = words(if (owner()?.services?.putAside == null) R.string.line_site_moves_four
-        else R.string.line_site_moves_five)
+    private fun movesTitle() = words(if (owner()?.services?.putAside == null) R.string.line_site_moves_six
+        else R.string.line_site_moves_seven)
 
     private fun present(sheet: LineSheet) {
         child?.dismiss()
@@ -171,25 +171,16 @@ internal class LineSettings(
         move(R.string.line_site_sideways, R.string.line_site_next)
         move(R.string.line_site_up, R.string.line_site_all_pages)
         if (owner()?.services?.putAside != null) move(R.string.line_site_down, R.string.line_site_waits)
+        move(R.string.line_pull_page, R.string.line_pull_loads)
         move(R.string.line_site_held, R.string.line_site_where)
         move(R.string.line_site_link, if (owner()?.assistant == null) R.string.line_site_open_local else R.string.line_site_open)
+        move(R.string.line_spread_fingers, R.string.line_spread_read)
         present(LineSheet(activity, movesTitle(), content, subtitle = words(R.string.line_site_gestures_optional)))
     }
 
-    private fun role(launch: () -> Unit) {
-        val content = activity.settingsColumn()
-        val title = words(R.string.line_pref_browser)
-        val sheet = LineSheet(activity, title, content)
-        val button = LineButtons.button(activity, words(R.string.line_site_role_action), LineButtons.Style.SECOND) {
-            sheet.dismiss()
-            if (isAttachedToWindow && !activity.isFinishing && !activity.isDestroyed) launch()
-        }
-        content.addView(LineRows.row(activity, words(R.string.line_site_links), words(R.string.line_site_settings),
-            Signs.drawable.line_icon_link, end = button))
-        content.addView(LineRows.row(activity, words(R.string.line_site_passwords), words(R.string.line_site_phone_passwords),
-            Signs.drawable.line_icon_key))
-        content.addView(activity.lineWords(words(R.string.line_site_switch), LineTypes.second, LineWords.quiet))
-        present(sheet)
+    private fun role(summary: String, launch: () -> Unit) {
+        present(lineSetupSheet(activity, summary, launch,
+            available = { isAttachedToWindow && !activity.isFinishing && !activity.isDestroyed }))
     }
 
     private fun render(item: LineSettingsIndex.Item): View {
@@ -201,7 +192,7 @@ internal class LineSettings(
                 if (row.canOpen()) {
                     hideKeyboard()
                     row.open?.let { launch ->
-                        if (isRole) role(launch) else launch()
+                        if (isRole) role(row.summary(), launch) else launch()
                     }
                 }
             }

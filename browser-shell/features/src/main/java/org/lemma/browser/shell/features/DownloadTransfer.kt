@@ -25,6 +25,7 @@ internal class DownloadTransfer(
 
     val bytes: Long get() = lock.withLock { copied }
     val cancelled: Boolean get() = lock.withLock { state == DownloadState.CANCELLED }
+    val currentState: DownloadState get() = lock.withLock { state }
 
     fun pause(discard: (InputStream) -> Unit = { it.close() }): Boolean {
         val stream = lock.withLock {
@@ -37,8 +38,29 @@ internal class DownloadTransfer(
         return true
     }
 
-    fun resume(): Boolean = lock.withLock {
+    fun resume(waitForWifi: Boolean = false): Boolean = lock.withLock {
         if (state != DownloadState.PAUSED) return false
+        state = if (waitForWifi) DownloadState.WAITING_WIFI else DownloadState.DOWNLOADING
+        if (!waitForWifi) resumed.signalAll()
+        true
+    }
+
+    /** A repeatable GET releases its producer. A one-use response is retained, never replayed. */
+    fun waitForWifi(discard: (InputStream) -> Unit = { it.close() }): Boolean {
+        val stream = lock.withLock {
+            if (publishing || state != DownloadState.DOWNLOADING) return false
+            state = DownloadState.WAITING_WIFI
+            if (replayable) {
+                generation++
+                input.also { input = null }
+            } else null
+        }
+        stream?.let(discard)
+        return true
+    }
+
+    fun wifiAvailable(): Boolean = lock.withLock {
+        if (state != DownloadState.WAITING_WIFI) return false
         state = DownloadState.DOWNLOADING
         resumed.signalAll()
         true
@@ -149,6 +171,8 @@ internal class DownloadTransfer(
     private fun checkAttempt(attempt: Long) {
         if (state == DownloadState.CANCELLED) throw DownloadCancelled()
         if (generation != attempt) throw IOException("Download was paused")
+        awaitRunning()
+        if (generation != attempt) throw IOException("Download was paused")
     }
 
     fun beginPublishing() = lock.withLock {
@@ -157,7 +181,7 @@ internal class DownloadTransfer(
     }
 
     private fun awaitRunning() {
-        while (state == DownloadState.PAUSED) resumed.await()
+        while (state == DownloadState.PAUSED || state == DownloadState.WAITING_WIFI) resumed.await()
         if (state == DownloadState.CANCELLED) throw DownloadCancelled()
     }
 }

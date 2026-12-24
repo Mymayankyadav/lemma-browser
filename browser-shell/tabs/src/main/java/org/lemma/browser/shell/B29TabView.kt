@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.shell
 
+import org.lemma.browser.shell.newtab.LineTask
+
 import org.lemma.browser.shell.chrome.V12AlertBuilder
 import android.Manifest
 import android.annotation.SuppressLint
@@ -111,6 +113,7 @@ import org.lemma.browser.approvals.look.PageRef
 import org.lemma.browser.shell.chrome.LinePageEvents
 import org.lemma.browser.shell.chrome.LineGroupBar
 import org.lemma.browser.approvals.look.LineTiles
+import org.lemma.browser.approvals.look.LineButtons
 import org.lemma.browser.approvals.look.LineRows
 import org.lemma.browser.approvals.look.LineSheet
 import org.lemma.browser.core.R as Signs
@@ -123,8 +126,14 @@ import org.lemma.browser.shell.chrome.V12Sheet
 import org.lemma.browser.shell.chrome.browserDisplayAddress
 import org.lemma.browser.shell.chrome.browserErrorPage
 import org.lemma.browser.shell.chrome.LineRecovery
+import org.lemma.browser.shell.chrome.LookAlike
+import org.lemma.browser.shell.chrome.NameEvidence
+import org.lemma.browser.shell.chrome.OfflineRecovery
+import org.lemma.browser.shell.chrome.ValidatedConnection
 import org.lemma.browser.shell.chrome.nearbyHost
 import org.lemma.browser.shell.chrome.lineErrorPage
+import org.lemma.browser.shell.chrome.archiveAddress
+import org.lemma.browser.shell.chrome.siteFront
 import org.lemma.browser.shell.chrome.dp
 import org.lemma.browser.shell.chrome.navigationDenial
 import org.lemma.browser.shell.features.BrowserDownloadRetry
@@ -164,6 +173,10 @@ import org.lemma.browser.shell.omnibox.OmniboxHostHooks
 import org.lemma.browser.shell.omnibox.OmniboxOverlay
 import org.lemma.browser.shell.omnibox.OmniboxTab
 import org.lemma.browser.shell.tabs.MiniPersonalTab
+import org.lemma.browser.shell.mini.MiniBounds
+import org.lemma.browser.shell.mini.MiniBrowserView
+import org.lemma.browser.shell.mini.SideAction
+import org.lemma.browser.shell.mini.SidePage
 import org.lemma.browser.shell.tabs.geckoPersonalTab
 import org.lemma.browser.shell.omnibox.SuggestionProvider
 import org.lemma.browser.shell.settings.BrowserActivityActions
@@ -251,8 +264,19 @@ class ManualTabView private constructor(
     override var onAssistant: (() -> Unit)? = null
         get() = field.takeUnless { privateMode }
         set(value) { field = value.takeUnless { privateMode } }
-    override var openedBy: CharSequence? = null
-        set(value) { field = value.takeUnless { privateMode } }
+    private val trailOpener = TrailOpener()
+    override var openedBy: CharSequence?
+        get() = trailOpener.pending
+        set(value) {
+            trailOpener.pending = value.takeIf { !privateMode && !closed && chromePreferences.lineLook }
+        }
+
+    // Host labels are valid only during the synchronous Personal link handoff.
+    private fun acceptTrailSource(id: String?) {
+        if (trailOpener.pending != null) {
+            trailOpener.consume(id, privateMode || !chromePreferences.lineLook, System.currentTimeMillis())
+        }
+    }
 
     private fun Page.reference(): PageRef? {
         val address = displayAddress ?: return null
@@ -358,6 +382,8 @@ class ManualTabView private constructor(
             addView(button(R.string.browser_picture_in_picture) { fullscreen.enterPictureInPicture() })
         }
     }
+    private var personalExit: PersonalExit? = null
+    private var restorePanel: RestorePanel? = null
     private var restoreFailed = false
     private val menuTabs = MenuTabModel(
         restored = try {
@@ -369,12 +395,17 @@ class ManualTabView private constructor(
         retainLastTab = !privateMode,
         save = { before, after ->
             store?.save(before, after)
+            if (store != null) personalExit?.saved(after, store)
             libraryTabTimes?.synchronize(before, after)
         },
         now = System::currentTimeMillis,
         startPage = startPage,
     )
-    private val tabs = menuTabs.tabs
+    private val tabs = menuTabs.tabs.apply { lineLook = { !privateMode && chromePreferences.lineLook } }
+    // The existing page-list images remain local to this window. Never persist them or expose them to Personal preview.
+    private val putAwayPictures = object : android.util.LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
     private val switchMetadata = mutableMapOf<Pair<String, Boolean>, () -> Unit>()
     private var vacantPrivateId = tabs.snapshot.selected.takeIf { privateMode }
     private val preferences = TabPreferences(activity)
@@ -387,6 +418,12 @@ class ManualTabView private constructor(
     private var switcherOpen = showSwitcherInitially
     private var badgeProvider: TabBadgeProvider? = null
     private var miniTabs: MiniTabWindow? = null
+    private var sideWindow: MiniBrowserView? = null
+    private var sideId: String? = null
+    private var sideButton = false
+    private var sideFocus: SidePage? = null
+    private val pageOrigin = IntArray(2)
+    private val miniOrigin = IntArray(2)
     private var sendToWeb: ((List<SelectedTab>) -> Unit)? = null
     private var tabSettingsOpener: (() -> Unit)? = null
     private var movePending = false
@@ -547,6 +584,7 @@ class ManualTabView private constructor(
     private var menuSheet: BrowserMenuSheet? = null
     private var selectionToolbar: HorizontalScrollView? = null
     private var activeSelection: Selection? = null
+    internal fun selectedWordsBounds() = activeSelection?.screenRect?.let { android.graphics.RectF(it) }
     private var bookmarkEdit: AlertDialog? = null
     private var bookmarkSnackbar: View? = null
     private val privateMenuImages = mutableSetOf<File>()
@@ -569,7 +607,7 @@ class ManualTabView private constructor(
             onPrivateSearch = ::openPrivateSearch,
             lineActions = org.lemma.browser.shell.newtab.LineHomeActions(
                 first = ::isFirstPage,
-                count = { tabs.snapshot.tabs.size + (windowPair?.others?.tabs?.size ?: 0) },
+                count = { countedPages() },
                 pages = ::openTabSwitcher,
                 reading = { openLibrary(LibraryPage.READING_LIST) },
                 history = { openLibrary(LibraryPage.HISTORY) },
@@ -587,15 +625,29 @@ class ManualTabView private constructor(
     private val toolbar = BrowserToolbar(
         activity, privateMode,
         BrowserToolbar.Actions(
-            edit = ::openOmnibox,
-            siteInfo = ::showSiteInformation,
-            reloadStop = ::reloadOrStop,
-            back = { if (!backInTab()) exhaustedBack() },
-            forward = { attached?.move(back = false) },
-            history = ::showNavigationHistory,
+            edit = { focusedAction(SideAction.EDIT, ::openOmnibox) },
+            siteInfo = { focusedAction(SideAction.MENU, ::showSiteInformation) },
+            reloadStop = { focusedAction(SideAction.RELOAD, ::reloadOrStop) },
+            back = { focusedAction(SideAction.BACK) { if (!backInTab()) exhaustedBack() } },
+            forward = { focusedAction(SideAction.FORWARD) { attached?.move(back = false) } },
+            history = { back -> sideFocus == null && showNavigationHistory(back) },
+            split = ::toggleTwoPages,
             newTab = { openNewTab() },
-            share = { attached?.actionAddress?.let(::share) },
-            bookmark = ::bookmarkPage,
+            share = { focusedAction(SideAction.SHARE) {
+            if (chromePreferences.lineLook) addressButton(MenuIds.SharePage, run = true)
+            else attached?.actionAddress?.let(::share)
+        } },
+            bookmark = {
+                val focused = sideFocus
+                if (focused == null) bookmarkPage()
+                else focused.page.address.takeIf { webAddress(it) != null }?.let {
+                    historyControls?.saveBookmark(it, focused.page.title)
+                }
+            },
+            readAloud = { addressButton(MenuIds.PageListen, run = true) },
+            canReadAloud = { addressButton(MenuIds.PageListen, run = false) },
+            drawToAsk = { addressButton(MenuIds.DrawToAsk, run = true) },
+            canDrawToAsk = { addressButton(MenuIds.DrawToAsk, run = false) },
             ask = {
                 if (privateMode && privateCompanionAvailable()) showPrivateCompanion()
                 else if (!chromePreferences.v12Look) {
@@ -603,7 +655,7 @@ class ManualTabView private constructor(
                 }
             },
             tabs = ::toggleTrayOrClosePopup,
-            menu = { openMenu() },
+            menu = { focusedAction(SideAction.MENU, ::openMenu) },
             swipeTab = ::swipeTab,
             openTray = { openTabSwitcher() },
             close = ::leaveBrowser,
@@ -654,6 +706,79 @@ class ManualTabView private constructor(
 
     /** Incoming handoffs are Personal only; they do not require a currently loaded page. */
     fun canReceivePersonalTab(): Boolean = !closed && !privateMode && !privateLocked
+
+    internal var readingWindow: GroupReadingWindow? = null
+
+    internal fun readingForeground(source: ReadingSource) =
+        tabs.snapshot.selected == source.selected && popups.isEmpty() && !privateLocked && !pictureInPicture &&
+            !tabs.switchPending && heldForSwitch == null && fullscreenPage == null
+
+    /** A watched routine retains this window's own Personal tray while its Drive seat is attached. */
+    internal fun groupSource(id: String, watched: Boolean): ReadingSource? {
+        if (Looper.myLooper() != Looper.getMainLooper() || !chromePreferences.lineLook || !canReceivePersonalTab() ||
+            !preferences.tabGroupsEnabled || activity.isFinishing || activity.isDestroyed || pictureInPicture ||
+            tabs.switchPending || heldForSwitch != null || restoreFailed) return null
+        if (watched) {
+            if (isAttachedToWindow) return null
+        } else if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return null
+        val snapshot = tabs.snapshot
+        if (snapshot.switchRecovery != null) return null
+        val placement = snapshot.readingPlacement(id) ?: return null
+        val entries = placement.members.map { tab ->
+            val page = activePages[tab.id]
+            if (placement.away.any { it.value.id == tab.id }) {
+                // These durable rows belong only to the Personal store. They have no live profile.
+                if (page != null || tab.id in tabProfiles) return null
+            } else if (tabProfiles[tab.id]?.kind != TabProfileKind.PERSONAL) return null
+            if (page?.switchingProfile == true || page?.session?.settings?.usePrivateMode == true) return null
+            val address = tab.address ?: return null
+            if (page?.actionAddress?.let { it != address } == true || store?.addressFor(address) == null) return null
+            ReadingTarget(tab.id, address, tab.title.ifBlank { tab.host ?: resources.getString(R.string.new_tab) },
+                true, page?.documentRevision)
+        }
+        if (entries.isEmpty()) return null
+        val room = store?.persistence as? PersonalRoomTabStore ?: return null
+        val layer = if (watched) activity.findViewById<FrameLayout>(android.R.id.content) ?: return null else panes
+        return ReadingSource(activity, layer, room.database(), placement, entries)
+    }
+
+    internal fun finishReading(source: ReadingSource, ask: ReadQuestion, rows: List<PageFinding>): Boolean {
+        if (!canReceivePersonalTab() || !readingForeground(source) || !source.visible()) return false
+        val returned = source.placement.afterwards(tabs, ask, rows) ?: return false
+        if (returned.isNotEmpty()) {
+            // Publish identities and counts only. syncViews() can reactivate or retry the selected page.
+            returned.forEach { profileForTab(it) }
+            if (isAttachedToWindow) {
+                if (switcherOpen) switcher.refresh()
+                updateToolbar()
+            }
+        }
+        return true
+    }
+
+    internal fun allowsGroupRead(address: String): Boolean =
+        !closed && !privateMode && chromePreferences.lineLook && webAddress(address) != null &&
+            navigationRules.denialReason(address) == null
+
+    internal fun selectReadingPage(group: String, page: ReadingTarget) {
+        val source = groupSource(group, false)?.takeIf { it.visible() && page in it.pages } ?: return
+        if (source.placement.away.any { it.value.id == page.handle }) {
+            var restored = false
+            if (!change { restored = tabs.bringBack(setOf(page.handle)) } || !restored) return
+        }
+        if (selectFullTab(page.handle)) closeSwitcher()
+    }
+
+    internal fun ownerReadingGroups(): List<ReadingGroup> {
+        if (Looper.myLooper() != Looper.getMainLooper() || !chromePreferences.lineLook || !canReceivePersonalTab() ||
+            !isAttachedToWindow || !isShown || windowVisibility != VISIBLE || !activity.hasWindowFocus() ||
+            activity.isFinishing || activity.isDestroyed || tabs.switchPending || heldForSwitch != null ||
+            activity.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != false) return emptyList()
+        return tabs.snapshot.readingLabels(privateMode, { id ->
+            tabProfiles[id]?.kind == TabProfileKind.PERSONAL &&
+                activePages[id]?.let { !it.switchingProfile && it.session?.settings?.usePrivateMode != true } != false
+        }, resources.getString(R.string.new_tab))
+    }
 
     /** Read the current selection on a user-initiated handoff. Pop-ups and private pages stay local. */
     fun selectedPersonalTab(): SelectedTab? {
@@ -720,6 +845,12 @@ class ManualTabView private constructor(
     internal fun selectedPersonalSession(tab: SelectedTab): GeckoSession? =
         attached?.session?.takeIf { selectedPersonalTab() == tab && it.isOpen && !it.settings.usePrivateMode }
 
+    /** Borrow a single page-owned upload for the local pen review only. */
+    internal fun penDocument(session: GeckoSession): File? = attached?.takeIf {
+        !closed && !privateMode && !it.released && it.session === session && session.isOpen &&
+            !session.settings.usePrivateMode && it.hasWebDocument && it.tabId == tabs.snapshot.selected
+    }?.features?.prompts?.singleGivenPdf()
+
     /** Stage a new shared-text/photo Hand-off on the UI thread. Only the owner's Send transmits it. */
     fun openCompanionHandoff(text: String, jpeg: ByteArray): Boolean = CompanionHandoff.open(
         (parent as? CompanionBrowser)?.takeIf { it.browser === this && !closed }?.handoff,
@@ -784,7 +915,9 @@ class ManualTabView private constructor(
     }
 
     /** Open the same personal Library used by the browser menu. */
-    fun openLibrary(page: LibraryPage) {
+    fun openLibrary(page: LibraryPage) = openLibrary(page, savedFirst = false)
+
+    private fun openLibrary(page: LibraryPage, savedFirst: Boolean) {
         val store = history ?: return
         if (closed) return
         omnibox.dismiss()
@@ -817,7 +950,7 @@ class ManualTabView private constructor(
                 openNewTab()
             },
         ).also { library = it }
-        current.show(page)
+        current.show(page, fromHistory = false, savedFirst = savedFirst)
     }
 
     /** The host menu can add the current personal page to the same Reading list. */
@@ -933,6 +1066,7 @@ class ManualTabView private constructor(
             }
         }
         if (accepted) {
+            if (!ownerOpened && origin == null) acceptTrailSource(tabs.snapshot.selected?.takeUnless { it == before })
             closeSwitcher()
             if (behindPopup) showNotice(R.string.popup_kept)
         }
@@ -1000,6 +1134,7 @@ class ManualTabView private constructor(
         windowPair?.others?.viewer = otherTabs
         menuHost.backToWorkspace = { leaveBrowser() }
         registerMenuActions()
+        viewport.gestures = ::pageGestures
         answers?.statusChanged = omnibox::showAskStatus
         answers?.askFromPins = {
             if (chromePreferences.v12Look) {
@@ -1049,6 +1184,7 @@ class ManualTabView private constructor(
         }
         val pill = toolbar.address.parent as LinearLayout
         pill.addView(pageTools.readerIcon, pill.indexOfChild(toolbar.address) + 1, LayoutParams(dp(48), dp(48)))
+        offerAfterCrash()
         updatePlacement()
         val followingSwitch = store?.followSwitch(tabs) { saved ->
             flushSwitchMetadata()
@@ -1059,18 +1195,120 @@ class ManualTabView private constructor(
         if (restoreFailed) showNotice(R.string.tab_restore_failed)
     }
 
+    private fun offerAfterCrash() {
+        if (privateMode || !chromePreferences.lineLook || store == null || restoreFailed ||
+            tabs.switchPending || history == null || personalExit != null) return
+        personalExit = PersonalExit.start(activity, tabs.snapshot)
+        val recovery = personalExit?.take() ?: return
+        fun current() = !closed && !privateLocked && !tabs.switchPending && heldForSwitch == null &&
+            chromePreferences.lineLook && restorePanel?.recovery === recovery && recovery.current(tabs.snapshot)
+        restorePanel = RestorePanel(activity, recovery, history,
+            onward = {
+                if (current()) {
+                    removeRestorePanel()
+                    syncViews()
+                }
+            },
+            clean = { if (current()) change { recovery.clean(tabs) } },
+            find = { if (current()) openLibrary(LibraryPage.HISTORY) },
+        ).also { viewportArea.addView(it, FrameParams(MATCH_PARENT, MATCH_PARENT)) }
+    }
+
+    private fun syncRestoreLook() {
+        if (privateMode) return
+        if (chromePreferences.lineLook) {
+            if (personalExit == null) offerAfterCrash()
+        } else if (personalExit != null || tabs.snapshot.parked.isNotEmpty() || tabs.snapshot.parkedGroups.isNotEmpty()) {
+            stopRestoreTracking()
+            syncViews()
+        }
+    }
+
+    private fun removeRestorePanel() {
+        restorePanel?.let { viewportArea.removeView(it) }
+        restorePanel = null
+    }
+
+    private fun stopRestoreTracking() {
+        personalExit?.close()
+        personalExit = null
+        removeRestorePanel()
+    }
+
+    private var currentTask: LineTask? = null
+    private var taskListener: AutoCloseable? = null
+    private val lineTaskSource get() =
+        if (privateMode || !chromePreferences.lineLook || closed || !isAttachedToWindow) null
+        else (parent as? CompanionBrowser)?.takeIf { it.browser === this }?.lineTasks
+
+    private fun bindLineTask() {
+        taskListener?.close()
+        taskListener = null
+        currentTask = null
+        val source = lineTaskSource ?: return
+        taskListener = source.listen { task ->
+            if (source === lineTaskSource && currentTask != task) {
+                currentTask = task
+                updateToolbar()
+                if (switcherOpen) switcher.refresh()
+            }
+        }
+    }
+
+    private fun countedPages() = tabs.snapshot.tabs.size + (windowPair?.others?.tabs?.size ?: 0) +
+        (currentTask?.pages?.takeIf { lineTaskSource != null } ?: 0)
+
+    private var connection: ValidatedConnection? = null
+
+    private fun monitorConnection() {
+        if (!chromePreferences.lineLook || closed || !isAttachedToWindow) {
+            connection?.close()
+            connection = null
+        } else if (connection == null) {
+            connection = ValidatedConnection(activity, uiHandler) { online ->
+                if (online == false) (activePages.values + popups).forEach {
+                    it.offlineWait.consume(it.failure, false, false)
+                }
+                if (online == true) retryVisibleOffline()
+            }
+        }
+    }
+
+    private fun retryVisibleOffline() {
+        val page = attached ?: return
+        if (page.failure?.type != BrowserError.OFFLINE || !chromePreferences.lineLook ||
+            !isShown || windowVisibility != VISIBLE || !activity.hasWindowFocus() ||
+            tabs.switchPending || !PageStamp(page).isCurrent()) return
+        page.offlineWait.consume(page.failure, connection?.validated(), true)?.let(::navigate)
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         siteActivity?.sample()
         if (closed) return
+        // A tray may have been detached from its preference observer while the owner changed looks.
+        syncRestoreLook()
+        if (chromePreferences.lineLook && !privateMode) post { bindLineTask() }
         updatePlacement()
-        preferenceObserver = chromePreferences.observeChromeChanges { updatePlacement() }
+        monitorConnection()
+        preferenceObserver = chromePreferences.observeChromeChanges {
+            monitorConnection()
+            if (!chromePreferences.lineLook) trailOpener.clear()
+            syncRestoreLook()
+            updatePlacement()
+            if (!privateMode) bindLineTask()
+        }
         if (!privateMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backRegistration = registerBack()
         }
     }
 
     override fun onDetachedFromWindow() {
+        connection?.close()
+        connection = null
+        taskListener?.close()
+        taskListener = null
+        currentTask = null
         siteActivity?.sample(false)
         lineEvents.display(null)
         if (privateMode) retirePrivateCompanion()
@@ -1095,6 +1333,8 @@ class ManualTabView private constructor(
         if (hasWindowFocus && !closed) {
             pageTools.onHostFocus()
             resumeAttachedPage()
+            attached?.inspectMissingPage()
+            retryVisibleOffline()
         }
     }
 
@@ -1314,6 +1554,85 @@ class ManualTabView private constructor(
         switcher.refresh()
     }
 
+    internal fun connectSideOwner(window: MiniBrowserView): Boolean {
+        if (closed || privateMode || !chromePreferences.lineLook || window.context !== activity) return false
+        if (sideWindow !== window) sideWindow?.bindSideBySide(null)
+        sideWindow = window
+        return true
+    }
+
+    internal fun clearSideOwner(window: MiniBrowserView) {
+        if (window !== sideWindow) return
+        placeBeside(window, null, 0, false, null)
+        sideWindow = null
+    }
+
+    internal fun acceptsSide(window: MiniBrowserView, id: String): Boolean =
+        window === sideWindow && !closed && !privateMode && !privateLocked && chromePreferences.lineLook &&
+            isShown && isAttachedToWindow && window.isShown && window.windowToken === windowToken &&
+            !pageListCoversPage && !tabs.switchPending && !pictureInPicture && fullscreenPage == null &&
+            popups.isEmpty() && companionInset == 0 && restorePanel == null && width >= dp(840) &&
+            tabs.snapshot.selected != id && attached?.tabId == tabs.snapshot.selected &&
+            tabs.snapshot.tabs.any { it.id == id }
+
+    internal fun pairArea(window: MiniBrowserView, id: String): MiniBounds? {
+        if (!acceptsSide(window, id) || viewportArea.width < dp(746) || viewportArea.height <= 0) return null
+        viewportArea.getLocationInWindow(pageOrigin)
+        window.getLocationInWindow(miniOrigin)
+        val density = resources.displayMetrics.density
+        return MiniBounds((pageOrigin[0] - miniOrigin[0]) / density, (pageOrigin[1] - miniOrigin[1]) / density,
+            viewportArea.width / density, viewportArea.height / density)
+    }
+
+    internal fun placeBeside(window: MiniBrowserView, id: String?, reserved: Int, canPair: Boolean, focused: SidePage?) {
+        if (sideWindow !== window) return
+        val params = viewport.layoutParams as FrameParams
+        if (params.rightMargin != reserved) {
+            params.rightMargin = reserved
+            viewport.layoutParams = params
+        }
+        if (sideId == id && sideFocus == focused && sideButton == canPair) return
+        val badgeChanged = sideId != id
+        sideId = id
+        sideFocus = focused
+        sideButton = canPair
+        if (closed) return
+        if (badgeChanged && switcherOpen) switcher.refresh()
+        updateToolbar()
+    }
+
+    internal fun closeSidePage(window: MiniBrowserView, id: String): Boolean {
+        if (!acceptsSide(window, id) || id != sideId || !activity.hasWindowFocus()) return false
+        window.controller.returnTabToFull(id)
+        SwitcherHost().close(listOf(id))
+        return true
+    }
+
+    private fun toggleTwoPages() {
+        val window = sideWindow ?: return
+        val id = window.controller.selectedTab?.id ?: return
+        if (!acceptsSide(window, id)) return
+        if (!window.controller.pairing && dockedPages && viewportArea.width < dp(746)) {
+            // Closing a 312dp sidebar changes the usable width at the next layout.
+            val observer = viewportArea.viewTreeObserver
+            observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    val current = if (observer.isAlive) observer else viewportArea.viewTreeObserver
+                    current.removeOnPreDrawListener(this)
+                    if (!switcherOpen && id == window.controller.selectedTab?.id && acceptsSide(window, id)) {
+                        window.chooseBeside(this@ManualTabView)
+                    }
+                    return true
+                }
+            })
+            closeSwitcher()
+        } else window.chooseBeside(this)
+    }
+
+    private fun focusedAction(action: SideAction, otherwise: () -> Unit) {
+        if (sideFocus == null) otherwise() else sideWindow?.sideAction(action)
+    }
+
     internal fun bindMiniTabs(provider: TabBadgeProvider, returnTab: (String) -> Unit, detach: () -> Unit) {
         if (privateMode || closed) return
         miniTabs?.takeUnless { it.provider === provider }?.detach?.invoke()
@@ -1380,6 +1699,7 @@ class ManualTabView private constructor(
     /** Handles the focused UI first, then the current tab's navigation history. */
     fun handleBack(): Boolean {
         if (closed || privateLocked) return false
+        readingWindow?.let { it.back(); return true }
         if (privateCompanionPanel != null) {
             hidePrivateCompanion()
             return true
@@ -1464,7 +1784,14 @@ class ManualTabView private constructor(
 
     private fun syncViews() {
         if (closed || privateLocked || heldForSwitch != null) return
+        // Initial attachment, a look change and newly available places all pass here.
+        try {
+            tabs.reopenWhenOff()
+        } catch (_: IOException) {
+            showNotice(R.string.tab_save_failed)
+        }
         val snapshot = tabs.snapshot
+        if (restorePanel?.recovery?.current(snapshot) == false) removeRestorePanel()
         snapshot.tabs.forEach { tab -> profileForTab(tab.id) }
         citedGroups.keys.removeAll { id -> snapshot.groups.none { it.id == id } }
         renderWideTabs(snapshot)
@@ -1490,7 +1817,7 @@ class ManualTabView private constructor(
         if (!switcherOpen || dockedPages) {
             browserChrome.visibility = VISIBLE
             val selected = snapshot.tabs.firstOrNull { it.id == snapshot.selected }
-            val page = popups.lastOrNull() ?: selected?.let { tab ->
+            val page = popups.lastOrNull() ?: selected?.takeIf { restorePanel == null }?.let { tab ->
                 activePages.getOrPut(tab.id) { Page(tab.id, tabStartAddress(tab), tab.title) }
             }
             if (page != null) showPage(page)
@@ -1505,12 +1832,26 @@ class ManualTabView private constructor(
     private fun prunePages() {
         if (heldForSwitch != null) return
         val openId = tabs.snapshot.tabs.mapTo(mutableSetOf(), ManualTab::id)
+        trailOpener.prune(openId)
         // B49 retires a root on last close. Legacy Undo keeps the live document until expiry.
         val retained = if (hasPrivateRoots) emptyList() else undo?.entry?.tabs?.map(ManualTab::id).orEmpty()
         if (miniTabs != null) (activePages.keys - openId).forEach(::returnMiniTab)
         if (attached?.tabId?.let { it !in openId } == true) detachPage()
         activePages.forEach { (id, page) ->
             if (id in openId || id in retained) page.setRetainedForUndo(id !in openId)
+        }
+        val away = tabs.snapshot.parked.mapTo(mutableSetOf()) { it.value.id }
+        if (!privateMode && chromePreferences.lineLook) {
+            val secured = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+            val unlocked = activity.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false
+            if (!secured && unlocked) for (id in away) {
+                val page = activePages[id] ?: continue
+                if (!page.released && page.profile.kind == TabProfileKind.PERSONAL && !page.switchingProfile) {
+                    page.preview?.takeUnless { it.isRecycled }?.let { putAwayPictures.put(id, it) }
+                }
+            }
+            putAwayPictures.snapshot().keys.filterNot { it in away || it in openId }
+                .forEach(putAwayPictures::remove)
         }
         (activePages.keys - openId - retained.toSet()).forEach { id ->
             activePages.remove(id)?.let(::closePage)
@@ -1751,9 +2092,26 @@ class ManualTabView private constructor(
     private fun canAskPrivateContext(context: MenuContext): Boolean {
         val page = attached ?: return false
         val tab = currentPrivateCompanionTab() ?: return false
+        if (context.target == MenuTarget.LINK && (!chromePreferences.lineLook ||
+                privateLinkWords(context.linkText, context.linkUrl) == null)) return false
         return context.isPrivate && page.hasWebDocument && context.url == page.actionAddress &&
             privateCompanionBinding.current?.let { it.ready && it.tab == tab } == true &&
             privateCapture?.isReady == true
+    }
+
+    /** Page authority stays on the phone. Never pass the private source page, title or context to the relay. */
+    private fun askPrivateLink(context: MenuContext) {
+        val page = attached ?: return
+        val stamp = PageStamp(page)
+        val tab = currentPrivateCompanionTab() ?: return
+        val bridge = privateCompanionBinding.current?.takeIf { it.ready && it.tab == tab } ?: return
+        val words = privateLinkWords(context.linkText, context.linkUrl) ?: return
+        val uri = webUri(page.actionAddress ?: return) ?: return
+        val origin = java.net.URI(uri.scheme, null, uri.host, uri.port, null, null, null).toASCIIString()
+        val panel = showPrivateCompanion() ?: return
+        if (!bridge.authorizePage(tab, origin) || !stamp.isCurrent() || !canAskPrivateContext(context) ||
+            privateCompanionBinding.current !== bridge ||
+            !bridge.send(tab, PrivateCompanionEventKind.MESSAGE, words)) panel.unavailable()
     }
 
     private fun stagePrivateContext(kind: PrivateCompanionEventKind, quote: String?) {
@@ -1984,8 +2342,12 @@ class ManualTabView private constructor(
             }
             renderPage(page)
             page.reactivate()
+            page.inspectMissingPage()
         }
         updateToolbar()
+        if (page.failure?.type == BrowserError.OFFLINE && connection != null) uiHandler.post {
+            if (attached === page) retryVisibleOffline()
+        }
         if (privateMode) onSystemOwnerReady()
     }
 
@@ -1994,7 +2356,18 @@ class ManualTabView private constructor(
         val failure = page.failure
         when {
             failure != null -> viewport.addView(
-                if (chromePreferences.lineLook) lineErrorPage(activity, failure, !privateMode) { choice ->
+                if (chromePreferences.lineLook) lineErrorPage(activity, failure, !privateMode, explain = { answer ->
+                    val stamp = PageStamp(page)
+                    val store = history
+                    if (privateMode || store == null) answer(NameEvidence())
+                    else if (stamp.isCurrent() && failure === page.failure && failure.type == BrowserError.SAFE_BROWSING) {
+                        store.query({ LookAlike.check(failure.address, privateMode = false) { shortcutVisits() } }) { result ->
+                            if (stamp.isCurrent() && failure === page.failure && chromePreferences.lineLook) {
+                                answer(result.getOrDefault(NameEvidence()))
+                            }
+                        }
+                    }
+                }) { choice ->
                     if (attached === page && page.failure === failure && !privateLocked && !closed && !switcherOpen) {
                         when (choice) {
                             LineRecovery.BACK, LineRecovery.RETURN -> if (!page.move(back = true)) page.showHome()
@@ -2003,8 +2376,16 @@ class ManualTabView private constructor(
                             LineRecovery.CLOSE -> page.tabId?.let { SwitcherHost().close(listOf(it)) } ?: dismissPopup(page)
                             LineRecovery.SEARCH -> failure.address?.let(::webAddress)?.host
                                 ?.let(chromePreferences::searchAddress)?.let(::navigate)
-                            LineRecovery.SAVED -> if (!privateMode) openLibrary(LibraryPage.READING_LIST)
+                            LineRecovery.SAVED -> if (!privateMode) openLibrary(LibraryPage.READING_LIST, savedFirst = true)
                             LineRecovery.EDIT -> openOmnibox()
+                            LineRecovery.FRONT -> siteFront(failure.address)?.let(::navigate)
+                            LineRecovery.ARCHIVE -> if (chromePreferences.lineLook && failure.missing &&
+                                    failure.type == BrowserError.NETWORK && !privateMode &&
+                                    !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus() &&
+                                    isAttachedToWindow && isShown && windowVisibility == VISIBLE && !pictureInPicture &&
+                                    !omnibox.isShowing && !pageListCoversPage) {
+                                    archiveAddress(failure.address, personal = true)?.let(::navigate)
+                                }
                             LineRecovery.VISIT -> if (!privateMode) failure.nearby?.let { navigate("https://$it/") }
                         }
                     }
@@ -2121,7 +2502,7 @@ class ManualTabView private constructor(
 
     private fun showOmnibox(forAsk: Boolean) {
         if (forAsk && chromePreferences.v12Look) return
-        if (closed || privateLocked || pageListCoversPage || attached == null || omnibox.isShowing) return
+        if (closed || privateLocked || pageListCoversPage || (attached == null && restorePanel == null) || omnibox.isShowing) return
         if (fullscreenPage != null || pictureInPicture) return
         siteInformationDialog?.dismiss()
         attached?.invalidateMenuActions()
@@ -2200,6 +2581,10 @@ class ManualTabView private constructor(
     private fun navigate(location: String, checkInitialAttachment: Boolean) {
         val target = webAddress(location)?.toASCIIString() ?: return
         privateSearchShowing = false
+        if (restorePanel != null && !closed && !privateLocked && !pageListCoversPage) {
+            openNewTab(target, checkInitialAttachment = checkInitialAttachment)
+            return
+        }
         val page = attached ?: return
         if (closed || privateLocked || pageListCoversPage) return
         vacantPrivateId = null
@@ -2211,6 +2596,39 @@ class ManualTabView private constructor(
         hideFind()
         setAutoHidden(false)
         page.navigate(target, checkInitialAttachment)
+        if (attached === page) acceptTrailSource(page.tabId)
+    }
+
+    private fun pageGestures(): LinePageGestures.Target? {
+        if (!chromePreferences.lineLook || !activity.hasWindowFocus()) return null
+        val page = attached ?: return null
+        val stamp = PageStamp(page)
+        if (!stamp.isCurrent() || !page.hasWebDocument || page.isLoading) return null
+        val document = page.tools ?: return null
+        val size = pageTools.gestureSize(document) ?: return null
+        val generation = document.generation
+        val address = document.url ?: return null
+        fun current() = stamp.isCurrent() && activity.hasWindowFocus() && !page.isLoading && page.failure == null &&
+            chromePreferences.lineLook && document === page.tools && document.generation == generation &&
+            document.url == address && page.hasWebDocument
+        return LinePageGestures.Target(
+            current = ::current,
+            atTop = { page.scroll.atTop },
+            textSize = size,
+            classify = document.source::classify,
+            reload = { if (current() && page.scroll.atTop) reloadOrStop() },
+            resize = resize@{ requested ->
+                if (!current() || pageTools.gestureSize(document) != size) return@resize
+                val changed = pageTools.resizeText(document, requested) ?: return@resize
+                if (changed != size) {
+                    setAutoHidden(false)
+                    note(resources.getString(R.string.line_spread_text, changed),
+                        resources.getString(R.string.line_spread_back, size)) {
+                        if (current() && pageTools.gestureSize(document) == changed) pageTools.resizeText(document, size)
+                    }
+                }
+            },
+        )
     }
 
     private fun reloadOrStop() {
@@ -2262,6 +2680,11 @@ class ManualTabView private constructor(
                 }
             }
             val rows = mutableListOf<View>()
+            if (back) page.tabId?.let { trailOpener.source(it, privateMode) }?.let { source ->
+                val time = android.text.format.DateFormat.getTimeFormat(activity).format(java.util.Date(source.openedAt))
+                rows += LineRows.row(activity, resources.getString(R.string.line_trail_link_in, source.label),
+                    resources.getString(R.string.line_trail_opener_at, time), Signs.drawable.line_icon_link)
+            }
             if (now != null) rows += LineRows.row(activity, page.title.ifBlank { now },
                 resources.getString(R.string.line_now_site, now), Signs.drawable.line_trail_now)
             for (entry in entries) {
@@ -2270,6 +2693,20 @@ class ManualTabView private constructor(
                     site, Signs.drawable.line_trail_earlier) {
                     select {
                         if (entry in page.navigation.list(back, resources.getString(R.string.new_tab))) page.jump(entry)
+                    }
+                }
+            }
+            if (back && !privateMode && page.tabId != null && preferences.tabGroupsEnabled) {
+                val custom = chromePreferences.customSearchUrl
+                val trail = TrailPages.prepare(entries, privateMode, custom)
+                if (trail != null) rows += LineRows.row(activity, resources.getString(R.string.line_trail_keep),
+                    icon = Signs.drawable.line_icon_folder) {
+                    select {
+                        nameTrail(trail) {
+                            stamp.isCurrent() && chromePreferences.lineLook && preferences.tabGroupsEnabled &&
+                                chromePreferences.customSearchUrl == custom &&
+                                page.navigation.list(true, resources.getString(R.string.new_tab)) == entries
+                        }
                     }
                 }
             }
@@ -2291,6 +2728,36 @@ class ManualTabView private constructor(
             .setNegativeButton(android.R.string.cancel, null)
             .create())
         return true
+    }
+
+    private fun nameTrail(trail: TrailPages, current: () -> Boolean) {
+        if (privateMode || !current()) return
+        if (tabs.snapshot.tabs.size + trail.size > MAX_TABS) {
+            showNotice(R.string.popup_capacity)
+            return
+        }
+        val field = LineButtons.field(activity, resources.getString(R.string.line_group_name), trail.nameSuggestion.orEmpty())
+        field.isSingleLine = true
+        field.imeOptions = field.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        val save = LineButtons.button(activity, resources.getString(R.string.line_trail_keep)) {
+            val name = field.text.toString().trim().take(120).trimEnd()
+            if (name.isBlank()) {
+                field.requestFocus()
+            } else if (current()) {
+                navigationDialog?.dismiss()
+                var edit: TabGroupEdit? = null
+                if (change { edit = tabs.keepTrail(trail, name, nextLineGroupColour(tabs.snapshot.groups)) }) {
+                    edit?.let { saved ->
+                        note(resources.getString(R.string.line_tray_sort_added, saved.reused?.name ?: name),
+                            resources.getString(R.string.library_undo)) {
+                            if (!closed && !privateLocked && chromePreferences.lineLook) change { tabs.undoGrouping(saved) }
+                        }
+                    } ?: showNotice(R.string.popup_capacity)
+                }
+            }
+        }
+        showNavigationDialog(LineSheet(activity, resources.getString(R.string.line_group_prompt),
+            LineRows.list(activity, listOf(field, save))))
     }
 
     fun showSiteInformation() {
@@ -2329,6 +2796,14 @@ class ManualTabView private constructor(
         dialog.show()
     }
 
+    private fun addressButton(id: String, run: Boolean): Boolean {
+        val page = attached ?: return false
+        if (sideFocus != null || !chromePreferences.lineLook || !page.hasWebDocument || !PageStamp(page).isCurrent()) return false
+        val context = page.menuContext(MenuTarget.PAGE)
+        return if (run) activity.hasWindowFocus() && menuRegistry.perform(id, context)
+            else menuRegistry.isAvailable(id, context)
+    }
+
     private fun bookmarkPage() {
         val page = attached ?: return
         page.actionAddress?.let { historyControls?.saveBookmark(it, page.title) }
@@ -2359,6 +2834,10 @@ class ManualTabView private constructor(
         bind(MenuIds.TimeOnSites, R.string.line_menu_time_on_sites, { services.timeOnSites != null }) {
             services.timeOnSites?.invoke()
         }
+        bind(MenuIds.ResearchPage, R.string.line_menu_research_page,
+            { services.researchPage != null && it.url?.let(::webAddress) != null }) { context ->
+            context.url?.let { services.researchPage?.invoke(it, context.title.orEmpty()) }
+        }
         bind(MenuIds.Follow, R.string.line_menu_follow, { services.follow != null && it.url?.let(::webAddress) != null }) { context ->
             val address = context.url ?: return@bind
             val service = services.follow ?: return@bind
@@ -2385,9 +2864,12 @@ class ManualTabView private constructor(
     private fun registerMenuActions() {
         registerLineServices()
         if (privateMode) {
+            menuHost.privateLine = { chromePreferences.lineLook }
             menuHost.privateCompanionCanAsk = ::canAskPrivateContext
             menuHost.privateCompanionAsk = { request ->
-                if (canAskPrivateContext(request.context)) {
+                if (request.context.target == MenuTarget.LINK) {
+                    if (canAskPrivateContext(request.context)) askPrivateLink(request.context)
+                } else if (canAskPrivateContext(request.context)) {
                     val selection = request.context.target == MenuTarget.SELECTION
                     stagePrivateContext(if (selection) PrivateCompanionEventKind.SELECTION else PrivateCompanionEventKind.ASK_PAGE,
                         if (selection) request.context.quote else null)
@@ -2552,6 +3034,12 @@ class ManualTabView private constructor(
             activeSelection?.isActionAvailable(SelectionActionDelegate.ACTION_SELECT_ALL) == true
         }) { _, _ -> activeSelection?.selectAll() }
 
+        pageTools.savePrintedPdf = { session, url, input ->
+            val page = attached
+            if (page == null || privateMode || !chromePreferences.lineLook || page.location != url ||
+                page.session !== session || !PageStamp(page).isCurrent()) BrowserDownloads.discard(input)
+            else offerPagePdf(PageStamp(page), url, input)
+        }
         pageTools.readerChrome = chrome@{
             val page = attached ?: return@chrome null
             val stamp = PageStamp(page)
@@ -2775,6 +3263,11 @@ class ManualTabView private constructor(
                 } else if (stamp.isCurrent()) menuRegistry.perform(action.id, decisionContext)
             }
         }
+        if (chromePreferences.lineLook && context.target == MenuTarget.IMAGE) {
+            stamp.page.menuImageSize(context) { bytes ->
+                if (menuSheet === result && stamp.isCurrent() && chromePreferences.lineLook) result.fileSize(bytes)
+            }
+        }
         return result
     }
 
@@ -2823,7 +3316,9 @@ class ManualTabView private constructor(
                     // here races that read and silently discards the transient attachment.
                     // Remove the action bar, but leave Gecko's selection until the read settles.
                     val awaitingPrivateCapture = privateMode && action.id == MenuIds.SelectionAsk
-                    removeSelectionToolbar(clear = !awaitingPrivateCapture)
+                    val besideWords = !privateMode && chromePreferences.lineLook && action.id in
+                        setOf(MenuIds.SelectionAsk, MenuIds.SelectionExplain, MenuIds.SelectionDefine)
+                    removeSelectionToolbar(clear = !awaitingPrivateCapture && !besideWords)
                 }
             }
         }
@@ -3053,15 +3548,19 @@ class ManualTabView private constructor(
         session.saveAsPdf().accept({ input ->
             activity.runOnUiThread {
                 if (input != null && stamp.isCurrent()) {
-                    offerMenuDownload(stamp, WebResponse.Builder(url)
-                        .header("Content-Type", "application/pdf")
-                        .header("Content-Disposition", "attachment; filename=page.pdf")
-                        .body(input).build())
+                    offerPagePdf(stamp, url, input)
                 } else BrowserDownloads.discard(input)
             }
         }, {
             activity.runOnUiThread { if (stamp.isCurrent()) showNotice(R.string.browser_download_failed) }
         })
+    }
+
+    private fun offerPagePdf(stamp: PageStamp, url: String, input: InputStream) {
+        offerMenuDownload(stamp, WebResponse.Builder(url)
+            .header("Content-Type", "application/pdf")
+            .header("Content-Disposition", "attachment; filename=page.pdf")
+            .body(input).build())
     }
 
     private fun downloadResource(stamp: PageStamp, url: String, image: Boolean = false) {
@@ -3552,21 +4051,24 @@ class ManualTabView private constructor(
         } else if (popupOrigin.hasOnClickListeners()) {
             popupOrigin.setOnClickListener(null)
         }
-        val address = page?.actionAddress
-        val loading = page?.isLoading == true
+        val secondary = sideFocus?.takeIf { sideId != null && chromePreferences.lineLook }
+        val other = secondary?.page
+        val address = if (other == null) page?.actionAddress else other.address.takeIf { webAddress(it) != null }
+        val loading = other?.loading ?: (page?.isLoading == true)
         updateSidebar()
         toolbar.render(
             ToolbarState(
-                address = page?.displayAddress,
-                searchTerms = page?.displayAddress?.let(chromePreferences::searchTerms),
+                address = other?.address ?: page?.displayAddress,
+                searchTerms = (other?.address ?: page?.displayAddress)?.let(chromePreferences::searchTerms),
+                canSplit = sideButton, splitActive = sideId != null, secondary = other != null,
                 siteStatus = page?.siteStatus ?: R.string.browser_site_info_title,
                 offline = page?.failure?.type == BrowserError.OFFLINE,
                 group = lineGroup(),
-                firstPage = page?.navigation?.atNativeHome == true && isFirstPage(),
-                newPage = page?.navigation?.atNativeHome == true,
-                backHistory = page?.navigation?.canMove(back = true) == true,
-                forward = page?.navigation?.canMove(back = false) == true,
-                tabCount = tabs.snapshot.tabs.size + (windowPair?.others?.tabs?.size ?: 0),
+                firstPage = other == null && page?.navigation?.atNativeHome == true && isFirstPage(),
+                newPage = other == null && page?.navigation?.atNativeHome == true,
+                backHistory = if (other == null) page?.navigation?.canMove(back = true) == true else other.canGoBack == true,
+                forward = secondary?.forward ?: (page?.navigation?.canMove(back = false) == true),
+                tabCount = countedPages(),
                 popup = popups.isNotEmpty(),
                 trayOpen = switcherOpen,
                 capacity = tabs.snapshot.tabs.size + popups.size < MAX_TABS,
@@ -3645,7 +4147,16 @@ class ManualTabView private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        readingWindow?.close()
+        connection?.close()
+        connection = null
+        stopRestoreTracking()
+        sideWindow?.bindSideBySide(null)
         canShowPersonalPreview = null
+        taskListener?.close()
+        taskListener = null
+        currentTask = null
+        putAwayPictures.evictAll()
         onLeavePersonal = null
         if (privateMode) windowPair?.others?.viewer = null else windowPair?.close()
         siteActivity?.close()
@@ -3692,7 +4203,7 @@ class ManualTabView private constructor(
         activePages.clear()
         lineEvents.clear()
         barCovers.clear()
-        openedBy = null
+        trailOpener.clear()
         privateContexts?.stop()
         tabProfiles.clear()
         miniTabs = null
@@ -3750,6 +4261,7 @@ class ManualTabView private constructor(
         }
         init {
             features.prompts.currentSite = { displayAddress?.let(::webAddress)?.host }
+            features.prompts.fileLimit = { reply -> tools?.source?.fileLimit(reply) ?: reply(null) }
         }
         private val media = TabMediaDelegate(features.media) { engine ->
             if (!privateMode) MediaPlaybackService.clear(engine)
@@ -3871,6 +4383,7 @@ class ManualTabView private constructor(
         private var loadStarted: Long? = null
         var loadProgress = 0
             private set
+        val offlineWait = OfflineRecovery()
         var failure: BrowserFailure? = null
             private set
         private var failureRetainsPage = false
@@ -3974,6 +4487,7 @@ class ManualTabView private constructor(
 
         private fun requestMenu(
             target: MenuEngineTarget, operation: String, options: JSONObject = JSONObject(),
+            deadlineMillis: Long = 31_000,
             received: (JSONObject) -> Boolean,
         ) {
             if (target.port !in menuPorts || target.revision != documentRevision || !target.live) {
@@ -3989,7 +4503,17 @@ class ManualTabView private constructor(
             }
             menuUi.postDelayed({
                 menuRequests.remove(request)?.second?.invoke(JSONObject().put("ok", false).put("request", request))
-            }, 31_000)
+            }, deadlineMillis)
+        }
+
+        fun menuImageSize(context: MenuContext, received: (Long?) -> Unit) {
+            val target = targetFor(context)?.takeIf { it.type == "image" }
+            if (target == null) { received(null); return }
+            requestMenu(target, "file-size", deadlineMillis =
+                org.lemma.browser.shell.features.DOWNLOAD_SIZE_DEADLINE_MILLIS) { result ->
+                received(if (targetFor(context) === target) org.lemma.browser.shell.features.downloadSize(result) else null)
+                true
+            }
         }
 
         fun inspectMenuTarget(context: MenuContext, received: (MenuContext?) -> Unit) {
@@ -4578,7 +5102,10 @@ class ManualTabView private constructor(
             if (retainedForUndo == retained) return
             retainedForUndo = retained
             if (retained && chromePreferences.lineLook && !privateMode) invalidatePreview()
-            if (retained) lineClosed() else notifiedClosed = false
+            if (retained) {
+                siteInformation?.endPageAccess(stopCapture = true)
+                lineClosed()
+            } else notifiedClosed = false
             if (retained) tabId?.let { siteActivity?.tracker?.closeTab(it) }
             media.setRetained(retained)
             browserSettings?.apply()
@@ -4724,7 +5251,7 @@ class ManualTabView private constructor(
                     if (attached === this) updateToolbar()
                 },
                 scroll = { scrollY ->
-                    val hide = scroll.update(scrollY)
+                    val hide = scroll.update(scrollY, picture = attached === this && pageTools.pictureOwnsViewport(tools))
                     if (hide != null && attached === this) setAutoHidden(hide)
                 },
                 overscroll = {
@@ -4732,12 +5259,26 @@ class ManualTabView private constructor(
                 },
                 loadError = { failedAddress, error ->
                     val target = failedAddress?.let { geckoWebAddress(it)?.toASCIIString() } ?: displayAddress
-                    showFailure(BrowserFailure(BrowserError.fromGecko(error, offline()), target, error.code))
+                    val type = BrowserError.fromGecko(error, offline())
+                    val facts = if (chromePreferences.lineLook && type == BrowserError.CERTIFICATE) {
+                        org.lemma.browser.shell.chrome.CertificateFacts.from(error.certificate)
+                    } else null
+                    showFailure(BrowserFailure(type, target, error.code, certificate = facts))
                 },
             )
             siteInformation = GeckoSiteInformation(activity, session, browserPreferences, features::unselect) {
                 view.session === session && ownsVisiblePage()
             }.also {
+                if (chromePreferences.lineLook && !privateMode && tabId != null) {
+                    it.openNoticePage = {
+                        if (closed || released || retainedForUndo || privateLocked || !activity.hasWindowFocus() ||
+                            !isAttachedToWindow || !isShown || activePages[tabId] !== this) false
+                        else {
+                            if (attached !== this) selectSuggestedTab(tabId)
+                            ownsVisiblePage()
+                        }
+                    }
+                }
                 it.refreshPolicy(firstAddress)
             }
             browserSettings = GeckoBrowserSettings(session, browserPreferences,
@@ -4869,10 +5410,13 @@ class ManualTabView private constructor(
         fun showFailure(newFailure: BrowserFailure, retainsPage: Boolean = false) {
             tabId?.let { siteActivity?.tracker?.closeTab(it) }
             failure = newFailure
+            if (chromePreferences.lineLook) {
+                offlineWait.failed(newFailure, if (newFailure.type == BrowserError.OFFLINE) connection?.validated() else null)
+            }
             if (chromePreferences.lineLook && !privateMode && newFailure.type == BrowserError.DNS) {
-                history?.recent(0L, 150) { result ->
+                history?.query({ nearbyHost(newFailure.address, shortcutVisits().map { it.address }) }) { result ->
                     if (!closed && !released && chromePreferences.lineLook && failure === newFailure) {
-                        val suggestion = nearbyHost(newFailure.address, result.getOrNull().orEmpty().map { it.address })
+                        val suggestion = result.getOrNull()
                         if (suggestion != null) {
                             failure = newFailure.copy(nearby = suggestion)
                             if (attached === this) renderPage(this)
@@ -4998,10 +5542,12 @@ class ManualTabView private constructor(
             if (privateLocked || released) return
             // Keep the live address for Undo. PersonalTabStore strips sensitive addresses before disk writes.
             rememberMetadata(id, title = false) { tabs.remember(id, address) }
+            if (!retainedForUndo) personalExit?.visit(id, visits?.visitFor(address))
         }
 
         override fun onPageStart(location: String) {
             documentGeneration++
+            features.prompts.retireFile()
             if (attached === this) downloadSettings?.cancelDownload()
             if (location == GeckoChromeSession.ERROR_DOCUMENT || failure != null) return
             beforeUnloadPending = false
@@ -5034,6 +5580,38 @@ class ManualTabView private constructor(
             }
         }
 
+        private var statusChecked = -1L
+        private var stoppedDocument = -1L
+
+        fun inspectMissingPage() {
+            if (statusChecked == documentGeneration || stoppedDocument != documentGeneration ||
+                !chromePreferences.lineLook || !ownsVisiblePage() || !activity.hasWindowFocus()) return
+            val document = tools ?: return
+            val address = actionAddress?.takeIf { it == document.url && webAddress(it) != null } ?: return
+            val generation = documentGeneration
+            statusChecked = generation
+            document.source.inspectStatus(address) { short ->
+                if (document !== tools || documentGeneration != generation || address != actionAddress ||
+                    !chromePreferences.lineLook) return@inspectStatus
+                if (!ownsVisiblePage() || !activity.hasWindowFocus()) {
+                    statusChecked = -1L
+                    return@inspectStatus
+                }
+                if (short) {
+                    showFailure(BrowserFailure(BrowserError.NETWORK, address, missing = true))
+                } else {
+                    val target = archiveAddress(address, !privateMode)
+                    if (target == null) note(resources.getText(R.string.line_missing))
+                    else note(resources.getText(R.string.line_missing), resources.getText(R.string.line_missing_copy)) {
+                        if (document === tools && documentGeneration == generation && actionAddress == address &&
+                            chromePreferences.lineLook && ownsVisiblePage() && activity.hasWindowFocus()) {
+                            this@ManualTabView.navigate(target)
+                        }
+                    }
+                }
+            }
+        }
+
         override fun onPageStop(success: Boolean) {
             val loaded = success && failure == null
             tools?.finishNavigation(loaded)
@@ -5045,12 +5623,15 @@ class ManualTabView private constructor(
                 it.tracker.pageStop(tabId, loaded)
             }
             visits?.onPageStop(loaded)
+            if (tabId != null && !released && !retainedForUndo) personalExit?.visit(tabId, visits?.visitFor(location))
             if (loaded && !released && !retainedForUndo && !privateLocked && chromePreferences.lineLook) {
                 reference()?.let(lineEvents::loaded)
             }
             finishLoad()
             if (attached === this) updateToolbar()
             painted = loaded
+            stoppedDocument = documentGeneration
+            if (failure == null) inspectMissingPage()
             if (!loaded || released || privateLocked) return
             rememberTitle()
             loadFavicon()
@@ -5236,6 +5817,7 @@ class ManualTabView private constructor(
                         val preview = Bitmap.createScaledBitmap(frame, width, height, true)
                         if (preview !== frame) frame.recycle()
                         page.preview = preview
+                        putAwayPictures.remove(id)
                         switcher.updatePreview(id, preview)
                     }
                 }
@@ -5246,6 +5828,7 @@ class ManualTabView private constructor(
     }
 
     private inner class SwitcherHost : TabSwitcher.Host {
+        override val secondPage get() = sideId
         override val privateAvailable get() = openPrivate != null
         override val sendToWebAvailable get() = !privateMode && sendToWeb != null
 
@@ -5432,6 +6015,26 @@ class ManualTabView private constructor(
             tabSettingsOpener?.invoke() ?: showBrowserSettings()
         }
 
+        override fun openerByTab(): Map<String, String> = personalOpeners(
+            tabProfiles.filterKeys { id -> tabs.snapshot.tabs.any { it.id == id } }, privateMode,
+        )
+
+        override val liveTask: LineTask? get() = currentTask?.takeIf { lineTaskSource != null }
+
+        override fun openTask(task: LineTask) {
+            if (task == liveTask && !privateLocked) lineTaskSource?.open(task)
+        }
+
+        override fun loadedMentions(tabId: String, prefix: String): Int {
+            if (privateMode || privateLocked || closed || !chromePreferences.lineLook) return 0
+            val page = activePages[tabId] ?: return 0
+            if (page.released || page.profile.kind != TabProfileKind.PERSONAL || page.switchingProfile ||
+                page.session?.settings?.usePrivateMode != false || page.isLoading || page.failure != null) return 0
+            return pageTools.loadedMentions(tabId, prefix)
+        }
+
+        override fun soundingIds(): Set<String> = activePages.filterValues { it.mediaPlaying }.keys
+
         override fun presentation(tab: ManualTab): TabSwitcher.Presentation {
             val page = activePages[tab.id]
             val address = addressFor(tab)
@@ -5442,7 +6045,12 @@ class ManualTabView private constructor(
                     ?: hostname
                     ?: resources.getString(R.string.new_tab),
                 host = hostname,
-                preview = page?.preview.takeIf { canRenderThumbnails() },
+                preview = page?.preview.takeIf { canRenderThumbnails() } ?: if (!privateMode && chromePreferences.lineLook &&
+                    !privateLocked && page == null && putAwayPictures.size() > 0 &&
+                    activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0 &&
+                    activity.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false) {
+                    putAwayPictures.get(tab.id)?.takeUnless { it.isRecycled }
+                } else null,
                 favicon = page?.icon ?: address?.let { faviconCache.get(it) },
                 badge = if (privateMode) null else badgeProvider?.badgeFor(tab.id),
             )

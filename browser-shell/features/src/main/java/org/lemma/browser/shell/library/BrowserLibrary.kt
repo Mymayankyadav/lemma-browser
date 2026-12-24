@@ -31,7 +31,9 @@ internal class BrowserLibrary(
     private var screen: LibraryScreen? = null
     private var clearSheet: android.app.Dialog? = null
 
-    fun show(page: LibraryPage, fromHistory: Boolean = false) {
+    fun show(page: LibraryPage, fromHistory: Boolean = false) = show(page, fromHistory, savedFirst = false)
+
+    fun show(page: LibraryPage, fromHistory: Boolean, savedFirst: Boolean) {
         if (page == LibraryPage.DELETE_BROWSING_DATA && showClearSheet(fromHistory)) return
         close()
         screen = when (page) {
@@ -40,7 +42,7 @@ internal class BrowserLibrary(
             }
             LibraryPage.READING_LIST -> ReadingListScreen(activity, history, downloads, currentPage, openHere) {
                 show(LibraryPage.BOOKMARKS)
-            }
+            }.apply { preferCopies = savedFirst }
             LibraryPage.HISTORY -> HistoryScreen(activity, history, openHere, openTabs, openPrivate) {
                 show(LibraryPage.DELETE_BROWSING_DATA, fromHistory = true)
             }.apply {
@@ -57,11 +59,17 @@ internal class BrowserLibrary(
     private fun showClearSheet(fromHistory: Boolean): Boolean {
         clearSheet?.dismiss()
         var sheet: android.app.Dialog? = null
-        sheet = createB47ClearBrowsingDataSheet(activity, clearData::clearData) {
-            if (clearSheet !== sheet) return@createB47ClearBrowsingDataSheet
-            clearSheet = null
-            if (fromHistory && screen is HistoryScreen) show(LibraryPage.HISTORY)
-        } ?: return false
+        val dismissed: () -> Unit = {
+            if (clearSheet === sheet) {
+                clearSheet = null
+                if (fromHistory && screen is HistoryScreen) show(LibraryPage.HISTORY)
+            }
+        }
+        sheet = if (org.lemma.browser.shell.chrome.v12DialogsOn(activity) &&
+            org.lemma.browser.shell.omnibox.BrowserChromePreferences(activity).lineLook) {
+            createLineClearDataSheet(activity, history, clearData, dismissed)
+        } else createB47ClearBrowsingDataSheet(activity, clearData::clearData, dismissed)
+        if (sheet == null) return false
         if (!fromHistory) {
             screen?.dismiss()
             screen = null
