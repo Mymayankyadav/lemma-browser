@@ -89,6 +89,7 @@ androidComponents.finalizeDsl { sample ->
         ',org.lemma.browser.sample.LineMiniWindowTest' +
         ',org.lemma.browser.sample.B60OneWindowFixture,org.lemma.browser.sample.B60SharedListFixture' +
         ',org.lemma.browser.sample.B60DriveNamesFixture,org.lemma.browser.sample.LineTargetTest,org.lemma.browser.sample.B59CardsFixture' +
+        ',org.lemma.browser.sample.B69ReminderTest' +
         ',org.lemma.browser.sample.B69AppearanceClearTest' +
         ',org.lemma.browser.sample.B69PageShotTest' +
         ',org.lemma.browser.sample.B69SoundOnlyTest' +

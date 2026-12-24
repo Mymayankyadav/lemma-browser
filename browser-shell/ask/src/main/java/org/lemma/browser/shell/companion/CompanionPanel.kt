@@ -29,6 +29,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.time.LocalDate
 import org.lemma.browser.shell.R
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R as Signs
@@ -201,6 +202,8 @@ internal class CompanionPanel(
         fun study(message: CompanionMessage): (() -> Unit)? = null
         fun card(page: CompanionTab, answer: CompanionSay)
         fun notes(page: CompanionTab, answer: CompanionSay)
+        fun canRemind(message: CompanionMessage): Boolean = false
+        fun remind(message: CompanionMessage, day: LocalDate, sentence: String) {}
         fun reopenChat()
         /** B45: Close in the v12 head. */
         fun hide() = Unit
@@ -845,6 +848,16 @@ internal class CompanionPanel(
             message.answer?.let { answer ->
                 if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page,
                     message.linkTabs, if (inBubble) actions.study(message) else null)
+                if (inBubble && actions.canRemind(message)) {
+                    val today = LocalDate.now()
+                    AnswerDate.find(answer.text, today)?.let { date ->
+                        messages.addView(LineButtons.button(context,
+                            context.getString(R.string.line_reminder_action, date.words(today)), LineButtons.Style.SECOND) {
+                            if (actions.canRemind(message) && AnswerDate.find(answer.text) == date)
+                                actions.remind(message, date.day, date.sentence)
+                        })
+                    }
+                }
                 if (v12) answer.ask?.let { messages.addView(askCard(message, it, peek = false)) }
                 message.cancelledAsk?.let { cancelled ->
                     messages.addView(text(13f).apply {
@@ -992,3 +1005,6 @@ internal class CompanionPanel(
 private object RippleDrawableCompat {
     fun slot(palette: V12Palette) = org.lemma.browser.shell.chrome.v12SlotBackground(palette)
 }
+
+internal fun AnswerDate.confirmed(context: Context): String =
+    context.getString(R.string.line_reminder_saved, words(LocalDate.now()))
