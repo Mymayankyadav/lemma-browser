@@ -1326,7 +1326,7 @@ class CompanionBrowser private constructor(
             },
             stageReviewed = binding.stageReviewed?.takeIf { lineLook }?.let { stage ->
                 { task, file, keep, done ->
-                    val active = { personal() && keep() }
+                    val active = { personal() && keep() && dialog.window?.decorView?.hasWindowFocus() == true }
                     if (active()) stage(task, file, active, done) else done(null)
                 }
             },
