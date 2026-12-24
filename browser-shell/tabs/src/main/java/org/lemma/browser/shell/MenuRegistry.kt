@@ -494,7 +494,7 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
     }
 
     private fun resolve(slot: MenuSlot, context: MenuContext): (() -> Unit)? {
-        if (context.isPrivate && slot.id in setOf(MenuIds.AskAboutPage, MenuIds.SelectionAsk)) {
+        if (context.isPrivate && slot.id in setOf(MenuIds.AskAboutPage, MenuIds.SelectionAsk, MenuIds.AskAboutLink)) {
             if (!slot.visible(context) || !host.privateCompanionCanAsk(context)) return null
             return host.privateCompanionAsk?.bind(MenuAskRequest(context, MenuAskIntent.ASK))
         }
@@ -779,4 +779,13 @@ internal object LineMenu {
         val more = items.any { it.section == Section.MORE && it.id in offered }
         return items.filter { if (it.id == MenuIds.MoreTools) more else it.id in offered }
     }
+}
+
+/** No source address, title, page text, cookies, or selection are parameters of this operation. */
+internal fun privateLinkWords(label: String?, address: String?): String? {
+    val target = address?.takeIf { it.isMenuWebAddress() } ?: return null
+    val uri = runCatching { java.net.URI(target) }.getOrNull() ?: return null
+    if (uri.host == null || uri.rawUserInfo != null) return null
+    val words = listOfNotNull(label?.takeIf { it.isNotBlank() && it != target }, target).joinToString("\n")
+    return words.takeIf { it.codePointCount(0, it.length) <= 2_000 }
 }

@@ -44,6 +44,12 @@ internal class CompanionGecko(
     private var nextRequest = 0
     private var closed = false
     private val pending = mutableMapOf<Int, Pending>()
+    /** Port identity changes even on a reload at the same address. */
+    fun document(): (() -> Boolean)? {
+        val owner = port ?: return null
+        return { !closed && port === owner && session.isOpen && !session.settings.usePrivateMode }
+    }
+
     val isReady: Boolean get() = !closed && port != null
     val drawingPage = CompanionDrawingPage(
         allowed = { tab -> isReady && access.captureRefusal(tab, session.settings.usePrivateMode) == null },

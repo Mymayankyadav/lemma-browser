@@ -202,6 +202,8 @@ internal class CompanionPanel(
         fun study(message: CompanionMessage): (() -> Unit)? = null
         fun card(page: CompanionTab, answer: CompanionSay)
         fun notes(page: CompanionTab, answer: CompanionSay)
+        fun markState(message: CompanionMessage): MarkQuestion.State? = null
+        fun showWhere(message: CompanionMessage) = Unit
         fun canRemind(message: CompanionMessage): Boolean = false
         fun remind(message: CompanionMessage, day: LocalDate, sentence: String) {}
         fun reopenChat()
@@ -848,6 +850,19 @@ internal class CompanionPanel(
             message.answer?.let { answer ->
                 if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page,
                     message.linkTabs, if (inBubble) actions.study(message) else null)
+                if (inBubble) actions.markState(message)?.let { state ->
+                    val label = context.getText(R.string.line_show_where)
+                    if (state == MarkQuestion.State.WAITING) {
+                        messages.addView(LineStates.waiting(context, label))
+                    } else {
+                        if (state == MarkQuestion.State.MISSED) {
+                            messages.addView(context.lineWords(context.getText(R.string.line_where_none), LineTypes.second))
+                        }
+                        messages.addView(LineButtons.button(context, label, LineButtons.Style.SECOND) {
+                            actions.showWhere(message)
+                        })
+                    }
+                }
                 if (inBubble && actions.canRemind(message)) {
                     val today = LocalDate.now()
                     AnswerDate.find(answer.text, today)?.let { date ->

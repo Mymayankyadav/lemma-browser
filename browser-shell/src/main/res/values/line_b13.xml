@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_show_where">Show me where</string>
+    <string name="line_where_request">Show me where this is on the page.</string>
+    <string name="line_where_none">No place came back.</string>
+</resources>

@@ -47,3 +47,25 @@ internal class StudyAnswer(
         }
     }
 }
+
+/** The same visible question cannot send twice while its one mark request is outstanding. */
+internal class MarkQuestion<T : Any>(private val now: () -> Long) {
+    enum class State { READY, WAITING, MISSED }
+    private var chosen: T? = null
+    private var deadline = 0L
+    fun state(answer: T): State = when {
+        answer !== chosen -> State.READY
+        now() < deadline -> State.WAITING
+        else -> State.MISSED
+    }
+
+    fun begin(answer: T): Boolean {
+        if (chosen != null && now() < deadline) return false
+        chosen = answer
+        deadline = now() + TIMEOUT
+        return true
+    }
+
+    fun clear() { chosen = null }
+    companion object { const val TIMEOUT = 20_000L }
+}

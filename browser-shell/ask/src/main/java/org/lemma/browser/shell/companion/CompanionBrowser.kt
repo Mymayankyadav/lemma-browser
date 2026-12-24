@@ -33,6 +33,7 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import org.lemma.browser.agent.watch.ViewPageState
+import org.lemma.browser.shell.answerSlot
 import org.lemma.browser.agent.watch.ViewRefusal
 import org.lemma.browser.agent.watch.ViewSessionMode
 import org.lemma.browser.agent.watch.WatchAction
@@ -108,6 +109,9 @@ class CompanionBrowser private constructor(
     private val sessions = mutableMapOf<GeckoSession, Session>()
     private val threads = mutableMapOf<String, CompanionThread>()
     private val localDrafts = CompanionDrafts(host.transport?.let { CompanionSender(it, main, Instant::now) })
+    private val markQuestion = MarkQuestion<CompanionSay>(android.os.SystemClock::elapsedRealtime)
+    private val markTimeout = Runnable { if (!closed && expanded) refreshMessages() }
+    private val reminders = java.util.IdentityHashMap<CompanionSay, Unit>()
     private val replySender = host.transport?.let { CompanionSender(it, main, Instant::now) }
     private val chips get() = localDrafts.chips
     // Display-only names, never part of a capture or the wire payload.
@@ -120,6 +124,7 @@ class CompanionBrowser private constructor(
     private var drawingFromPanel = false
     private val marksRail = browser.findViewById<LinearLayout>(R.id.b35_marks_rail) ?: LinearLayout(activity)
     private var selection: Pair<CompanionTab, CaptureDraft>? = null
+    private var wordsBounds: android.graphics.RectF? = null
     private var overlay: View? = null
     private var chooser: Dialog? = null
     private val driveHost get() = host.driveTasks?.takeIf { it.enabled && composerV12 && !localDrafts.handOff }
@@ -230,6 +235,13 @@ class CompanionBrowser private constructor(
             }
         }
         override fun study(message: CompanionMessage) = studyAnswer(message)
+        override fun markState(message: CompanionMessage) =
+            message.answer?.takeIf { liveAnswer(message) != null }?.let(markQuestion::state)
+        override fun showWhere(message: CompanionMessage) = requestMark(message)
+        override fun canRemind(message: CompanionMessage) =
+            browser.services.remindMe != null && liveAnswer(message) != null && !reminders.containsKey(message.answer)
+        override fun remind(message: CompanionMessage, day: java.time.LocalDate, sentence: String) =
+            remindAnswer(message, AnswerDate(day, sentence))
         override fun card(page: CompanionTab, answer: CompanionSay) {
             host.makeCard?.invoke(page, answer.text)
                 ?: browser.menuHost.makeCard?.invoke(MenuQuote(answer.text, page.address, page.title))
@@ -511,6 +523,75 @@ class CompanionBrowser private constructor(
         }
     }
 
+    private fun liveAnswer(message: CompanionMessage): CompanionAttachment? {
+        val page = message.page ?: return null
+        val answer = message.answer ?: return null
+        if (answer.text.isBlank() || answer.ask != null || page != tab || access.captureRefusal(page) != null ||
+            threads[page.group]?.messages?.none { it.page == page && it.answer === answer } != false) return null
+        return lineAttachment()
+    }
+
+    private fun remindAnswer(message: CompanionMessage, date: AnswerDate) {
+        val page = message.page ?: return
+        val answer = message.answer ?: return
+        val listener = liveAnswer(message) ?: return
+        val services = browser.services
+        val remind = services.remindMe ?: return
+        val current = bridge(page)?.document() ?: return
+        if (AnswerDate.find(answer.text) != date || reminders.put(answer, Unit) != null) return
+        val reminder = org.lemma.browser.approvals.look.Reminder(date.day, date.sentence, page.address)
+        var finished = false
+        remind(reminder) { receipt -> activity.runOnUiThread {
+            if (finished) return@runOnUiThread
+            finished = true
+            if (receipt == null) reminders.remove(answer)
+            if (!current() || liveAnswer(message) != listener || browser.services !== services) return@runOnUiThread
+            if (receipt == null) status(R.string.line_reminder_failed)
+            else {
+                var undone = false
+                browser.note(date.confirmed(activity), activity.getString(R.string.line_reminder_undo)) {
+                    if (!undone && browser.services === services) {
+                        undone = true
+                        receipt.undo()
+                        reminders.remove(answer)
+                        if (current() && liveAnswer(message) == listener) refreshMessages()
+                    }
+                }
+            }
+            refreshMessages()
+        } }
+    }
+
+    private fun retireMark() {
+        handler.removeCallbacks(markTimeout)
+        markQuestion.clear()
+    }
+
+    /** A fresh, text-only owner message. The draft, open tabs and pending chips stay untouched. */
+    private fun requestMark(message: CompanionMessage) {
+        val page = message.page ?: return
+        val answer = message.answer ?: return
+        val transport = host.transport ?: return
+        val listener = liveAnswer(message) ?: return
+        val current = bridge(page)?.document() ?: return
+        val stamp = generation
+        fun valid() = current() && generation == stamp && listener == liveAnswer(message) &&
+            !sending && !preparing && !activity.lineOffline() && thread(page).pendingAsk(Instant.now()) == null
+        if (!valid() || !markQuestion.begin(answer)) return
+        handler.removeCallbacks(markTimeout)
+        handler.postDelayed(markTimeout, MarkQuestion.TIMEOUT)
+        refreshMessages()
+        val words = activity.getString(R.string.line_where_request)
+        CompanionSender(transport, main, Instant::now).send(page, words, emptyList(), listener, PageLabel("", ""),
+            ::valid).whenCompleteAsync({ result, _ ->
+            if (result != SendResult.Live && valid() && markQuestion.state(answer) == MarkQuestion.State.WAITING) {
+                retireMark()
+                refreshMessages()
+                status(R.string.companion_send_failed)
+            }
+        }, main)
+    }
+
     private fun studyAnswer(message: CompanionMessage): (() -> Unit)? {
         val page = message.page ?: return null
         val answer = message.answer?.takeIf { it.text.isNotBlank() && it.ask == null } ?: return null
@@ -609,6 +690,8 @@ class CompanionBrowser private constructor(
         showingDriveTask = false
         if (composerV12) dismissKeyboard()
         finishAlternate()
+        wordsBounds = null
+        retireMark()
         localDrafts.closeSheet()
         unregisterBack()
         generation++
@@ -715,6 +798,8 @@ class CompanionBrowser private constructor(
         }
         val previous = tab
         if (next == previous) return
+        wordsBounds = null
+        retireMark()
         tab = next
         callChooser?.retire()
         whoSheet?.dismiss()
@@ -787,6 +872,8 @@ class CompanionBrowser private constructor(
                 },
                 onDrawingClosed = ::restoreDrawingPanel,
                 onDocumentChanged = {
+                    wordsBounds = null
+                    retireMark()
                     if (chips.containsKey(CompanionChip.DRAWING)) {
                         localDrafts.remove(CompanionChip.DRAWING)
 
@@ -890,6 +977,7 @@ class CompanionBrowser private constructor(
         syncPage()
         val page = tab ?: return false
         if (context.url != null && webUri(context.url) != webUri(page.address)) return false
+        wordsBounds = if (lineLook && context.target == MenuTarget.SELECTION) browser.selectedWordsBounds() else null
         openWith(question, defaultContext)
         return access.refusal(page) == null
     }
@@ -1620,7 +1708,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun stopGroup(group: String, cancelOffer: Boolean = true) {
-        if (group == tab?.group) clearRecipient()
+        if (group == tab?.group) { retireMark(); clearRecipient() }
         if (group == pageMarks?.tab?.group) pageMarks?.stop()
         val thread = threads[group] ?: return
         val active = thread.presence.deactivate(Instant.now())
@@ -1734,6 +1822,11 @@ class CompanionBrowser private constructor(
         val step = runCatching { JSONObject(event.stepJson) }.getOrNull()
         if (step == null) event.result(ViewRefusal.REGION.wireResult)
         else marks.applyViewStep(step, active).whenCompleteAsync({ result, _ ->
+            if (result != null && result.refusal == null && step.optString("kind") == "annotate" &&
+                tab == page && lineAttachment() == active) {
+                retireMark()
+                refreshMessages()
+            }
             event.result(result?.wireResult ?: ViewRefusal.REGION.wireResult)
         }, main)
     }
@@ -2142,10 +2235,19 @@ class CompanionBrowser private constructor(
             sheetHeight == SheetHeight.PEEK -> activity.dp(190)
             else -> (high * .52f).toInt().coerceAtLeast(activity.dp(238))
         }
+        fun place(sheet: LineSheet) {
+            sheet.tabletSide(sideWidth, high, top)
+            val selected = wordsBounds ?: return
+            if (sideWidth != null) return
+            val start = IntArray(2).also(::getLocationOnScreen)[1] + top
+            val slot = answerSlot(high, selected.top.toInt() - start, kotlin.math.ceil(selected.bottom).toInt() - start,
+                activity.dp(180)) ?: return
+            sheet.besideWords(start + slot.first, slot.last - slot.first + 1)
+        }
         val destination = LineDestination(tab ?: return, attachment)
         if (mountedDestination == destination && conversationSheet != null) {
             conversationSheet?.viewport(desired)
-            conversationSheet?.tabletSide(sideWidth, high, top)
+            conversationSheet?.let(::place)
             return
         }
         withdrawSheet()
@@ -2172,7 +2274,7 @@ class CompanionBrowser private constructor(
             }
         }
         sheet.show()
-        sheet.tabletSide(sideWidth, high, top)
+        place(sheet)
         refreshMessages()
     }
 
