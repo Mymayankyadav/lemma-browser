@@ -140,9 +140,9 @@ internal class CompanionPanel(
         val note = LineNote(context)
         reminderNote = note
         addView(note, indexOfChild(composer), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        note.show(words, context.getText(R.string.line_reminder_undo)) {
+        note.show(words, context.getText(R.string.line_reminder_undo), action = {
             if (reminderNote === note && live === composer) undo()
-        }
+        })
     }
 
     fun bindListener(attachment: CompanionAttachment?, choose: () -> Unit,
