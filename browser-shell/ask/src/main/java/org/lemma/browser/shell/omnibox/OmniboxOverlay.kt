@@ -503,6 +503,12 @@ internal class OmniboxOverlay(
                 }
             }
             rebuildScopes()
+            companion?.camera?.let { camera ->
+                scrollContent.addView(LineRows.row(activity, activity.getText(R.string.line_camera_look),
+                    icon = CoreR.drawable.line_icon_qr, onTap = {
+                        if (!privateMode && isShowing && line === bar && companion?.camera === camera) openHook(camera)
+                    }))
+            }
             lineScopes = scrollRow(R.id.omnibox_scopes, lineChips).also { scrollContent.addView(it) }
         }
         results.fromBottom = !top

@@ -7,6 +7,11 @@ import android.view.View
 import android.widget.CheckBox
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import org.lemma.browser.approvals.look.LineTypes
+import org.lemma.browser.approvals.look.LineWords
+import org.lemma.browser.approvals.look.lineWords
+import org.lemma.browser.shell.R
+import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.chrome.V12Tokens
 import org.lemma.browser.shell.chrome.v12Text
 import org.lemma.browser.shell.companion.dp
@@ -91,15 +96,34 @@ class DriveWorkflowBar(
             }
             val lost = if (status.lostBinding && status.file in listOf(null, WorkflowFileStatus.READY))
                 "Tab binding lost" else null
-            val title = listOfNotNull("Run ${run.id}", run.stepLabel, phase, lost, file).joinToString(" · ")
+            val modern = BrowserChromePreferences(context).lineLook
+            val title = listOfNotNull(if (modern) null else "Run ${run.id}", run.stepLabel, phase, lost, file)
+                .joinToString(" · ")
             line(title, heading = true).apply {
                 accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
                 contentDescription = title
             }
+            if (modern) {
+                val details = listOfNotNull(
+                    status.routineName?.let { context.getString(R.string.line_routine_name, it) },
+                    status.runNumber?.let { context.getString(R.string.line_routine_number, it) },
+                    when (status.startedBy) {
+                        WorkflowStartedBy.YOU -> context.getString(R.string.line_routine_by_owner)
+                        null -> null
+                    },
+                )
+                if (details.isNotEmpty()) {
+                    addView(context.lineWords(details.joinToString(", "), LineTypes.second, LineWords.claudeWords).apply {
+                        isSaveEnabled = false
+                        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+                    })
+                }
+            }
+            fun label(id: Int, previous: String) = if (modern) context.getString(id) else previous
             val actions = LinearLayout(context).apply { orientation = HORIZONTAL }
             // Keep Stop first so it is reachable even at the largest type size.
-            actions.action("Stop run", status) { link.stop(status) }
-            actions.action("Open run", status) {
+            actions.action(label(R.string.line_menu_stop, "Stop run"), status) { link.stop(status) }
+            actions.action(label(R.string.line_routine_open, "Open run"), status) {
                 val previous = WeakReference(rootView.findFocus())
                 link.open(status) {
                     val focused = previous.get()
@@ -108,8 +132,8 @@ class DriveWorkflowBar(
                     ) focused.requestFocus()
                 }
             }
-            if (status.canResume) actions.action("Resume on this tab", status) { link.resume(status) }
-            else if (run.phase != WorkflowPhase.PAUSED) actions.action("Pause run", status) { link.pause(status) }
+            if (status.canResume) actions.action(label(R.string.line_routine_resume, "Resume on this tab"), status) { link.resume(status) }
+            else if (run.phase != WorkflowPhase.PAUSED) actions.action(label(R.string.line_routine_pause, "Pause run"), status) { link.pause(status) }
             addView(HorizontalScrollView(context).apply {
                 isSaveEnabled = false
                 addView(actions)

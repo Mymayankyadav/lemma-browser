@@ -173,6 +173,10 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         }
     }
 
+    public void testB69NamedGroupSendsOneQuestionAndGuideUsesTheCoreContract() {
+        new org.lemma.browser.shell.companion.GroupAskFixture().readingOnly();
+    }
+
     public void testB69LongerSearchNamesConfirmedPagesAndWaitsForOwnerControls() {
         B69LongerSearch.run(getActivity(), getInstrumentation());
     }

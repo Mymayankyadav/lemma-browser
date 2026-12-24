@@ -713,7 +713,7 @@ function connectLemmaPage() {
     const { request, operation, options } = message;
     let endRead;
     try {
-      const isRead = ['settle-start', 'settle-sample', 'read', 'read-review', 'media-info', 'frame-boxes'].includes(operation);
+      const isRead = ['settle-start', 'settle-sample', 'read', 'read-review', 'media-info', 'frame-boxes', 'owner-order'].includes(operation);
       const grant = isRead ? bindPersonalRead(options?.personalRead) : null;
       // A second publication must never queue behind the first and miss its own abort.
       while (framePublication && ['read', 'read-review', 'media-info', 'frame-boxes', 'input-prepare'].includes(operation)) {
@@ -773,7 +773,13 @@ function connectLemmaPage() {
           frameDetail = detail;
         });
       }
-      else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot);
+      else if (operation === 'read-validate') data = lemmaPageMap.validateRead(options.snapshot, true);
+      else if (operation === 'owner-order') {
+        data = grant?.ownerTop === true && currentPersonalRead(grant) ? lemmaPageMap.ownerOrder() : null;
+      }
+      else if (operation === 'owner-message-focus') {
+        data = lemmaPageMap.focusOwnerMessage(options.snapshot, options.ref);
+      }
       else if (operation === 'screenshot-mask') data = lemmaPageMap.screenshotMask();
       else if (operation === 'capture-begin') data = options.requestCrop === true ? await beginRequestCrop(options.crop) :
         await lemmaPageCapture.begin(options.crop, options.readSnapshot);
@@ -1075,6 +1081,8 @@ function connectCompanion(retries = 8) {
       }
       let data;
       switch (operation) {
+        case 'guide-map': data = lemmaPageMap.guideMap(); break;
+        case 'guide-proof': case 'guide-locate': case 'guide-edit': case 'guide-stop': data = lemmaPageMap.guideStep(operation, options); break;
         case 'label': {
           const secrets = lemmaPageMap.companionSecrets('map');
           data = secrets && lemmaPageMap.companionLabels(secrets);

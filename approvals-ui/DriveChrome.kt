@@ -64,6 +64,9 @@ import org.lemma.browser.agent.visual.DriveScreenshot
 import org.lemma.browser.core.ActivityShieldedWindow
 import org.lemma.browser.core.NameShield
 import org.lemma.browser.core.PrivateNames
+import org.lemma.browser.agent.GeckoDriveBrowser
+import org.lemma.browser.approvals.look.Reminder
+import org.lemma.browser.approvals.look.Undo
 import org.lemma.browser.core.R
 import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
@@ -194,6 +197,15 @@ class DriveChrome(
     private var taskGroupHost: TaskGroupHost? = null
     private var taskProgress: (() -> DriveStepProgress?)? = null
     private var taskAlternative: (() -> (() -> Boolean)?)? = null
+    private class LostPage(val closed: Boolean, val reopen: (() -> Boolean)?)
+    private var lostPage: LostPage? = null
+
+    internal fun pageEnded(closed: Boolean, reopen: (() -> Boolean)?) {
+        if (!surfaceOptions.line || !isAttachedToWindow || state.mode != DriveMode.YOU_ARE_DRIVING) return
+        lostPage = LostPage(closed, reopen)
+        render()
+    }
+
     private var blockedOffer: View? = null
 
     fun setTaskAlternative(source: (() -> (() -> Boolean)?)?) {
@@ -391,6 +403,10 @@ class DriveChrome(
 
     private var setup: Setup? = null
     private var state = DriveState(DriveMode.STOPPED)
+    internal var writeMessage: ((PasskeyPrompt) -> Unit)? = null
+    internal fun ownerWrites(prompt: PasskeyPrompt) = lineQuestions && writeMessage != null &&
+        prompt.summary.details is org.lemma.browser.agent.approval.ApprovalDetails.Send
+
     private var passkey: PasskeyPrompt? = null
     private var passkeySheet: PasskeySheet? = null
     private var paymentPrompt: PaymentPrompt? = null
@@ -707,6 +723,7 @@ class DriveChrome(
 
     /** Bind the same audit destination that supplies the host's What Claude saw screen. */
     fun setDriveActivityLog(log: DriveActivityLog?) {
+        if (activity !== log) clearTaskPictures()
         activity = log
         observeActivity()
         renderActivity()
@@ -792,6 +809,13 @@ class DriveChrome(
             state.approval != null || approval != null || payment != null) pausedAside = false
         if (state.mode != DriveMode.DRIVING || payment != null || approval != null || state.approval != null ||
             task != this.task || client != reportedClient || expiresAt != sessionEnd) clearBlockedOffer()
+        if (state.mode == DriveMode.STOPPED || state.mode == DriveMode.DRIVING ||
+            payment !== orderReview?.payment || task != this.task || client != reportedClient || expiresAt != sessionEnd)
+            orderReview = null
+        if (state.mode != DriveMode.YOU_ARE_DRIVING || payment != null || task != this.task ||
+            client != reportedClient || expiresAt != sessionEnd) lostPage = null
+        if (state.mode == DriveMode.STOPPED || task != this.task ||
+            client != reportedClient || expiresAt != sessionEnd) clearTaskPictures()
         this.state = state
         if (b48ApprovalVisual?.owner !== state.approval && b48ApprovalVisual?.owner !== approval) b48ApprovalVisual = null
         if (state.mode != DriveMode.DRIVING || payment != null) clearB48Dispatch()
@@ -841,6 +865,7 @@ class DriveChrome(
             return true
         }
         if (usesV8Surfaces && paymentPrompt != null && sheet != null) {
+            orderReview = null
             revealPaymentCheckout()
             return true
         }
@@ -940,7 +965,16 @@ class DriveChrome(
 
     private fun clearBlockedOffer() {
         blockedOffer?.let(page::removeView)
+        val wasBlocked = blockedOffer != null
         blockedOffer = null
+        if (wasBlocked) refreshOfferBand()
+    }
+
+    private fun refreshOfferBand() {
+        val old = v8Band ?: return
+        if (!surfaceOptions.line || !isAttachedToWindow || state.mode != DriveMode.DRIVING || old.view.parent !== band) return
+        band.removeView(old.view)
+        showV8Band()
     }
 
     fun showBlocked() {
@@ -955,7 +989,7 @@ class DriveChrome(
                 setBackgroundColor(LineFill.sheet.of(context))
                 setPadding(dp(16), dp(8), dp(16), dp(8))
             }
-            panel.addView(label("Step blocked", LemmaTokens.Type.body, palette.statusDanger, bold = true).apply {
+            panel.addView(label(context.getString(R.string.line_drive_step_blocked), LemmaTokens.Type.body, palette.statusDanger, bold = true).apply {
                 lineAppearance(LineTypes.section, LineWords.alarmWords)
                 accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
             })
@@ -977,7 +1011,7 @@ class DriveChrome(
                 setOnClickListener { if (blockedOffer === offer) clearBlockedOffer() }
             })
             page.addView(offer, LayoutParams(MATCH, WRAP, Gravity.TOP))
-            updateB48Band()
+            refreshOfferBand()
             return
         }
         val notice = label("Step blocked",
@@ -1016,6 +1050,9 @@ class DriveChrome(
     }
 
     override fun onDetachedFromWindow() {
+        lostPage = null
+        orderReview = null
+        clearTaskPictures()
         pausedAside = false
         clearBlockedOffer()
         taskAssistant = null
@@ -1112,7 +1149,10 @@ class DriveChrome(
                 val built = createPasskeySheet(passkey, client, task) { choice ->
                     if (stillVisible() && (choice != PasskeyChoice.APPROVE ||
                             !previewMissing && (visual == null || b48ApprovalVisual === visual))
-                    ) passkey.choose(choice)
+                    ) {
+                        if (choice == PasskeyChoice.YOUR_TURN && ownerWrites(passkey)) writeMessage?.invoke(passkey)
+                        else passkey.choose(choice)
+                    }
                 }
                 val b48Label = visual?.summary?.let { b48Label(it.kind, it.key) }
                 val body = if (previewMissing) stack().apply {
@@ -1137,6 +1177,7 @@ class DriveChrome(
                 }
             }
             approval != null -> renderApproval(approval, version)
+            lineQuestions && visible && orderReview != null -> renderReceipt(checkNotNull(orderReview))
             usesV8Surfaces && visible && paymentPrompt != null && !paymentCheckoutVisible -> {
                 renderPaymentSheet(checkNotNull(paymentPrompt), version)
             }
@@ -1283,6 +1324,12 @@ class DriveChrome(
             amber = true,
         )
         val presentation = driveBandPresentation(state.mode, client, task, sessionEnd - now, state.handOff?.prompt)
+        val lost = lostPage
+        if (lost != null && surfaceOptions.line && state.mode == DriveMode.YOU_ARE_DRIVING && presentation != null)
+            return presentation.copy(title = context.getString(if (lost.closed) R.string.line_drive_page_closed
+                else R.string.line_drive_page_lost), amber = true, detail = context.getString(R.string.line_drive_paused), action = null)
+        if (blockedOffer != null && state.mode == DriveMode.DRIVING && presentation != null)
+            return presentation.copy(title = context.getString(R.string.line_drive_step_blocked), amber = true)
         if (pausedAside && presentation?.action == DriveBandAction.GIVE_BACK) {
             return presentation.copy(detail = context.getString(R.string.line_drive_aside_detail))
         }
@@ -1310,10 +1357,23 @@ class DriveChrome(
 
     private fun buildV8Band(presentation: DriveBandPresentation): V8DriveBand {
         val payment = paymentPrompt
+        val lost = lostPage
         val action = when {
+            lost != null && surfaceOptions.line && payment == null -> lost.reopen?.let { reopen ->
+                val words = context.getString(R.string.line_drive_open_again)
+                button(words, words) {
+                    if (lostPage !== lost || !isAttachedToWindow || !hasWindowFocus() || !surfaceOptions.line ||
+                        state.mode != DriveMode.YOU_ARE_DRIVING || sessionEnd <= scheduler.nowMillis()) return@button
+                    val success = runCatching(reopen).getOrDefault(false)
+                    if (lostPage === lost) {
+                        lostPage = if (success) null else LostPage(lost.closed, null)
+                        render()
+                    }
+                }
+            }
             payment != null && paymentCheckoutVisible ->
                 button(if (paymentLaunch.reported) "Done, I paid" else "Give back",
-                    "Give back to $recipient after your payment handover", primary = true, press = giveBack)
+                    "Give back to $recipient after your payment handover", primary = true) { returnFromPayment(payment) }
             presentation.action == DriveBandAction.TAKE_OVER -> button("Take over", "Take over browsing", press = takeOver)
             pausedAside && presentation.action == DriveBandAction.GIVE_BACK -> {
                 val title = context.getString(R.string.line_drive_continue)
@@ -1333,13 +1393,53 @@ class DriveChrome(
         return createV8DriveBand(presentation, action, stopDescription, stop)
     }
 
+    internal var orderPage: ((PaymentPrompt) -> GeckoDriveBrowser.OrderPage?)? = null
+    private var orderReview: DriveOrderReview? = null
+    private var orderReminder: ((Reminder, () -> Boolean, (Undo?) -> Unit) -> Unit)? = null
+
+    fun setOrderReminder(create: ((Reminder, () -> Boolean, (Undo?) -> Unit) -> Unit)?) {
+        if (orderReminder === create) return
+        orderReminder = create
+        if (orderReview != null) {
+            orderReview = null
+            render()
+        }
+    }
+
+    /** Return is an Owner tap. Keep the drive paused while confirming and reviewing the local result. */
+    private fun returnFromPayment(payment: PaymentPrompt) {
+        if (paymentPrompt !== payment || orderReview != null) return
+        val source = orderPage
+        if (!lineQuestions || source == null) return giveBack()
+        if (!hasWindowFocus() || !isAttachedToWindow || sessionEnd <= scheduler.nowMillis()) return
+        val local = source(payment)
+        orderReview = DriveOrderReview(payment, local)
+        render()
+    }
+
+    private fun renderReceipt(review: DriveOrderReview) {
+        fun current() = orderReview === review && lineQuestions && isAttachedToWindow && hasWindowFocus() &&
+            state.mode != DriveMode.STOPPED && sessionEnd > scheduler.nowMillis() &&
+            paymentPrompt === review.payment && review.page?.current?.invoke() != false
+        val body = review.content(this, ::current, ::render, orderReminder) { resume ->
+            if (current()) {
+                orderReview = null
+                paymentCheckoutVisible = true
+                if (resume) giveBack()
+                render()
+            }
+        }
+        val title = context.getString(R.string.line_order_title)
+        modal(body, title, approvalHeader(title) { if (orderReview === review) stop() }, R.id.b40_payment_sheet)
+    }
+
     private fun renderPaymentSheet(payment: PaymentPrompt, version: Long) {
         val body = createPaymentSheet(payment, paymentPayee, {
             if (rev == version && paymentPrompt === payment) revealPaymentCheckout()
         }, {
             if (rev == version && paymentPrompt === payment) retryPayment()
         }, {
-            if (rev == version && paymentPrompt === payment) giveBack()
+            if (rev == version && paymentPrompt === payment) returnFromPayment(payment)
         })
         val header = approvalHeader("UPI payment") { if (rev == version && paymentPrompt === payment) stop() }
         modal(body, "UPI payment", header, surfaceId = R.id.b40_payment_sheet)
@@ -1358,6 +1458,44 @@ class DriveChrome(
         handOff.background = round(palette.surfaceRaised, LemmaTokens.Shape.radius3, palette.borderSubtle)
         handOff.addView(label("Checkout is paused. Continue when you're ready.", LemmaTokens.Type.supporting, palette.textSecondary))
         handOff.addView(button("Continue checkout", "Continue checkout", press = retryPayment))
+    }
+
+    // This cache is UI-only. It has no route back into the agent screenshot store.
+    private val taskPictures = mutableMapOf<Int, Bitmap>()
+
+    internal fun rememberPicture(index: Int, masked: Bitmap) {
+        val log = activity ?: return
+        if (!surfaceOptions.line || state.mode != DriveMode.DRIVING || !isAttachedToWindow ||
+            paymentPrompt != null || sessionEnd <= scheduler.nowMillis() || index in taskPictures ||
+            masked.isRecycled || masked.width <= 0 || masked.height <= 0) return
+        // A small independent RGB copy, never the runner's mutable pixels or its JPEG.
+        val scale = minOf(1f, 288f / maxOf(masked.width, masked.height))
+        val thumb = Bitmap.createBitmap(maxOf(1, (masked.width * scale).roundToInt()),
+            maxOf(1, (masked.height * scale).roundToInt()), Bitmap.Config.RGB_565)
+        android.graphics.Canvas(thumb).drawBitmap(masked, null, android.graphics.Rect(0, 0, thumb.width, thumb.height),
+            android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        taskPictures[index] = thumb
+        log.retainedPictures.add(index)
+        if (activityExpanded) renderActivity()
+    }
+
+    private fun clearTaskPictures() {
+        activity?.retainedPictures?.clear()
+        taskPictures.values.forEach { if (!it.isRecycled) it.eraseColor(android.graphics.Color.BLACK) }
+        taskPictures.clear()
+    }
+
+    internal fun stepPicture(entry: DriveActivityEntry): View? {
+        if (!surfaceOptions.line || state.mode == DriveMode.STOPPED || paymentPrompt != null) return null
+        val picture = taskPictures[entry.localPicture ?: return null] ?: return null
+        return ImageView(context).apply {
+            isSaveEnabled = false
+            isSaveFromParentEnabled = false
+            adjustViewBounds = true
+            maxHeight = dp(168)
+            contentDescription = context.getString(R.string.line_drive_local_picture, entry.time.orEmpty())
+            setImageBitmap(picture)
+        }
     }
 
     private fun observeActivity() {
@@ -1828,6 +1966,13 @@ class DriveChrome(
     private fun tick(version: Long) {
         if (rev != version) return
         val now = scheduler.nowMillis()
+        val activeReview = orderReview
+        if (activeReview != null && (!lineQuestions || now >= sessionEnd || paymentPrompt !== activeReview.payment ||
+                activeReview.page?.current?.invoke() == false)) {
+            orderReview = null
+            render()
+            return
+        }
         val pillDelay = updateSessionPill(now)
         if (usesV8Surfaces) {
             if (yourTurnTimeout.expired(now)) {

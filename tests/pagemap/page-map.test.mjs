@@ -1586,7 +1586,20 @@ test('a top-layer cover prevents covered captions and derived names from being p
     })()`);
     assert.deepEqual(pending, { open: false, overlay: 'auto' });
     await verify(false);
-    await browser.evaluate("document.getElementById('cover').style.removeProperty('transition')");
+    const retired = await browser.evaluate(`(async () => {
+      const cover = document.getElementById('cover');
+      // Removing the shorthand alone can leave its existing 20s discrete exit running.
+      for (const move of cover.getAnimations()) {
+        if (move.transitionProperty === 'display' || move.transitionProperty === 'overlay') move.finish();
+      }
+      cover.style.removeProperty('transition');
+      // Flush the completed transition, then allow the top layer to leave the painted frame.
+      void getComputedStyle(cover).display;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const style = getComputedStyle(cover);
+      return { open: cover.matches(':popover-open'), overlay: style.overlay, display: style.display };
+    })()`);
+    assert.deepEqual(retired, { open: false, overlay: 'none', display: 'none' });
     await verify(true);
   }
 });

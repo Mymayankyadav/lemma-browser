@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<resources>
+    <string name="line_routine_name">“%1$s”</string>
+    <string name="line_routine_number">run %1$d</string>
+    <string name="line_routine_by_owner">started by you</string>
+    <string name="line_routine_open">Open the routine</string>
+    <string name="line_routine_pause">Pause</string>
+    <string name="line_routine_resume">Resume on this tab</string>
+</resources>
