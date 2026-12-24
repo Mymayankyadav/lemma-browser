@@ -1147,6 +1147,7 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
             awaitActivityFocus(activity, "save the Hindi fixture as PDF");
             var previous = b31PdfDownloads(context);
+            B30MenuFixture.awaitPrintablePage(activity, getInstrumentation(), hindi);
             clickPageMenu("Print or save as PDF");
             clickTabControl("Save as PDF");
             assertTrue(tabControl("Download file?", false, 10_000));

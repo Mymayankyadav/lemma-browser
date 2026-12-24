@@ -33,8 +33,11 @@ import androidx.room.Room
 import org.lemma.browser.shell.ManualTabView
 import org.lemma.browser.shell.MenuAskIntent
 import org.lemma.browser.shell.MenuAskRequest
+import org.lemma.browser.shell.MenuContext
+import org.lemma.browser.shell.MenuIds
 import org.lemma.browser.shell.MenuMediaSource
 import org.lemma.browser.shell.MenuQuote
+import org.lemma.browser.shell.MenuTarget
 import org.lemma.browser.shell.PrivateTabsActivity
 import org.lemma.browser.shell.TabGroupColour
 import org.lemma.browser.shell.history.Bookmark
@@ -706,6 +709,21 @@ object B30MenuFixture {
         instrumentation.uiAutomation.rootInActiveWindow?.descendants()?.take(192)
             ?.filter { it.isVisibleToUser && it.isClickable }?.map { it.spokenLabel() }
             ?.filter(String::isNotBlank)?.distinct()?.take(16)?.toList().orEmpty()
+
+    // A title and text can precede onPageStop. The sheet snapshots its actions when it opens.
+    @JvmStatic
+    fun awaitPrintablePage(activity: MainActivity, instrumentation: Instrumentation, address: String) {
+        await("the selected Personal document to finish loading for Print") {
+            instrumentation.onUi {
+                val tray = activity.tray
+                tray.selectedPersonalTab()?.takeIf { page ->
+                    page.address == address && tray.menuRegistry.isAvailable(
+                        MenuIds.Print, MenuContext(MenuTarget.PAGE, isPrivate = false, url = page.address),
+                    )
+                }
+            }
+        }
+    }
 
     @JvmStatic
     fun clickPageMenuItem(instrumentation: Instrumentation, label: String) {
