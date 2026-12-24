@@ -27,4 +27,15 @@ public interface TabDao {
     @Query("DELETE FROM tab_details WHERE id IN (:ids)") void removeDetails(List<String> ids);
     @Query("DELETE FROM tab_groups") void clearGroups();
     @Query("DELETE FROM recently_closed_tabs") void clearRecent();
+
+    @Nullable @Query("SELECT * FROM group_reading WHERE groupId=:id") TabDatabase.Reading reading(String id);
+    @Query("SELECT * FROM group_reading_page WHERE groupId=:id ORDER BY readAt DESC, position")
+    List<TabDatabase.Finding> readings(String id);
+    @Insert(onConflict = OnConflictStrategy.REPLACE) void configure(TabDatabase.Reading row);
+    @Insert void record(List<TabDatabase.Finding> rows);
+    @Query("DELETE FROM group_reading_page WHERE groupId=:id AND readAt NOT IN "
+            + "(SELECT DISTINCT readAt FROM group_reading_page WHERE groupId=:id ORDER BY readAt DESC LIMIT 26)")
+    void trimReadings(String id);
+    @Query("DELETE FROM group_reading WHERE groupId NOT IN (SELECT id FROM tab_groups)") void removeSchedules();
+    @Query("DELETE FROM group_reading_page WHERE groupId NOT IN (SELECT id FROM tab_groups)") void removeFindings();
 }

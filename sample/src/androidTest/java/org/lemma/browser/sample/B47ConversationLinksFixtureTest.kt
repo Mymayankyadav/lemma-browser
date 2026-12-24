@@ -76,7 +76,7 @@ class B47ConversationLinksFixtureTest : GuardedBrowserFixtureTest() {
         onUi(test) { owner.onBackPressedDispatcher.onBackPressed() }
         val groupDb = Room.databaseBuilder(owner, TabDatabase::class.java,
             File(owner.noBackupFilesDir, "manual-personal-tabs.db").absolutePath)
-            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3).build()
+            .addMigrations(TabDatabase.MIGRATION_1_2, TabDatabase.MIGRATION_2_3, TabDatabase.MIGRATION_3_4).build()
         try {
             val namedGroup = groupDb.snapshot().groups().single { it.name == "Fixture study" }
             val group = namedGroup.id

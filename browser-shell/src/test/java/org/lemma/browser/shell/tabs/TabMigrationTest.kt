@@ -39,11 +39,10 @@ class TabMigrationTest {
 
     @Test fun versionThreePreservesEveryVersionTwoColumnAndAddsOnlyTheFourDefaults() {
         val before = tables(export(2))
-        val after = tables(export(TabDatabase.VERSION))
-        assertEquals(3, TabDatabase.VERSION)
+        val after = tables(export(3))
         val migration = TabDatabase.MIGRATION_2_3
         assertEquals(2, migration.startVersion)
-        assertEquals(TabDatabase.VERSION, migration.endVersion)
+        assertEquals(3, migration.endVersion)
         val expected = linkedMapOf(
             "tab_details" to listOf("`putAwayAt` INTEGER"),
             "tab_groups" to listOf("`putAwayAt` INTEGER", "`madeAt` INTEGER", "`fromTrail` INTEGER NOT NULL DEFAULT 0"),
@@ -63,6 +62,26 @@ class TabMigrationTest {
             val additions = expected[name].orEmpty().joinToString("") { "$it, " }
             assertEquals(sql.replace("PRIMARY KEY", additions + "PRIMARY KEY"), after[name])
         }
+    }
+
+    @Test fun versionFourAddsOnlyReadingSettingsAndFindings() {
+        val before = tables(export(3))
+        assertEquals(4, TabDatabase.VERSION)
+        val after = tables(export(TabDatabase.VERSION))
+        assertEquals(before, after.filterKeys(before::containsKey))
+        val added = after.filterKeys { it !in before }
+        assertEquals(setOf("group_reading", "group_reading_page"), added.keys)
+        val migration = TabDatabase.MIGRATION_3_4
+        assertEquals(3, migration.startVersion)
+        assertEquals(TabDatabase.VERSION, migration.endVersion)
+        val executed = mutableListOf<String>()
+        val sqlite = SupportSQLiteDatabase::class.java
+        migration.migrate(sqlite.cast(Proxy.newProxyInstance(sqlite.classLoader, arrayOf(sqlite)) { _, method, arguments ->
+            check(method.name == "execSQL" && arguments.size == 1)
+            executed += arguments[0] as String
+            null
+        }))
+        assertEquals(added.values.toList(), executed)
     }
 
     private fun tables(schema: String): Map<String, String> = ENTITY.findAll(schema).associate { match ->

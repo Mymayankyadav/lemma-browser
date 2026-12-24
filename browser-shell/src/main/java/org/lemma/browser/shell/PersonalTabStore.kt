@@ -13,7 +13,7 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 internal class PersonalTabStore(
     private val file: File,
     private val startPage: String,
-    private val persistence: Persistence? = null,
+    internal val persistence: Persistence? = null,
     private val restoreSwitchProfile: (PersonalSwitchRecovery) -> Unit = {},
 ) : AutoCloseable {
     interface Persistence : AutoCloseable {

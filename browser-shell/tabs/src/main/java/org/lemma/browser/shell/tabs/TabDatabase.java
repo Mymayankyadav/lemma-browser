@@ -14,10 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 
 @Database(entities = {
         TabDatabase.Status.class, TabDatabase.OpenTab.class, TabDatabase.Details.class,
-        TabDatabase.Group.class, TabDatabase.Recent.class
+        TabDatabase.Group.class, TabDatabase.Recent.class,
+        TabDatabase.Reading.class, TabDatabase.Finding.class
 }, version = TabDatabase.VERSION)
 public abstract class TabDatabase extends RoomDatabase {
-    public static final int VERSION = 3;
+    public static final int VERSION = 4;
     public static final String FILE_NAME = "manual-personal-tabs.db";
     public static final String V1_IDENTITY = "697aa6a892fa96e046af1c45addfb052";
 
@@ -53,7 +54,7 @@ public abstract class TabDatabase extends RoomDatabase {
     static final String GROUP_MADE_AT = "ALTER TABLE `tab_groups` ADD COLUMN `madeAt` INTEGER";
     static final String GROUP_FROM_TRAIL = "ALTER TABLE `tab_groups` ADD COLUMN `fromTrail` INTEGER NOT NULL DEFAULT 0";
 
-    public static final Migration MIGRATION_2_3 = new Migration(2, VERSION) {
+    public static final Migration MIGRATION_2_3 = new Migration(2, 3) {
         @Override public void migrate(@NonNull SupportSQLiteDatabase db) {
             db.execSQL(PUT_AWAY_PAGE);
             db.execSQL(PUT_AWAY_GROUP);
@@ -62,7 +63,73 @@ public abstract class TabDatabase extends RoomDatabase {
         }
     };
 
+    static final String ADD_READING = "CREATE TABLE IF NOT EXISTS `group_reading` ("
+            + "`groupId` TEXT NOT NULL, `what` TEXT NOT NULL, `word` TEXT, `changedOnly` INTEGER NOT NULL, "
+            + "`weekdays` INTEGER NOT NULL, `minute` INTEGER NOT NULL, `enabled` INTEGER NOT NULL, PRIMARY KEY(`groupId`))";
+    static final String ADD_RESULT = "CREATE TABLE IF NOT EXISTS `group_reading_page` ("
+            + "`groupId` TEXT NOT NULL, `readAt` INTEGER NOT NULL, `position` INTEGER NOT NULL, "
+            + "`address` TEXT NOT NULL, `name` TEXT NOT NULL, `what` TEXT NOT NULL, `word` TEXT, "
+            + "`value` TEXT, `state` TEXT NOT NULL, `signature` BLOB, PRIMARY KEY(`groupId`, `readAt`, `position`))";
+
+    public static final Migration MIGRATION_3_4 = new Migration(3, VERSION) {
+        @Override public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL(ADD_READING);
+            db.execSQL(ADD_RESULT);
+        }
+    };
+
     public abstract TabDao snapshot();
+
+    @Entity(tableName = "group_reading")
+    public static class Reading {
+        @NonNull @PrimaryKey public final String groupId;
+        @NonNull public final String what;
+        @Nullable public final String word;
+        public final boolean changedOnly;
+        public final int weekdays;
+        public final int minute;
+        public final boolean enabled;
+
+        public Reading(@NonNull String groupId, @NonNull String what, @Nullable String word,
+                boolean changedOnly, int weekdays, int minute, boolean enabled) {
+            this.groupId = groupId;
+            this.what = what;
+            this.word = word;
+            this.changedOnly = changedOnly;
+            this.weekdays = weekdays;
+            this.minute = minute;
+            this.enabled = enabled;
+        }
+    }
+
+    @Entity(tableName = "group_reading_page", primaryKeys = {"groupId", "readAt", "position"})
+    public static class Finding {
+        @NonNull public final String groupId;
+        public final long readAt;
+        public final int position;
+        @NonNull public final String address;
+        @NonNull public final String name;
+        @NonNull public final String what;
+        @Nullable public final String word;
+        @Nullable public final String value;
+        @NonNull public final String state;
+        @Nullable public final byte[] signature;
+
+        public Finding(@NonNull String groupId, long readAt, int position, @NonNull String address,
+                @NonNull String name, @NonNull String what, @Nullable String word,
+                @Nullable String value, @NonNull String state, @Nullable byte[] signature) {
+            this.groupId = groupId;
+            this.readAt = readAt;
+            this.position = position;
+            this.address = address;
+            this.name = name;
+            this.what = what;
+            this.word = word;
+            this.value = value;
+            this.state = state;
+            this.signature = signature;
+        }
+    }
 
     @Entity(tableName = "tab_snapshot")
     public static class Status {
