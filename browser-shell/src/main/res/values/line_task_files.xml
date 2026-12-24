@@ -18,4 +18,5 @@
     <string name="line_task_files_saved">Saved in Downloads as %1$s</string>
     <string name="line_task_files_failed">Couldn’t save this PDF.</string>
     <string name="line_task_files_not_confirmed">The change wasn’t confirmed.</string>
+    <string name="line_task_files_back">Back to the list</string>
 </resources>

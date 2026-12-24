@@ -91,6 +91,11 @@ internal object VersionCompare {
         fun release() { bitmap?.recycle() }
     }
 
+    fun sourcePage(source: ParcelFileDescriptor, page: Int): Bitmap {
+        require(page > 0)
+        return checkNotNull(render(source, page - 1).bitmap)
+    }
+
     private fun render(source: ParcelFileDescriptor, index: Int): Preview {
         val fd = source.fileDescriptor
         require(Os.fcntlInt(fd, OsConstants.F_GETFL, 0) and OsConstants.O_ACCMODE == OsConstants.O_RDONLY)

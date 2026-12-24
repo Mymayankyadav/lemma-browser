@@ -458,7 +458,7 @@ class LineTargetTest : InstrumentationTestCase() {
     fun testTaskFileComparisonAndSourcesRemainReadableAndActionable() = matrix { c, width ->
         val actions = mutableListOf<String>()
         val lines = listOf(
-            DriveSourceLine("Send a letter", "Guide.pdf", 3) { actions += "open" },
+            DriveSourceLine("Send a letter", "Guide.pdf", 3) { _, done -> actions += "open"; done(null) },
             DriveSourceLine("Check the date", "Notes.pdf", 5),
         )
         val pair = DriveVersionPair(DriveFileVersion("Checklist", 4, "Letter"),

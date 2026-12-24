@@ -23,6 +23,11 @@ internal object TaskFileInputs {
             pair.before.version < pair.after.version && (pair.before.pdf == null) == (pair.after.pdf == null)
     }
 
+    fun sourceMatches(line: DriveSourceLine, source: DriveFileVersion): Boolean =
+        name(line.file) && source.name == line.file && source.version > 0 && line.page > 0 &&
+            ((source.pdf != null && source.text == null) ||
+                (source.text != null && source.pdf == null && line.page == 1))
+
     fun sources(lines: List<DriveSourceLine>) = lines.filter {
         it.text.isNotBlank() && name(it.file) && it.page > 0
     }

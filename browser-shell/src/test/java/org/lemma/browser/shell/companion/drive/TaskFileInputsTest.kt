@@ -37,16 +37,24 @@ class TaskFileInputsTest {
 
     @Test fun keepSourceMetadataWithoutLocalCopyAndNeverInvokeOnRead() {
         var opened = false
-        val viewable = DriveSourceLine("Ask", "Letters.pdf", 3) { opened = true }
+        val viewable = DriveSourceLine("Ask", "Letters.pdf", 3) { current, done -> opened = current(); done(null) }
         val remote = DriveSourceLine("Read", "Guide.pdf", 5)
-        val lines = TaskFileInputs.sources(listOf(DriveSourceLine("Text", "", 1) { error("No file") },
+        val lines = TaskFileInputs.sources(listOf(DriveSourceLine("Text", "", 1) { _, _ -> error("No file") },
             viewable, DriveSourceLine("Text", "File", 0), DriveSourceLine("", "File", 1),
             remote, DriveSourceLine("Text", "File\nname", 1)))
         assertEquals(listOf(viewable, remote), lines)
         assertFalse(opened)
         assertNull(remote.openSource)
-        checkNotNull(lines.first().openSource)()
+        checkNotNull(lines.first().openSource)({ true }) { it?.close() }
         assertTrue(opened)
+    }
+
+    @Test fun plainTextHasNoInferredPagesAndAnUnrelatedFileCannotOpen() {
+        val document = DriveFileVersion("Notes", 2, "First\nSecond")
+        assertTrue(TaskFileInputs.sourceMatches(DriveSourceLine("Ask", "Notes", 1), document))
+        assertFalse(TaskFileInputs.sourceMatches(DriveSourceLine("Ask", "Notes", 2), document))
+        assertFalse(TaskFileInputs.sourceMatches(DriveSourceLine("Ask", "Other", 1), document))
+        assertFalse(TaskFileInputs.sourceMatches(DriveSourceLine("Ask", "Notes", 1), DriveFileVersion("Notes", 2)))
     }
 
     @Test fun exactFileOnlyOnTheVerifiedCurrentPersonalReplacement() {

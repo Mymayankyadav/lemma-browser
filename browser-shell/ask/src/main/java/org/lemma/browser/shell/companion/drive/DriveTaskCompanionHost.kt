@@ -34,17 +34,23 @@ data class DriveTaskSnapshot @JvmOverloads constructor(
 class DriveFileVersion(
     val name: String, val version: Int, val text: String? = null,
     val pdf: android.os.ParcelFileDescriptor? = null,
-)
+) : AutoCloseable {
+    override fun close() { runCatching { pdf?.close() } }
+}
 
 class DriveVersionPair(val before: DriveFileVersion, val after: DriveFileVersion) : AutoCloseable {
     override fun close() {
-        runCatching { before.pdf?.close() }
-        runCatching { after.pdf?.close() }
+        before.close()
+        after.close()
     }
 }
 
 /** The host binds the exact source file, version and page. Display names never act as authority. */
-class DriveSourceLine(val text: String, val file: String, val page: Int, val openSource: (() -> Unit)? = null)
+class DriveSourceLine(
+    val text: String, val file: String, val page: Int,
+    /** A missing opener leaves the citation visible. Both callbacks run on the UI thread. */
+    val openSource: ((() -> Boolean, (DriveFileVersion?) -> Unit) -> Unit)? = null,
+)
 
 /** A header or hand-over can outlive a Private tab. Bind only its task ID, never its events. */
 internal fun DriveTaskSnapshot.taskAction(action: (DriveTaskRef) -> Unit): () -> Unit {

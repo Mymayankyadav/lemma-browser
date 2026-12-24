@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.lemma.browser.sample
 
-import android.app.Dialog
 import android.content.Context
-import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.Color
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
@@ -100,23 +99,16 @@ class B69TaskFilesTest : GuardedBrowserFixtureTest() {
         val tab = original.liveTabs.single()
         var live = original
         val file = localFile()
-        val opened = mutableListOf<Int>()
-        var sourcePage: Dialog? = null
-        val rows = listOf(DriveSourceLine("Ask for a letter", "Guide.pdf", 3) {
-            val image = Bitmap.createBitmap(96, 128, Bitmap.Config.ARGB_8888)
-            PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)).use { pdf ->
-                pdf.openPage(2).use {
-                    opened += it.index + 1
-                    it.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                }
-            }
-            check(image.getPixel(48, 64) == Color.BLUE)
-            sourcePage = Dialog(owner).apply {
-                setContentView(ImageView(owner).apply { setImageBitmap(image) })
-                show()
-            }
-        },
-            DriveSourceLine("Check the date", "Notes.pdf", 5), DriveSourceLine("No source", "", 1))
+        var opened = 0
+        val rows = listOf(
+            DriveSourceLine("Ask for a letter", "Guide.pdf", 3) { current, done ->
+                check(current())
+                opened++
+                done(DriveFileVersion("Guide.pdf", 1, pdf =
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)))
+            },
+            DriveSourceLine("Check the date", "Notes.pdf", 5), DriveSourceLine("No source", "", 1),
+        )
         val result = File.createTempFile("task-list", ".pdf", owner.cacheDir)
         var requests = 0
         var comparisons = 0
@@ -177,10 +169,19 @@ class B69TaskFilesTest : GuardedBrowserFixtureTest() {
                 val line = checkNotNull(action(list, rows.first().text))
                 check(line.performClick())
                 line.performClick()
-                check(opened == listOf(3))
+                check(opened == 1)
             }
-            b50Await(test, "the supplied page of Guide.pdf") { sourcePage?.window?.decorView?.hasWindowFocus() == true }
-            B34CompanionFixture.onUi(test) { checkNotNull(sourcePage).dismiss() }
+            b50Await(test, "the supplied page of Guide.pdf") {
+                val view = focused() ?: return@b50Await false
+                val title = owner.getString(R.string.line_task_files_source, "Guide.pdf", 3)
+                val image = b50Views(view).filterIsInstance<ImageView>().singleOrNull { it.contentDescription == title }
+                val bitmap = (image?.drawable as? BitmapDrawable)?.bitmap ?: return@b50Await false
+                bitmap.getPixel(bitmap.width / 2, bitmap.height / 2) == Color.BLUE
+            }
+            B34CompanionFixture.onUi(test) {
+                check(checkNotNull(action(checkNotNull(focused()), owner.getString(R.string.line_task_files_back))).performClick())
+                check(action(checkNotNull(focused()), rows.first().text) != null && requests == 1)
+            }
             result.outputStream().use { TaskFileTarget.pdf(owner, rows, it) }
             check(read(result, 1) == 1)
             fun compareFiles() {
@@ -196,6 +197,7 @@ class B69TaskFilesTest : GuardedBrowserFixtureTest() {
                 }
                 b50Await(test, "the focused task") { wrapper.hasWindowFocus() }
             }
+            closeSheet()
             compareFiles()
             b50Await(test, "the pending comparison") { late != null }
             closeSheet()
@@ -231,7 +233,6 @@ class B69TaskFilesTest : GuardedBrowserFixtureTest() {
             file.delete()
             result.delete()
             B34CompanionFixture.onUi(test) {
-                sourcePage?.dismiss()
                 browser?.close()
                 prefs.edit().apply {
                     keys.forEach { if (it in saved) putBoolean(it, saved[it] as Boolean) else remove(it) }

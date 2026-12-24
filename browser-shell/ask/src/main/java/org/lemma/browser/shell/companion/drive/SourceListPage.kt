@@ -3,6 +3,7 @@ package org.lemma.browser.shell.companion.drive
 
 import android.content.Context
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,10 +28,10 @@ internal object SourceListPage {
         var opening = false
         var saving = false
         val state = context.lineWords(context.getText(R.string.line_task_files_download), LineTypes.second, LineWords.quiet)
-        page.body.addView(content(context, lines, { action ->
+        page.body.addView(content(context, lines, { line ->
             if (!opening && !saving && page.current()) {
                 opening = true
-                runCatching(action).onSuccess { page.dialog.dismissImmediately() }.onFailure { page.failed() }
+                open(page, line) { show(page, lines) }
             }
         }, { save ->
             if (!opening && !saving && page.current()) {
@@ -48,13 +49,65 @@ internal object SourceListPage {
         page.body.addView(state)
     }
 
+    /** Keep this sheet focused through the host's asynchronous local read. Back retires that one reply. */
+    private fun open(page: TaskFilePage, line: DriveSourceLine, back: () -> Unit) {
+        val load = line.openSource ?: return
+        val c = page.context
+        val label = source(c, line)
+        var active = true
+        var answered = false
+        fun current() = active && page.current()
+        fun display(view: View) {
+            page.body.removeAllViews()
+            page.body.addView(LineButtons.button(c, c.getText(R.string.line_task_files_back), LineButtons.Style.SECOND) {
+                if (current()) {
+                    active = false
+                    page.cleanup()
+                    page.cleanup = {}
+                    back()
+                }
+            })
+            page.body.addView(c.lineWords(label, LineTypes.section))
+            page.body.addView(view)
+        }
+        fun unavailable() {
+            page.cleanup()
+            page.cleanup = {}
+            display(c.lineWords(c.getText(R.string.line_task_files_unavailable), LineTypes.read))
+        }
+        fun receive(file: DriveFileVersion?) {
+            if (answered || !current()) {
+                file?.close()
+                return
+            }
+            answered = true
+            if (file == null) return unavailable()
+            page.cleanup = file::close
+            if (!TaskFileInputs.sourceMatches(line, file)) return unavailable()
+            if (file.text != null) return display(c.lineWords(file.text, LineTypes.read))
+            page.prepare({
+                runCatching { VersionCompare.sourcePage(checkNotNull(file.pdf), line.page) }.getOrNull()
+            }, { it?.recycle() }) { bitmap ->
+                if (!current()) bitmap?.recycle()
+                else if (bitmap == null) unavailable()
+                else display(ImageView(c).apply {
+                    adjustViewBounds = true
+                    contentDescription = label
+                    setImageBitmap(bitmap)
+                })
+            }
+        }
+        display(LineStates.waiting(c, c.getString(R.string.line_task_files_opening)))
+        runCatching { load(::current, ::receive) }.onFailure { receive(null) }
+    }
+
     private fun source(context: Context, line: DriveSourceLine) =
         context.getString(R.string.line_task_files_source, line.file, line.page)
 
-    fun content(context: Context, lines: List<DriveSourceLine>, open: (() -> Unit) -> Unit,
+    fun content(context: Context, lines: List<DriveSourceLine>, open: (DriveSourceLine) -> Unit,
                 save: (View) -> Unit): LinearLayout {
         val rows = lines.map { line ->
-            val tap = line.openSource?.let { action -> { open(action) } }
+            val tap = line.openSource?.let { { open(line) } }
             LineRows.row(context, line.text, source(context, line), onTap = tap)
         }
         return LineRows.list(context, rows).apply {
