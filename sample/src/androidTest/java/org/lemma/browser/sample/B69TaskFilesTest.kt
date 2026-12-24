@@ -25,14 +25,15 @@ import java.time.Instant
 class B69TaskFilesTest : GuardedBrowserFixtureTest() {
     private fun localFile(): File {
         val file = File.createTempFile("task-source", ".pdf", activity.cacheDir)
-        PdfDocument().use { pdf ->
+        val pdf = PdfDocument()
+        try {
             for (n in 1..3) {
                 val page = pdf.startPage(PdfDocument.PageInfo.Builder(96, 128, n).create())
                 page.canvas.drawColor(if (n == 3) Color.BLUE else Color.WHITE)
                 pdf.finishPage(page)
             }
             file.outputStream().use(pdf::writeTo)
-        }
+        } finally { pdf.close() }
         return file
     }
 
