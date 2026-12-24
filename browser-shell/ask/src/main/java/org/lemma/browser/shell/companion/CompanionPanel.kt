@@ -79,6 +79,7 @@ internal class CompanionPanel(
 ) : LinearLayout(context) {
     /** B45: the Claude sheet on the v12 tokens while v12 is on. Read again on every open, so a late host setting counts. */
     private var live: LineComposer? = null
+    private var reminderNote: LineNote? = null
     private val inBubble: Boolean get() = live != null
     private val starters = LinearLayout(context).apply { orientation = VERTICAL }
     private var offline = false
@@ -132,9 +133,23 @@ internal class CompanionPanel(
         reflectVisibility()
     }
 
+    // The answer sheet owns focus and covers the browser toolbar. Keep its receipt here too.
+    fun reminderSaved(words: String, undo: () -> Unit) {
+        val composer = live ?: return
+        reminderNote?.let { removeView(it) }
+        val note = LineNote(context)
+        reminderNote = note
+        addView(note, indexOfChild(composer), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        note.show(words, context.getText(R.string.line_reminder_undo)) {
+            if (reminderNote === note && live === composer) undo()
+        }
+    }
+
     fun bindListener(attachment: CompanionAttachment?, choose: () -> Unit,
                      submit: (CompanionAttachment) -> Unit) {
         if (attachment == live?.attachment) return
+        reminderNote?.let { removeView(it) }
+        reminderNote = null
         live?.let { removeView(it) }
         removeView(connectionCard)
         connectionCard.removeAllViews()
