@@ -133,6 +133,26 @@ class DriveChrome(
         val openPersonal: ((DriveTabBinding) -> Boolean)?,
     )
     private var taskGroupHost: TaskGroupHost? = null
+    private var taskProgress: (() -> DriveStepProgress?)? = null
+    private var taskAlternative: (() -> (() -> Boolean)?)? = null
+    private var blockedOffer: View? = null
+
+    fun setTaskAlternative(source: (() -> (() -> Boolean)?)?) {
+        clearBlockedOffer()
+        taskAlternative = source
+    }
+
+    private var routineDraft: (() -> (() -> Boolean)?)? = null
+    private var finishedDraft: (() -> Boolean)? = null
+
+    fun setTaskProgress(source: (() -> DriveStepProgress?)?) {
+        taskProgress = source
+        if (surfaceOptions.line) updateB48Band()
+    }
+
+    /** The host can create a one-use offer from the last live Personal binding, before Stop. */
+    fun setTaskRoutineDraft(source: (() -> (() -> Boolean)?)?) { routineDraft = source }
+
     private var taskGroupShowing = false
     private var taskGroupEnded = false
     private var taskActivity: Map<String, String> = emptyMap()
@@ -183,14 +203,22 @@ class DriveChrome(
         val host = taskGroupHost ?: return
         if (taskGroupEnded) {
             val report = DriveEndSheet.finished(context, taskEndFiles, System.currentTimeMillis(), host.taskChat,
-                taskEndPersonal, task.takeIf { surfaceOptions.line })
+                taskEndPersonal, task.takeIf { surfaceOptions.line }, finishedDraft.takeIf { surfaceOptions.line })
             setTabTray(if (surfaceOptions.line) android.widget.ScrollView(context).apply { addView(report) } else report)
             return
         }
         if (!taskGroupShowing || state.mode == DriveMode.STOPPED) return
         val tabs = host.tabs()
         taskActivity = taskActivity.filterKeys { ref -> tabs.any { it.id == ref } }
-        val model = DriveGroupPresentation.from(task, tabs, taskActivity)
+        val byPage = if (!surfaceOptions.line) taskActivity else tabs.associate { tab ->
+            val actions = activity?.timeline(tab.id).orEmpty()
+            val named = actions.joinToString("\n") { step ->
+                val outcome = if (step.outcome == org.lemma.browser.agent.StepOutcome.BLOCKED) " · Blocked" else ""
+                "${step.time} · ${step.description}$outcome"
+            }
+            tab.id to listOfNotNull(taskActivity[tab.id], named.takeIf { it.isNotEmpty() }).joinToString("\n")
+        }
+        val model = DriveGroupPresentation.from(task, tabs, byPage)
         fun inspect(ref: String) {
             takeOver()
             if (host.select(ref)) {
@@ -244,6 +272,7 @@ class DriveChrome(
         taskEndPersonal = rows.filter { it.profile == DriveTabProfile.PERSONAL }
         val content = DriveEndSheet.view(context, count, {
             taskEndFiles = host.files().toList()
+            finishedDraft = if (surfaceOptions.line) routineDraft?.invoke() else null
             taskGroupShowing = true
             taskGroupEnded = true
             stop()
@@ -709,6 +738,8 @@ class DriveChrome(
         if (state.mode != DriveMode.YOU_ARE_DRIVING || state.pauseReason != this.state.pauseReason ||
             client != reportedClient || task != this.task || expiresAt != sessionEnd ||
             state.approval != null || approval != null || payment != null) pausedAside = false
+        if (state.mode != DriveMode.DRIVING || payment != null || approval != null || state.approval != null ||
+            task != this.task || client != reportedClient || expiresAt != sessionEnd) clearBlockedOffer()
         this.state = state
         if (b48ApprovalVisual?.owner !== state.approval && b48ApprovalVisual?.owner !== approval) b48ApprovalVisual = null
         if (state.mode != DriveMode.DRIVING || payment != null) clearB48Dispatch()
@@ -724,7 +755,10 @@ class DriveChrome(
         reportedClient = client
         this.task = task
         this.sessionEnd = expiresAt
-        if (state.mode != DriveMode.STOPPED && expiresAt > 0) setup = null
+        if (state.mode != DriveMode.STOPPED && expiresAt > 0) {
+            finishedDraft = null
+            setup = null
+        }
         retired?.cancel()
         if (stoppedNow) detailRoute = DriveDetailRoute.STOPPED
         render()
@@ -852,9 +886,48 @@ class DriveChrome(
         b48StepLabel = null
     }
 
+    private fun clearBlockedOffer() {
+        blockedOffer?.let(page::removeView)
+        blockedOffer = null
+    }
+
     fun showBlocked() {
         toastTimer?.close()
         toastLayer.removeAllViews()
+        clearBlockedOffer()
+        val another = if (surfaceOptions.line && activity?.blocked == true && isAttachedToWindow)
+            taskAlternative?.invoke() else null
+        if (another != null) {
+            // Keep the offer in the page, well away from the fixed Stop control.
+            val panel = stack().apply {
+                setBackgroundColor(LineFill.sheet.of(context))
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+            }
+            panel.addView(label("Step blocked", LemmaTokens.Type.body, palette.statusDanger, bold = true).apply {
+                lineAppearance(LineTypes.section, LineWords.alarmWords)
+                accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+            })
+            val offer = ScrollView(context).apply { addView(panel) }
+            blockedOffer = offer
+            panel.addView(Button(context).apply {
+                lineDriveControl(context.getString(R.string.line_drive_another))
+                setOnClickListener {
+                    if (blockedOffer !== offer || !isAttachedToWindow || !hasWindowFocus() ||
+                        state.mode != DriveMode.DRIVING || sessionEnd <= scheduler.nowMillis() ||
+                        passkey != null || state.approval != null || paymentPrompt != null) return@setOnClickListener
+                    clearBlockedOffer()
+                    if (!another()) android.widget.Toast.makeText(context, R.string.line_drive_another_unavailable,
+                        android.widget.Toast.LENGTH_SHORT).show()
+                }
+            })
+            panel.addView(Button(context).apply {
+                lineDriveControl(context.getString(android.R.string.cancel))
+                setOnClickListener { if (blockedOffer === offer) clearBlockedOffer() }
+            })
+            page.addView(offer, LayoutParams(MATCH, WRAP, Gravity.TOP))
+            updateB48Band()
+            return
+        }
         val notice = label("Step blocked",
             if (usesV12DrivePresentation) LemmaTokens.Type.body else LemmaTokens.Type.supporting,
             if (usesV12DrivePresentation) palette.statusDanger else palette.trustBlocked, bold = true).apply {
@@ -892,6 +965,7 @@ class DriveChrome(
 
     override fun onDetachedFromWindow() {
         pausedAside = false
+        clearBlockedOffer()
         taskAssistant = null
         updateLineBar(false)
         b48ApprovalVisual = null
@@ -944,7 +1018,8 @@ class DriveChrome(
         bandStop = null
         handOffOverlay.visibility = GONE
         companionStrip.visibility = GONE
-        yourTurnTimeout.update(usesV8Surfaces && visible && state.mode == DriveMode.YOUR_TURN, scheduler.nowMillis())
+        yourTurnTimeout.update(usesV8Surfaces && visible && state.mode == DriveMode.YOUR_TURN,
+            scheduler.nowMillis(), surfaceOptions.line)
         renderActivity()
         renderOrderConfirmation()
         renderTrayStatus()
@@ -1159,6 +1234,12 @@ class DriveChrome(
         if (pausedAside && presentation?.action == DriveBandAction.GIVE_BACK) {
             return presentation.copy(detail = context.getString(R.string.line_drive_aside_detail))
         }
+        if (surfaceOptions.line && state.mode == DriveMode.DRIVING && presentation != null &&
+            state.approval == null && passkey == null && sessionEnd > now &&
+            activity?.blocked != true) {
+            val progress = taskProgress?.invoke()
+            if (progress != null) return presentation.withStep(progress)
+        }
         val action = b48StepLabel
         return if (action != null && state.mode == DriveMode.DRIVING && presentation != null) presentation.copy(
             detail = listOf(action, presentation.detail).filter(String::isNotBlank).joinToString(" · "),
@@ -1195,7 +1276,8 @@ class DriveChrome(
             else -> null
         }
         val stopDescription = if (payment == null) "Stop $recipient's drive session" else "Cancel payment handover and stop Drive"
-        if (surfaceOptions.line) return createLineBand(state.mode, presentation, action, stopDescription, stop, pausedAside)
+        if (surfaceOptions.line) return createLineBand(state.mode, presentation, action, stopDescription, stop,
+            pausedAside, ::toggleActivity)
         return createV8DriveBand(presentation, action, stopDescription, stop)
     }
 
@@ -1228,7 +1310,10 @@ class DriveChrome(
 
     private fun observeActivity() {
         activityObservation?.close()
-        activityObservation = if (isAttachedToWindow) activity?.observe(::renderActivity) else null
+        activityObservation = if (isAttachedToWindow) activity?.observe {
+            clearBlockedOffer()
+            renderActivity()
+        } else null
     }
 
     private fun taskModeButton(): Button? {
@@ -1250,7 +1335,10 @@ class DriveChrome(
         activityInput.visibility = if (visible) VISIBLE else GONE
         if (!visible) return
         val steps = if (activityExpanded) localizedActivity() else emptyList()
-        val (card, toggle) = createActivityCard(activity?.summary ?: "No activity yet", steps, activityExpanded, ::toggleActivity)
+        val summary = activity?.let { log ->
+            if (surfaceOptions.line && log.coverage != null) "${log.coverage} · ${log.elapsed}" else log.summary
+        }
+        val (card, toggle) = createActivityCard(summary ?: "No activity yet", steps, activityExpanded, ::toggleActivity)
         taskModeButton()?.let { mode ->
             activityModeButton = mode
             card.addView(mode)
@@ -1691,7 +1779,10 @@ class DriveChrome(
         val pillDelay = updateSessionPill(now)
         if (usesV8Surfaces) {
             if (yourTurnTimeout.expired(now)) {
-                takeOver()
+                if (surfaceOptions.line) {
+                    stop()
+                    android.widget.Toast.makeText(context, R.string.line_drive_wait_ended, android.widget.Toast.LENGTH_LONG).show()
+                } else takeOver()
                 if (rev != version) return
             }
             v8BandPresentation(now)?.let {
@@ -2017,7 +2108,7 @@ class DriveChrome(
     internal fun horizontal() = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     internal fun dp(value: Number) = (value.toFloat() * resources.displayMetrics.density).roundToInt()
 
-    private fun localizedActivity() = activity?.steps.orEmpty().map { entry ->
+    private fun localizedActivity() = (if (surfaceOptions.line) activity?.timeline() else activity?.steps).orEmpty().map { entry ->
         entry.copy(localizedLabel = b48Label(entry.kind, entry.key))
     }
 

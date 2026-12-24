@@ -134,26 +134,29 @@ internal class BrowserSettingsCatalog(
             SitePermission.JAVASCRIPT to R.string.b32_settings_permission_javascript,
             SitePermission.STORAGE to R.string.b32_settings_permission_storage,
         )) {
-            if (permission == SitePermission.NOTIFICATIONS) {
+            val notices = BrowserChromePreferences(activity).lineLook && permission == SitePermission.NOTIFICATIONS
+            if (!notices && permission == SitePermission.NOTIFICATIONS) {
                 add(SettingRow(label, { str(R.string.b32_settings_notifications_unsupported) }, listOf("website push")))
                 continue
             }
-            val key = BrowserPreferences.permissionDefault(permission)
+            val shown = if (notices) str(R.string.line_notice_while_open) else label
+            val key = if (notices) BrowserPreferences.LineNoticeDefault else BrowserPreferences.permissionDefault(permission)
             val states = when (permission) {
                 SitePermission.JAVASCRIPT -> listOf(PermissionState.ON, PermissionState.OFF)
+                SitePermission.NOTIFICATIONS -> listOf(PermissionState.ASK, PermissionState.OFF)
                 else -> PermissionState.entries
             }.map { it to permissionStateLabel(activity, it) }
             val defaultValue = {
                 if (permission == SitePermission.AUTOPLAY) autoplayLabel(preferences[BrowserPreferences.Autoplay])
                 else permissionStateLabel(activity, preferences[key])
             }
-            add(SettingRow(label,
+            add(SettingRow(shown,
                 summary = defaultValue,
                 keywords = listOf("permissions", "defaults", "exceptions"),
                 open = {
-                    editors.permission(label, permission, defaultValue(), changeDefault = {
+                    editors.permission(shown, permission, defaultValue(), changeDefault = {
                         if (permission == SitePermission.AUTOPLAY) editors.choose(label, BrowserPreferences.Autoplay, autoplayOptions())
-                        else editors.choose(label, key, states)
+                        else editors.choose(shown, key, states)
                     }, states = states)
                 },
             ))

@@ -147,8 +147,13 @@ internal class DriveThread(
             else -> null
         }
         return SecurityCards.view(context, event, binding.operations, current = ::canAct, claim = ::claim,
-            takeOver = binding.takeOver?.let { run -> { if (currentEvent(event)) run(taskRef) } },
-            cancel = caseRef?.let { ref -> binding.cancelCase?.let { run -> { if (currentEvent(event)) run(ref) } } },
+            // The preview already claimed the live case before dismissing its own window.
+            takeOver = binding.takeOver?.let { run -> {
+                if (event is DriveTaskEvent.SecurityCase || currentEvent(event)) run(taskRef)
+            } },
+            cancel = caseRef?.let { ref -> binding.cancelCase?.let { run -> {
+                if (event is DriveTaskEvent.SecurityCase || currentEvent(event)) run(ref)
+            } } },
             // The claim has checked the event, and its sheet is closed now.
             keepLocal = caseRef?.let { ref -> binding.keepReviewOnDevice?.let { run -> { run(ref) } } })
     }

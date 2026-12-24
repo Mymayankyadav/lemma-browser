@@ -2,4 +2,10 @@
 <resources>
     <string name="line_drive_aside_detail">You put the page aside. Nothing happened meanwhile.</string>
     <string name="line_drive_continue">Carry on</string>
+    <string name="line_drive_wait_ended">The task ended after waiting thirty minutes for you.</string>
+    <string name="line_drive_routine">Make this a routine</string>
+    <string name="line_drive_routine_unavailable">The routine editor isn’t available now.</string>
+    <string name="line_drive_step_count">%1$d of %2$d</string>
+    <string name="line_drive_another">Another way</string>
+    <string name="line_drive_another_unavailable">Couldn’t send the message. Check the task.</string>
 </resources>

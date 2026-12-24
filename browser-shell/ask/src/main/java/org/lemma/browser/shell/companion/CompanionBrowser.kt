@@ -991,6 +991,9 @@ class CompanionBrowser private constructor(
         driveSetup?.dismiss()
         lateinit var dialog: Dialog
         val picker = SetupPicker().also { setupPicker = it }
+        fun current() = !closed && expanded && dialog.isShowing &&
+            (dialog as? LineSheet)?.acceptingInput != false && driveHost === binding && ownerCanListen()
+        fun personal() = current() && browser.canReceivePersonalTab() && gecko?.session?.settings?.usePrivateMode != true
         val setup = DriveTaskSetup.view(activity, binding.operations, pickFile = { done ->
             picker.ask()
             binding.pickFile { file ->
@@ -998,8 +1001,22 @@ class CompanionBrowser private constructor(
                 done(file)
             }
         }, binding.viewSettings,
-            stillOpen = { !closed && expanded && dialog.isShowing && (dialog as? LineSheet)?.acceptingInput != false && driveHost === binding && ownerCanListen() },
+            stillOpen = ::current,
             abandon = binding.stopTask, recipient = browser.assistant, sheetHeading = lineLook,
+            pickPart = binding.pickPart?.takeIf { lineLook && binding.stageReviewed != null }?.let { pick ->
+                { name, task, keep, done ->
+                    if (!personal()) done(null) else {
+                        picker.ask()
+                        pick(name, task, { personal() && keep() }) { file ->
+                            handler.post(picker::answered)
+                            done(file?.takeIf { personal() && keep() })
+                        }
+                    }
+                }
+            },
+            stageReviewed = binding.stageReviewed?.takeIf { lineLook }?.let { stage ->
+                { task, file, done -> if (personal()) stage(task, file, done) else done(null) }
+            },
         ) { _, _, failed ->
             dialog.dismiss()
             if (failed > 0) Toast.makeText(activity, "$failed file(s) not staged.", Toast.LENGTH_LONG).show()

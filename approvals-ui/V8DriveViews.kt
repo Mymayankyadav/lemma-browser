@@ -31,8 +31,10 @@ internal class V8DriveBand(
     val stop: Button,
     private val copy: LinearLayout,
     private val detail: TextView,
+    private val refreshLine: ((DriveBandPresentation) -> Unit)? = null,
 ) {
     fun update(presentation: DriveBandPresentation) {
+        refreshLine?.invoke(presentation)
         if (detail.text.toString() != presentation.detail) detail.text = presentation.detail
         if (copy.contentDescription != presentation.announcement) copy.contentDescription = presentation.announcement
     }
@@ -355,7 +357,14 @@ private fun DriveChrome.activityList(steps: List<DriveActivityEntry>) = ListView
         override fun isEnabled(position: Int) = false
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = getItem(position)
-            return detailRow(row.label, row.detail, fallback = "Applied").apply { minimumHeight = dp(44) }
+            return detailRow(row.description, row.detail, fallback = "Applied").apply {
+                minimumHeight = dp(44)
+                if (row.time != null && row.outcome == org.lemma.browser.agent.StepOutcome.BLOCKED) {
+                    for (index in 0 until childCount) {
+                        (getChildAt(index) as? TextView)?.lineAppearance(LineTypes.second, LineWords.alarmWords)
+                    }
+                }
+            }
         }
     }
 }
