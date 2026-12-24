@@ -375,8 +375,8 @@ internal class GeckoSiteInformation(
                     return
                 }
                 closeNotices()
-                notices = SiteNotices.open(fullActivity, runtime, origin, privateMode, decision == SiteAnswer.ONCE, ::active,
-                    { forgetEngineGrant(origin, noticeType) }) {
+                notices = SiteNotices.open(fullActivity, runtime, origin, LemmaSessionRuntime.storageContextId(session),
+                    privateMode, decision == SiteAnswer.ONCE, ::active, { forgetEngineGrant(origin, noticeType) }) {
                     openNoticePage?.invoke() ?: matches(origin)
                 }
                 if (notices == null) {

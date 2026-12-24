@@ -739,26 +739,30 @@ class CompanionBrowser private constructor(
         val page = message.page ?: return
         val answer = message.answer ?: return
         val listener = liveAnswer(message) ?: return
+        val destination = mountedDestination ?: return
         val services = browser.services
         val remind = services.remindMe ?: return
         val current = bridge(page)?.document() ?: return
-        if (AnswerDate.find(answer.text) != date || reminders.put(answer, Unit) != null) return
+        fun owned() = mountedDestination === destination && destination.page == page && destination.listener == listener &&
+            (inlineVideo || conversationSheet?.acceptingInput == true) && panel.isShown && panel.hasWindowFocus() &&
+            browser.services === services && current() && liveAnswer(message) == listener
+        if (!owned() || AnswerDate.find(answer.text) != date || reminders.put(answer, Unit) != null) return
         val reminder = org.lemma.browser.approvals.look.Reminder(date.day, date.sentence, page.address)
         var finished = false
         remind(reminder) { receipt -> activity.runOnUiThread {
             if (finished) return@runOnUiThread
             finished = true
             if (receipt == null) reminders.remove(answer)
-            if (!current() || liveAnswer(message) != listener || browser.services !== services) return@runOnUiThread
+            if (!owned()) return@runOnUiThread
             if (receipt == null) status(R.string.line_reminder_failed)
             else {
                 var undone = false
-                browser.note(date.confirmed(activity), activity.getString(R.string.line_reminder_undo)) {
-                    if (!undone && browser.services === services) {
+                panel.reminderSaved(date.confirmed(activity)) {
+                    if (!undone && owned()) {
                         undone = true
                         receipt.undo()
                         reminders.remove(answer)
-                        if (current() && liveAnswer(message) == listener) refreshMessages()
+                        if (owned()) refreshMessages()
                     }
                 }
             }

@@ -46,13 +46,22 @@ internal object LineQuestions {
         val next = queue.waiting.removeFirst()
         queue.busy = true
         var settled = false
-        fun done() {
+        fun done(shown: Boolean = false) {
             if (settled) return
             settled = true
-            // Finish dismissal before prompting again. A detached decor view cannot drain this queue.
+            // A dismissed sheet can still own focus when its listener runs. Keep the next
+            // question cancellable in the queue until the Activity receives focus again.
             Handler(Looper.getMainLooper()).post {
-                queue.busy = false
-                advance(activity, queue)
+                fun resume(visible: Boolean) {
+                    if (!visible) {
+                        queues.remove(activity)
+                        while (queue.waiting.isNotEmpty()) queue.waiting.removeFirst().cancel()
+                        return
+                    }
+                    queue.busy = false
+                    advance(activity, queue)
+                }
+                if (shown) BrowserSystemActivity.afterWindowFocus(activity, ::resume) else resume(true)
             }
         }
         val request = if (activity.isFinishing || activity.isDestroyed || !BrowserChromePreferences(activity).lineLook) {
@@ -65,7 +74,10 @@ internal object LineQuestions {
             request.cancel()
             return done()
         }
-        request.show(dialog, ::done)
+        // A refused or bad-token show finishes synchronously. It never took window focus.
+        var shown = false
+        request.show(dialog) { done(shown) }
+        shown = dialog.isShowing
     }
 
     fun sheet(

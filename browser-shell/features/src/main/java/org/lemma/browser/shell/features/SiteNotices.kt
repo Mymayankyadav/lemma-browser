@@ -20,11 +20,16 @@ import org.mozilla.geckoview.WebNotification
 import org.mozilla.geckoview.WebNotificationDelegate
 import java.util.UUID
 
+// WebNotification.origin is Gecko's full principal, including its session context, not a URL.
+internal fun BrowserOrigin.ownsNotice(principal: String, context: String): Boolean =
+    context.isNotEmpty() && principal == "$value^geckoViewUserContextId=$context"
+
 /** A browser notice is tied to one live Personal page. The system receives only a random tap token. */
 internal class SiteNotices private constructor(
     private val activity: Activity,
     private val runtime: GeckoRuntime,
     val site: BrowserOrigin,
+    private val storageContext: String,
     private val once: Boolean,
     private val current: () -> Boolean,
     private val consumed: () -> Unit,
@@ -116,16 +121,18 @@ internal class SiteNotices private constructor(
             if (notification.privateBrowsing) return
             val candidates = pages.toList()
             ui.post {
-                val origin = BrowserOrigin.parse(notification.origin) ?: return@post
-                candidates.singleOrNull { it.site == origin && it.valid() }?.publish(notification)
+                candidates.singleOrNull {
+                    it.site.ownsNotice(notification.origin, it.storageContext) && it.valid()
+                }?.publish(notification)
             }
         }
         override fun onCloseNotification(notification: WebNotification) {
             if (notification.privateBrowsing) return
             val candidates = pages.toList()
             ui.post {
-                val origin = BrowserOrigin.parse(notification.origin) ?: return@post
-                candidates.filter { it.site == origin && !it.closed }.forEach { it.removeMatching(notification) }
+                candidates.filter {
+                    it.site.ownsNotice(notification.origin, it.storageContext) && !it.closed
+                }.forEach { it.removeMatching(notification) }
             }
         }
     }
@@ -147,15 +154,15 @@ internal class SiteNotices private constructor(
             clearedOrphans = true
         }
 
-        fun open(activity: Activity, runtime: GeckoRuntime, site: BrowserOrigin, privateMode: Boolean,
+        fun open(activity: Activity, runtime: GeckoRuntime, site: BrowserOrigin, storageContext: String?, privateMode: Boolean,
                  once: Boolean, current: () -> Boolean, consumed: () -> Unit, select: () -> Boolean): SiteNotices? {
-            if (privateMode || !current()) return null
+            if (privateMode || storageContext.isNullOrEmpty() || !current()) return null
             val bridge = bridges[runtime] ?: run {
                 if (runtime.webNotificationDelegate != null) return null
                 Bridge().also { bridges[runtime] = it; runtime.webNotificationDelegate = it }
             }
             if (runtime.webNotificationDelegate !== bridge || bridge.pages.any { it.site == site && it.valid() }) return null
-            return SiteNotices(activity, runtime, site, once, current, consumed, select).also { bridge.pages.add(it) }
+            return SiteNotices(activity, runtime, site, storageContext, once, current, consumed, select).also { bridge.pages.add(it) }
         }
 
         fun dispatch(context: Context, intent: Intent): Boolean {
