@@ -41,18 +41,7 @@ data class ResearchContractRun(
 /** The OS-L47 research-run boundary. Local read authorization and budgets stay with the controller. */
 class ResearchContractAdapter(private val host: ResearchContractHost) : ResearchRunTransport {
     override fun start(runId: String, request: ResearchRequest, run: ResearchRunCommands) {
-        val snapshot = mapOf(
-            "run_id" to runId,
-            "question" to request.question,
-            "sub_questions" to request.subQuestions,
-            "depth" to request.depth.wireName,
-            "budget" to mapOf("pages" to request.depth.pages, "minutes" to request.depth.minutes),
-            "prefer" to request.prefer,
-            "avoid" to request.avoid,
-            "visible" to (request.visibility == ResearchVisibility.VISIBLE),
-            "state" to ResearchState.PLANNED.wireName,
-            "sources" to emptyList<Any>(),
-        )
+        val snapshot = draft(runId, request)
         if (decode(snapshot) == null) {
             run.fail()
             return
@@ -101,6 +90,19 @@ class ResearchContractAdapter(private val host: ResearchContractHost) : Research
     override fun siteSkipped(runId: String, origin: String) = host.siteSkipped(runId, origin)
 
     companion object {
+        internal fun draft(runId: String, request: ResearchRequest): Map<String, Any> = mapOf(
+            "run_id" to runId,
+            "question" to request.question,
+            "sub_questions" to request.subQuestions,
+            "depth" to request.depth.wireName,
+            "budget" to mapOf("pages" to request.depth.pages, "minutes" to request.depth.minutes),
+            "prefer" to request.prefer,
+            "avoid" to request.avoid,
+            "visible" to (request.visibility == ResearchVisibility.VISIBLE),
+            "state" to ResearchState.PLANNED.wireName,
+            "sources" to emptyList<Any>(),
+        )
+
         private val id = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val origin = Regex(
             "https?://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+" +

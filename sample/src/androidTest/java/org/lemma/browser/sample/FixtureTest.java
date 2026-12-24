@@ -173,6 +173,10 @@ public class FixtureTest extends GuardedBrowserFixtureTest {
         }
     }
 
+    public void testB69LongerSearchNamesConfirmedPagesAndWaitsForOwnerControls() {
+        B69LongerSearch.run(getActivity(), getInstrumentation());
+    }
+
     public void testB38VisibleResearchPausesOnTouchBubbleLeaveAndLock() {
         B38ResearchFixture.run(getActivity(), getInstrumentation());
     }
