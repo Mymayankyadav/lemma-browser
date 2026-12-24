@@ -89,6 +89,8 @@ object DriveTaskSetup {
         abandon: (DriveTaskRef) -> Unit = {},
         recipient: Assistant? = null,
         sheetHeading: Boolean = false,
+        pickPart: ((String, String, () -> Boolean, (DriveTaskFile?) -> Unit) -> Unit)? = null,
+        stageReviewed: ((DriveTaskRef, DriveTaskFile, (StagedFile?) -> Unit) -> Unit)? = null,
         created: (DriveTaskRef, List<StagedFile>, Int) -> Unit,
     ): ScrollView {
         val palette = V12Tokens.palette(context)
@@ -148,6 +150,8 @@ object DriveTaskSetup {
         val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         body.addView(rows)
         val status = label("")
+        val reader = (recipient ?: Assistant.OTHER).displayName(context)
+        var part: Button? = null
         lateinit var add: Button
         lateinit var create: Button
         fun draft() = DriveTaskDraft.fromGoal(goal.text.toString(), brief.text.toString())
@@ -156,12 +160,18 @@ object DriveTaskSetup {
             count.text = "${goal.text.toString().codePointCount(0, goal.length())} / 500"
             create.isEnabled = editable && !picking && draft() != null
             add.isEnabled = editable && !picking
+            part?.isEnabled = editable && !picking && draft() != null
             settings.isEnabled = editable
             goal.isEnabled = editable
             brief.isEnabled = editable
             rows.removeAllViews()
+            if (files.isNotEmpty() && stageReviewed != null) rows.addView(label("What leaves this phone", true))
             files.forEachIndexed { index, file ->
                 rows.addView(label("${file.name} · ${file.size} bytes"))
+                if (stageReviewed != null) {
+                    rows.addView(label(if (file.access == FileAccess.MAIN_CAN_READ)
+                        "$reader may read this file." else "Upload only. The assistant can’t read this file."))
+                }
                 rows.addView(button(file.access.label) {
                     if (!busy && !finished) {
                         files[index] = file.copy(access = if (file.access == FileAccess.UPLOAD_ONLY)
@@ -193,6 +203,24 @@ object DriveTaskSetup {
             }
         }
         body.addView(add)
+        if (pickPart != null && stageReviewed != null) {
+            part = button("Give part of a file") {
+                val original = draft()
+                if (original != null && !busy && !picking && !finished && stillOpen()) {
+                    picking = true
+                    refresh()
+                    fun same() = picking && !busy && !finished && stillOpen() && draft() == original
+                    pickPart(reader, original.title, ::same) { file ->
+                        main.post {
+                            if (same() && file != null) files.add(file)
+                            picking = false
+                            refresh()
+                        }
+                    }
+                }
+            }
+            body.addView(part)
+        }
         body.addView(label("Files expire in 24 hours. You decide what goes to each site."))
         body.addView(status)
         create = button("Create task") {
@@ -231,7 +259,7 @@ object DriveTaskSetup {
                                     } else {
                                         val file = selected[index]
                                         var answered = false
-                                        host.stageFile(task, file.uri, file.access) { result ->
+                                        val receive: (StagedFile?) -> Unit = { result ->
                                             main.post {
                                                 if (!answered) {
                                                     answered = true
@@ -240,6 +268,8 @@ object DriveTaskSetup {
                                                 }
                                             }
                                         }
+                                        if (stageReviewed != null) stageReviewed(task, file, receive)
+                                        else host.stageFile(task, file.uri, file.access, receive)
                                     }
                                 }
                                 stage(0)

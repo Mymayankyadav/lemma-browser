@@ -93,7 +93,8 @@ object SecurityCards {
                     }
                 }
             }
-            is DriveTaskEvent.SecurityCase -> return SecurityPreview.view(context, event.preview, host, now, current, claim, keepLocal)
+            is DriveTaskEvent.SecurityCase -> return SecurityPreview.view(context, event.preview, host, now, current, claim,
+                keepLocal, takeOver, cancel)
             is DriveTaskEvent.Assessment -> {
                 body.line("Security assessment", true)
                 body.line(assessmentText(event))
