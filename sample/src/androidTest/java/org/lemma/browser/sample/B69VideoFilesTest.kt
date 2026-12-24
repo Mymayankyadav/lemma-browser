@@ -16,6 +16,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import org.json.JSONObject
 import org.lemma.browser.approvals.look.Assistant
+import org.lemma.browser.approvals.look.LineBar
 import org.lemma.browser.approvals.look.PageEvents
 import org.lemma.browser.approvals.look.PageRef
 import org.lemma.browser.shell.R
@@ -198,6 +199,8 @@ class B69VideoFilesTest : GuardedBrowserFixtureTest() {
                     B34CompanionFixture.onUi(test) {
                         noSend()
                         val editor = wrapper.findViewById<EditText>(R.id.companion_compose)
+                        val bar = wrapper.tree().filterIsInstance<LineBar>().single { it.editor === editor }
+                        bar.openEditor()
                         check(editor.isShown && editor.isEnabled && editor.text.toString() == question)
                         editor.onEditorAction(EditorInfo.IME_ACTION_SEND)
                     }
