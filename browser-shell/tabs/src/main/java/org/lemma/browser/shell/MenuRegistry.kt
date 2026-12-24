@@ -291,6 +291,7 @@ class MenuHost {
     var saveToLemma: ((MenuContext) -> Unit)? = null
     var openInMiniBrowser: ((MenuMiniBrowserRequest) -> Unit)? = null
     var askAbout: ((MenuAskRequest) -> Unit)? = null
+    internal var privateLine: () -> Boolean = { false }
     internal var privateCompanionAsk: ((MenuAskRequest) -> Unit)? = null
     internal var privateCompanionCanAsk: (MenuContext) -> Boolean = { false }
     var saveOptions: ((MenuContext) -> Unit)? = null
@@ -494,6 +495,11 @@ class MenuRegistry(val host: MenuHost = MenuHost()) {
     }
 
     private fun resolve(slot: MenuSlot, context: MenuContext): (() -> Unit)? {
+        if (context.isPrivate && context.target == MenuTarget.LINK) {
+            if (host.privateLine() && slot.id in setOf(MenuIds.DownloadLink, MenuIds.OpenLinkPersonalTab,
+                    MenuIds.Bookmark, MenuIds.AddToReadingList, MenuIds.SaveToLemma)) return null
+            if (slot.id == MenuIds.AskAboutLink && !host.privateLine()) return null
+        }
         if (context.isPrivate && slot.id in setOf(MenuIds.AskAboutPage, MenuIds.SelectionAsk, MenuIds.AskAboutLink)) {
             if (!slot.visible(context) || !host.privateCompanionCanAsk(context)) return null
             return host.privateCompanionAsk?.bind(MenuAskRequest(context, MenuAskIntent.ASK))

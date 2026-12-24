@@ -4,4 +4,18 @@
     <string name="line_show_where">Show me where</string>
     <string name="line_where_request">Show me where this is on the page.</string>
     <string name="line_where_none">No place came back.</string>
+    <string name="line_group_ask">Ask about these pages</string>
+    <string name="line_group_no_press">%1$s reads them once and presses nothing</string>
+    <string name="line_group_five">Ask five of these</string>
+    <string name="line_group_all">Ask all %1$s</string>
+    <string name="line_group_ask_app">Ask %1$s about all %2$s</string>
+    <string name="line_group_these">Ask %1$s about these %2$s</string>
+    <string name="line_group_limit">Five at most. Leave one out first</string>
+    <string name="line_group_out">Leave out %1$s</string>
+    <string name="line_group_private_one">One private page stays out. %1$s never gets it.</string>
+    <string name="line_group_private_many">%1$d private pages stay out. %2$s never gets them.</string>
+    <string name="line_group_changed">The page has changed. Look again.</string>
+    <string-array name="line_group_counts">
+        <item>none</item><item>one</item><item>two</item><item>three</item><item>four</item><item>five</item>
+    </string-array>
 </resources>

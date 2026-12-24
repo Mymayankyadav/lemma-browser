@@ -2836,6 +2836,7 @@ class ManualTabView private constructor(
     private fun registerMenuActions() {
         registerLineServices()
         if (privateMode) {
+            menuHost.privateLine = { chromePreferences.lineLook }
             menuHost.privateCompanionCanAsk = ::canAskPrivateContext
             menuHost.privateCompanionAsk = { request ->
                 if (request.context.target == MenuTarget.LINK) {

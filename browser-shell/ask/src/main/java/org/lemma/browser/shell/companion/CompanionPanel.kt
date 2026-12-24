@@ -849,7 +849,7 @@ internal class CompanionPanel(
             }
             message.answer?.let { answer ->
                 if (!v12 || answer.text.isNotBlank()) answer(page, answer, message.referenceSources, message.pinPage ?: page,
-                    message.linkTabs, if (inBubble) actions.study(message) else null)
+                    message.linkTabs, if (inBubble) actions.study(message) else null, inBubble && message.numbered)
                 if (inBubble) actions.markState(message)?.let { state ->
                     val label = context.getText(R.string.line_show_where)
                     if (state == MarkQuestion.State.WAITING) {
@@ -887,20 +887,32 @@ internal class CompanionPanel(
     }
 
     private fun answer(page: CompanionTab, answer: CompanionSay, sources: Map<String, CompanionTab>, pinPage: CompanionTab,
-                       sent: List<CompanionTab>, study: (() -> Unit)?) {
+                       sent: List<CompanionTab>, study: (() -> Unit)?, numbered: Boolean) {
         val p = palette
         if (p != null && !inBubble) messages.addView(text(12f).apply {
             v12Text(p.info, 12f, 600)
             text = context.getString(R.string.b45_claude)
             setPadding(context.dp(4), context.dp(14), 0, context.dp(2))
         })
-        messages.addView(text(15f).apply {
+        val rows = if (numbered) groupSentences(answer, sources, sent) else emptyList()
+        if (rows.isNotEmpty()) for ((number, sentence) in rows) {
+            val row = LinearLayout(context)
+            row.addView(groupNumber(context, number), context.lineDp(34), context.lineDp(34))
+            row.addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(context.lineDp(14), 0, 0, context.lineDp(16))
+                addView(context.lineWords(sentence, LineTypes.row))
+                addView(context.lineWords(webUri(sent[number - 1].address)?.host.orEmpty(), LineTypes.second))
+            }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            messages.addView(row)
+        } else messages.addView(text(15f).apply {
             setPadding(if (p == null) 0 else context.dp(4), context.dp(10), 0, 0)
             text = answer.text
             setTextIsSelectable(true)
             if (inBubble) lineAppearance(LineTypes.read) else if (p != null) v12Text(p.text, 15f)
         })
         for (ref in answer.references.distinctBy { it.number to it.elementId }.take(50)) {
+            if (numbered && ref.elementId !in sources) continue
             messages.addView(text(13f).apply {
                 text = if (ref.quote.isNullOrEmpty()) context.getString(R.string.companion_reference_number, ref.number)
                 else context.getString(R.string.companion_reference, ref.number, ref.quote)

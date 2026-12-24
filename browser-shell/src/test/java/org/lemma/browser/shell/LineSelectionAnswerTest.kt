@@ -27,11 +27,39 @@ class LineSelectionAnswerTest {
         var ephemeral = 0
         registry.host.privateCompanionAsk = { ephemeral++ }
         assertFalse(registry.isAvailable(MenuIds.AskAboutLink, context))
+        registry.host.privateLine = { true }
         registry.host.privateCompanionCanAsk = { true }
         assertTrue(registry.perform(MenuIds.AskAboutLink, context))
         assertEquals(1, ephemeral)
         registry.host.privateCompanionCanAsk = { false }
         assertFalse(registry.perform(MenuIds.AskAboutLink, context))
         assertEquals(0, personal)
+    }
+
+    @Test fun thePrivateLinkPopupNeverInvokesAPersistentAction() {
+        val registry = MenuRegistry()
+        val page = MenuContext(MenuTarget.LINK, true, url = "https://private.example/",
+            linkUrl = "https://target.example/", linkText = "Read this")
+        val invoked = mutableListOf<String>()
+        val writes = mutableMapOf<String, Int>()
+        val persistent = listOf(MenuIds.AddToReadingList, MenuIds.DownloadLink, MenuIds.OpenLinkPersonalTab)
+        for (id in persistent) registry.register(id) { writes[id] = 1 }
+        for (id in listOf(MenuIds.OpenLinkNewTab, MenuIds.CopyLink, MenuIds.CopyLinkText, MenuIds.ShareLink)) {
+            registry.register(id) { invoked += id }
+        }
+        registry.host.privateLine = { true }
+        registry.host.privateCompanionCanAsk = { true }
+        registry.host.privateCompanionAsk = { invoked += MenuIds.AskAboutLink }
+        val rows = registry.actions(page).map { it.id }
+        assertEquals(listOf(MenuIds.OpenLinkNewTab, MenuIds.CopyLink, MenuIds.CopyLinkText,
+            MenuIds.ShareLink, MenuIds.AskAboutLink), rows)
+        for (id in rows) {
+            assertTrue(registry.perform(id, page))
+            assertTrue(writes.isEmpty())
+        }
+        assertEquals(rows, invoked)
+        for (id in persistent) assertFalse(registry.perform(id, page))
+        registry.host.privateLine = { false }
+        assertTrue(registry.isAvailable(MenuIds.DownloadLink, page))
     }
 }

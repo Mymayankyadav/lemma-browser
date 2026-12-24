@@ -111,6 +111,7 @@ class CompanionBrowser private constructor(
     private val localDrafts = CompanionDrafts(host.transport?.let { CompanionSender(it, main, Instant::now) })
     private val markQuestion = MarkQuestion<CompanionSay>(android.os.SystemClock::elapsedRealtime)
     private val markTimeout = Runnable { if (!closed && expanded) refreshMessages() }
+    private var groupSend: GroupSend? = null
     private val reminders = java.util.IdentityHashMap<CompanionSay, Unit>()
     private val replySender = host.transport?.let { CompanionSender(it, main, Instant::now) }
     private val chips get() = localDrafts.chips
@@ -678,6 +679,7 @@ class CompanionBrowser private constructor(
 
     fun hide(): Boolean {
         if (!expanded) return false
+        endGroupSend()
         driveSetup?.dismiss()
         drivePane?.clear(retire = false)
         panel.taskSurface(false, null)
@@ -800,6 +802,7 @@ class CompanionBrowser private constructor(
         if (next == previous) return
         wordsBounds = null
         retireMark()
+        endGroupSend()
         tab = next
         callChooser?.retire()
         whoSheet?.dismiss()
@@ -1034,7 +1037,8 @@ class CompanionBrowser private constructor(
             panelDraft()
             if (!canCompose() || !ownerCanListen() || !composerV12) return@whenCompleteAsync
             if (failure != null) return@whenCompleteAsync status(R.string.companion_pick_failed)
-            val offeredTasks = runCatching { host.askClaudeTo?.invoke().orEmpty() }.getOrDefault(emptyList())
+            val offeredTasks = listOfNotNull(groupTask(page)) +
+                runCatching { host.askClaudeTo?.invoke().orEmpty() }.getOrDefault(emptyList())
             val taskRoute = drivePreparationTask(driveHost != null, ::showDriveSetup)
             val tasks = if (taskRoute == null) offeredTasks else listOf(taskRoute) + offeredTasks.filterNot { it.id == "drive" }
             val safeItems = if (access.captureRefusal(page) == null) offered else emptyList()
@@ -1058,6 +1062,86 @@ class CompanionBrowser private constructor(
             chooser = dialog
             dialog.show()
         }, main)
+    }
+
+    private fun groupTask(page: CompanionTab): CompanionTask? {
+        val attachment = lineAttachment() ?: return null
+        val read = host.groupRead ?: return null
+        val transport = host.transport ?: return null
+        val source = browser.groupSource(page.group, false) ?: return null
+        if (source.pages.size < 2 || source.selected != page.id) return null
+        val stamp = generation
+        val current = bridge(page)?.document() ?: return null
+        fun live() = current() && generation == stamp && tab == page && lineAttachment() == attachment &&
+            thread(page).pendingAsk(Instant.now()) == null && !activity.lineOffline()
+        return CompanionTask("pages", activity.getString(R.string.line_group_ask)) task@{
+            if (!live() || !canCompose() || groupSend != null) return@task
+            val now = browser.groupSource(page.group, false) ?: return@task
+            if (now.pages != source.pages) return@task
+            val ask = GroupAsk(now.pages)
+            val sheet = activity.groupQuestion(ask, attachment.assistant) send@{ words, accepted ->
+                if (!live() || !canCompose() || groupSend != null) return@send
+                val selected = accepted.map { CompanionTab(it.handle, page.group, it.address, it.title) }
+                val sources = selected.map { target ->
+                    val connection = bridge(target.copy(title = ""))
+                    val doc = connection?.document()
+                    if (connection == null || doc == null || access.captureRefusal(target) != null ||
+                        !browser.allowsGroupRead(target.address)) {
+                        status(R.string.line_group_changed)
+                        return@send
+                    }
+                    GroupDocument(target, doc) { connection.prepare(target, CaptureRequest.Page(), null) }
+                }
+                val ongoing = GroupSend()
+                groupSend = ongoing
+                sending = true
+                val stop = org.lemma.browser.approvals.look.LineButtons.button(activity,
+                    activity.getText(R.string.line_menu_stop)) { stopGroup(page.group); hide() }
+                addView(stop, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                    Gravity.END or Gravity.BOTTOM).apply { bottomMargin = insetBottom })
+                ongoing.remove = { removeView(stop) }
+                withdrawSheet()
+                fun bound() = groupSend === ongoing && live() &&
+                    browser.groupSource(page.group, false)?.pages == source.pages &&
+                    selected.all { access.captureRefusal(it) == null && browser.allowsGroupRead(it.address) }
+                fun finish(answer: CompanionAnswerRoute?) {
+                    if (groupSend !== ongoing) return
+                    val deliver = bound()
+                    endGroupSend()
+                    if (!deliver) return
+                    if (answer != null) {
+                        thread(page).liveReply = answer
+                        thread(page).messages.add(CompanionMessage(question = words, page = page))
+                    }
+                    layoutPanel()
+                    refreshContent()
+                    if (answer == null) status(R.string.line_group_changed)
+                }
+                val until = android.os.SystemClock.elapsedRealtime() + 500
+                fun focused() {
+                    if (!bound()) return finish(null)
+                    if (!activity.hasWindowFocus()) {
+                        if (android.os.SystemClock.elapsedRealtime() >= until) return finish(null)
+                        handler.postDelayed(::focused, 16)
+                        return
+                    }
+                    ongoing.start(page, attachment, thread(page).topic, words, sources, read,
+                        CompanionSender(transport, main, Instant::now), main,
+                        { bound() && activity.hasWindowFocus() }, ::finish)
+                }
+                handler.post(::focused)
+            }
+            sheet.setOnDismissListener { if (chooser === sheet) chooser = null }
+            chooser = sheet
+            sheet.show()
+        }
+    }
+
+    private fun endGroupSend() {
+        val send = groupSend ?: return
+        groupSend = null
+        sending = false
+        send.close()
     }
 
     private fun showPlanningAddMenu() {
@@ -1708,7 +1792,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun stopGroup(group: String, cancelOffer: Boolean = true) {
-        if (group == tab?.group) { retireMark(); clearRecipient() }
+        if (group == tab?.group) { endGroupSend(); retireMark(); clearRecipient() }
         if (group == pageMarks?.tab?.group) pageMarks?.stop()
         val thread = threads[group] ?: return
         val active = thread.presence.deactivate(Instant.now())
@@ -2279,6 +2363,7 @@ class CompanionBrowser private constructor(
     }
 
     private fun layoutPanel() {
+        if (groupSend != null) return
         browser.coverBar(barOwner, lineLook && expanded && !drawingFromPanel && !closed)
         val live = if (drawingFromPanel || picking) null else lineAttachment()
         if (live != null && isAttachedToWindow && !activity.isDestroyed) {
@@ -2393,6 +2478,10 @@ class CompanionBrowser private constructor(
         val now = Instant.now()
         if (lineLook) refreshRecipient(now) else callChooser?.retire()
         if (!expanded) return
+        if (groupSend != null) {
+            if (lineAttachment(now) == null || !ownerCanListen()) hide()
+            return
+        }
         if (refreshDriveTask(now)) return
         if (lineLook && (lineAttachment(now) != mountedAttachment ||
                 mountedDestination?.let { it.page != tab } == true)) {
