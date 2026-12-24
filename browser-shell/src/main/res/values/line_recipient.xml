@@ -33,7 +33,7 @@
     <string name="line_call_code">Code for this page</string>
     <string name="line_call_code_detail">Paste it in the app you choose</string>
     <string name="line_call_loading">Checking who can answer</string>
-    <string name="line_call_connecting">Calling…</string>
+    <string name="line_call_connecting">Checking this call…</string>
     <string name="line_call_waiting">Waiting for an answer</string>
     <string name="line_call_cancel">Cancel</string>
     <string name="line_call_stop">Stop</string>
@@ -52,4 +52,24 @@
     <string name="line_call_action">%1$s · %2$s</string>
     <string name="line_call_queued">New messages wait until the current step finishes.</string>
     <string name="line_call_paused">Work on the task is paused.</string>
+    <string name="line_call_once">Three steps, once</string>
+    <string name="line_call_set_up">Set up</string>
+    <string name="line_call_write">Write one line</string>
+    <string name="line_call_chatgpt">ChatGPT app</string>
+    <string name="line_call_open_claude">Open Claude</string>
+    <string name="line_call_remove">Remove cloud task connection</string>
+    <string name="line_call_open_failed">Couldn’t open the app.</string>
+    <string name="line_call_setup_failed">Couldn’t update the connection. Check the URL and token.</string>
+    <string name="line_call_make">Make a task in Claude</string>
+    <string name="line_call_make_detail">Use the words below and connect Lemma.</string>
+    <string name="line_call_api">Give it the trigger “API”</string>
+    <string name="line_call_api_detail">Copy its URL and make a token</string>
+    <string name="line_call_paste">Paste both here</string>
+    <string name="line_call_paste_detail">The token starts this one task and reads nothing.</string>
+    <string name="line_call_paste_button">Paste</string>
+    <string name="line_call_private_input">Paste them together or one at a time.</string>
+    <string name="line_call_url_token">URL and token</string>
+    <string name="line_call_need_url">Paste the task URL</string>
+    <string name="line_call_need_token">Paste the token</string>
+    <string name="line_call_routines">Copy the words, open Claude</string>
 </resources>

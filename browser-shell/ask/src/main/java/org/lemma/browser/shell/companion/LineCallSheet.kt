@@ -2,7 +2,10 @@
 package org.lemma.browser.shell.companion
 
 import android.content.Context
+import android.text.Editable
 import android.text.InputFilter
+import android.text.TextWatcher
+import android.view.inputmethod.EditorInfo
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -29,9 +32,14 @@ internal fun CompanionCallPhase.callWords(): Int = when (this) {
 internal class LineCallSheet(
     context: Context,
     private val actions: Actions,
+    private val options: CompanionCallOptions?,
+    private val task: (() -> Unit)?,
 ) : FrameLayout(context) {
     interface Actions {
         fun dismiss()
+        fun current(state: CompanionCallStatus): Boolean
+        fun refresh()
+        fun notice(label: Int)
         fun choose(state: CompanionCallStatus, recipient: CompanionRecipient)
         fun cancel(state: CompanionCallStatus)
         fun code(state: CompanionCallStatus)
@@ -54,6 +62,13 @@ internal class LineCallSheet(
     }
     private var bar: LineBar? = null
     private var submitting = false
+    private var setup = false
+    private var configuring = false
+    private var setupHint = R.string.line_call_url_token
+
+    fun close() {
+        options?.close()
+    }
 
     init {
         isSaveFromParentEnabled = false
@@ -105,6 +120,15 @@ internal class LineCallSheet(
         bar = null
         column.removeAllViews()
         val offline = context.lineOffline()
+        if (setup && state != null && state.canConfigure && options != null && !pending) {
+            showSetup(state, options)
+            return
+        }
+        if (setup) {
+            setup = false
+            actions.refresh()
+            return
+        }
         val title = when {
             state == null -> context.getText(R.string.line_call_loading)
             pending -> context.getText(R.string.line_call_connecting)
@@ -143,6 +167,11 @@ internal class LineCallSheet(
             }, 14)
         }
         if (offline) return
+        if (options != null && state.phase == CompanionCallPhase.UNCERTAIN) {
+            add(LineButtons.button(context, context.getText(R.string.line_call_open_claude)) {
+                open(state, CompanionDestination.SESSION)
+            }, 12)
+        }
         val rows = mutableListOf<View>()
         if (state.canChoose) for (offer in state.offers) {
             if (offer.cloud && (state.limited || state.phase in setOf(CompanionCallPhase.OFTEN,
@@ -150,11 +179,103 @@ internal class LineCallSheet(
             val label = if (offer.cloud) context.getString(R.string.line_call_cloud) else offer.assistant.displayName(context)
             val detail = if (offer.cloud) R.string.line_call_start else R.string.line_call_offer
             val button = if (offer.cloud) R.string.line_call_wake else R.string.line_call_use
-            rows.add(option(label, detail, button) { actions.choose(state, offer) })
+            rows.add(option(label, detail, button) { if (!configuring) actions.choose(state, offer) })
         }
+        if (options != null && state.canChoose) {
+            if (state.canConfigure) rows.add(option(context.getString(R.string.line_call_cloud),
+                R.string.line_call_once, R.string.line_call_set_up) {
+                if (actions.current(state) && !configuring) {
+                    setup = true
+                    showSetup(state, options)
+                }
+            })
+            if (wordsOnly) {
+                val field = LineButtons.field(context, context.getText(R.string.line_call_write), draft).apply {
+                    maxLines = 6
+                    filters = arrayOf(InputFilter.LengthFilter(QUESTION_LIMIT * 2))
+                    imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                        override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                        override fun afterTextChanged(text: Editable) {
+                            if (actions.current(state)) actions.draft(text.toString())
+                        }
+                    })
+                }
+                rows.add(field)
+                fun recipient(label: Int, destination: CompanionDestination) = option(context.getString(label),
+                    R.string.line_who_paste, R.string.line_who_copy) {
+                    val words = field.text.toString()
+                    if (validQuestion(words)) open(state, destination, words)
+                    else if (actions.current(state)) field.requestFocus()
+                }
+                rows.add(recipient(R.string.line_who_claude, CompanionDestination.CLAUDE))
+                if (state.offers.isEmpty() && !state.configured) {
+                    rows.add(recipient(R.string.line_call_chatgpt, CompanionDestination.CHATGPT))
+                } else rows.add(recipient(R.string.line_who_codex, CompanionDestination.CODEX))
+            }
+            if (state.configured) rows.add(LineButtons.button(context,
+                context.getText(R.string.line_call_remove), LineButtons.Style.SECOND) {
+                if (actions.current(state) && !configuring) {
+                    configuring = true
+                    options.remove { result ->
+                        configuring = false
+                        if (result == CompanionSetupResult.REMOVED) actions.refresh()
+                        else actions.notice(R.string.line_call_setup_failed)
+                    }
+                }
+            })
+        }
+        if (task != null && state.canChoose) rows.add(LineRows.row(context, context.getText(R.string.line_ask_task),
+            icon = Signs.drawable.line_icon_book, onTap = { if (actions.current(state) && !configuring) task.invoke() }))
         if (code && state.canUseCode) rows.add(option(context.getString(R.string.line_call_code),
-            R.string.line_call_code_detail, R.string.line_who_copy) { actions.code(state) })
+            R.string.line_call_code_detail, R.string.line_who_copy) { if (!configuring) actions.code(state) })
         if (rows.isNotEmpty()) add(LineRows.list(context, rows), 14)
+    }
+
+    private fun open(state: CompanionCallStatus, app: CompanionDestination, words: String = "") {
+        if (!actions.current(state) || configuring || options == null) return
+        when (options.open(app, words)) {
+            CompanionOpenResult.OPENED -> actions.dismiss()
+            CompanionOpenResult.COPIED -> actions.notice(R.string.line_who_copied)
+            CompanionOpenResult.FAILED -> actions.notice(R.string.line_call_open_failed)
+        }
+    }
+
+    private fun showSetup(state: CompanionCallStatus, tools: CompanionCallOptions) {
+        column.removeAllViews()
+        add(context.lineWords(context.getText(R.string.line_call_cloud), LineTypes.sheet))
+        detail(R.string.line_call_once)
+        val steps = listOf(R.string.line_call_make to R.string.line_call_make_detail,
+            R.string.line_call_api to R.string.line_call_api_detail, R.string.line_call_paste to R.string.line_call_paste_detail)
+        for ((index, step) in steps.withIndex()) add(LineRows.row(context, context.getText(step.first),
+            context.getText(step.second), face = context.lineWords((index + 1).toString(), LineTypes.sheet).apply {
+                gravity = Gravity.CENTER
+                background = context.lineShape(LineFill.tint, 22)
+            }), 8)
+        add(option(context.getString(setupHint), R.string.line_call_private_input, R.string.line_call_paste_button) {
+            if (actions.current(state) && !configuring) {
+                configuring = true
+                tools.paste { result ->
+                    configuring = false
+                    when (result) {
+                        CompanionSetupResult.CONFIGURED -> actions.refresh()
+                        else -> {
+                            setupHint = when (result) {
+                                CompanionSetupResult.NEED_TOKEN -> R.string.line_call_need_token
+                                CompanionSetupResult.NEED_URL -> R.string.line_call_need_url
+                                else -> R.string.line_call_setup_failed
+                            }
+                            if (setup && actions.current(state)) showSetup(state, tools)
+                        }
+                    }
+                }
+            }
+        }, 14)
+        add(LineButtons.button(context, context.getText(R.string.line_call_routines)) {
+            open(state, CompanionDestination.ROUTINES)
+        }, 12)
+        scroll.scrollTo(0, 0)
     }
 
     private fun option(title: String, detail: Int, button: Int, tap: () -> Unit): View {
