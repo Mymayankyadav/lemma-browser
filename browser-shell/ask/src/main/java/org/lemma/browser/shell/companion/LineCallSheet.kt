@@ -116,10 +116,11 @@ internal class LineCallSheet(
         add(entry, 14)
     }
 
-    fun render(state: CompanionCallStatus?, draft: String, wordsOnly: Boolean, code: Boolean, pending: Boolean) {
+    fun render(
+        state: CompanionCallStatus?, draft: String, wordsOnly: Boolean, code: Boolean, pending: Boolean, offline: Boolean,
+    ) {
         bar = null
         column.removeAllViews()
-        val offline = context.lineOffline()
         if (setup && state != null && state.canConfigure && options != null && !pending) {
             showSetup(state, options)
             return

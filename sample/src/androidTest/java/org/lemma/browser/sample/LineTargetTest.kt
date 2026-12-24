@@ -8,9 +8,13 @@ import android.graphics.drawable.GradientDrawable
 import android.test.InstrumentationTestCase
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import org.lemma.browser.approvals.look.*
 import org.lemma.browser.core.R
+import org.lemma.browser.shell.R as ShellR
+import org.lemma.browser.shell.companion.CompanionCallPhase
+import org.lemma.browser.shell.companion.LineCallTarget
 import org.lemma.browser.shell.settings.*
 import org.lemma.browser.shell.omnibox.BrowserChromePreferences
 import org.lemma.browser.shell.settings.ToolbarShortcut
@@ -111,6 +115,95 @@ class LineTargetTest : InstrumentationTestCase() {
         } else if (expected != null) {
             context.checkColour(expected, (view.background as GradientDrawable).color!!.defaultColor)
         }
+    }
+
+    fun testWhoSheetAndCallStatesKeepDistinctReachableActions() = matrix { c, width ->
+        val viewport = c.lineDp(width + 24)
+        val height = c.lineDp(600)
+        val inset = c.lineDp(20)
+        fun measure(sheet: ViewGroup): ViewGroup {
+            sheet.measure(View.MeasureSpec.makeMeasureSpec(viewport, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            sheet.layout(0, 0, viewport, height)
+            val scroll = sheet.tree().filterIsInstance<ScrollView>().single()
+            c.expect(scroll.left >= 0 && scroll.right <= viewport && scroll.bottom == height &&
+                abs(scroll.left - (viewport - scroll.right)) <= 1, "a centred bottom sheet inside the viewport") {
+                Rect(scroll.left, scroll.top, scroll.right, scroll.bottom)
+            }
+            c.checkColour(if (c.lineNight) 0xff163a37.toInt() else 0xffffffff.toInt(),
+                (scroll.background as GradientDrawable).color!!.defaultColor)
+            val content = scroll.getChildAt(0) as ViewGroup
+            c.expect(content.height <= scroll.height || scroll.canScrollVertically(1),
+                "all chooser content visible or reachable by scrolling") { "content=${content.height} viewport=${scroll.height}" }
+            return content
+        }
+        fun bounds(parent: ViewGroup, child: View) = Rect(0, 0, child.width, child.height).apply {
+            parent.offsetDescendantRectToMyCoords(child, this)
+        }
+        fun controls(body: ViewGroup, label: Int, count: Int = 1): List<View> {
+            val name = c.getString(label)
+            val matches = body.tree().filter { it.isClickable && it.getTag(R.id.line_box) == name }
+            c.expect(matches.size == count, "$count chooser controls named $name") { matches.cellSizes() }
+            for (control in matches) {
+                val box = bounds(body, control)
+                c.expect(control.isEnabled && box.width() >= c.lineDp(48) && box.height() >= c.lineDp(48) &&
+                    box.left >= inset && box.right <= body.width - inset && box.top >= 0 && box.bottom <= body.height,
+                    "$name inside the scrollable sheet with a 48dp touch target") { "box=$box body=${body.width}x${body.height}" }
+                val text = control.label()
+                c.expect(text.text.toString() == name && text.layout != null &&
+                    (0 until text.lineCount).none { text.layout.getEllipsisCount(it) > 0 },
+                    "$name legible without truncation") { text.text }
+            }
+            return matches
+        }
+
+        val who = measure(LineCallTarget.sheet(c, CompanionCallPhase.NONE))
+        val heading = who.tree().filterIsInstance<TextView>().single { it.text.toString() == c.getString(ShellR.string.line_who_title) }
+        val titleBox = bounds(who, heading)
+        c.expect(titleBox.left == inset && titleBox.right == who.width - inset &&
+            heading.getTag(R.id.line_type) == LineTypes.sheet && heading.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE,
+            "inset chooser title announced politely") { titleBox }
+        c.checkColour(if (c.lineNight) 0xfff2f6ec.toInt() else 0xff12312f.toInt(), heading.currentTextColor)
+        val use = controls(who, ShellR.string.line_call_use).single()
+        val wake = controls(who, ShellR.string.line_call_wake).single()
+        val copies = controls(who, ShellR.string.line_who_copy, 3)
+        val recipients = listOf(ShellR.string.line_who_claude, ShellR.string.line_who_codex, ShellR.string.line_call_code)
+        val expected = recipients.map { c.getString(ShellR.string.line_call_action,
+            c.getText(ShellR.string.line_who_copy), c.getString(it)) }
+        c.expect(copies.map { it.contentDescription?.toString() } == expected,
+            "separate accessible app names and the page code last") { copies.cellSizes() }
+        val ordered = (listOf(use, wake) + copies).map { bounds(who, it) }
+        c.expect(ordered.zipWithNext().all { (first, second) -> first.bottom <= second.top } &&
+            ordered.all { it.right == who.width - inset }, "ordered, non-overlapping, end-aligned choices") { ordered }
+
+        val missing = LineCallTarget.sheet(c, CompanionCallPhase.NONE, configured = false)
+        c.expect(controls(measure(missing), ShellR.string.line_call_set_up).single().performClick(),
+            "open the setup steps") { "tap ignored" }
+        val setup = measure(missing)
+        val paste = controls(setup, ShellR.string.line_call_paste_button).single()
+        val routines = controls(setup, ShellR.string.line_call_routines).single()
+        c.expect(bounds(setup, paste).bottom <= bounds(setup, routines).top,
+            "Paste stays separate from opening Claude") { listOf(paste, routines).cellSizes() }
+
+        val waiting = measure(LineCallTarget.sheet(c, CompanionCallPhase.WAITING))
+        val marker = waiting.tree().single { it.contentDescription == c.getString(ShellR.string.line_call_waiting) }
+        val cancel = controls(waiting, ShellR.string.line_call_cancel).single()
+        c.expect(!marker.isClickable && marker.height >= c.lineDp(28) &&
+            !Rect.intersects(bounds(waiting, marker), bounds(waiting, cancel)),
+            "noninteractive waiting marker separated from Cancel") { listOf(marker, cancel).cellSizes() }
+
+        val joined = measure(LineCallTarget.sheet(c, CompanionCallPhase.JOINED))
+        val bar = joined.tree().filterIsInstance<LineBar>().single()
+        val stop = controls(joined, ShellR.string.line_call_stop).single()
+        c.expect(bounds(joined, bar).bottom <= bounds(joined, stop).top && !bar.editor.isSaveEnabled,
+            "the joined editor and Stop have separate bounds and no saved draft view") { bounds(joined, bar) }
+        c.checkColour(Assistant.CHATGPT.colour.of(c),
+            (bar.assistantAnchor.getChildAt(0).background as GradientDrawable).color!!.defaultColor)
+
+        val offline = measure(LineCallTarget.sheet(c, CompanionCallPhase.NONE, offline = true))
+        c.expect(offline.tree().filterIsInstance<TextView>().any { it.text.toString() == c.getString(ShellR.string.line_chat_offline) } &&
+            offline.tree().none { it.isClickable && it.getTag(R.id.line_box) != null },
+            "an offline explanation without recipient buttons") { offline.tree().filter { it.isClickable }.cellSizes() }
     }
 
     fun testListStatesKeepTheRetryAndEmptyActionsInBounds() = matrix { c, width ->
